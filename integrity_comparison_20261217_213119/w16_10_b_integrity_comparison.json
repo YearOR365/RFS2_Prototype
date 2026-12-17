@@ -1,0 +1,1026 @@
+{
+  "stage": "W16.10_B_GPU_SHA256_VS_STRICT_READBACK",
+  "ok": true,
+  "worker_policy": "auto",
+  "measured_pairs_per_backend": 1,
+  "warmups": {
+    "gpu_sha256": {
+      "worker_label": "gpu_sha256_warmup",
+      "requested_workers": "auto",
+      "ok": true,
+      "stage": "W16.9_GPU_CHUNK_SHA256_VERIFIED_RESIDENT_DELTA",
+      "integrity_backend": "custom_cuda_sha256_chunks",
+      "integrity_mode": "gpu_chunk_sha256",
+      "sidecar_cache_hit": false,
+      "sidecar_prepare_seconds": 4.179977799998596,
+      "graph_archive_bytes": 4184279149.0,
+      "graph_load_seconds": 25.100521199994546,
+      "gpu_layer_transfer_seconds": 0.5476404000000912,
+      "graph_load_plus_gpu_transfer_seconds": 25.648161599994637,
+      "direct_source_load_seconds": 5.725481200002832,
+      "target_switch_seconds": 9.535012000000279,
+      "delta_payload_read_seconds": 1.0408218999073142,
+      "delta_decode_wall_seconds": 5.650145399944449,
+      "encoded_payload_bytes": 1752466697.0,
+      "decoded_delta_bytes": 2829295616.0,
+      "encoded_read_mib_per_second": 1605.7333915005272,
+      "decoded_mib_per_second": 477.54993394090855,
+      "gpu_xor_tensor_count": 290.0,
+      "cpu_fallback_tensor_count": 2.0,
+      "gpu_xor_kernel_count": 410.0,
+      "gpu_xor_kernel_seconds": 0.1951500166840852,
+      "gpu_xor_pipeline_wall_seconds": 0.6845896999948309,
+      "cpu_xor_seconds": 0.15109680000023218,
+      "cpu_xor_bytes": 412090368.0,
+      "target_hash_seconds_reported": 0.18754480000643525,
+      "gpu_chunk_hash_seconds_aggregate": null,
+      "per_tensor_elapsed_sum_seconds": null,
+      "verbose_tensor_report_count": 0,
+      "commit_seconds": 0.04058130000339588,
+      "host_to_device_bytes": 2417205248,
+      "device_to_host_bytes": 0.0,
+      "target_data_d2h_bytes": 0,
+      "gpu_sha256_tensor_count": 290.0,
+      "gpu_sha256_chunk_count": 147650.0,
+      "cpu_full_sha256_fallback_tensor_count": 2.0,
+      "target_integrity_all_parameters": true,
+      "target_base_dependency_nodes_read": 0.0,
+      "decode_worker_histogram": "{\"1\": 218, \"3\": 24, \"4\": 48, \"5\": 2}",
+      "max_cuda_peak_allocated_bytes": 2559967744.0,
+      "elapsed_seconds": 52.10733710000204,
+      "prefill_max_absolute_error": 0.0,
+      "decode_max_absolute_error": 0.0,
+      "generated_token_ids_match": true,
+      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_213119\\w16_10_b_gpu_sha256_warmup.json",
+      "parent_subprocess_wall_seconds": 116.01628260000143,
+      "w16_5_run_wall_seconds": 108.5530565999943,
+      "w16_7_run_wall_seconds": 108.55584929999895,
+      "w16_8_run_wall_seconds": 108.55852720000257,
+      "w16_9_run_wall_seconds": 113.57158049999998,
+      "sidecar_prepare_wall_seconds": 4.180392700000084,
+      "sidecar_reader_constructor_wall_seconds": 0.13738890000240644,
+      "runtime_reader_constructor_wall_seconds": 4.077423899994756,
+      "runtime_reader_open_manifest_parse_index_residual_seconds": 0.03189629999542376,
+      "sidecar_reader_manifest_validation_wall_seconds": 0.03924130000086734,
+      "runtime_footer_sha256_wall_seconds": 3.9158568999991985,
+      "runtime_footer_sha256_bytes": 4184279117,
+      "runtime_manifest_validation_wall_seconds": 0.12967070000013337,
+      "runtime_manifest_structural_validation_residual_seconds": 0.12189460000081453,
+      "runtime_version_graph_validation_wall_seconds": 9.099996532313526e-06,
+      "runtime_node_dag_validation_wall_seconds": 0.007767000002786517,
+      "base_graph_tensor_loader_wall_seconds": 25.101245999998355,
+      "target_graph_tensor_loader_wall_seconds": null,
+      "base_leaf_read_decode_wall_seconds": 14.63204410016624,
+      "base_leaf_payload_read_plus_wrapper_overhead_estimate_seconds": 0.6908369999946444,
+      "base_encoded_leaf_bytes_requested": 2428358574.0,
+      "base_leaf_payload_read_count": 3196.0,
+      "base_encoded_leaf_decode_integrity_wall_seconds": 13.941207100171596,
+      "base_inflate_wall_seconds": 5.9936202000099,
+      "base_inverse_transform_wall_seconds": 5.408912999992026,
+      "base_leaf_sha256_wall_seconds": 1.3389205997809768,
+      "base_leaf_crc32_wall_seconds": 1.034423999954015,
+      "base_logical_tensor_sha256_wall_seconds": 1.2952188999261125,
+      "base_read_region_inclusive_wall_seconds": 23.321368400058418,
+      "base_read_tensor_inclusive_wall_seconds": 24.620175600059156,
+      "source_reference_loader_wall_seconds": 11.15080090000265,
+      "source_reference_loader_calls": 2,
+      "source_reference_base_loader_wall_seconds": 5.726392900003702,
+      "source_reference_target_loader_wall_seconds": 5.424407999998948,
+      "source_schema_scan_wall_seconds": 0.03411919999780366,
+      "helper_timing_json": "{\"_build_hf_model\": {\"calls\": 1, \"reader_event_deltas\": [], \"samples_wall_seconds\": [51.794955199999094], \"wall_seconds\": 51.794955199999094}, \"_load_model_from_recursive_graph\": {\"calls\": 1, \"reader_event_deltas\": [{\"constructor_wall_seconds\": 0.0, \"encoded_leaf_bytes_requested\": 2428358574.0, \"encoded_leaf_decode_integrity_wall_seconds\": 13.941207100171596, \"encoded_leaf_decode_integrity_wall_seconds_calls\": 3196.0, \"file_size_bytes\": 0.0, \"footer_sha256_bytes\": 0.0, \"footer_sha256_wall_seconds\": 0.0, \"footer_sha256_wall_seconds_calls\": 0.0, \"inflate_wall_seconds\": 5.9936202000099, \"inflate_wall_seconds_calls\": 3196.0, \"inverse_transform_wall_seconds\": 5.408912999992026, \"inverse_transform_wall_seconds_calls\": 3196.0, \"leaf_crc32_wall_seconds\": 1.034423999954015, \"leaf_crc32_wall_seconds_calls\": 3196.0, \"leaf_payload_read_count\": 3196.0, \"leaf_read_decode_wall_seconds\": 14.63204410016624, \"leaf_read_decode_wall_seconds_calls\": 3202.0, \"leaf_sha256_wall_seconds\": 1.3389205997809768, \"leaf_sha256_wall_seconds_calls\": 3196.0, \"logical_tensor_sha256_wall_seconds\": 1.2952188999261125, \"logical_tensor_sha256_wall_seconds_calls\": 292.0, \"manifest_bytes\": 0.0, \"manifest_validation_wall_seconds\": 0.0, \"manifest_validation_wall_seconds_calls\": 0.0, \"node_count\": 0.0, \"node_dag_validation_wall_seconds\": 0.0, \"node_dag_validation_wall_seconds_calls\": 0.0, \"read_region_inclusive_wall_seconds\": 23.321368400058418, \"read_region_inclusive_wall_seconds_calls\": 292.0, \"read_tensor_inclusive_wall_seconds\": 24.620175600059156, \"read_tensor_inclusive_wall_seconds_calls\": 292.0, \"reader_index\": 0.0, \"tensor_count\": 0.0, \"version_graph_validation_wall_seconds\": 0.0, \"version_graph_validation_wall_seconds_calls\": 0.0}], \"samples_wall_seconds\": [25.101245999998355], \"wall_seconds\": 25.101245999998355}, \"_load_pythia_config\": {\"calls\": 1, \"reader_event_deltas\": [], \"samples_wall_seconds\": [1.0299998393747956e-05], \"wall_seconds\": 1.0299998393747956e-05}, \"_memory_preflight\": {\"calls\": 1, \"reader_event_deltas\": [], \"samples_wall_seconds\": [0.023666300003242213], \"wall_seconds\": 0.023666300003242213}, \"_move_transformer_stack\": {\"calls\": 1, \"reader_event_deltas\": [], \"samples_wall_seconds\": [0.5476524999976391], \"wall_seconds\": 0.5476524999976391}, \"_safetensors_schema\": {\"calls\": 3, \"reader_event_deltas\": [], \"samples_wall_seconds\": [0.011612900001637172, 0.010023000002547633, 0.010606600000755861], \"wall_seconds\": 0.032242500004940666}, \"_tracked_load_safetensors_into_mixed_model\": {\"calls\": 2, \"reader_event_deltas\": [], \"samples_wall_seconds\": [5.726392900003702, 5.424407999998948], \"wall_seconds\": 11.15080090000265}, \"_validate_graph_schema\": {\"calls\": 1, \"reader_event_deltas\": [], \"samples_wall_seconds\": [0.0016288999977405183], \"wall_seconds\": 0.0016288999977405183}, \"_validate_source_schema\": {\"calls\": 2, \"reader_event_deltas\": [], \"samples_wall_seconds\": [0.0011695999928633682, 0.0007070999999996275], \"wall_seconds\": 0.0018766999928629957}, \"_vram_preflight\": {\"calls\": 1, \"reader_event_deltas\": [], \"samples_wall_seconds\": [0.09158390000084182], \"wall_seconds\": 0.09158390000084182}}",
+      "reader_events_json": "[{\"constructor_wall_seconds\": 0.13738890000240644, \"encoded_leaf_decode_integrity_wall_seconds\": 0.0, \"file_size_bytes\": 4184279149, \"footer_sha256_bytes\": 0, \"footer_sha256_wall_seconds\": 0.0, \"footer_verified\": false, \"inflate_wall_seconds\": 0.0, \"inverse_transform_wall_seconds\": 0.0, \"leaf_crc32_wall_seconds\": 0.0, \"leaf_read_decode_wall_seconds\": 0.0, \"leaf_sha256_wall_seconds\": 0.0, \"logical_tensor_sha256_wall_seconds\": 0.0, \"manifest_bytes\": 3445529, \"manifest_validation_wall_seconds\": 0.03924130000086734, \"manifest_validation_wall_seconds_calls\": 1, \"node_count\": 15906, \"node_dag_validation_wall_seconds\": 0.008241700001235586, \"node_dag_validation_wall_seconds_calls\": 1, \"path\": \"C:\\\\Users\\\\Admin\\\\Desktop\\\\RFSW11_Local_Windows\\\\outputs\\\\w16_1\\\\pythia14b_step142000_step143000_recursive_family.rfsrf\", \"read_region_inclusive_wall_seconds\": 0.0, \"read_tensor_inclusive_wall_seconds\": 0.0, \"reader_index\": 1, \"tensor_count\": 364, \"verify_footer_requested\": false, \"version_graph_validation_wall_seconds\": 4.899993655271828e-06, \"version_graph_validation_wall_seconds_calls\": 1}, {\"constructor_wall_seconds\": 4.077423899994756, \"encoded_leaf_bytes_requested\": 2428358574, \"encoded_leaf_decode_integrity_wall_seconds\": 13.941207100171596, \"encoded_leaf_decode_integrity_wall_seconds_calls\": 3196, \"file_size_bytes\": 4184279149, \"footer_sha256_bytes\": 4184279117, \"footer_sha256_wall_seconds\": 3.9158568999991985, \"footer_sha256_wall_seconds_calls\": 1, \"footer_verified\": true, \"inflate_wall_seconds\": 5.9936202000099, \"inflate_wall_seconds_calls\": 3196, \"inverse_transform_wall_seconds\": 5.408912999992026, \"inverse_transform_wall_seconds_calls\": 3196, \"leaf_crc32_wall_seconds\": 1.034423999954015, \"leaf_crc32_wall_seconds_calls\": 3196, \"leaf_payload_read_count\": 3196, \"leaf_read_decode_wall_seconds\": 14.63204410016624, \"leaf_read_decode_wall_seconds_calls\": 3202, \"leaf_sha256_wall_seconds\": 1.3389205997809768, \"leaf_sha256_wall_seconds_calls\": 3196, \"logical_tensor_sha256_wall_seconds\": 1.2952188999261125, \"logical_tensor_sha256_wall_seconds_calls\": 292, \"manifest_bytes\": 3445529, \"manifest_validation_wall_seconds\": 0.12967070000013337, \"manifest_validation_wall_seconds_calls\": 1, \"node_count\": 15906, \"node_dag_validation_wall_seconds\": 0.007767000002786517, \"node_dag_validation_wall_seconds_calls\": 1, \"path\": \"C:\\\\Users\\\\Admin\\\\Desktop\\\\RFSW11_Local_Windows\\\\outputs\\\\w16_1\\\\pythia14b_step142000_step143000_recursive_family.rfsrf\", \"read_region_inclusive_wall_seconds\": 23.321368400058418, \"read_region_inclusive_wall_seconds_calls\": 292, \"read_tensor_inclusive_wall_seconds\": 24.620175600059156, \"read_tensor_inclusive_wall_seconds_calls\": 292, \"reader_index\": 2, \"tensor_count\": 364, \"verify_footer_requested\": true, \"version_graph_validation_wall_seconds\": 9.099996532313526e-06, \"version_graph_validation_wall_seconds_calls\": 1}]",
+      "integrity_backend_requested": "gpu_sha256",
+      "integrity_backend_selected": "custom_cuda_sha256_chunks",
+      "direct_target_sha256_verified_parameter_tensors": 0,
+      "integrity_verification_semantics": "Every GPU-resident target parameter is divided into fixed chunks; a CUDA kernel computes standard SHA-256 for each output chunk, and all digests are compared on GPU against chunk digests generated from target Safetensors. The source full-tensor SHA-256 was first matched to the authenticated RFS graph target SHA-256. CPU fallback parameters use direct full-tensor SHA-256. This verifies target bytes by chunk SHA-256; it does not claim a canonical whole-tensor SHA-256 state was recomputed on GPU.",
+      "gpu_peak_allocated_bytes": 2559967744,
+      "process_peak_working_set_bytes": 4826472448,
+      "process_peak_pagefile_usage_bytes": 10520662016,
+      "process_memory_counters_available": true,
+      "process_memory_measurement": "Windows GetProcessMemoryInfo PROCESS_MEMORY_COUNTERS_EX",
+      "target_full_tensor_sha256_readback_direct": false,
+      "timing_validation": "PASS",
+      "is_warmup": true,
+      "paired_trial_index": null
+    },
+    "strict_readback": {
+      "worker_label": "strict_readback_warmup",
+      "requested_workers": "auto",
+      "ok": true,
+      "stage": "W16.9_STRICT_READBACK_FALLBACK",
+      "integrity_backend": "w16_7_strict_readback_sha256",
+      "integrity_mode": "strict_readback_fallback",
+      "sidecar_cache_hit": null,
+      "sidecar_prepare_seconds": null,
+      "graph_archive_bytes": 4184279149.0,
+      "graph_load_seconds": 25.04097570000158,
+      "gpu_layer_transfer_seconds": 0.5688415999975405,
+      "graph_load_plus_gpu_transfer_seconds": 25.609817299999122,
+      "direct_source_load_seconds": 5.845912700002373,
+      "target_switch_seconds": 10.343788400001358,
+      "delta_payload_read_seconds": 0.9967037998430897,
+      "delta_decode_wall_seconds": 5.646049800081528,
+      "encoded_payload_bytes": 1752466697.0,
+      "decoded_delta_bytes": 2829295616.0,
+      "encoded_read_mib_per_second": 1676.8095792845404,
+      "decoded_mib_per_second": 477.89634488541674,
+      "gpu_xor_tensor_count": 290.0,
+      "cpu_fallback_tensor_count": 2.0,
+      "gpu_xor_kernel_count": 362.0,
+      "gpu_xor_kernel_seconds": 0.6299524505399172,
+      "gpu_xor_pipeline_wall_seconds": 2.661981899967941,
+      "cpu_xor_seconds": 0.15053250000346452,
+      "cpu_xor_bytes": 412090368.0,
+      "target_hash_seconds_reported": 2.219617249427189,
+      "gpu_chunk_hash_seconds_aggregate": null,
+      "per_tensor_elapsed_sum_seconds": null,
+      "verbose_tensor_report_count": 0,
+      "commit_seconds": 0.04161890000250423,
+      "host_to_device_bytes": 2417205248,
+      "device_to_host_bytes": 2417205248.0,
+      "target_data_d2h_bytes": 2417205248,
+      "gpu_sha256_tensor_count": null,
+      "gpu_sha256_chunk_count": null,
+      "cpu_full_sha256_fallback_tensor_count": null,
+      "target_integrity_all_parameters": true,
+      "target_base_dependency_nodes_read": 0.0,
+      "decode_worker_histogram": "{\"1\": 218, \"3\": 24, \"4\": 48, \"5\": 2}",
+      "max_cuda_peak_allocated_bytes": 2559967744.0,
+      "elapsed_seconds": 53.29027839999617,
+      "prefill_max_absolute_error": 0.0,
+      "decode_max_absolute_error": 0.0,
+      "generated_token_ids_match": true,
+      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_213119\\w16_10_b_strict_readback_warmup.json",
+      "parent_subprocess_wall_seconds": 112.95183169999655,
+      "w16_5_run_wall_seconds": 109.83652260000235,
+      "w16_7_run_wall_seconds": 109.83923559999675,
+      "w16_8_run_wall_seconds": 109.84118429999944,
+      "w16_9_run_wall_seconds": 110.31219959999726,
+      "sidecar_prepare_wall_seconds": null,
+      "sidecar_reader_constructor_wall_seconds": null,
+      "runtime_reader_constructor_wall_seconds": 3.8873206000062055,
+      "runtime_reader_open_manifest_parse_index_residual_seconds": 0.12117150000995025,
+      "sidecar_reader_manifest_validation_wall_seconds": null,
+      "runtime_footer_sha256_wall_seconds": 3.7282151999970665,
+      "runtime_footer_sha256_bytes": 4184279117,
+      "runtime_manifest_validation_wall_seconds": 0.037933899999188725,
+      "runtime_manifest_structural_validation_residual_seconds": 0.030379800002265256,
+      "runtime_version_graph_validation_wall_seconds": 5.299996701069176e-06,
+      "runtime_node_dag_validation_wall_seconds": 0.0075488000002224,
+      "base_graph_tensor_loader_wall_seconds": 25.041763399996853,
+      "target_graph_tensor_loader_wall_seconds": null,
+      "base_leaf_read_decode_wall_seconds": 14.671247599973867,
+      "base_leaf_payload_read_plus_wrapper_overhead_estimate_seconds": 0.6969430000608554,
+      "base_encoded_leaf_bytes_requested": 2428358574.0,
+      "base_leaf_payload_read_count": 3196.0,
+      "base_encoded_leaf_decode_integrity_wall_seconds": 13.974304599913012,
+      "base_inflate_wall_seconds": 6.0176619999765535,
+      "base_inverse_transform_wall_seconds": 5.411262099994929,
+      "base_leaf_sha256_wall_seconds": 1.3434228001788142,
+      "base_leaf_crc32_wall_seconds": 1.0470203001532354,
+      "base_logical_tensor_sha256_wall_seconds": 1.297039600001881,
+      "base_read_region_inclusive_wall_seconds": 23.25954330003151,
+      "base_read_tensor_inclusive_wall_seconds": 24.560389299957023,
+      "source_reference_loader_wall_seconds": 11.549302999999782,
+      "source_reference_loader_calls": 2,
+      "source_reference_base_loader_wall_seconds": 5.846834000003582,
+      "source_reference_target_loader_wall_seconds": 5.702468999996199,
+      "source_schema_scan_wall_seconds": 0.03799830000207294,
+      "helper_timing_json": "{\"_build_hf_model\": {\"calls\": 1, \"reader_event_deltas\": [], \"samples_wall_seconds\": [51.949349900001835], \"wall_seconds\": 51.949349900001835}, \"_load_model_from_recursive_graph\": {\"calls\": 1, \"reader_event_deltas\": [{\"constructor_wall_seconds\": 0.0, \"encoded_leaf_bytes_requested\": 2428358574.0, \"encoded_leaf_decode_integrity_wall_seconds\": 13.974304599913012, \"encoded_leaf_decode_integrity_wall_seconds_calls\": 3196.0, \"file_size_bytes\": 0.0, \"footer_sha256_bytes\": 0.0, \"footer_sha256_wall_seconds\": 0.0, \"footer_sha256_wall_seconds_calls\": 0.0, \"inflate_wall_seconds\": 6.0176619999765535, \"inflate_wall_seconds_calls\": 3196.0, \"inverse_transform_wall_seconds\": 5.411262099994929, \"inverse_transform_wall_seconds_calls\": 3196.0, \"leaf_crc32_wall_seconds\": 1.0470203001532354, \"leaf_crc32_wall_seconds_calls\": 3196.0, \"leaf_payload_read_count\": 3196.0, \"leaf_read_decode_wall_seconds\": 14.671247599973867, \"leaf_read_decode_wall_seconds_calls\": 3202.0, \"leaf_sha256_wall_seconds\": 1.3434228001788142, \"leaf_sha256_wall_seconds_calls\": 3196.0, \"logical_tensor_sha256_wall_seconds\": 1.297039600001881, \"logical_tensor_sha256_wall_seconds_calls\": 292.0, \"manifest_bytes\": 0.0, \"manifest_validation_wall_seconds\": 0.0, \"manifest_validation_wall_seconds_calls\": 0.0, \"node_count\": 0.0, \"node_dag_validation_wall_seconds\": 0.0, \"node_dag_validation_wall_seconds_calls\": 0.0, \"read_region_inclusive_wall_seconds\": 23.25954330003151, \"read_region_inclusive_wall_seconds_calls\": 292.0, \"read_tensor_inclusive_wall_seconds\": 24.560389299957023, \"read_tensor_inclusive_wall_seconds_calls\": 292.0, \"reader_index\": 0.0, \"tensor_count\": 0.0, \"version_graph_validation_wall_seconds\": 0.0, \"version_graph_validation_wall_seconds_calls\": 0.0}], \"samples_wall_seconds\": [25.041763399996853], \"wall_seconds\": 25.041763399996853}, \"_load_pythia_config\": {\"calls\": 1, \"reader_event_deltas\": [], \"samples_wall_seconds\": [9.499999578110874e-06], \"wall_seconds\": 9.499999578110874e-06}, \"_memory_preflight\": {\"calls\": 1, \"reader_event_deltas\": [], \"samples_wall_seconds\": [0.024048899998888373], \"wall_seconds\": 0.024048899998888373}, \"_move_transformer_stack\": {\"calls\": 1, \"reader_event_deltas\": [], \"samples_wall_seconds\": [0.5688519000032102], \"wall_seconds\": 0.5688519000032102}, \"_safetensors_schema\": {\"calls\": 3, \"reader_event_deltas\": [], \"samples_wall_seconds\": [0.013898199998948257, 0.010714100004406646, 0.011464099996373989], \"wall_seconds\": 0.03607639999972889}, \"_tracked_load_safetensors_into_mixed_model\": {\"calls\": 2, \"reader_event_deltas\": [], \"samples_wall_seconds\": [5.846834000003582, 5.702468999996199], \"wall_seconds\": 11.549302999999782}, \"_validate_graph_schema\": {\"calls\": 1, \"reader_event_deltas\": [], \"samples_wall_seconds\": [0.0015327000000979751], \"wall_seconds\": 0.0015327000000979751}, \"_validate_source_schema\": {\"calls\": 2, \"reader_event_deltas\": [], \"samples_wall_seconds\": [0.0011968000035267323, 0.0007250999988173135], \"wall_seconds\": 0.0019219000023440458}, \"_vram_preflight\": {\"calls\": 1, \"reader_event_deltas\": [], \"samples_wall_seconds\": [0.18060969999351073], \"wall_seconds\": 0.18060969999351073}}",
+      "reader_events_json": "[{\"constructor_wall_seconds\": 3.8873206000062055, \"encoded_leaf_bytes_requested\": 2428358574, \"encoded_leaf_decode_integrity_wall_seconds\": 13.974304599913012, \"encoded_leaf_decode_integrity_wall_seconds_calls\": 3196, \"file_size_bytes\": 4184279149, \"footer_sha256_bytes\": 4184279117, \"footer_sha256_wall_seconds\": 3.7282151999970665, \"footer_sha256_wall_seconds_calls\": 1, \"footer_verified\": true, \"inflate_wall_seconds\": 6.0176619999765535, \"inflate_wall_seconds_calls\": 3196, \"inverse_transform_wall_seconds\": 5.411262099994929, \"inverse_transform_wall_seconds_calls\": 3196, \"leaf_crc32_wall_seconds\": 1.0470203001532354, \"leaf_crc32_wall_seconds_calls\": 3196, \"leaf_payload_read_count\": 3196, \"leaf_read_decode_wall_seconds\": 14.671247599973867, \"leaf_read_decode_wall_seconds_calls\": 3202, \"leaf_sha256_wall_seconds\": 1.3434228001788142, \"leaf_sha256_wall_seconds_calls\": 3196, \"logical_tensor_sha256_wall_seconds\": 1.297039600001881, \"logical_tensor_sha256_wall_seconds_calls\": 292, \"manifest_bytes\": 3445529, \"manifest_validation_wall_seconds\": 0.037933899999188725, \"manifest_validation_wall_seconds_calls\": 1, \"node_count\": 15906, \"node_dag_validation_wall_seconds\": 0.0075488000002224, \"node_dag_validation_wall_seconds_calls\": 1, \"path\": \"C:\\\\Users\\\\Admin\\\\Desktop\\\\RFSW11_Local_Windows\\\\outputs\\\\w16_1\\\\pythia14b_step142000_step143000_recursive_family.rfsrf\", \"read_region_inclusive_wall_seconds\": 23.25954330003151, \"read_region_inclusive_wall_seconds_calls\": 292, \"read_tensor_inclusive_wall_seconds\": 24.560389299957023, \"read_tensor_inclusive_wall_seconds_calls\": 292, \"reader_index\": 1, \"tensor_count\": 364, \"verify_footer_requested\": true, \"version_graph_validation_wall_seconds\": 5.299996701069176e-06, \"version_graph_validation_wall_seconds_calls\": 1}]",
+      "integrity_backend_requested": "strict_readback",
+      "integrity_backend_selected": "w16_7_strict_readback_sha256",
+      "direct_target_sha256_verified_parameter_tensors": 0,
+      "integrity_verification_semantics": "Full target tensor SHA-256 is directly recomputed on CPU from bounded GPU-to-host readback, using the established W16.7 control path.",
+      "gpu_peak_allocated_bytes": 2559967744,
+      "process_peak_working_set_bytes": 4759433216,
+      "process_peak_pagefile_usage_bytes": 10514780160,
+      "process_memory_counters_available": true,
+      "process_memory_measurement": "Windows GetProcessMemoryInfo PROCESS_MEMORY_COUNTERS_EX",
+      "target_full_tensor_sha256_readback_direct": true,
+      "timing_validation": "PASS",
+      "is_warmup": true,
+      "paired_trial_index": null
+    }
+  },
+  "trial_order": [
+    {
+      "pair_index": 1,
+      "backend": "gpu_sha256",
+      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_213119\\w16_10_b_gpu_sha256_trial_1.json"
+    },
+    {
+      "pair_index": 1,
+      "backend": "strict_readback",
+      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_213119\\w16_10_b_strict_readback_trial_1.json"
+    }
+  ],
+  "by_backend": {
+    "gpu_sha256": {
+      "trial_count": 1,
+      "all_ok": true,
+      "all_timing_validation_pass": true,
+      "all_parameter_integrity_verified": true,
+      "all_token_parity_passed": true,
+      "all_process_memory_counters_available": true,
+      "all_logits_errors_within_atol": true,
+      "all_gpu_sidecar_cache_hits": true,
+      "metrics": {
+        "parent_subprocess_wall_seconds": {
+          "median": 113.41421300000366,
+          "min": 113.41421300000366,
+          "max": 113.41421300000366,
+          "n": 1
+        },
+        "w16_5_run_wall_seconds": {
+          "median": 109.75807989999885,
+          "min": 109.75807989999885,
+          "max": 109.75807989999885,
+          "n": 1
+        },
+        "w16_7_run_wall_seconds": {
+          "median": 109.76084840000112,
+          "min": 109.76084840000112,
+          "max": 109.76084840000112,
+          "n": 1
+        },
+        "w16_8_run_wall_seconds": {
+          "median": 109.76315719999548,
+          "min": 109.76315719999548,
+          "max": 109.76315719999548,
+          "n": 1
+        },
+        "w16_9_run_wall_seconds": {
+          "median": 110.78287249999994,
+          "min": 110.78287249999994,
+          "max": 110.78287249999994,
+          "n": 1
+        },
+        "sidecar_prepare_wall_seconds": {
+          "median": 0.14812730000267038,
+          "min": 0.14812730000267038,
+          "max": 0.14812730000267038,
+          "n": 1
+        },
+        "runtime_reader_constructor_wall_seconds": {
+          "median": 3.9765947999985656,
+          "min": 3.9765947999985656,
+          "max": 3.9765947999985656,
+          "n": 1
+        },
+        "runtime_reader_open_manifest_parse_index_residual_seconds": {
+          "median": 0.035139400002663024,
+          "min": 0.035139400002663024,
+          "max": 0.035139400002663024,
+          "n": 1
+        },
+        "sidecar_reader_manifest_validation_wall_seconds": {
+          "median": 0.041129600002022926,
+          "min": 0.041129600002022926,
+          "max": 0.041129600002022926,
+          "n": 1
+        },
+        "runtime_footer_sha256_wall_seconds": {
+          "median": 3.813566799995897,
+          "min": 3.813566799995897,
+          "max": 3.813566799995897,
+          "n": 1
+        },
+        "runtime_manifest_validation_wall_seconds": {
+          "median": 0.12788860000000568,
+          "min": 0.12788860000000568,
+          "max": 0.12788860000000568,
+          "n": 1
+        },
+        "runtime_manifest_structural_validation_residual_seconds": {
+          "median": 0.12069329999940237,
+          "min": 0.12069329999940237,
+          "max": 0.12069329999940237,
+          "n": 1
+        },
+        "runtime_version_graph_validation_wall_seconds": {
+          "median": 5.49999822396785e-06,
+          "min": 5.49999822396785e-06,
+          "max": 5.49999822396785e-06,
+          "n": 1
+        },
+        "runtime_node_dag_validation_wall_seconds": {
+          "median": 0.007189800002379343,
+          "min": 0.007189800002379343,
+          "max": 0.007189800002379343,
+          "n": 1
+        },
+        "base_graph_tensor_loader_wall_seconds": {
+          "median": 24.968725300001097,
+          "min": 24.968725300001097,
+          "max": 24.968725300001097,
+          "n": 1
+        },
+        "base_leaf_read_decode_wall_seconds": {
+          "median": 14.59666189969721,
+          "min": 14.59666189969721,
+          "max": 14.59666189969721,
+          "n": 1
+        },
+        "base_leaf_payload_read_plus_wrapper_overhead_estimate_seconds": {
+          "median": 0.6911592996766558,
+          "min": 0.6911592996766558,
+          "max": 0.6911592996766558,
+          "n": 1
+        },
+        "base_encoded_leaf_bytes_requested": {
+          "median": 2428358574.0,
+          "min": 2428358574.0,
+          "max": 2428358574.0,
+          "n": 1
+        },
+        "base_leaf_payload_read_count": {
+          "median": 3196.0,
+          "min": 3196.0,
+          "max": 3196.0,
+          "n": 1
+        },
+        "base_encoded_leaf_decode_integrity_wall_seconds": {
+          "median": 13.905502600020554,
+          "min": 13.905502600020554,
+          "max": 13.905502600020554,
+          "n": 1
+        },
+        "base_inflate_wall_seconds": {
+          "median": 5.988171899989538,
+          "min": 5.988171899989538,
+          "max": 5.988171899989538,
+          "n": 1
+        },
+        "base_inverse_transform_wall_seconds": {
+          "median": 5.379724900121801,
+          "min": 5.379724900121801,
+          "max": 5.379724900121801,
+          "n": 1
+        },
+        "base_leaf_sha256_wall_seconds": {
+          "median": 1.3386413000480388,
+          "min": 1.3386413000480388,
+          "max": 1.3386413000480388,
+          "n": 1
+        },
+        "base_leaf_crc32_wall_seconds": {
+          "median": 1.0352503000976867,
+          "min": 1.0352503000976867,
+          "max": 1.0352503000976867,
+          "n": 1
+        },
+        "base_logical_tensor_sha256_wall_seconds": {
+          "median": 1.2976185000079568,
+          "min": 1.2976185000079568,
+          "max": 1.2976185000079568,
+          "n": 1
+        },
+        "source_reference_loader_wall_seconds": {
+          "median": 11.615736200001265,
+          "min": 11.615736200001265,
+          "max": 11.615736200001265,
+          "n": 1
+        },
+        "source_reference_base_loader_wall_seconds": {
+          "median": 5.835553299999447,
+          "min": 5.835553299999447,
+          "max": 5.835553299999447,
+          "n": 1
+        },
+        "source_reference_target_loader_wall_seconds": {
+          "median": 5.780182900001819,
+          "min": 5.780182900001819,
+          "max": 5.780182900001819,
+          "n": 1
+        },
+        "graph_load_plus_gpu_transfer_seconds": {
+          "median": 25.51359290000255,
+          "min": 25.51359290000255,
+          "max": 25.51359290000255,
+          "n": 1
+        },
+        "direct_source_load_seconds": {
+          "median": 5.834553400003642,
+          "min": 5.834553400003642,
+          "max": 5.834553400003642,
+          "n": 1
+        },
+        "target_switch_seconds": {
+          "median": 10.125128699997731,
+          "min": 10.125128699997731,
+          "max": 10.125128699997731,
+          "n": 1
+        },
+        "delta_payload_read_seconds": {
+          "median": 1.710877800011076,
+          "min": 1.710877800011076,
+          "max": 1.710877800011076,
+          "n": 1
+        },
+        "delta_decode_wall_seconds": {
+          "median": 5.497385199989367,
+          "min": 5.497385199989367,
+          "max": 5.497385199989367,
+          "n": 1
+        },
+        "gpu_xor_kernel_seconds": {
+          "median": 0.25002646494284286,
+          "min": 0.25002646494284286,
+          "max": 0.25002646494284286,
+          "n": 1
+        },
+        "gpu_xor_pipeline_wall_seconds": {
+          "median": 0.7704520999832312,
+          "min": 0.7704520999832312,
+          "max": 0.7704520999832312,
+          "n": 1
+        },
+        "target_hash_seconds_reported": {
+          "median": 0.1880001000026823,
+          "min": 0.1880001000026823,
+          "max": 0.1880001000026823,
+          "n": 1
+        },
+        "commit_seconds": {
+          "median": 0.04013600000325823,
+          "min": 0.04013600000325823,
+          "max": 0.04013600000325823,
+          "n": 1
+        },
+        "host_to_device_bytes": {
+          "median": 2417205248.0,
+          "min": 2417205248.0,
+          "max": 2417205248.0,
+          "n": 1
+        },
+        "target_data_d2h_bytes": {
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "n": 1
+        },
+        "gpu_peak_allocated_bytes": {
+          "median": 2559967744.0,
+          "min": 2559967744.0,
+          "max": 2559967744.0,
+          "n": 1
+        },
+        "process_peak_working_set_bytes": {
+          "median": 4823707648.0,
+          "min": 4823707648.0,
+          "max": 4823707648.0,
+          "n": 1
+        },
+        "process_peak_pagefile_usage_bytes": {
+          "median": 10518323200.0,
+          "min": 10518323200.0,
+          "max": 10518323200.0,
+          "n": 1
+        },
+        "elapsed_seconds": {
+          "median": 52.97322610000265,
+          "min": 52.97322610000265,
+          "max": 52.97322610000265,
+          "n": 1
+        }
+      }
+    },
+    "strict_readback": {
+      "trial_count": 1,
+      "all_ok": true,
+      "all_timing_validation_pass": true,
+      "all_parameter_integrity_verified": true,
+      "all_token_parity_passed": true,
+      "all_process_memory_counters_available": true,
+      "all_logits_errors_within_atol": true,
+      "all_gpu_sidecar_cache_hits": null,
+      "metrics": {
+        "parent_subprocess_wall_seconds": {
+          "median": 112.48222720000194,
+          "min": 112.48222720000194,
+          "max": 112.48222720000194,
+          "n": 1
+        },
+        "w16_5_run_wall_seconds": {
+          "median": 109.38451859999623,
+          "min": 109.38451859999623,
+          "max": 109.38451859999623,
+          "n": 1
+        },
+        "w16_7_run_wall_seconds": {
+          "median": 109.38718670000526,
+          "min": 109.38718670000526,
+          "max": 109.38718670000526,
+          "n": 1
+        },
+        "w16_8_run_wall_seconds": {
+          "median": 109.38910710000346,
+          "min": 109.38910710000346,
+          "max": 109.38910710000346,
+          "n": 1
+        },
+        "w16_9_run_wall_seconds": {
+          "median": 109.85278670000116,
+          "min": 109.85278670000116,
+          "max": 109.85278670000116,
+          "n": 1
+        },
+        "sidecar_prepare_wall_seconds": {
+          "median": null,
+          "min": null,
+          "max": null,
+          "n": 0
+        },
+        "runtime_reader_constructor_wall_seconds": {
+          "median": 3.844789899994794,
+          "min": 3.844789899994794,
+          "max": 3.844789899994794,
+          "n": 1
+        },
+        "runtime_reader_open_manifest_parse_index_residual_seconds": {
+          "median": 0.11633459998847684,
+          "min": 0.11633459998847684,
+          "max": 0.11633459998847684,
+          "n": 1
+        },
+        "sidecar_reader_manifest_validation_wall_seconds": {
+          "median": null,
+          "min": null,
+          "max": null,
+          "n": 0
+        },
+        "runtime_footer_sha256_wall_seconds": {
+          "median": 3.688735600000655,
+          "min": 3.688735600000655,
+          "max": 3.688735600000655,
+          "n": 1
+        },
+        "runtime_manifest_validation_wall_seconds": {
+          "median": 0.03971970000566216,
+          "min": 0.03971970000566216,
+          "max": 0.03971970000566216,
+          "n": 1
+        },
+        "runtime_manifest_structural_validation_residual_seconds": {
+          "median": 0.03197030000592349,
+          "min": 0.03197030000592349,
+          "max": 0.03197030000592349,
+          "n": 1
+        },
+        "runtime_version_graph_validation_wall_seconds": {
+          "median": 5.199995939619839e-06,
+          "min": 5.199995939619839e-06,
+          "max": 5.199995939619839e-06,
+          "n": 1
+        },
+        "runtime_node_dag_validation_wall_seconds": {
+          "median": 0.007744200003799051,
+          "min": 0.007744200003799051,
+          "max": 0.007744200003799051,
+          "n": 1
+        },
+        "base_graph_tensor_loader_wall_seconds": {
+          "median": 24.898466200000257,
+          "min": 24.898466200000257,
+          "max": 24.898466200000257,
+          "n": 1
+        },
+        "base_leaf_read_decode_wall_seconds": {
+          "median": 14.594098499983374,
+          "min": 14.594098499983374,
+          "max": 14.594098499983374,
+          "n": 1
+        },
+        "base_leaf_payload_read_plus_wrapper_overhead_estimate_seconds": {
+          "median": 0.6942151001348975,
+          "min": 0.6942151001348975,
+          "max": 0.6942151001348975,
+          "n": 1
+        },
+        "base_encoded_leaf_bytes_requested": {
+          "median": 2428358574.0,
+          "min": 2428358574.0,
+          "max": 2428358574.0,
+          "n": 1
+        },
+        "base_leaf_payload_read_count": {
+          "median": 3196.0,
+          "min": 3196.0,
+          "max": 3196.0,
+          "n": 1
+        },
+        "base_encoded_leaf_decode_integrity_wall_seconds": {
+          "median": 13.899883399848477,
+          "min": 13.899883399848477,
+          "max": 13.899883399848477,
+          "n": 1
+        },
+        "base_inflate_wall_seconds": {
+          "median": 5.977837500002352,
+          "min": 5.977837500002352,
+          "max": 5.977837500002352,
+          "n": 1
+        },
+        "base_inverse_transform_wall_seconds": {
+          "median": 5.375011499905668,
+          "min": 5.375011499905668,
+          "max": 5.375011499905668,
+          "n": 1
+        },
+        "base_leaf_sha256_wall_seconds": {
+          "median": 1.3427419000072405,
+          "min": 1.3427419000072405,
+          "max": 1.3427419000072405,
+          "n": 1
+        },
+        "base_leaf_crc32_wall_seconds": {
+          "median": 1.0434419000521302,
+          "min": 1.0434419000521302,
+          "max": 1.0434419000521302,
+          "n": 1
+        },
+        "base_logical_tensor_sha256_wall_seconds": {
+          "median": 1.2967182000065804,
+          "min": 1.2967182000065804,
+          "max": 1.2967182000065804,
+          "n": 1
+        },
+        "source_reference_loader_wall_seconds": {
+          "median": 11.393221399994218,
+          "min": 11.393221399994218,
+          "max": 11.393221399994218,
+          "n": 1
+        },
+        "source_reference_base_loader_wall_seconds": {
+          "median": 5.672368799998367,
+          "min": 5.672368799998367,
+          "max": 5.672368799998367,
+          "n": 1
+        },
+        "source_reference_target_loader_wall_seconds": {
+          "median": 5.720852599995851,
+          "min": 5.720852599995851,
+          "max": 5.720852599995851,
+          "n": 1
+        },
+        "graph_load_plus_gpu_transfer_seconds": {
+          "median": 25.4375663000028,
+          "min": 25.4375663000028,
+          "max": 25.4375663000028,
+          "n": 1
+        },
+        "direct_source_load_seconds": {
+          "median": 5.67138430000341,
+          "min": 5.67138430000341,
+          "max": 5.67138430000341,
+          "n": 1
+        },
+        "target_switch_seconds": {
+          "median": 10.203892800003814,
+          "min": 10.203892800003814,
+          "max": 10.203892800003814,
+          "n": 1
+        },
+        "delta_payload_read_seconds": {
+          "median": 0.9589433000728604,
+          "min": 0.9589433000728604,
+          "max": 0.9589433000728604,
+          "n": 1
+        },
+        "delta_decode_wall_seconds": {
+          "median": 5.668431899968709,
+          "min": 5.668431899968709,
+          "max": 5.668431899968709,
+          "n": 1
+        },
+        "gpu_xor_kernel_seconds": {
+          "median": 0.5526042564399538,
+          "min": 0.5526042564399538,
+          "max": 0.5526042564399538,
+          "n": 1
+        },
+        "gpu_xor_pipeline_wall_seconds": {
+          "median": 2.5485316998965573,
+          "min": 2.5485316998965573,
+          "max": 2.5485316998965573,
+          "n": 1
+        },
+        "target_hash_seconds_reported": {
+          "median": 2.184451343453258,
+          "min": 2.184451343453258,
+          "max": 2.184451343453258,
+          "n": 1
+        },
+        "commit_seconds": {
+          "median": 0.0406451000017114,
+          "min": 0.0406451000017114,
+          "max": 0.0406451000017114,
+          "n": 1
+        },
+        "host_to_device_bytes": {
+          "median": 2417205248.0,
+          "min": 2417205248.0,
+          "max": 2417205248.0,
+          "n": 1
+        },
+        "target_data_d2h_bytes": {
+          "median": 2417205248.0,
+          "min": 2417205248.0,
+          "max": 2417205248.0,
+          "n": 1
+        },
+        "gpu_peak_allocated_bytes": {
+          "median": 2559967744.0,
+          "min": 2559967744.0,
+          "max": 2559967744.0,
+          "n": 1
+        },
+        "process_peak_working_set_bytes": {
+          "median": 4751495168.0,
+          "min": 4751495168.0,
+          "max": 4751495168.0,
+          "n": 1
+        },
+        "process_peak_pagefile_usage_bytes": {
+          "median": 10514890752.0,
+          "min": 10514890752.0,
+          "max": 10514890752.0,
+          "n": 1
+        },
+        "elapsed_seconds": {
+          "median": 52.55581029999303,
+          "min": 52.55581029999303,
+          "max": 52.55581029999303,
+          "n": 1
+        }
+      }
+    }
+  },
+  "median_comparison": {
+    "parent_subprocess_wall_seconds": {
+      "gpu_sha256_median": 113.41421300000366,
+      "strict_readback_median": 112.48222720000194,
+      "gpu_minus_strict": 0.931985800001712,
+      "gpu_relative_change_percent_vs_strict": 0.8285627189303164
+    },
+    "w16_5_run_wall_seconds": {
+      "gpu_sha256_median": 109.75807989999885,
+      "strict_readback_median": 109.38451859999623,
+      "gpu_minus_strict": 0.37356130000262056,
+      "gpu_relative_change_percent_vs_strict": 0.3415120391658728
+    },
+    "w16_7_run_wall_seconds": {
+      "gpu_sha256_median": 109.76084840000112,
+      "strict_readback_median": 109.38718670000526,
+      "gpu_minus_strict": 0.3736616999958642,
+      "gpu_relative_change_percent_vs_strict": 0.3415954932826207
+    },
+    "w16_8_run_wall_seconds": {
+      "gpu_sha256_median": 109.76315719999548,
+      "strict_readback_median": 109.38910710000346,
+      "gpu_minus_strict": 0.37405009999201866,
+      "gpu_relative_change_percent_vs_strict": 0.34194455911415594
+    },
+    "w16_9_run_wall_seconds": {
+      "gpu_sha256_median": 110.78287249999994,
+      "strict_readback_median": 109.85278670000116,
+      "gpu_minus_strict": 0.9300857999987784,
+      "gpu_relative_change_percent_vs_strict": 0.8466656403890468
+    },
+    "runtime_reader_constructor_wall_seconds": {
+      "gpu_sha256_median": 3.9765947999985656,
+      "strict_readback_median": 3.844789899994794,
+      "gpu_minus_strict": 0.13180490000377176,
+      "gpu_relative_change_percent_vs_strict": 3.4281431087808003
+    },
+    "runtime_reader_open_manifest_parse_index_residual_seconds": {
+      "gpu_sha256_median": 0.035139400002663024,
+      "strict_readback_median": 0.11633459998847684,
+      "gpu_minus_strict": -0.08119519998581382,
+      "gpu_relative_change_percent_vs_strict": -69.79454091375769
+    },
+    "runtime_footer_sha256_wall_seconds": {
+      "gpu_sha256_median": 3.813566799995897,
+      "strict_readback_median": 3.688735600000655,
+      "gpu_minus_strict": 0.12483119999524206,
+      "gpu_relative_change_percent_vs_strict": 3.384118937535667
+    },
+    "runtime_manifest_validation_wall_seconds": {
+      "gpu_sha256_median": 0.12788860000000568,
+      "strict_readback_median": 0.03971970000566216,
+      "gpu_minus_strict": 0.08816889999434352,
+      "gpu_relative_change_percent_vs_strict": 221.97775910133956
+    },
+    "runtime_manifest_structural_validation_residual_seconds": {
+      "gpu_sha256_median": 0.12069329999940237,
+      "strict_readback_median": 0.03197030000592349,
+      "gpu_minus_strict": 0.08872299999347888,
+      "gpu_relative_change_percent_vs_strict": 277.5169453431472
+    },
+    "runtime_version_graph_validation_wall_seconds": {
+      "gpu_sha256_median": 5.49999822396785e-06,
+      "strict_readback_median": 5.199995939619839e-06,
+      "gpu_minus_strict": 3.00002284348011e-07,
+      "gpu_relative_change_percent_vs_strict": 5.7692792038976775
+    },
+    "runtime_node_dag_validation_wall_seconds": {
+      "gpu_sha256_median": 0.007189800002379343,
+      "strict_readback_median": 0.007744200003799051,
+      "gpu_minus_strict": -0.0005544000014197081,
+      "gpu_relative_change_percent_vs_strict": -7.158906034809763
+    },
+    "base_graph_tensor_loader_wall_seconds": {
+      "gpu_sha256_median": 24.968725300001097,
+      "strict_readback_median": 24.898466200000257,
+      "gpu_minus_strict": 0.07025910000083968,
+      "gpu_relative_change_percent_vs_strict": 0.28218244222946937
+    },
+    "base_leaf_read_decode_wall_seconds": {
+      "gpu_sha256_median": 14.59666189969721,
+      "strict_readback_median": 14.594098499983374,
+      "gpu_minus_strict": 0.002563399713835679,
+      "gpu_relative_change_percent_vs_strict": 0.017564632127421913
+    },
+    "base_leaf_payload_read_plus_wrapper_overhead_estimate_seconds": {
+      "gpu_sha256_median": 0.6911592996766558,
+      "strict_readback_median": 0.6942151001348975,
+      "gpu_minus_strict": -0.0030558004582417198,
+      "gpu_relative_change_percent_vs_strict": -0.44018063819815023
+    },
+    "base_encoded_leaf_bytes_requested": {
+      "gpu_sha256_median": 2428358574.0,
+      "strict_readback_median": 2428358574.0,
+      "gpu_minus_strict": 0.0,
+      "gpu_relative_change_percent_vs_strict": 0.0
+    },
+    "base_leaf_payload_read_count": {
+      "gpu_sha256_median": 3196.0,
+      "strict_readback_median": 3196.0,
+      "gpu_minus_strict": 0.0,
+      "gpu_relative_change_percent_vs_strict": 0.0
+    },
+    "base_encoded_leaf_decode_integrity_wall_seconds": {
+      "gpu_sha256_median": 13.905502600020554,
+      "strict_readback_median": 13.899883399848477,
+      "gpu_minus_strict": 0.005619200172077399,
+      "gpu_relative_change_percent_vs_strict": 0.04042623963405804
+    },
+    "base_inflate_wall_seconds": {
+      "gpu_sha256_median": 5.988171899989538,
+      "strict_readback_median": 5.977837500002352,
+      "gpu_minus_strict": 0.010334399987186771,
+      "gpu_relative_change_percent_vs_strict": 0.17287857000433193
+    },
+    "base_inverse_transform_wall_seconds": {
+      "gpu_sha256_median": 5.379724900121801,
+      "strict_readback_median": 5.375011499905668,
+      "gpu_minus_strict": 0.004713400216132868,
+      "gpu_relative_change_percent_vs_strict": 0.0876909791954043
+    },
+    "base_leaf_sha256_wall_seconds": {
+      "gpu_sha256_median": 1.3386413000480388,
+      "strict_readback_median": 1.3427419000072405,
+      "gpu_minus_strict": -0.004100599959201645,
+      "gpu_relative_change_percent_vs_strict": -0.3053900350603145
+    },
+    "base_leaf_crc32_wall_seconds": {
+      "gpu_sha256_median": 1.0352503000976867,
+      "strict_readback_median": 1.0434419000521302,
+      "gpu_minus_strict": -0.008191599954443518,
+      "gpu_relative_change_percent_vs_strict": -0.7850556848478355
+    },
+    "base_logical_tensor_sha256_wall_seconds": {
+      "gpu_sha256_median": 1.2976185000079568,
+      "strict_readback_median": 1.2967182000065804,
+      "gpu_minus_strict": 0.0009003000013763085,
+      "gpu_relative_change_percent_vs_strict": 0.06942911739587983
+    },
+    "source_reference_loader_wall_seconds": {
+      "gpu_sha256_median": 11.615736200001265,
+      "strict_readback_median": 11.393221399994218,
+      "gpu_minus_strict": 0.2225148000070476,
+      "gpu_relative_change_percent_vs_strict": 1.9530455188658102
+    },
+    "source_reference_base_loader_wall_seconds": {
+      "gpu_sha256_median": 5.835553299999447,
+      "strict_readback_median": 5.672368799998367,
+      "gpu_minus_strict": 0.16318450000107987,
+      "gpu_relative_change_percent_vs_strict": 2.8768316333932105
+    },
+    "source_reference_target_loader_wall_seconds": {
+      "gpu_sha256_median": 5.780182900001819,
+      "strict_readback_median": 5.720852599995851,
+      "gpu_minus_strict": 0.05933030000596773,
+      "gpu_relative_change_percent_vs_strict": 1.0370884229041448
+    },
+    "graph_load_plus_gpu_transfer_seconds": {
+      "gpu_sha256_median": 25.51359290000255,
+      "strict_readback_median": 25.4375663000028,
+      "gpu_minus_strict": 0.07602659999975003,
+      "gpu_relative_change_percent_vs_strict": 0.2988752898100227
+    },
+    "direct_source_load_seconds": {
+      "gpu_sha256_median": 5.834553400003642,
+      "strict_readback_median": 5.67138430000341,
+      "gpu_minus_strict": 0.163169100000232,
+      "gpu_relative_change_percent_vs_strict": 2.877059486166964
+    },
+    "target_switch_seconds": {
+      "gpu_sha256_median": 10.125128699997731,
+      "strict_readback_median": 10.203892800003814,
+      "gpu_minus_strict": -0.07876410000608303,
+      "gpu_relative_change_percent_vs_strict": -0.7719024645775736
+    },
+    "delta_payload_read_seconds": {
+      "gpu_sha256_median": 1.710877800011076,
+      "strict_readback_median": 0.9589433000728604,
+      "gpu_minus_strict": 0.7519344999382156,
+      "gpu_relative_change_percent_vs_strict": 78.41282168414793
+    },
+    "delta_decode_wall_seconds": {
+      "gpu_sha256_median": 5.497385199989367,
+      "strict_readback_median": 5.668431899968709,
+      "gpu_minus_strict": -0.17104669997934252,
+      "gpu_relative_change_percent_vs_strict": -3.017531179659876
+    },
+    "gpu_xor_kernel_seconds": {
+      "gpu_sha256_median": 0.25002646494284286,
+      "strict_readback_median": 0.5526042564399538,
+      "gpu_minus_strict": -0.30257779149711095,
+      "gpu_relative_change_percent_vs_strict": -54.75487891577417
+    },
+    "gpu_xor_pipeline_wall_seconds": {
+      "gpu_sha256_median": 0.7704520999832312,
+      "strict_readback_median": 2.5485316998965573,
+      "gpu_minus_strict": -1.778079599913326,
+      "gpu_relative_change_percent_vs_strict": -69.768784904088
+    },
+    "target_hash_seconds_reported": {
+      "gpu_sha256_median": 0.1880001000026823,
+      "strict_readback_median": 2.184451343453258,
+      "gpu_minus_strict": -1.9964512434505757,
+      "gpu_relative_change_percent_vs_strict": -91.3937153800146
+    },
+    "commit_seconds": {
+      "gpu_sha256_median": 0.04013600000325823,
+      "strict_readback_median": 0.0406451000017114,
+      "gpu_minus_strict": -0.0005090999984531663,
+      "gpu_relative_change_percent_vs_strict": -1.2525495039543026
+    },
+    "host_to_device_bytes": {
+      "gpu_sha256_median": 2417205248.0,
+      "strict_readback_median": 2417205248.0,
+      "gpu_minus_strict": 0.0,
+      "gpu_relative_change_percent_vs_strict": 0.0
+    },
+    "target_data_d2h_bytes": {
+      "gpu_sha256_median": 0.0,
+      "strict_readback_median": 2417205248.0,
+      "gpu_minus_strict": -2417205248.0,
+      "gpu_relative_change_percent_vs_strict": -100.0
+    },
+    "gpu_peak_allocated_bytes": {
+      "gpu_sha256_median": 2559967744.0,
+      "strict_readback_median": 2559967744.0,
+      "gpu_minus_strict": 0.0,
+      "gpu_relative_change_percent_vs_strict": 0.0
+    },
+    "process_peak_working_set_bytes": {
+      "gpu_sha256_median": 4823707648.0,
+      "strict_readback_median": 4751495168.0,
+      "gpu_minus_strict": 72212480.0,
+      "gpu_relative_change_percent_vs_strict": 1.5197843509624296
+    },
+    "process_peak_pagefile_usage_bytes": {
+      "gpu_sha256_median": 10518323200.0,
+      "strict_readback_median": 10514890752.0,
+      "gpu_minus_strict": 3432448.0,
+      "gpu_relative_change_percent_vs_strict": 0.03264368675772619
+    },
+    "elapsed_seconds": {
+      "gpu_sha256_median": 52.97322610000265,
+      "strict_readback_median": 52.55581029999303,
+      "gpu_minus_strict": 0.4174158000096213,
+      "gpu_relative_change_percent_vs_strict": 0.7942334018388765
+    }
+  },
+  "integrity_semantics": {
+    "gpu_sha256": "290 GPU-resident parameters are checked chunk-by-chunk with CUDA SHA-256 against a sidecar whose full source tensor hashes are bound to the authenticated Recursive Family target hashes; 2 CPU fallback parameters use direct full SHA-256. Target parameter data D2H is expected to be zero.",
+    "strict_readback": "The W16.7 control reads Target parameter bytes back from GPU in bounded transfers and directly recomputes full-tensor SHA-256 on CPU before per-tensor commit. Non-zero Target data D2H is expected and is not a validation failure."
+  },
+  "notes": [
+    "One warm-up per backend is excluded from medians. GPU warm-up creates the target chunk-hash sidecar; all measured GPU runs must report sidecar_cache_hit=true.",
+    "Measured runs are interleaved in GPU→strict, strict→GPU, GPU→strict order (for three pairs) to reduce order/thermal bias.",
+    "All runs use the same graph, checkpoints, prompt, token count, CUDA tile, memory reserves, cache limit, hash chunk size and worker policy auto.",
+    "Strict-readback intentionally has non-zero Target D2H. This is the integrity control, not an error.",
+    "GPU chunk-SHA has zero Target data D2H but transfers expected chunk digests H2D and small scalar verification status D2H; these are distinct from Target parameter readback.",
+    "Footer validation remains enabled in both backends.",
+    "Reader constructor includes footer/hash and manifest validation; its subphase timers are nested and must not be added again.",
+    "leaf_read_decode includes encoded_leaf_decode_integrity; read_region/read_tensor and stage wall timers are inclusive/nested.",
+    "The legacy report elapsed_seconds is not full process startup time. parent_subprocess_wall_seconds includes Python startup, imports, runtime execution and process teardown.",
+    "This is diagnostic instrumentation with Python wrapper overhead. If it reveals a meaningful backend performance gap, confirm without overlay before changing defaults.",
+    "No Runtime source, archive, checkpoint, format contract, CUDA kernel or global default is modified by this experiment."
+  ],
+  "csv_report": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_213119\\w16_10_b_integrity_comparison.csv"
+}

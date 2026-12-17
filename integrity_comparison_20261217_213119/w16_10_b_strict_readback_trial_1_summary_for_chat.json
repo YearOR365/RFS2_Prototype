@@ -1,0 +1,39 @@
+{
+  "ok": true,
+  "stage": "W16.9_STRICT_READBACK_FALLBACK",
+  "versions_passed": 2,
+  "integrity_backend": "w16_7_strict_readback_sha256",
+  "integrity_mode": "strict_readback_fallback",
+  "gpu_sha256_tensors_verified": null,
+  "gpu_sha256_chunks_verified": null,
+  "cpu_fallback_sha256_tensors_verified": null,
+  "all_model_parameters_integrity_verified": null,
+  "target_load_seconds": 10.203892800003814,
+  "gpu_xor_tensor_count": 290,
+  "gpu_xor_kernel_count": 362,
+  "target_delta_raw_bytes_decoded": 2829295616,
+  "target_encoded_payload_bytes_read": 1752466697,
+  "target_data_d2h_bytes": 2417205248,
+  "hash_status_d2h_bytes_estimate": null,
+  "expected_hashes_h2d_bytes": null,
+  "decode_worker_mode": "auto",
+  "decode_workers_histogram": {
+    "1": 218,
+    "3": 24,
+    "4": 48,
+    "5": 2
+  },
+  "prefill_max_absolute_error": 0.0,
+  "decode_max_absolute_error": 0.0,
+  "generated_token_ids_match": true,
+  "generated_token_ids": [
+    13,
+    285,
+    253,
+    751
+  ],
+  "max_cuda_peak_allocated_bytes": 2559967744,
+  "elapsed_seconds": 52.55581029999303,
+  "fallback_reason": "strict_readback explicitly selected",
+  "full_report": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_213119\\w16_10_b_strict_readback_trial_1.json"
+}
