@@ -356,9 +356,25 @@ same Python environment used for chat:
 \`\`\`
 
 The first command is a smoke test and does not create a profile. The second
-must test all 98 matrices and writes the profile. Inspect the CSV and JSON
-before enabling auto mode. Restart the chat process after creating/updating
-the profile; the backend loads it once per process.
+must test all 98 matrices and writes the profile. The convenience runner
+\`RUN_HEL_ADAPTIVE_DISPATCH_CALIBRATION.bat\` downloads the backend and scripts,
+runs the smoke/full calibration, then performs a full-model prefill A/B with
+\`--dispatch auto\` and checks the mixed fused/GEMM call accounting.
+
+For a manual full-model adaptive validation after calibration:
+
+\`\`\`powershell
+$env:RFS2_USE_FUSED_INT4 = "1"
+$env:RFS2_INT4_DISPATCH = "auto"
+$env:RFS2_INT4_DISPATCH_LOG = "1"
+.venv\Scripts\python.exe .\hel_int4_cuda_sm75\benchmark_hel_int4_prefill_context_sweep.py --lengths 128 256 512 1024 --dispatch auto --repeats 2 --warmup 1
+\`\`\`
+
+Inspect the CSV and JSON before enabling auto mode in normal chat. Restart the
+chat process after creating/updating the profile; the backend loads it once
+per process. The validation sweep checks that all 98 projections were handled
+by either fused INT4 or the original dequantize + GEMM path, and compares the
+full-model prefill logits against baseline.
 
 This is an initial static calibration, not an online autotuner. It uses
 full-model-safe fallback semantics but does not claim that projection-only
