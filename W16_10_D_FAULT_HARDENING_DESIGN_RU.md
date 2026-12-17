@@ -280,3 +280,20 @@ Patch заменяет W16.9 `_patch_hashing_apply` и добавляет три
 Patch application имеет строгие SHA preconditions для W16.7, W16.8, W16.9 и W16.9 tests; создаёт `.w16_10_d13.bak` резервные копии двух изменяемых файлов; меняет файлы атомарно через temp + replace; при mismatch не пишет в исходники. `--check` проверяет наличие маркеров. BAT скачивает commit-pinned patcher, сверяет SHA-256 и запускает `unittest` для W16.9.
 
 **Статус:** exact source identity gate PASSED; D13 patch + tests PREPARED / NOT YET APPLIED OR EXECUTED ON USER MACHINE. Никакие локальные файлы пользователя этим GitHub commit не менялись. До локального прогона нельзя объявлять D13 исправленным. D-B-01 whole-model partial update не входит в этот patch и остаётся отдельным открытым gap; весь D01–D14 matrix остаётся NOT PASS.
+
+## 16. D13 guarded patch — локальное применение и CPU regression acceptance
+
+Пользователь выполнил commit-pinned BAT после исправления ожидаемого SHA-256 patcher. Скачанный patcher прошёл проверку: `6be9316c55aea481c2803a3cfb80e9cf57040cce801a639da2583a2c70bd2287`.
+
+Guarded patcher сообщил `W16.10-D13 patch applied.` Изменены два локальных файла:
+- `rfs2/w16_9_gpu_integrity_runtime.py`, post-patch SHA-256: `fbbfeaa30b11ce7f01f9deebb1259754c6567021ebf726f94c4b674fdc57db6b`; исходная копия: `w16_9_gpu_integrity_runtime.py.w16_10_d13.bak`.
+- `tests/test_rfs2_w16_9_gpu_integrity.py`, post-patch SHA-256: `7fae19aa289452d116715468727fac98d3dc329f02d0a5ae074572bcb6e52ded`; исходная копия: `test_rfs2_w16_9_gpu_integrity.py.w16_10_d13.bak`.
+
+После patch application запущен W16 Python unittest discovery для W16.9 integrity module. Результат: **14 tests, 0.032 s, OK, exit code 0**. Все 11 прежних тестов прошли, а три новых D13 regression tests прошли:
+- `test_post_apply_exception_rolls_back_and_restores_base_trust`;
+- `test_rollback_failure_invalidates_resident_trust`;
+- `test_successful_apply_keeps_target_and_clears_transient_metrics`.
+
+**Что подтверждено:** локальный W16.9 source patch применён после exact-source SHA guards; три детерминированных CPU regression cases и все прежние W16.9 unit tests прошли. В post-apply exception case тест проверяет возврат bytes к Base и восстановление Base trust; rollback failure приводит к invalidation trust; happy path сохраняет Target.
+
+**Границы доказательства:** три новых теста используют синтетические CPU tensors и fake tiled/hash seams; CUDA kernel/device execution не подтверждён. Это не GPU integration test и не полная проверка fault matrix. D13 считается **PATCHED + CPU REGRESSION TESTS PASSED**, но GPU integration validation остаётся открытой. D-B-01 — partial update нескольких параметров без whole-model rollback — не исправлен этим изменением. Полная D01–D14 acceptance остаётся **NOT PASS / INCOMPLETE**; D09, D10, D12 и D14 требуют API/seams, описанных в матрице.
