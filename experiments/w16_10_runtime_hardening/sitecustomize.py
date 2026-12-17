@@ -271,6 +271,10 @@ if os.environ.get("RFS_W16_10_B_TIMING") == "1":
 
         for name in ("_load_cuda_sha256_backend", "_graph_expected_tensor_hashes", "_build_or_load_sidecar"):
             _wrap_helper(w169, name, _STATE["w16_9_helper_calls"])
+        # W16.7 replaces W16.5's imported Safetensors loader with this
+        # tracked loader at runtime. Wrap the actual function object so the
+        # profile captures both Base and Target reference-load calls.
+        _wrap_helper(w167, "_tracked_load_safetensors_into_mixed_model", _STATE["helper_calls"])
 
         def wrap_stage_run(owner: Any, stage: str) -> None:
             original = owner.run
