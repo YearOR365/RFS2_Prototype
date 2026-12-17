@@ -14,6 +14,7 @@ SUPPORTING = {
     "rfs2/w16_6_pinned_transfer_runtime.py": "e1e3c735ce57159d0aded8066a70d8e45300a577539c7c542c97dad6d91e9d44",
     "rfs2/w16_8_gpu_resident_runtime.py": "1864d1b7878d398493bd187a15ffe4679392e828ad1d36ed4ac5a5cc6dbde4ea",
     "rfs2/w16_9_gpu_integrity_runtime.py": "fbbfeaa30b11ce7f01f9deebb1259754c6567021ebf726f94c4b674fdc57db6b",
+    "tests/test_rfs2_w16_7_gpu_delta.py": "9c4e0b7acafd3ad12a475e4ed81b24aa02c60d4a27492dadff3a4949fb510022",
 }
 PATCH_MARKER = "_W16_10_DB01_MODEL_ROLLBACK_V1"
 TEST_MARKER = "class W1610ModelTransactionTests(unittest.TestCase):"
