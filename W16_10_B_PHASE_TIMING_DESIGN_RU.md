@@ -137,3 +137,29 @@ Legacy report `elapsed_seconds` публикуется отдельно: он н
 - integrity 292/292, exact smoke logits/tokens, target data D2H=0 for GPU-SHA path;
 - no changes to .rfsrf format, archive bytes, family graph semantics, Tile8/HEL, or global runtime worker default.
 
+## 7. W16.10-B measured results — integrity comparison PASS; host RAM follow-up pending
+
+Измерения и raw reports: [integrity_comparison_20261217_210838](https://github.com/YearOR365/RFS2_Prototype/tree/main/integrity_comparison_20261217_210838). Подробный русский отчёт: [W16_10_B_INTEGRITY_COMPARISON_RESULTS_RU.md](W16_10_B_INTEGRITY_COMPARISON_RESULTS_RU.md).
+
+Три measured pairs GPU chunk-SHA / strict-readback завершились с ok=true и timing_validation=PASS. В GPU режиме sidecar cache hit был 3/3; все шесть runs прошли footer, inference logits (max abs error 0.0) и token parity.
+
+Основные medians:
+- Target switch: 9.152647 s GPU-SHA против 9.869689 s strict — GPU-SHA быстрее на 0.717042 s / 7.27%.
+- GPU XOR pipeline wall: 0.646320 s против 2.458805 s.
+- Target hash phase: 0.187952 s против 2.149944 s.
+- Target parameter D2H: 0 bytes против 2,417,205,248 bytes (2.25 GiB).
+- H2D: 2,417,205,248 bytes в обоих режимах.
+- Peak CUDA allocated: 2,559,967,744 bytes в обоих режимах.
+- Parent subprocess wall: 111.909 s против 112.174 s (разница около 0.24%); full-process speedup нельзя приравнивать к локальному switch win.
+
+Base/reader profile:
+- Main reader constructor median: 3.680 s GPU / 3.663 s strict; footer SHA scan: 3.522 / 3.503 s по 4,184,279,117 bytes.
+- Base graph tensor loader: 25.002 / 24.738 s; вместе с GPU layer transfer: 25.602 / 25.275 s.
+- Direct Safetensors Base load: 5.697 / 5.652 s, но его timed scope не включает полный эквивалент graph leaf/tensor/footer integrity work.
+- Base pass: 3,196 leaf payload reads, 2,428,358,574 encoded bytes requested, 2,829,271,040 decoded raw bytes. Leaf decode/transform/integrity subphase timers nested/parallel and must not be summed.
+
+**Непокрытая acceptance dimension:** process peak host RAM не был сохранён в первоначальной серии. Есть RAM preflight и host-stage peak 412,090,368 bytes, но это не OS process high-water mark. Поэтому GPU/strict comparison по VRAM завершён, по RAM пока нет.
+
+Следующая версия overlay теперь записывает Windows GetProcessMemoryInfo PROCESS_MEMORY_COUNTERS_EX: PeakWorkingSetSize и PeakPagefileUsage для всего child-process lifetime. Выполнить короткий paired memory follow-up (один measured pair на backend, warm-ups исключены) перед окончательным закрытием B. Исходники Runtime и data formats остаются без изменений.
+
+
