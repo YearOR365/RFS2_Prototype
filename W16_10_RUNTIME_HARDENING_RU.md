@@ -192,19 +192,82 @@ Run the same Base→Target transition with:
 
 Compare integrity guarantees, D2H bytes, target switch wall time, peak RAM/VRAM and inference parity. No integrity mode may be silently weakened.
 
-## W16.10-C — Runtime fault hardening
+## W16.10-C — Skip redundant parameter initialization — EXPERIMENT COMPLETE
 
-Test corrupted/missing Delta leaf, invalid Base trust token, archive/footer mismatch, target chunk-hash mismatch, CUDA error during tile application, rollback failure, and interrupted process. Verify that no failed target version is exposed as active and that the runtime reports the last verified state.
+**Итог:** PASS для исследованной конфигурации Pythia-1.4B / GPT-NeoX. Эксперимент доказал, что стартовые записи инициализации в parameter storages можно пропустить, если следующим обязательным действием является загрузка и проверка всех параметров из доверенного Base checkpoint. Это ускоряет только construction phase; это не ускорение декодирования RFS-архива или Base graph load.
+
+### Окружение и протокол
+
+- Windows 10 Pro, AMD 6C/12T, 16 GB RAM, NVIDIA GTX 1650 4 GB (SM75).
+- Python 3.11.9, PyTorch 2.5.1+cu121, CUDA 12.1, Transformers 4.46.3.
+- Модель: Pythia-1.4B / GPTNeoXForCausalLM; 292 параметра, 73 model buffers.
+- Recursive Family Base: step142000; Target: step143000; граф содержит 364 entries — 292 параметра и 72 архивных non-parameter tensors.
+- Один стандартный builder reference, один candidate warm-up и три измеряемых candidate run. Все candidate run выполнялись с worker policy auto и GPU chunk SHA-256.
+- Regression suite из 180 тестов прошёл в предшествующем диагностическом запуске. Итоговая измеряемая серия запускалась с --skip-tests; тесты не выдаются за повторно выполненные в этой серии.
+
+### Результат construction phase
+
+Контрольный стандартный builder: 55.122397 s (один reference capture).
+
+| Прогон | Candidate build | Сэкономлено | Ускорение |
+|---|---:|---:|---:|
+| skip_init_1 | 1.027054 s | 54.095343 s | 53.67x |
+| skip_init_2 | 0.924767 s | 54.197630 s | 59.61x |
+| skip_init_3 | 0.953177 s | 54.169220 s | 57.83x |
+| **Медиана candidate** | **0.953177 s** | **54.169220 s** | **57.83x** |
+
+Относительная экономия по медиане candidate к одному стандартному builder reference — 98.2708%. Это сильный экспериментальный эффект, но baseline builder пока представлен одним замером; перед распространением на другие среды желательно повторить и standard baseline.
+
+В candidate подавлено 584 вызова инициализаторов, относящихся к зарегистрированным Parameter storages; суммарный объём пропущенных записей по счётчикам overlay — 5,658,591,232 bytes. Обнаружено 292 уникальных parameter storages общей ёмкостью 2,829,295,616 bytes. Счётчики initializer bytes являются накопленными объёмами операций и могут считать повторные проходы по одним и тем же storage; их нельзя трактовать как уникальный объём памяти.
+
+### Корректность и integrity
+
+Все три измеряемых запуска завершились с ok=true и timing_validation=PASS:
+
+- schema всех 292 параметров совпала со стандартным builder;
+- все 292 параметра Base после загрузки сверены с authenticated graph hashes; проверено 2,829,295,616 parameter bytes;
+- все 73 model buffers совпали со стандартным builder;
+- все 72 архивных structural buffers проверены через Recursive Family Reader; отдельный root RoPE buffer модели проверен против 24 архивных layer copies;
+- для 24 attention masks применена только проверенная нормализация model bool к graph uint8 при условии, что значения graph mask равны 0 или 1;
+- для 24 RoPE frequencies применено приведение model float32 к graph float16 с точным сравнением в dtype архива;
+- 24 masked_bias buffers прошли exact dtype/byte comparison без нормализации;
+- Target integrity подтверждена для всех 292 параметров: 290 GPU chunk SHA-256 tensors / 147,650 chunks и 2 CPU full-SHA fallback tensors;
+- Target tensor data D2H = 0 bytes; Target Base dependency nodes read = 0;
+- prefill и decode max absolute error = 0.0; generated token IDs совпали: [13, 285, 253, 751].
+
+Post-load hash/buffer verification — дополнительная диагностическая работа после построения и не входит в измеренный model_build wall. Полный process elapsed в трёх candidate runs составил 56.99–59.66 s. Следовательно 57.83x относится только к builder, не к end-to-end запуску.
+
+### Артефакты
+
+- [Полный summary JSON](https://github.com/YearOR365/RFS2_Prototype/blob/main/model_init_20261217_201423/w16_10_c_initialization_summary.json)
+- [CSV измерений](https://github.com/YearOR365/RFS2_Prototype/blob/main/model_init_20261217_201423/w16_10_c_initialization_summary.csv)
+- [Каталог raw reports](https://github.com/YearOR365/RFS2_Prototype/tree/main/model_init_20261217_201423)
+- [Overlay](experiments/w16_10_runtime_hardening/w16_10_c_overlay.py)
+- [Runner](experiments/w16_10_runtime_hardening/w16_10_c_initialization_runner.py)
+- [Проект безопасного API](W16_10_C_PARAMETER_INIT_API_DESIGN_RU.md)
+
+### Принятое решение
+
+1. Эксперимент W16.10-C — COMPLETE / PASS для указанной модели и программно-аппаратной конфигурации.
+2. Не включать monkeypatch initializer APIs в Runtime и не менять глобальный builder default.
+3. Переносить эффект в production только через отдельный архитектурно-осведомлённый backend с deferred/meta parameters, eager buffers, сохранением tied-weight aliases, полной проверкой Base и атомарной публикацией готовой модели.
+4. Поддержка других архитектур и версий PyTorch/Transformers требует отдельных capability checks и доказательных прогонов.
+5. Оптимизация не меняет Archive/Family format, graph semantics, checkpoint bytes, integrity contract, CUDA kernels или HEL 3B.
+
+## W16.10-D — Runtime fault hardening — PENDING
+
+Предварительно запланировано после завершения W16.10-B phase timing / integrity-mode comparison. Проверить corrupted/missing Delta leaf, invalid Base trust token, archive/footer mismatch, target chunk-hash mismatch, CUDA error during tile application, rollback failure и interrupted process. Критерий: неуспешная Target version никогда не публикуется как active; последняя подтверждённая версия остаётся доступной, а состояние транзакции и причина отказа доступны для диагностики.
 
 ## Explicit non-goals
 
 - No RFS archive format change.
 - No recursive family graph format change.
-- No change to W16.9/8/7 algorithms in W16.10-A.
+- No weakening of footer, leaf, logical tensor or Target integrity.
 - No HEL 3B integration in this stage.
 - No change to Tile8 or Ministral runtime.
-- No switch to a new default worker count before repeated measurements.
+- No promotion of experimental initialization suppression to a global default.
+- No new global worker default based on a single screening series.
 
 ## Next decision
 
-W16.10-A initial and repeated worker screening are complete. Use auto for W16.10-B experiments; do not change the Runtime's global worker default. Proceed to W16.10-B phase instrumentation and the GPU-SHA versus strict-readback integrity comparison.
+W16.10-A initial and repeated worker screening are COMPLETE / PASS. W16.10-C deferred parameter initialization is COMPLETE / PASS for the tested Pythia-1.4B setup. W16.10-B phase instrumentation and GPU-SHA versus strict-readback comparison remain open and are the next Runtime measurement task; keep worker policy auto for experiments without changing the global default. The safe deferred-initialization API remains a design proposal until its architecture-specific backend and tests exist. After B, proceed to W16.10-D fault hardening.
