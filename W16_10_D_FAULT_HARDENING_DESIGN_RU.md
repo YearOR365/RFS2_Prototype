@@ -385,3 +385,44 @@ Probe проверяет exact local SHA-256 W16.5–W16.9 и используе
 Synthetic reader/graph и payloads не являются настоящим .rfsrf; probe не меняет production source и не использует CUDA. Он подтверждает feasibility обратной per-tensor реконструкции и семантику fail-closed для тестовой модели, но **не** доказывает полную Runtime transaction.
 
 **Статус:** D-B-01 failure mechanism подтверждён; reverse rollback design сформулирован; feasibility probe PREPARED / NOT YET EXECUTED. Production W16.7 не изменён. До пользовательского результата probe и отдельного patch review D-B-01 остаётся OPEN.
+
+
+## 19. D-B-01 reverse-graph feasibility — пользовательский результат
+
+Пользователь запустил `w16_10_db01_reverse_rollback_probe.py` на локальных исходниках W16.5–W16.9. Все source identity hashes совпали с ожидаемыми. Среда: Python 3.11.9, PyTorch 2.5.1+cu121, CPU-only probe; CUDA не инициализировалась.
+
+Результаты:
+- `reverse_topology_preflight`: PASS — прямой Base SPLIT → Target XOR-root допустим, но обратный collector отклонил маршрут до mutation: `Target SPLIT is not paired with Base SPLIT`.
+- `fault_before_second_commit`: PASS_RESTORED_BASE — первый параметр восстановлен; второй остался Base; все параметры byte-exact Base; 3 Base trust tokens валидны.
+- `fault_after_second_commit`: PASS_RESTORED_BASE — оба параметра восстановлены в обратном порядке `second → first`; все параметры byte-exact Base; trust tokens валидны.
+- `rollback_failure_invalidates_all_trust`: PASS_FAIL_CLOSED_POISONED — Base leaf был намеренно удалён из synthetic reader cache; reverse apply не смог прочитать payload, модель переведена в POISONED, все trust tokens очищены.
+
+Final status: `PASS_REVERSE_ROLLBACK_FEASIBILITY`, exit code 0.
+
+Это подтверждает, что для preflight-совместимой topology реальные W16.7 orchestration + W16.6 reverse per-tensor apply способны восстановить несколько уже committed параметров без snapshot полного model weights. Отдельно подтверждено fail-closed поведение при невозможности выполнить reverse decode. Probe synthetic CPU; настоящий .rfsrf и CUDA не использовались.
+
+## 20. W16.7 model-level rollback — guarded patch подготовлен
+
+Добавлены:
+- `experiments/w16_10_runtime_hardening/w16_10_db01_apply_patch.py`
+- `experiments/w16_10_runtime_hardening/RUN_W16_10_D_B01_MODEL_TRANSACTION_PATCH_AND_TEST.bat`
+- после применения patcher создаёт `tests/test_rfs2_w16_10_model_transaction.py`.
+
+Guarded patcher:
+- допускает изменение только при точном исходном SHA W16.7 и supporting SHA W16.5/W16.6/W16.8/W16.9 + текущего W16.7 regression test;
+- компилирует patched W16.7 и новый regression module **до** создания backup/записи файлов;
+- создаёт `w16_7_gpu_delta_runtime.py.w16_10_db01.bak`;
+- заменяет per-model apply на transaction wrapper, сохраняя исходный алгоритм как `_adaptive_apply_version_to_model_nontransactional`.
+
+Wrapper до первого commit строит reverse-plan для каждого параметра. Вперёд он запускает существующий W16.7 loop, журналируя каждый CPU/GPU per-tensor attempt. При exception восстанавливает dispatch hooks, обходит попытанные параметры в reverse order, классифицирует текущие bytes по Base/Target SHA-256 и для Target вызывает W16.6 reverse apply. После прохода повторно проверяет Base hashes и восстанавливает только ранее существовавшие Base trust tokens с обновлёнными pointer/version/device. Если состояние unknown или любой reverse step/verification не удался, trust map очищается и модель получает `POISONED`; дальнейший W16.7 version apply на этом объекте запрещается.
+
+Recovery deliberately uses W16.6 host-staged verified path even when forward tensor used W16.8/W16.9 GPU XOR. Это failure-only cost; полная копия модели в VRAM не создаётся.
+
+### Границы гарантии и до-применения статус
+
+- Reverse preflight проверяет graph topology/leaf routing до commit, но не материализует все Base payloads заранее. При corruption/missing payload во время rollback модель fail-closed POISONED.
+- Rollback обеспечивает failure atomicity **на выходе из синхронного вызова** для одного updater; это не atomic visibility для параллельных inference readers и не concurrency lock.
+- POISONED означает, что caller обязан отбросить/reinitialize model. Данный patch не создаёт serving-level model publication/reader gate.
+- D09 cancellation, D10 concurrency, D12 cleanup и D14 duplicate commit не закрываются этим изменением.
+
+**Статус на момент подготовки этого документа:** reverse rollback feasibility PASSED; guarded W16.7 patch + four CPU regression tests PREPARED / NOT YET APPLIED. Production Runtime source не менялся, ветка main не менялась. Требуется пользовательский BAT result прежде чем объявлять D-B-01 patched.
