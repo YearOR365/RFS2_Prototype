@@ -425,4 +425,8 @@ Recovery deliberately uses W16.6 host-staged verified path even when forward ten
 - POISONED означает, что caller обязан отбросить/reinitialize model. Данный patch не создаёт serving-level model publication/reader gate.
 - D09 cancellation, D10 concurrency, D12 cleanup и D14 duplicate commit не закрываются этим изменением.
 
-**Статус на момент подготовки этого документа:** reverse rollback feasibility PASSED; guarded W16.7 patch + four CPU regression tests PREPARED / NOT YET APPLIED. Production Runtime source не менялся, ветка main не менялась. Требуется пользовательский BAT result прежде чем объявлять D-B-01 patched.
+**Актуальный статус после локального прогона:** reverse rollback feasibility PASSED; guarded W16.7 patch локально APPLIED. Пользовательский BAT подтвердил компиляцию, существующие W16.7 regression tests `10/10 PASS` и новые D-B-01 transaction tests `4/4 PASS`. Это подтверждает patch + synthetic CPU regression suite, но ещё не GPU integration и не работу с настоящим `.rfsrf`.
+
+Подготовлена отдельная GPU integration probe: `experiments/w16_10_runtime_hardening/w16_10_db01_gpu_integration_probe.py`, runner `experiments/w16_10_runtime_hardening/RUN_W16_10_D_B01_GPU_INTEGRATION.bat` и план `experiments/w16_10_runtime_hardening/W16_10_D_B01_GPU_INTEGRATION_PLAN_RU.md`. Она использует реальную CUDA-память, настоящий W16.7 tiled XOR и W16.6 reverse host-staged recovery, но синтетический in-memory graph/Reader. Ожидает user-side GPU report.
+
+Production source patch остаётся локальным изменением пользователя; probe не меняет source/checkpoints/archives. Ветка `main` не менялась. D-B-01 не считается полностью принятым до PASS GPU probe и последующих реальных `.rfsrf`/Reader integration проверок.
