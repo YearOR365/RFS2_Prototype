@@ -454,7 +454,8 @@ at::Tensor hel_int4_linear_cuda(
     auto output = at::empty({tokens, out_width}, x.options());
 
     constexpr int threads = 256;
-    constexpr int prefill_token_tile = 4;
+    constexpr int fallback_prefill_token_tile = 4;
+    constexpr int vec8_prefill_token_tile = 8;
     cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
 
     AT_DISPATCH_FLOATING_TYPES_AND_HALF(
@@ -488,22 +489,53 @@ at::Tensor hel_int4_linear_cuda(
                             static_cast<int>(group_size));
                 }
             } else {
-                const int token_tiles =
-                    (tokens + prefill_token_tile - 1) / prefill_token_tile;
-                const dim3 grid(
-                    static_cast<unsigned int>(out_width),
-                    static_cast<unsigned int>(token_tiles));
+                // Use the measured Vec8/Tile8 prefill candidate only for the
+                // supported RFS2 FP16 shape contract. All other cases retain
+                // the established four-token scalar prefill fallback.
+                const bool can_use_vec8_prefill =
+                    x.scalar_type() == at::kHalf
+                    && group_size == 128
+                    && in_width % (threads * 8) == 0;
 
-                hel_int4_linear_prefill_kernel<scalar_t, prefill_token_tile>
-                    <<<grid, threads, 0, stream>>>(
-                        x.data_ptr<scalar_t>(),
-                        qweight.data_ptr<uint8_t>(),
-                        scales.data_ptr<float>(),
-                        output.data_ptr<scalar_t>(),
-                        tokens,
-                        in_width,
-                        out_width,
-                        static_cast<int>(group_size));
+                if (can_use_vec8_prefill) {
+                    const int token_tiles =
+                        (tokens + vec8_prefill_token_tile - 1)
+                        / vec8_prefill_token_tile;
+                    const dim3 grid(
+                        static_cast<unsigned int>(out_width),
+                        static_cast<unsigned int>(token_tiles));
+
+                    hel_int4_linear_prefill_vec8_kernel<
+                        scalar_t, vec8_prefill_token_tile>
+                        <<<grid, threads, 0, stream>>>(
+                            x.data_ptr<scalar_t>(),
+                            qweight.data_ptr<uint8_t>(),
+                            scales.data_ptr<float>(),
+                            output.data_ptr<scalar_t>(),
+                            tokens,
+                            in_width,
+                            out_width,
+                            static_cast<int>(group_size));
+                } else {
+                    const int token_tiles =
+                        (tokens + fallback_prefill_token_tile - 1)
+                        / fallback_prefill_token_tile;
+                    const dim3 grid(
+                        static_cast<unsigned int>(out_width),
+                        static_cast<unsigned int>(token_tiles));
+
+                    hel_int4_linear_prefill_kernel<
+                        scalar_t, fallback_prefill_token_tile>
+                        <<<grid, threads, 0, stream>>>(
+                            x.data_ptr<scalar_t>(),
+                            qweight.data_ptr<uint8_t>(),
+                            scales.data_ptr<float>(),
+                            output.data_ptr<scalar_t>(),
+                            tokens,
+                            in_width,
+                            out_width,
+                            static_cast<int>(group_size));
+                }
             }
         });
 
