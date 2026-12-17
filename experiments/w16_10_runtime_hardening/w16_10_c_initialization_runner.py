@@ -158,7 +158,7 @@ def _validate_report(report: dict[str, Any], args: argparse.Namespace) -> list[s
     if int(c.get("parameter_count", -1)) != EXPECTED_PARAMETERS:
         problems.append("constructed model parameter count is not 292")
     if int(c.get("buffer_count", -1)) != EXPECTED_MODEL_BUFFERS:
-        problems.append("constructed model buffer count is not 72")
+        problems.append("constructed model buffer count is not 73")
 
     init_aggregate = c.get("initialization_profile", {}).get("aggregate", {})
     if int(init_aggregate.get("skipped_parameter_initializer_calls", 0)) < EXPECTED_PARAMETERS:
@@ -171,7 +171,7 @@ def _validate_report(report: dict[str, Any], args: argparse.Namespace) -> list[s
         problems.append("post-load verification did not match all 292 parameters to graph Base")
     if int(post.get("parameter_hashes_verified_after_copy", 0)) != EXPECTED_PARAMETERS:
         problems.append("post-load parameter hash count is not 292")
-    if post.get("all_buffers_match_graph_base_exactly") is not True:
+    if post.get("all_model_buffers_verified") is not True:
         problems.append("structural buffers do not match graph Base exactly")
     if int(post.get("graph_buffer_tensors_verified", 0)) != EXPECTED_GRAPH_BUFFERS:
         problems.append("graph buffer verification count is not 72")
