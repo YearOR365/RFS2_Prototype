@@ -148,34 +148,63 @@ Lossy-профили — отдельный, явно маркированный
 - Integrity mode W16.9 проверяет 290 GPU параметров по независимым 16-KiB SHA-256 chunks и два fallback-тензора полным CPU SHA-256. Это не canonical whole-tensor SHA-256, пересчитанный на GPU.
 - Короткая parity-проверка — smoke test, не длинный performance benchmark.
 
-### 4.3. W16.10 — текущая работа
+### 4.3. W16.10 — текущее состояние
 
-**W16.10-A: controlled decode-worker screening — IN PROGRESS.**
+**W16.10-A: controlled decode-worker screening — SCREENING COMPLETE / PASS.**
 
-Уже подтверждено:
+Подтверждённая среда:
 - Python 3.11.9;
-- PyTorch 2.5.1+cu121;
-- PyTorch CUDA runtime 12.1;
-- GPU GTX 1650, capability 7.5;
-- MSVC Build Tools 2022 17.14.47 обнаружен и активируется;
-- CUDA Toolkits 12.1 и 13.5 присутствуют;
-- все 180 unit/regression tests пройдены (последний приведённый запуск: 3.276 s).
+- PyTorch 2.5.1+cu121 и CUDA runtime 12.1;
+- CUDA Toolkit 12.1;
+- MSVC Build Tools 2022 17.14.47 с `CL=/Zc:preprocessor`;
+- GTX 1650, capability 7.5;
+- GPU SHA-256 extension успешно собралось и использовалось во всех шести прогонах;
+- `MAX_JOBS=1`, `TORCH_CUDA_ARCH_LIST=7.5`;
+- 180 unit/regression tests прошли за 3.276 s.
 
-Последний диагностированный blocker GPU SHA extension:
-- CUDA 13.5/CCCL остановил nvcc компиляцию с MSVC error C1189;
-- причина: требуется standard-conforming preprocessor `/Zc:preprocessor`, а был выбран traditional preprocessor;
-- подготовлен следующий запуск с CUDA Toolkit 12.1 (согласованной с PyTorch cu121), `CL=/Zc:preprocessor`, `MAX_JOBS=1`, `TORCH_CUDA_ARCH_LIST=7.5` и отдельным build cache;
-- **этот исправленный запуск ещё не подтверждён результатом**.
+Первоначальный blocker был устранён:
+- CUDA 13.5/CCCL завершал компиляцию ошибкой MSVC C1189 из-за traditional preprocessor;
+- рабочий screening выполнен на CUDA 12.1, согласованной с PyTorch cu121, и с `/Zc:preprocessor`.
 
-Шесть запланированных прогонов:
-1. auto_cold_primer;
-2. auto_warm;
-3. workers_1;
-4. workers_2;
-5. workers_4;
-6. workers_8.
+Все шесть прогонов завершились `ok=true`:
+- auto_cold_primer;
+- auto_warm;
+- workers_1;
+- workers_2;
+- workers_4;
+- workers_8.
 
-До успешного GPU SHA compile и завершения всех шести прогонов worker screening не считается выполненным. Нельзя выбирать новый worker default по одной попытке.
+Итоги:
+| Режим | Target switch | Delta decode wall |
+|---|---:|---:|
+| auto_cold_primer | 10.480 s | 5.180 s |
+| auto_warm | **10.450 s** | 5.488 s |
+| workers_1 | 22.358 s | 16.206 s |
+| workers_2 | 14.343 s | 8.972 s |
+| workers_4 | 10.694 s | 5.710 s |
+| workers_8 | 10.771 s | 5.775 s |
+
+Integrity/parity во всех шести прогонах:
+- 290 параметров проверены GPU SHA-256 по 147,650 chunks × 16 KiB;
+- 2 параметра прошли CPU full-SHA fallback;
+- 292/292 параметра integrity verified;
+- Target tensor data D2H = 0 bytes;
+- prefill и decode max absolute error = 0.0;
+- generated token IDs match = true;
+- все отчёты содержат `ok=true`.
+
+Интерпретация:
+- единичный лучший результат показал auto warm (10.450 s);
+- workers_4 близок (10.694 s, около 2.3% медленнее);
+- workers_8 не быстрее workers_4;
+- workers_1 и workers_2 заметно медленнее;
+- большая часть decode tasks фактически использовала один worker; верхний предел влияет только на более крупные задачи;
+- Graph Base load в этих прогонах занимал около 23.9–26.3 s и остаётся важным кандидатом для W16.10-B phase timing;
+- sidecar preparation: 6.494 s cold, около 0.14–0.15 s warm.
+
+**Worker default не меняется.** Одна screening-серия недостаточна для окончательного выбора. Следующий шаг — повторить auto и workers_4 минимум по три раза в одинаковом warm-cache protocol.
+
+Подробный сохранённый разбор: [`W16_10_A_SCREENING_RESULTS_RU.md`](W16_10_A_SCREENING_RESULTS_RU.md).
 
 ### 4.4. HEL 3B — отдельная executor-линия
 
@@ -285,16 +314,18 @@ HEL 3B — executor/backend эксперименты на Ministral 3B Instruct,
 **Цель:** превратить W16.9 демонстрацию в воспроизводимую систему измерений.
 
 Порядок:
-1. добиться воспроизводимой сборки GPU SHA extension на согласованном toolchain;
-2. выполнить W16.10-A: cold primer, warm auto, workers 1/2/4/8;
-3. сверить integrity всех параметров, parity logits/tokens и D2H;
-4. повторить лучшие 1–2 настройки минимум три раза;
-5. выбрать worker default только по повторяемым warm/cold measurements;
+1. добиться воспроизводимой сборки GPU SHA extension на согласованном toolchain — DONE на CUDA 12.1 + PyTorch cu121 + MSVC `/Zc:preprocessor`;
+2. выполнить W16.10-A: cold primer, warm auto, workers 1/2/4/8 — SCREENING PASS, все шесть запусков завершились успешно;
+3. сверить integrity всех параметров, parity logits/tokens и D2H — PASS: 292/292 parameters, logits max error 0, token match, Target tensor data D2H 0;
+4. повторить auto и workers_4 минимум по три раза с одинаковым warm-cache protocol — NEXT;
+5. выбрать worker default только по повторяемым warm/cold measurements; до этого default не менять;
 6. добавить W16.10-B phase timing без суммирования nested timers;
 7. сравнить GPU-SHA и strict-readback режимы;
 8. W16.10-C fault injection: corrupt/missing Delta, bad Base token, footer mismatch, hash mismatch, CUDA failure, rollback/interruption.
 
-**Gate:** все прогоны завершены с `ok=true`, 292/292 parameter integrity checks, inference parity и сохранёнными JSON/CSV; выбранные параметры подтверждены повторными сериями.
+**Gate:** screening-прогоны завершены с `ok=true`, 292/292 parameter integrity checks, inference parity и сохранённым сводным отчётом; worker default принят только после повторных серий.
+
+**Screening conclusion:** auto warm = 10.450 s target switch; fixed 4 = 10.694 s; fixed 8 = 10.771 s; fixed 1/2 существенно медленнее. Это предварительное сравнение, не смена default.
 
 ### Этап 7. Multi-version family workflow
 
@@ -421,16 +452,16 @@ HEL 3B — executor/backend эксперименты на Ministral 3B Instruct,
 
 ## 9. Ближайший следующий шаг
 
-**Сейчас: закончить W16.10-A.**
+**Сейчас: повторная серия W16.10-A для подтверждения worker policy.**
 
-1. Запустить подготовленный Windows launcher с CUDA Toolkit 12.1, согласованным с PyTorch `2.5.1+cu121`, и MSVC `/Zc:preprocessor`.
-2. Убедиться, что GPU SHA-256 extension собирается и загружается.
-3. Если сборка проходит — выполнить шесть worker screening runs.
-4. Если сборка не проходит — зафиксировать полный compiler log и решить вопрос backend отдельно; не скрывать fallback.
-5. После завершения присвоить W16.10-A DONE только при выполнении acceptance criteria.
-6. Затем перейти к W16.10-B phase timing, а после — к W16.10-C fault hardening.
+1. Повторить auto (warm-cache) минимум три раза.
+2. Повторить workers_4 минимум три раза при тех же входах, integrity backend, cache policy и RAM/VRAM reserves.
+3. Сравнить median и разброс Target switch / Delta decode wall, одновременно проверяя 292/292 integrity, logits/token parity и Target tensor D2H=0.
+4. Не менять worker default до завершения повторов.
+5. Затем перейти к W16.10-B: отдельно инструментировать graph open/footer/index, Base decode/materialization, Base→GPU transfer, Delta I/O/decode, CPU fallback, GPU XOR, GPU chunk SHA, commit и end-to-end wall time.
+6. После W16.10-B выполнить W16.10-C fault hardening.
 
-**На текущий момент W16.10-A остаётся IN PROGRESS.** 180 тестов прошли; CUDA extension ещё не прошёл успешную сборку в последнем сообщённом запуске. Исправленный запуск с CUDA 12.1 и `/Zc:preprocessor` ожидает проверки.
+**Статус:** W16.10-A screening завершён успешно; повторная серия и выбор worker default остаются PENDING. GPU SHA-256 extension собралось и работало на CUDA 12.1 + PyTorch cu121 + MSVC `/Zc:preprocessor`. Все 180 тестов и все шесть screening reports прошли.
 
 ---
 
