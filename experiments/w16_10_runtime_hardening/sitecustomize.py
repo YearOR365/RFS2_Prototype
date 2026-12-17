@@ -13,6 +13,7 @@ if os.environ.get("RFS_W16_10_B_TIMING") == "1":
         "reader_events": [],
         "helper_calls": {},
         "w16_9_helper_calls": {},
+        "stage_wall_seconds": {},
         "installed": False,
     }
     _TLS = threading.local()
@@ -232,53 +233,66 @@ if os.environ.get("RFS_W16_10_B_TIMING") == "1":
         rf.zlib.crc32 = crc32_wrapped
 
     def _install_runtime_probes() -> None:
+        # Patch the modules that own the functions, before W16.5 imports them
+        # by name. W16.9 executes W16.8 -> W16.7 -> W16.5; W16.5 imports
+        # several helpers directly, so wrapping only W16.2 aliases misses them.
+        from rfs2 import w15_5_gpt_neox_layer as w155
+        from rfs2 import w15_9_persistent_reader as w159
+        from rfs2 import w15_12_all_gpu as w1512
         from rfs2 import w16_2_recursive_runtime as w162
 
-        for name in (
-            "_load_pythia_config",
-            "_memory_preflight",
-            "_build_hf_model",
-            "_validate_source_schema",
-            "_safetensors_schema",
-            "_validate_graph_schema",
-            "_vram_preflight",
-            "_load_model_from_recursive_graph",
-            "_move_transformer_stack",
-            "_load_safetensors_into_mixed_model",
-        ):
-            _wrap_helper(w162, name, _STATE["helper_calls"])
-
-        original_run = w162.run
-        if getattr(original_run, "_w16_10_b_wrapped", False):
-            return
-
-        def run_wrapped(args: Any) -> dict[str, Any]:
-            started = time.perf_counter()
-            report = original_run(args)
-            phase = {
-                "instrumentation": "W16.10-B-python-overlay-v1",
-                "w16_2_run_wall_seconds": time.perf_counter() - started,
-                "helper_calls": _STATE["helper_calls"],
-                "reader_open_events": _STATE["reader_events"],
-                "timing_semantics": [
-                    "reader constructor, footer, manifest and validation timers are nested inside reader constructor wall",
-                    "leaf read/decode includes encoded leaf decode/integrity; do not add these timers",
-                    "read_region and read_tensor are inclusive and nested; do not add them to leaf timings",
-                    "per-function helper timings can be nested inside w16_2_run_wall_seconds",
-                    "all durations are wall-clock seconds measured by time.perf_counter",
-                ],
-            }
-            report["w16_10_b_phase_timing"] = phase
-            return report
-
-        run_wrapped._w16_10_b_wrapped = True
-        w162.run = run_wrapped
+        probes = (
+            (w155, ("_load_pythia_config",)),
+            (w159, ("_memory_preflight", "_validate_source_schema")),
+            (w1512, (
+                "_build_hf_model",
+                "_vram_preflight",
+                "_move_transformer_stack",
+                "_load_safetensors_into_mixed_model",
+            )),
+            (w162, (
+                "_safetensors_schema",
+                "_validate_graph_schema",
+                "_load_model_from_recursive_graph",
+            )),
+        )
+        for owner, names in probes:
+            for name in names:
+                _wrap_helper(owner, name, _STATE["helper_calls"])
 
     def _install_w16_9_probes() -> None:
-        from rfs2 import w16_9_gpu_integrity_runtime as w169
+        from pathlib import Path
+        from rfs2 import (
+            w16_5_adaptive_delta_runtime as w165,
+            w16_7_gpu_delta_runtime as w167,
+            w16_8_gpu_resident_runtime as w168,
+            w16_9_gpu_integrity_runtime as w169,
+        )
 
         for name in ("_load_cuda_sha256_backend", "_graph_expected_tensor_hashes", "_build_or_load_sidecar"):
             _wrap_helper(w169, name, _STATE["w16_9_helper_calls"])
+
+        def wrap_stage_run(owner: Any, stage: str) -> None:
+            original = owner.run
+            if getattr(original, "_w16_10_b_wrapped", False):
+                return
+
+            def timed_run(args: Any) -> dict[str, Any]:
+                started = time.perf_counter()
+                try:
+                    return original(args)
+                finally:
+                    _STATE["stage_wall_seconds"][f"{stage}_run_wall_seconds"] = time.perf_counter() - started
+
+            timed_run._w16_10_b_wrapped = True
+            owner.run = timed_run
+
+        # These are the actual nested execution layers used by W16.9.
+        # W16.2.run() is not the entry point in this path; W16.5 imports
+        # selected W16.2 helper functions directly.
+        wrap_stage_run(w165, "w16_5")
+        wrap_stage_run(w167, "w16_7")
+        wrap_stage_run(w168, "w16_8")
 
         original_run = w169.run
         if getattr(original_run, "_w16_10_b_wrapped", False):
@@ -287,9 +301,37 @@ if os.environ.get("RFS_W16_10_B_TIMING") == "1":
         def run_wrapped(args: Any) -> dict[str, Any]:
             started = time.perf_counter()
             report = original_run(args)
-            report.setdefault("w16_10_b_phase_timing", {})["w16_9_run_wall_seconds"] = time.perf_counter() - started
-            report["w16_10_b_phase_timing"]["w16_9_helper_calls"] = _STATE["w16_9_helper_calls"]
-            report["w16_10_b_phase_timing"]["python_executable"] = sys.executable
+            _STATE["stage_wall_seconds"]["w16_9_run_wall_seconds"] = time.perf_counter() - started
+            phase = {
+                "instrumentation": "W16.10-B-python-overlay-v1",
+                "w16_5_run_wall_seconds": _STATE["stage_wall_seconds"].get("w16_5_run_wall_seconds"),
+                "w16_7_run_wall_seconds": _STATE["stage_wall_seconds"].get("w16_7_run_wall_seconds"),
+                "w16_8_run_wall_seconds": _STATE["stage_wall_seconds"].get("w16_8_run_wall_seconds"),
+                "w16_9_run_wall_seconds": _STATE["stage_wall_seconds"].get("w16_9_run_wall_seconds"),
+                "stage_wall_seconds": dict(_STATE["stage_wall_seconds"]),
+                "helper_calls": _STATE["helper_calls"],
+                "w16_9_helper_calls": _STATE["w16_9_helper_calls"],
+                "reader_open_events": _STATE["reader_events"],
+                "overlay_installed": _STATE["installed"],
+                "python_executable": sys.executable,
+                "timing_semantics": [
+                    "W16.5, W16.7, W16.8 and W16.9 stage wall timers are nested; do not add them",
+                    "reader constructor includes footer/hash and manifest validation; subphase timers are nested",
+                    "leaf read/decode includes encoded leaf decode/integrity; do not add these timers",
+                    "read_region and read_tensor are inclusive and nested; do not add them to leaf timings",
+                    "helper timings may be nested inside W16.5 and outer stage wall timers",
+                    "all durations are wall-clock seconds measured by time.perf_counter",
+                ],
+            }
+            report["w16_10_b_phase_timing"] = phase
+
+            # W16.9 writes its report inside original_run(), before this wrapper
+            # can append the profiling block. Rewrite the completed report now
+            # so the on-disk JSON matches the returned in-memory report.
+            report_path = Path(args.report).resolve()
+            w167.w165._write_report(
+                report_path, report, verbose=bool(getattr(args, "verbose_report", False))
+            )
             return report
 
         run_wrapped._w16_10_b_wrapped = True
