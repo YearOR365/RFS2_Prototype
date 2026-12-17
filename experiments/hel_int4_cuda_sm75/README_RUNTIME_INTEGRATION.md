@@ -333,8 +333,11 @@ Decision rules:
    reserve. If not, the runtime uses fused INT4.
 4. Decode (M=1), unsupported dtype/shape, missing profile, incompatible GPU /
    PyTorch / CUDA build, uncalibrated matrix shapes, and M outside the measured
-   interval all retain the existing fused path when enabled. There is no
-   extrapolation to 16K or 128K from short-context data.
+   interval all retain the existing fused path when enabled. The generated
+   profile also caps baseline decisions at \`runtime_validated_max_tokens=1024\`
+   by default, even though projection-only measurements extend to 8192. Raise
+   that cap only after a full-model A/B run validates the larger M values.
+   There is no extrapolation to 16K or 128K from short-context data.
 
 Other modes are available for controlled testing:
 \`RFS2_INT4_DISPATCH=fused\` preserves the previous behavior;
