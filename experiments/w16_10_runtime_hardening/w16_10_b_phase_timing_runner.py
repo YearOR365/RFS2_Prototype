@@ -204,6 +204,13 @@ def run_trial(label: str, output_dir: Path, args: argparse.Namespace) -> dict[st
     target = next((item for item in versions if item.get("version") == "step143000"), {})
     apply = target.get("resident_delta_apply", {})
     integrity = report.get("gpu_integrity_verification", {})
+    tensor_reports = apply.get("tensor_reports", [])
+    direct_sha256_tensor_count = sum(
+        1 for item in tensor_reports
+        if item.get("target_sha256_verified_after_gpu_xor") is True
+        or item.get("target_sha256_verified_before_commit") is True
+    ) if isinstance(tensor_reports, list) else 0
+    selected_backend = report.get("w16_9_backend_selection", {}).get("selected")
     row = baseline.extract_summary(report_path, label, "auto")
     stage_wall = phase.get("stage_wall_seconds", {})
     row.update({
@@ -247,6 +254,17 @@ def run_trial(label: str, output_dir: Path, args: argparse.Namespace) -> dict[st
         "integrity_backend_requested": args.integrity_backend,
         "integrity_backend_selected": report.get("w16_9_backend_selection", {}).get("selected"),
         "integrity_mode": report.get("integrity_mode"),
+        "target_integrity_all_parameters": (
+            integrity.get("all_model_parameter_integrity_verified")
+            if selected_backend == "custom_cuda_sha256_chunks"
+            else apply.get("per_tensor_target_sha256_verified") is True
+        ),
+        "direct_target_sha256_verified_parameter_tensors": (
+            direct_sha256_tensor_count
+            if selected_backend == "w16_7_strict_readback_sha256"
+            else 0
+        ),
+        "integrity_verification_semantics": integrity.get("verification_semantics"),
         "target_data_d2h_bytes": integrity.get(
             "target_data_d2h_bytes", apply.get("device_to_host_bytes")
         ),
