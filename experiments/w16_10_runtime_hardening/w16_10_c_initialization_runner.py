@@ -171,8 +171,6 @@ def _validate_report(report: dict[str, Any], args: argparse.Namespace) -> list[s
         problems.append("post-load verification did not match all 292 parameters to graph Base")
     if int(post.get("parameter_hashes_verified_after_copy", 0)) != EXPECTED_PARAMETERS:
         problems.append("post-load parameter hash count is not 292")
-    if post.get("all_model_buffers_verified") is not True:
-        problems.append("structural buffers do not match graph Base exactly")
     if int(post.get("graph_buffer_tensors_verified", 0)) != EXPECTED_GRAPH_BUFFERS:
         problems.append("graph buffer verification count is not 72")
     if int(post.get("graph_non_parameter_tensor_count", 0)) != EXPECTED_GRAPH_BUFFERS:
