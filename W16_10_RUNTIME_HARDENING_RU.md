@@ -132,6 +132,19 @@ Auto имеет на 2.087% лучшую медиану Target switch. Разн�
 
 ### W16.10-B source-report audit
 
+### W16.10-B source-code audit — завершён
+
+Исходный Python snapshot `W16_10_B_SOURCE_SNAPSHOT_20261217_183502.txt` разобран. Найдено важное расхождение в понимании текущих времён: `graph_load.load_seconds` измеряет только Base tensor loop. До старта `all_started` уже выполняются reader construction, полный footer SHA-256 scan, manifest JSON parse и graph/DAG validation, source schema scans, graph/model schema validation и preflight. Поэтому report `elapsed_seconds` также не является полной длительностью запуска.
+
+Footer reader pass хэширует весь архив до последних 32 bytes — около 4.184 GB на каждом полном `RFSRecursiveFamilyReader(..., verify_footer=True)` open. В W16.9 перед основным reader отдельный sidecar reader с `verify_footer=False` всё равно парсит и валидирует manifest/DAG; затем второй reader делает обязательную footer check. Manifest/DAG validation поэтому дублируется.
+
+Внутри Base tensor loop выполняются recursive leaf reads, DEFLATE/inverse transforms (если storage=deflate), leaf SHA-256 + CRC32, full logical tensor SHA-256, NumPy materialization и CPU `parameter.copy_`. Сейчас это всё скрыто внутри одного `graph_load.load_seconds`.
+
+Подробный анализ и exact source references: [W16_10_B_SOURCE_AUDIT_RU.md](W16_10_B_SOURCE_AUDIT_RU.md).
+
+Вывод: следующая реализация W16.10-B должна сначала включить эти ранее неучтённые startup phases и subphase timers, а уже затем оптимизировать. Нельзя называть 25–27 s полной `.rfsrf` load latency и нельзя отключать footer verification.
+
+
 Перед изменением кода проверены полные JSON auto_repeat_1 и workers4_repeat_1. Важная поправка к исходному плану: W16.9 уже публикует много Delta-phase timers. Нельзя повторно инструментировать их без необходимости.
 
 Уже есть: Delta payload read/decode wall, Base copy/hash, CPU XOR, GPU XOR event + pipeline wall, per-tensor GPU device event и host-stage copy, target hash, per-tensor GPU chunk hash, commit, H2D/D2H bytes, host-stage peak и reader counters. Все эти поля остаются; их семантику надо описать, а не дублировать.
