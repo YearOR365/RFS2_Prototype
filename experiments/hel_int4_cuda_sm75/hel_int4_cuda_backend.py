@@ -158,10 +158,16 @@ def _load_dispatch_profile(device: torch.device):
                 ):
                     raise ValueError(f"invalid calibration sample for shape {key}")
                 previous_tokens = tokens
+                baseline_peak_mb = float(sample.get("baseline_peak_delta_mb", 0.0))
+                if baseline_peak_mb <= 0:
+                    raise ValueError(
+                        f"missing baseline peak-memory calibration for shape {key}"
+                    )
                 clean_samples.append({
                     "tokens": tokens,
                     "baseline_ms": baseline_ms,
                     "fused_ms": fused_ms,
+                    "baseline_peak_delta_mb": baseline_peak_mb,
                 })
             if clean_samples:
                 entries[key] = clean_samples
@@ -172,6 +178,10 @@ def _load_dispatch_profile(device: torch.device):
         _PROFILE = {
             "path": str(profile_path),
             "margin": float(payload.get("baseline_margin", 0.03)),
+            "memory_reserve_mb": float(payload.get("memory_reserve_mb", 256.0)),
+            "baseline_peak_safety_factor": float(
+                payload.get("baseline_peak_safety_factor", 1.25)
+            ),
             "entries": entries,
         }
         print(
@@ -197,7 +207,11 @@ def _interpolate_profile(samples: list[dict], tokens: int):
 
     for sample in samples:
         if tokens == sample["tokens"]:
-            return sample["baseline_ms"], sample["fused_ms"]
+            return (
+                sample["baseline_ms"],
+                sample["fused_ms"],
+                sample["baseline_peak_delta_mb"],
+            )
 
     for left, right in zip(samples, samples[1:]):
         if left["tokens"] < tokens < right["tokens"]:
@@ -212,7 +226,11 @@ def _interpolate_profile(samples: list[dict], tokens: int):
                 left["fused_ms"]
                 + ratio * (right["fused_ms"] - left["fused_ms"])
             )
-            return baseline_ms, fused_ms
+            peak_mb = max(
+                left["baseline_peak_delta_mb"],
+                right["baseline_peak_delta_mb"],
+            )
+            return baseline_ms, fused_ms, peak_mb
     return None
 
 
@@ -255,13 +273,34 @@ def _select_prefill_algorithm(
         # important for long contexts such as 16K/128K.
         return "fused"
 
-    baseline_ms, fused_ms = interpolated
+    baseline_ms, fused_ms, baseline_peak_mb = interpolated
     margin = profile["margin"]
     algorithm = (
         "baseline"
         if baseline_ms < fused_ms * (1.0 - margin)
         else "fused"
     )
+
+    # The full-model runtime already occupies GPU memory. A baseline choice is
+    # accepted only if there is room for the measured temporary allocations,
+    # a safety multiplier and a fixed reserve. Otherwise use fused INT4.
+    memory_guard = "ok"
+    if algorithm == "baseline":
+        try:
+            free_bytes, _total_bytes = torch.cuda.mem_get_info(inputs.device)
+            required_mb = (
+                baseline_peak_mb * profile["baseline_peak_safety_factor"]
+                + profile["memory_reserve_mb"]
+            )
+            if free_bytes < required_mb * (1024 ** 2):
+                algorithm = "fused"
+                memory_guard = (
+                    f"fused: VRAM guard free={free_bytes / (1024 ** 2):.0f}MB "
+                    f"required={required_mb:.0f}MB"
+                )
+        except Exception:
+            algorithm = "fused"
+            memory_guard = "fused: VRAM availability check failed"
 
     if os.environ.get("RFS2_INT4_DISPATCH_LOG", "0").strip().lower() in {
         "1", "true", "yes", "on"
@@ -272,7 +311,8 @@ def _select_prefill_algorithm(
             print(
                 f"[RFS2 INT4 CUDA] auto M={tokens} K={key[0]} N={key[1]} "
                 f"-> {algorithm} "
-                f"(baseline={baseline_ms:.3f}ms, fused={fused_ms:.3f}ms)"
+                f"(baseline={baseline_ms:.3f}ms, fused={fused_ms:.3f}ms; "
+                f"baseline_scratch={baseline_peak_mb:.0f}MB; {memory_guard})"
             )
     return algorithm
 
