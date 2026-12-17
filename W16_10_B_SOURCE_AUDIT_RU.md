@@ -57,7 +57,7 @@
 2. вызывает `reader.read_tensor(version, name)`;
 3. graph reader рекурсивно посещает split/xor/ref/leaf nodes;
 4. для каждого холодного leaf читает encoded payload из файла;
-5. при DEFALTE применяет inflate и обратный transform; для RAW использует payload напрямую;
+5. при DEFLATE применяет inflate и обратный transform; для RAW использует payload напрямую;
 6. проверяет leaf SHA-256 и CRC32;
 7. собирает region/tensor в NumPy; `read_tensor()` дополнительно проверяет полный logical tensor SHA-256;
 8. создаёт torch view через `torch.from_numpy` и копирует содержимое в model parameter через `parameter.copy_`.
