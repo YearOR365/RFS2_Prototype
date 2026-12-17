@@ -464,7 +464,10 @@ def _install_base_load_verifier(w165: Any, state: dict[str, Any]) -> None:
             source_array = np.array(array, copy=True, order="C", subok=False)
             source_tensor = torch_mod.from_numpy(source_array)
             if tuple(source_tensor.shape) != tuple(buffer.shape) or source_tensor.dtype != buffer.dtype:
-                problems.append(f"{name}: model buffer dtype/shape differs from graph tensor")
+                problems.append(
+                    f"{name}: model shape={tuple(buffer.shape)} dtype={buffer.dtype}; "
+                    f"graph shape={tuple(source_tensor.shape)} dtype={source_tensor.dtype}"
+                )
                 del source_tensor, source_array, array
                 continue
             actual_raw = _raw_numpy(buffer, torch_mod)
@@ -531,6 +534,17 @@ def _install_base_load_verifier(w165: Any, state: dict[str, Any]) -> None:
             and result.get("logical_tensor_sha256_verified") is True
         )
         state["w16_10_c"]["post_base_verification"] = verification
+        if problems:
+            diagnostic_value = {
+                "format": "RFS-W16-10-C-POST-LOAD-DIAGNOSTIC",
+                "version": str(version),
+                "model_buffer_count": len(model_buffers),
+                "graph_non_parameter_tensor_count": len(graph_buffer_names),
+                "verification": verification,
+            }
+            diagnostic_path = os.environ.get("RFS_W16_10_C_DIAGNOSTIC_PATH")
+            if diagnostic_path:
+                _atomic_json(Path(diagnostic_path).resolve(), diagnostic_value)
         if problems:
             raise RuntimeError(
                 "W16.10-C Base parameter/buffer post-load verification failed: "
