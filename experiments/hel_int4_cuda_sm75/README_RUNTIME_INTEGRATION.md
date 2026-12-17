@@ -49,7 +49,7 @@ The backend is deliberately disabled by default until the real-weight verifier
 passes. The verifier forces it on for its own process. After it passes, enable
 it in the chat launch environment with:
 
-    $env:RFS2_USE_FUSED_INT4 = "0"
+    $env:RFS2_USE_FUSED_INT4 = "1"
 
 To disable it again, set:
 
