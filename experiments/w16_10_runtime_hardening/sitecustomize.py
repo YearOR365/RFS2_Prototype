@@ -140,6 +140,13 @@ if os.environ.get("RFS_W16_10_B_TIMING") == "1":
         def decode_leaf_wrapped(self: Any, *args: Any, **kwargs: Any):
             previous_reader = getattr(_TLS, "reader", None)
             _TLS.reader = self
+            node_id = args[0] if args else None
+            node = args[1] if len(args) > 1 else None
+            if node_id is not None and node is not None and node_id not in getattr(self, "_cache", {}):
+                event = _reader_event(self)
+                if event is not None:
+                    event["encoded_leaf_bytes_requested"] = int(event.get("encoded_leaf_bytes_requested", 0)) + int(node.get("stored_size", 0))
+                    event["leaf_payload_read_count"] = int(event.get("leaf_payload_read_count", 0)) + 1
             started = time.perf_counter()
             try:
                 return original_decode_leaf(self, *args, **kwargs)
