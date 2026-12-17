@@ -100,31 +100,56 @@ def patch_inference_method(method: str, method_name: str) -> str:
 
 def patch_public_forward(method: str) -> str:
     method = add_kwarg_to_signature(method, "forward")
-    for target in ("_adapter_inference_forward", "_inference_forward"):
-        old = (
-            f"                return self.{target}(\n"
-            "                    input_ids,\n"
-            "                    position_ids,\n"
-            "                    use_cache,\n"
-            "                )"
-        )
-        new = (
-            f"                return self.{target}(\n"
-            "                    input_ids,\n"
-            "                    position_ids,\n"
-            "                    use_cache,\n"
-            "                    last_token_only,\n"
-            "                )"
-        )
-        if new in method:
-            continue
-        if method.count(old) != 1:
-            raise RuntimeError(
-                f"forward: expected one call to {target} with known arguments."
-            )
-        method = method.replace(old, new, 1)
-    return method
 
+    # The adapter branch is nested one level deeper than the base inference
+    # branch. Locate each call structurally instead of assuming fixed spacing.
+    for target in ("_adapter_inference_forward", "_inference_forward"):
+        tree = ast.parse(method)
+        calls = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == target
+        ]
+        if len(calls) != 1:
+            raise RuntimeError(
+                f"forward: expected exactly one AST call to {target}; found {len(calls)}."
+            )
+
+        call = calls[0]
+        already_patched = (
+            any(isinstance(arg, ast.Name) and arg.id == "last_token_only"
+                for arg in call.args)
+            or any(keyword.arg == "last_token_only" for keyword in call.keywords)
+        )
+        if already_patched:
+            continue
+
+        use_cache_args = [
+            arg for arg in call.args
+            if isinstance(arg, ast.Name) and arg.id == "use_cache"
+        ]
+        if len(use_cache_args) != 1 or call.args[-1] is not use_cache_args[0]:
+            raise RuntimeError(
+                f"forward: {target} must pass use_cache as its final positional argument."
+            )
+
+        lines = method.splitlines(keepends=True)
+        arg_line_index = use_cache_args[0].end_lineno - 1
+        arg_line = lines[arg_line_index]
+        stripped = arg_line.strip()
+        if stripped not in ("use_cache,", "use_cache"):
+            raise RuntimeError(
+                f"forward: unexpected source line for {target} use_cache argument: "
+                f"{stripped!r}"
+            )
+        indent = arg_line[:len(arg_line) - len(arg_line.lstrip())]
+        newline = "\n" if arg_line.endswith("\n") else ""
+        lines.insert(arg_line_index + 1, indent + "last_token_only," + newline)
+        method = "".join(lines)
+        ast.parse(method)
+
+    return method
 
 def patch_generator_forward(method: str) -> str:
     if "last_token_only=True" in method:
