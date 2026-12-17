@@ -24,6 +24,7 @@ Copy these three files from this folder in the branch into that local folder:
 - hel_int4_cuda_backend.py
 - apply_hel_int4_runtime.py
 - verify_hel_int4_runtime_integration.py
+- benchmark_hel_int4_all_projections.py
 
 Then, from the project root, run:
 
@@ -65,3 +66,15 @@ To disable it again, set:
 - Forward is fused; backward still uses the original dequantized weight path.
 - Do not claim a model-level speedup until a real chat generation benchmark
   has been run with the operator enabled and disabled on the same prompt.
+
+
+## Benchmark every INT4 projection
+
+After the real-weight verifier passes, run the full projection benchmark:
+
+    .venv\Scripts\python.exe .\hel_int4_cuda_sm75\benchmark_hel_int4_all_projections.py
+
+It checks and times every 2-D quantized weight under model.layers for one-token
+decode and 15-token prefill. The CSV is written under reports/. These are
+projection-only measurements; retain a separate end-to-end chat benchmark
+for model tokens/second.
