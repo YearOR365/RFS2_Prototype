@@ -1,7 +1,7 @@
 # W16.10 — Runtime Hardening: Baseline Audit and Worker Screening
 
 **Дата:** 2026-12-17  
-**Статус:** план измерений + первый screening runner; рабочая реализация Runtime не меняется.
+**Статус:** W16.10-A screening завершён; повторный сравнительный runner подготовлен; W16.10-B/C ещё не выполнены. Рабочая реализация Runtime не менялась.
 
 ## Цель W16.10
 
@@ -95,6 +95,20 @@ The runner does not edit the graph archive, checkpoint files, model/runtime sour
 - all report files and the summary CSV/JSON are retained;
 - no worker count is promoted to default from one screening run.
 
+### Повторная проверка auto vs workers=4 — runner подготовлен
+
+После исходного шестипозиционного screening создан отдельный runner:
+`experiments/w16_10_runtime_hardening/w16_10_worker_policy_repeats.py`.
+
+Протокол:
+- один дополнительный `auto`-прогон только для прогрева файлового кэша и проверки sidecar; он не включается в статистику;
+- затем три измеряемых `auto` и три `workers=4`, в чередующемся порядке;
+- те же параметры модели, графа, GPU tile, cache/reserve, hash chunk, prompt и integrity backend, что в W16.10-A;
+- каждый запуск — отдельный процесс с отдельным полным JSON-отчётом;
+- сохраняются общие CSV/JSON, медианы, диапазоны времени переключения и проверки целостности/parity.
+
+Критерии для каждого запуска: `ok=true`, целостность всех параметров, нулевой target-data D2H, совпадение generated token IDs, ошибки prefill/decode в пределах `atol`, 290 GPU SHA-256 параметров и 2 CPU full-SHA fallback параметра. Runner не меняет worker default и не модифицирует Runtime, архивы или исходные checkpoint. Пока замеры не выполнены на локальной машине, выбор политики не считается завершённым.
+
 ## W16.10-B — Phase timing and integrity-mode comparison
 
 After W16.10-A, add measurement fields with distinct semantics:
@@ -137,4 +151,4 @@ Test corrupted/missing Delta leaf, invalid Base trust token, archive/footer mism
 
 ## Next decision
 
-After the worker screening, choose the best one or two candidates and repeat each at least three times with the same warm-cache protocol. Then move to W16.10-B phase instrumentation and the GPU-SHA versus strict-readback integrity comparison.
+The initial worker screening is complete. Run the prepared repeated auto vs workers=4 protocol and inspect its saved reports before selecting a policy. Then move to W16.10-B phase instrumentation and the GPU-SHA versus strict-readback integrity comparison.
