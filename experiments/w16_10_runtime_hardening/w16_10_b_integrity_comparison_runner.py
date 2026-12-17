@@ -55,6 +55,8 @@ METRIC_KEYS = (
     "host_to_device_bytes",
     "target_data_d2h_bytes",
     "gpu_peak_allocated_bytes",
+    "process_peak_working_set_bytes",
+    "process_peak_pagefile_usage_bytes",
     "elapsed_seconds",
 )
 
@@ -86,6 +88,8 @@ def _summarize_backend(rows: list[dict[str, Any]], atol: float) -> dict[str, Any
         and all(row.get("target_integrity_all_parameters") is True for row in rows),
         "all_token_parity_passed": bool(rows)
         and all(row.get("generated_token_ids_match") is True for row in rows),
+        "all_process_memory_counters_available": bool(rows)
+        and all(row.get("process_memory_counters_available") is True for row in rows),
         "all_logits_errors_within_atol": bool(rows)
         and all(
             isinstance(row.get("prefill_max_absolute_error"), (int, float))
@@ -241,6 +245,7 @@ def main() -> int:
             and item["all_timing_validation_pass"]
             and item["all_parameter_integrity_verified"]
             and item["all_token_parity_passed"]
+            and item["all_process_memory_counters_available"]
             and item["all_logits_errors_within_atol"]
             and item["all_gpu_sidecar_cache_hits"] is not False
             for item in summaries.values()
@@ -288,7 +293,8 @@ def main() -> int:
         for key in ("parent_subprocess_wall_seconds", "runtime_reader_constructor_wall_seconds",
                     "base_graph_tensor_loader_wall_seconds", "target_switch_seconds",
                     "delta_decode_wall_seconds", "target_data_d2h_bytes",
-                    "gpu_peak_allocated_bytes"):
+                    "gpu_peak_allocated_bytes", "process_peak_working_set_bytes",
+                    "process_peak_pagefile_usage_bytes"):
             print(
                 f"  {key:<48} {backend_summary['metrics'][key]['median']}",
                 flush=True,
