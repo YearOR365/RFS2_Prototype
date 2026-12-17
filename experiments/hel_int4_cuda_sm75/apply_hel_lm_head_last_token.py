@@ -83,19 +83,19 @@ def patch_public_forward(method: str) -> str:
     method = add_kwarg_to_signature(method, "forward")
     for target in ("_adapter_inference_forward", "_inference_forward"):
         old = (
-            f"            return self.{target}(\n"
-            "                input_ids,\n"
-            "                position_ids,\n"
-            "                use_cache,\n"
-            "            )"
+            f"                return self.{target}(\n"
+            "                    input_ids,\n"
+            "                    position_ids,\n"
+            "                    use_cache,\n"
+            "                )"
         )
         new = (
-            f"            return self.{target}(\n"
-            "                input_ids,\n"
-            "                position_ids,\n"
-            "                use_cache,\n"
-            "                last_token_only,\n"
-            "            )"
+            f"                return self.{target}(\n"
+            "                    input_ids,\n"
+            "                    position_ids,\n"
+            "                    use_cache,\n"
+            "                    last_token_only,\n"
+            "                )"
         )
         if new in method:
             continue
