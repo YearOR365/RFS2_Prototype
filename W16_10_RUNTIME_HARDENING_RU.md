@@ -48,6 +48,17 @@
 7. **Integrity semantics remain explicit.** 290 GPU-resident parameters are checked by independent 16-KiB SHA-256 chunks against digests sourced from the Target Safetensors checkpoint and bound to the authenticated graph manifest; 2 CPU fallback parameters use full CPU SHA-256. The target parameter bytes are not read back from GPU. This is not a canonical whole-tensor SHA-256 recomputed on GPU.
 8. **The inference check is a smoke/parity test, not a long-context performance benchmark.** It uses four prompt token IDs and four new tokens.
 
+## Directory layout used by the runner
+
+The Python package and model project root are detected separately. Expected layout:
+
+- `<project>\\RFS2_Prototype\\rfs2\\w16_9_gpu_integrity_runtime.py`
+- `<project>\\models\\pythia-1.4b\\step142000\\model.safetensors`
+- `<project>\\models\\pythia-1.4b\\step143000\\model.safetensors`
+- `<project>\\outputs\\w16_1\\pythia14b_step142000_step143000_recursive_family.rfsrf`
+
+The runner is stored under `RFS2_Prototype\\experiments\\w16_10_runtime_hardening`, runs package tests from the package root and writes benchmark output under the model project root. The BAT launcher must locate the package root rather than assuming it is launched from that directory.
+
 ## W16.10-A — Decode worker screening
 
 Runner: `experiments/w16_10_runtime_hardening/w16_10_worker_sweep.py`
