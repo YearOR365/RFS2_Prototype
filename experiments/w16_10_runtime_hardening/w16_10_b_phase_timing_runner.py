@@ -1,0 +1,297 @@
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+import statistics
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import w16_10_worker_sweep as baseline
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+
+
+def _metric(event: dict[str, Any] | None, key: str) -> float | None:
+    if not isinstance(event, dict):
+        return None
+    value = event.get(key)
+    return float(value) if isinstance(value, (int, float)) else None
+
+
+def _median(values: list[float]) -> float | None:
+    return statistics.median(values) if values else None
+
+
+def _validate_report(report: dict[str, Any], atol: float) -> list[str]:
+    problems: list[str] = []
+    if report.get("ok") is not True:
+        problems.append("runtime report ok is not true")
+    phase = report.get("w16_10_b_phase_timing")
+    if not isinstance(phase, dict):
+        problems.append("W16.10-B overlay timing block is missing")
+        return problems
+    if phase.get("instrumentation") != "W16.10-B-python-overlay-v1":
+        problems.append("unexpected W16.10-B instrumentation version")
+    events = phase.get("reader_open_events")
+    if not isinstance(events, list) or len(events) < 2:
+        problems.append("expected sidecar and runtime reader open events")
+    else:
+        if not any(item.get("verify_footer_requested") is False for item in events):
+            problems.append("sidecar reader without footer scan was not observed")
+        if not any(item.get("verify_footer_requested") is True and item.get("footer_sha256_wall_seconds", 0) > 0 for item in events):
+            problems.append("runtime footer SHA-256 pass was not timed")
+    helpers = phase.get("helper_calls", {})
+    if not helpers.get("_load_model_from_recursive_graph", {}).get("calls"):
+        problems.append("Base/Target graph tensor loader timing is missing")
+    versions = report.get("versions", [])
+    target = next((item for item in versions if item.get("version") == "step143000"), {})
+    apply = target.get("resident_delta_apply", {})
+    integrity = report.get("gpu_integrity_verification", {})
+    comparison = target.get("comparison", {})
+    if integrity.get("all_model_parameter_integrity_verified") is not True:
+        problems.append("all-parameter integrity verification failed")
+    if apply.get("target_data_d2h_bytes", integrity.get("target_data_d2h_bytes")) != 0:
+        problems.append("target tensor D2H is not zero")
+    if comparison.get("generated_token_ids_match") is not True:
+        problems.append("generated token IDs do not match")
+    for label, obj in (("prefill", comparison.get("prefill_logits", {})), ("decode", comparison.get("kv_decode_logits", {}))):
+        value = obj.get("max_absolute_error") if isinstance(obj, dict) else None
+        if not isinstance(value, (int, float)) or value > atol:
+            problems.append(f"{label} logits error is missing or exceeds atol={atol}")
+    if apply.get("target_integrity_verified_parameter_count") not in (None, 292):
+        problems.append("verified parameter count is not 292")
+    return problems
+
+
+def _trial_command(args: argparse.Namespace, report_path: Path) -> list[str]:
+    command = [
+        sys.executable,
+        "-c",
+        "from rfs2.w16_9_gpu_integrity_runtime import main; raise SystemExit(main())",
+        "--graph", str(baseline.GRAPH),
+        "--base-source", str(baseline.BASE_SOURCE),
+        "--target-source", str(baseline.TARGET_SOURCE),
+    ]
+    if baseline.CONFIG.is_file():
+        command += ["--config", str(baseline.CONFIG)]
+    command += [
+        "--report", str(report_path),
+        "--threads", str(args.threads),
+        "--decode-workers", "auto",
+        "--gpu-tile-mib", str(args.gpu_tile_mib),
+        "--cache-mib", str(args.cache_mib),
+        "--ram-reserve-mib", str(args.ram_reserve_mib),
+        "--workspace-mib", str(args.workspace_mib),
+        "--gpu-reserve-mib", str(args.gpu_reserve_mib),
+        "--prompt-ids", args.prompt_ids,
+        "--max-new-tokens", str(args.max_new_tokens),
+        "--atol", str(args.atol),
+        "--rtol", str(args.rtol),
+        "--integrity-backend", args.integrity_backend,
+        "--hash-chunk-kib", str(args.hash_chunk_kib),
+    ]
+    return command
+
+
+def run_trial(label: str, output_dir: Path, args: argparse.Namespace) -> dict[str, Any]:
+    report_path = output_dir / f"w16_10_b_{label}.json"
+    if report_path.exists():
+        raise FileExistsError(f"Refusing to overwrite report: {report_path}")
+    command = _trial_command(args, report_path)
+    env = os.environ.copy()
+    env["RFS_W16_10_B_TIMING"] = "1"
+    env["RFS_W16_9_DECODE_WORKERS"] = "auto"
+    env["RFS_W16_9_INTEGRITY_BACKEND"] = args.integrity_backend
+    env["RFS_W16_9_HASH_CHUNK_KIB"] = str(args.hash_chunk_kib)
+    env["TOKENIZERS_PARALLELISM"] = "false"
+    previous_pythonpath = env.get("PYTHONPATH", "")
+    python_paths = [str(SCRIPT_DIR), str(baseline.PACKAGE_ROOT)]
+    if previous_pythonpath:
+        python_paths.append(previous_pythonpath)
+    env["PYTHONPATH"] = os.pathsep.join(python_paths)
+
+    print("\n" + "=" * 88, flush=True)
+    print(f"W16.10-B PROFILE: {label} | workers=auto | integrity={args.integrity_backend}", flush=True)
+    print("Report:", report_path, flush=True)
+    print("=" * 88, flush=True)
+    process_started = time.perf_counter()
+    completed = subprocess.run(command, cwd=baseline.PACKAGE_ROOT, env=env, check=False)
+    parent_wall = time.perf_counter() - process_started
+    if completed.returncode != 0:
+        raise RuntimeError(f"Profile child failed ({completed.returncode}); see preserved reports in {output_dir}")
+    with report_path.open("r", encoding="utf-8") as handle:
+        report = json.load(handle)
+    problems = _validate_report(report, args.atol)
+    if problems:
+        raise RuntimeError("W16.10-B report validation failed: " + "; ".join(problems))
+
+    phase = report["w16_10_b_phase_timing"]
+    events = phase.get("reader_open_events", [])
+    sidecar_reader = next((item for item in events if item.get("verify_footer_requested") is False), {})
+    runtime_reader = next((item for item in events if item.get("verify_footer_requested") is True), {})
+    helpers = phase.get("helper_calls", {})
+    w169_helpers = phase.get("w16_9_helper_calls", {})
+    graph_loader = helpers.get("_load_model_from_recursive_graph", {})
+    graph_loader_calls = graph_loader.get("samples_wall_seconds", [])
+    graph_loader_reader_deltas = graph_loader.get("reader_event_deltas", [])
+    base_reader_delta = graph_loader_reader_deltas[0] if graph_loader_reader_deltas else {}
+    row = baseline.extract_summary(report_path, label, "auto")
+    row.update({
+        "parent_subprocess_wall_seconds": parent_wall,
+        "w16_2_run_wall_seconds": phase.get("w16_2_run_wall_seconds"),
+        "w16_9_run_wall_seconds": phase.get("w16_9_run_wall_seconds"),
+        "sidecar_prepare_wall_seconds": w169_helpers.get("_build_or_load_sidecar", {}).get("wall_seconds"),
+        "sidecar_reader_constructor_wall_seconds": sidecar_reader.get("constructor_wall_seconds"),
+        "runtime_reader_constructor_wall_seconds": runtime_reader.get("constructor_wall_seconds"),
+        "runtime_footer_sha256_wall_seconds": runtime_reader.get("footer_sha256_wall_seconds"),
+        "runtime_manifest_validation_wall_seconds": runtime_reader.get("manifest_validation_wall_seconds"),
+        "runtime_version_graph_validation_wall_seconds": runtime_reader.get("version_graph_validation_wall_seconds"),
+        "runtime_node_dag_validation_wall_seconds": runtime_reader.get("node_dag_validation_wall_seconds"),
+        "base_graph_tensor_loader_wall_seconds": graph_loader_calls[0] if graph_loader_calls else None,
+        "target_graph_tensor_loader_wall_seconds": graph_loader_calls[1] if len(graph_loader_calls) > 1 else None,
+        "base_leaf_read_decode_wall_seconds": base_reader_delta.get("leaf_read_decode_wall_seconds"),
+        "base_encoded_leaf_decode_integrity_wall_seconds": base_reader_delta.get("encoded_leaf_decode_integrity_wall_seconds"),
+        "base_inflate_wall_seconds": base_reader_delta.get("inflate_wall_seconds"),
+        "base_inverse_transform_wall_seconds": base_reader_delta.get("inverse_transform_wall_seconds"),
+        "base_leaf_sha256_wall_seconds": base_reader_delta.get("leaf_sha256_wall_seconds"),
+        "base_leaf_crc32_wall_seconds": base_reader_delta.get("leaf_crc32_wall_seconds"),
+        "base_logical_tensor_sha256_wall_seconds": base_reader_delta.get("logical_tensor_sha256_wall_seconds"),
+        "base_read_region_inclusive_wall_seconds": base_reader_delta.get("read_region_inclusive_wall_seconds"),
+        "base_read_tensor_inclusive_wall_seconds": base_reader_delta.get("read_tensor_inclusive_wall_seconds"),
+        "source_reference_loader_wall_seconds": helpers.get("_load_safetensors_into_mixed_model", {}).get("wall_seconds"),
+        "source_schema_scan_wall_seconds": (helpers.get("_validate_source_schema", {}).get("wall_seconds", 0.0) + helpers.get("_safetensors_schema", {}).get("wall_seconds", 0.0)),
+        "helper_timing_json": json.dumps(helpers, ensure_ascii=False, sort_keys=True),
+        "reader_events_json": json.dumps(events, ensure_ascii=False, sort_keys=True),
+        "timing_validation": "PASS",
+        "report_path": str(report_path),
+    })
+    return row
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="W16.10-B full startup and Base load phase timing (non-invasive overlay).")
+    parser.add_argument("--runs", type=int, default=3, help="Measured warm-cache runs after one primer")
+    parser.add_argument("--integrity-backend", choices=("gpu_sha256", "auto", "strict_readback"), default="gpu_sha256")
+    parser.add_argument("--hash-chunk-kib", type=int, default=16)
+    parser.add_argument("--threads", type=int, default=6)
+    parser.add_argument("--gpu-tile-mib", type=int, default=16)
+    parser.add_argument("--cache-mib", type=int, default=512)
+    parser.add_argument("--ram-reserve-mib", type=int, default=768)
+    parser.add_argument("--workspace-mib", type=int, default=128)
+    parser.add_argument("--gpu-reserve-mib", type=int, default=384)
+    parser.add_argument("--prompt-ids", default="1,42,314,2718")
+    parser.add_argument("--max-new-tokens", type=int, default=4)
+    parser.add_argument("--atol", type=float, default=1e-2)
+    parser.add_argument("--rtol", type=float, default=1e-2)
+    parser.add_argument("--skip-tests", action="store_true")
+    args = parser.parse_args()
+    if args.runs < 1 or args.hash_chunk_kib < 1 or args.threads < 1 or args.max_new_tokens < 1:
+        raise ValueError("runs, hash chunk, threads and max-new-tokens must be positive")
+    baseline.require_inputs()
+
+    output_dir = baseline.PROJECT_ROOT / "outputs" / "w16_10_runtime_hardening" / (
+        "phase_timing_" + datetime.now().strftime("%Y%m%d_%H%M%S")
+    )
+    output_dir.mkdir(parents=True, exist_ok=False)
+    print("RFS2 W16.10-B — full startup / Base load phase timing")
+    print("Package root:", baseline.PACKAGE_ROOT)
+    print("Model project root:", baseline.PROJECT_ROOT)
+    print("Python:", sys.executable)
+    print("Output:", output_dir)
+    print("Protocol: one auto primer +", args.runs, "measured auto runs")
+    print("Overlay: non-invasive; Runtime source files are not modified")
+
+    if not args.skip_tests:
+        print("\n[1/3] Compile package and run regression tests")
+        subprocess.run([sys.executable, "-m", "compileall", "-q", "rfs2", "tests"], cwd=baseline.PACKAGE_ROOT, check=True)
+        subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"], cwd=baseline.PACKAGE_ROOT, check=True)
+    else:
+        print("\n[1/3] Regression tests skipped by explicit request")
+
+    print("\n[2/3] Warm-cache primer")
+    primer = run_trial("warm_cache_primer", output_dir, args)
+    primer["is_warmup"] = True
+    rows: list[dict[str, Any]] = []
+    for index in range(1, args.runs + 1):
+        rows.append(run_trial(f"auto_profile_{index}", output_dir, args))
+
+    all_rows = [primer, *rows]
+    csv_path = output_dir / "w16_10_b_phase_timing_summary.csv"
+    json_path = output_dir / "w16_10_b_phase_timing_summary.json"
+    fields = list(all_rows[0].keys())
+    with csv_path.open("w", newline="", encoding="utf-8-sig") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(all_rows)
+
+    metric_keys = [
+        "parent_subprocess_wall_seconds",
+        "w16_2_run_wall_seconds",
+        "runtime_reader_constructor_wall_seconds",
+        "runtime_footer_sha256_wall_seconds",
+        "runtime_manifest_validation_wall_seconds",
+        "runtime_version_graph_validation_wall_seconds",
+        "runtime_node_dag_validation_wall_seconds",
+        "base_graph_tensor_loader_wall_seconds",
+        "base_leaf_read_decode_wall_seconds",
+        "base_encoded_leaf_decode_integrity_wall_seconds",
+        "base_inflate_wall_seconds",
+        "base_inverse_transform_wall_seconds",
+        "base_leaf_sha256_wall_seconds",
+        "base_leaf_crc32_wall_seconds",
+        "base_logical_tensor_sha256_wall_seconds",
+        "base_read_region_inclusive_wall_seconds",
+        "base_read_tensor_inclusive_wall_seconds",
+        "source_reference_loader_wall_seconds",
+    ]
+    medians = {}
+    for key in metric_keys:
+        values = [float(row[key]) for row in rows if isinstance(row.get(key), (int, float))]
+        medians[key] = _median(values)
+
+    summary = {
+        "stage": "W16.10_B_FULL_STARTUP_AND_BASE_PHASE_TIMING",
+        "ok": True,
+        "integrity_backend": args.integrity_backend,
+        "worker_policy": "auto",
+        "warmup": primer,
+        "trials": rows,
+        "median_warm_runs": medians,
+        "notes": [
+            "Parent subprocess wall includes Python startup, imports, CUDA extension/sidecar work, runtime work and process teardown.",
+            "w16_2_run_wall_seconds begins at W16.2 run() entry; it excludes Python interpreter startup and module imports.",
+            "Reader constructor includes footer/hash and manifest validation; its subphase timers are nested and must not be added again.",
+            "leaf_read_decode includes encoded_leaf_decode_integrity; do not add these values.",
+            "read_region and read_tensor are inclusive nested timers; they are not additive to leaf timers.",
+            "helper timing totals may be nested inside w16_2_run_wall_seconds.",
+            "Base reader deltas are captured during the first _load_model_from_recursive_graph call; target load is the second call.",
+            "No Runtime source file, archive, checkpoint, format contract, worker default or CUDA kernel is modified.",
+            "The overlay wraps functions at runtime and is active only when RFS_W16_10_B_TIMING=1.",
+        ],
+        "csv_report": str(csv_path),
+    }
+    with json_path.open("w", encoding="utf-8") as handle:
+        json.dump(summary, handle, ensure_ascii=False, indent=2)
+
+    print("\n[3/3] W16.10-B phase timing medians")
+    for key, value in medians.items():
+        print(f"{key:<55} {value if value is not None else 'n/a'}")
+    print("\nFull reports:", output_dir)
+    print("CSV:", csv_path)
+    print("JSON:", json_path)
+    print("W16.10-B PHASE TIMING COMPLETED")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        print(f"W16.10-B ERROR: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        raise SystemExit(2)
