@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import shutil
+import textwrap
 from datetime import datetime
 from pathlib import Path
 
@@ -104,7 +105,7 @@ def patch_public_forward(method: str) -> str:
     # The adapter branch is nested one level deeper than the base inference
     # branch. Locate each call structurally instead of assuming fixed spacing.
     for target in ("_adapter_inference_forward", "_inference_forward"):
-        tree = ast.parse(method)
+        tree = ast.parse(textwrap.dedent(method))
         calls = [
             node for node in ast.walk(tree)
             if isinstance(node, ast.Call)
@@ -147,7 +148,7 @@ def patch_public_forward(method: str) -> str:
         newline = "\n" if arg_line.endswith("\n") else ""
         lines.insert(arg_line_index + 1, indent + "last_token_only," + newline)
         method = "".join(lines)
-        ast.parse(method)
+        ast.parse(textwrap.dedent(method))
 
     return method
 
