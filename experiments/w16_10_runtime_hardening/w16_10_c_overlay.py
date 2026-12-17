@@ -326,13 +326,20 @@ def _install_builder_probe(w165: Any, state: dict[str, Any]) -> None:
             record["buffer_reference_written"] = True
         else:
             assert reference is not None
+            compatibility_problems = []
+            if reference.get("format") != "RFS-W16-10-C-STRUCTURAL-REFERENCE":
+                compatibility_problems.append("baseline reference manifest format is invalid")
+            if str(reference.get("torch_version")) != str(torch_mod.__version__):
+                compatibility_problems.append("Torch version differs from standard-builder reference")
+            if str(reference.get("model_class")) != record["model_class"]:
+                compatibility_problems.append("model class differs from standard-builder reference")
             expected_parameters = reference.get("parameters", [])
             expected_buffers = reference.get("buffers", [])
             expected_parameters_by_name = {x["name"]: x for x in expected_parameters}
             expected_buffers_by_name = {x["name"]: x for x in expected_buffers}
             actual_parameters_by_name = {x["name"]: x for x in snapshot["parameters"]}
             actual_buffers_by_name = {x["name"]: x for x in snapshot["buffers"]}
-            parameter_problems = []
+            parameter_problems = list(compatibility_problems)
             buffer_problems = []
             if set(actual_parameters_by_name) != set(expected_parameters_by_name):
                 parameter_problems.append("parameter-name set differs from standard builder")
@@ -445,10 +452,6 @@ def _install_base_load_verifier(w165: Any, state: dict[str, Any]) -> None:
             "parameter_count": len(parameters),
             "parameter_hashes_verified_after_copy": parameter_hashes_verified,
             "parameter_bytes_checked_after_copy": parameter_bytes_checked,
-            "all_parameters_match_graph_base": (
-                parameter_hashes_verified == len(parameters)
-                and not any("parameter" in item.lower() for item in problems)
-            ),
             "buffer_count": len(model_buffers),
             "graph_non_parameter_tensor_count": len(graph_buffer_names),
             "buffer_tensors_verified_against_graph": buffer_tensors_verified,
