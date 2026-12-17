@@ -179,12 +179,12 @@ def run_d13_post_apply_probe(torch: Any, w167: Any, w168: Any, w169: Any) -> dic
         w169._HASH_METRICS[tensor_name] = {"matched": True, "chunk_count": 1}
         return {"tensor": tensor_name, "committed": True}
 
-    old_apply: Any = None
     old_tiled: Any = None
     caught: str | None = None
+    token_is_target = False
     try:
         w168._apply_gpu_delta_provenance = fake_w168_apply
-        old_apply, old_tiled = w169._patch_hashing_apply()
+        _old_apply, old_tiled = w169._patch_hashing_apply()
         try:
             w168._apply_gpu_delta_provenance(
                 torch,
@@ -196,20 +196,17 @@ def run_d13_post_apply_probe(torch: Any, w167: Any, w168: Any, w169: Any) -> dic
             )
         except InjectedFault as exc:
             caught = str(exc)
+            token = w167._TRUSTED_RESIDENT.get("synthetic.weight")
+            token_is_target = bool(token and token.get("sha256") == "t" * 64)
     finally:
-        if old_apply is not None:
-            w168._apply_gpu_delta_provenance = old_apply
-        else:
-            w168._apply_gpu_delta_provenance = original_apply
+        w168._apply_gpu_delta_provenance = original_apply
         if old_tiled is not None:
             w168._apply_tiled_xor_ring = old_tiled
         w167._TRUSTED_RESIDENT = original_trusted
         w169._HASH_METRICS = original_metrics
         w169._ACTIVE_TENSOR_NAME = original_active_name
 
-    token = w167._TRUSTED_RESIDENT.get("synthetic.weight")
     parameter_after = parameter.detach().cpu().tolist()
-    token_is_target = bool(token and token.get("sha256") == "t" * 64)
     bytes_are_target = all(value == 0x2A for value in parameter_after)
     reproduced = caught is not None and token_is_target and bytes_are_target
     return {
