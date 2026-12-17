@@ -1,6 +1,6 @@
 # W16.10-D — Source Audit (RU)
 
-**Статус:** D-A AUDIT COMPLETE / CRITICAL GAPS FOUND  
+**Статус:** D-A AUDIT COMPLETE / D-B CPU GAPS REPRODUCED / CRITICAL GAPS FOUND  
 **Ветка:** `rfs2/w16-10-d-fault-hardening`  
 **Область:** аудит пути W16.5 → W16.7 → W16.8 → W16.9, Reader и существующих fault-oriented тестов. Это не production certification и не доказательство атомарности.
 
@@ -152,3 +152,16 @@ Harness содержит две CPU-only synthetic probes:
 BAT использует W16 Python 3.11 venv и локальный `RFS2_SOURCE_ROOT`; пути соответствуют текущей рабочей машине и могут быть исправлены в BAT при иной структуре каталогов. Запуск не читает/изменяет `.rfsrf`, не создаёт CUDA allocations и не меняет runtime source.
 
 **Фактический запуск пока не выполнен.** Код добавлен в GitHub ветку; до пользовательского локального запуска D-B остаётся IMPLEMENTED / NOT EXECUTED. Синтаксис и runtime-совместимость на пользовательском Python 3.11 ещё не подтверждены исполнением.
+
+
+## 11. D-B CPU characterization — пользовательский запуск
+
+На Windows-машине пользователя harness был скачан с commit-pinned URL и прошёл проверку SHA-256. Фактическая среда: Python 3.11.9, PyTorch 2.5.1+cu121. Итоговый JSON сообщил `REPRODUCED_KNOWN_GAPS_NOT_PASS`, exit code 0, `fault_matrix_pass=false`.
+
+**D-B-01:** реальный W16.7 orchestration loop вызвал обработчики `first` и `second`. Контролируемая ошибка во втором обработчике оставила первый параметр равным `[11.0, 12.0]`, второй — Base `[3.0, 4.0]`. Это подтверждает отсутствие whole-model rollback между per-tensor commits.
+
+**D-B-02 / D13:** после инъекции сбоя на post-apply metrics lookup байты тестового параметра остались Target `[42, 42, 42, 42, 42, 42, 42, 42]`, а Target trust token остался зарегистрирован. W16.9 wrapper seam был реальным; нижний успешный W16.8 apply и установка token были смоделированы stub-функцией, поэтому результат является детерминированной boundary characterization, а не GPU integration proof.
+
+Обе пробы CPU-only. Поле `cuda_available=true` означает только доступность CUDA в Python environment и не доказывает, что probes исполнялись на GPU. Пользовательский архив не открывался/не изменялся; Runtime source не изменялся.
+
+**Обновлённая оценка:** D-A завершён для доступного source baseline; D-B CPU characterization выполнена, две известных gap boundaries воспроизведены. Полная D01–D14 fault matrix не запускалась и не прошла acceptance. D-C/D-D остаются открытыми; не объявлять model-level atomicity, cancellation, concurrency safety, cleanup semantics или duplicate-commit safety доказанными.
