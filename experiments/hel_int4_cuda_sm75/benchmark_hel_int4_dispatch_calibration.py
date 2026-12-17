@@ -108,7 +108,10 @@ def benchmark_one(loader, extension, name, device, token_counts, warmup, repeats
     for token_count in token_counts:
         x = None
         try:
+            # Match the model's [batch, sequence, hidden] Linear input.
+            # The fused candidate flattens this to [M, K], as the runtime does.
             x = torch.randn(
+                1,
                 token_count,
                 in_features,
                 device=device,
@@ -129,14 +132,16 @@ def benchmark_one(loader, extension, name, device, token_counts, warmup, repeats
                 return output
 
             def fused():
-                return extension.linear(
-                    x,
+                flattened = x.reshape(-1, in_features).contiguous()
+                output = extension.linear(
+                    flattened,
                     layer.qweight,
                     layer.scales,
                     out_features,
                     in_features,
                     group_size,
                 )
+                return output.reshape(*x.shape[:-1], out_features)
 
             with torch.inference_mode():
                 reference = baseline()
