@@ -218,3 +218,21 @@ Guarded patcher завершился сообщением `W16.10-D13 patch appl
 **Актуальная оценка:** D13 — **PATCHED LOCALLY; CPU REGRESSION SUITE PASSED (14/14)**. Это подтверждает поведение wrapper boundary в синтетических CPU tests, а не работу на реальном CUDA device: новые tests используют fake tiled/hash seams и не исполняют GPU kernel. Отдельный GPU integration run ещё нужен, прежде чем объявлять GPU-path fault recovery проверенным.
 
 D-B-01 всё ещё подтверждает отсутствие whole-model rollback при ошибке на более позднем параметре; D13 patch этот gap не затрагивает. D01–D14 matrix целиком не пройдена; неприменимые пункты и отсутствующие API/seams не переводить в PASS. Архивы и checkpoints этим patch/test запуском не проверялись и не изменялись по представленному логу.
+
+
+## 15. D13 targeted GPU integration — пользовательский результат
+
+На локальной Windows-машине пользователя запущена commit-pinned GPU integration seam probe. Source SHA-256 gate подтвердил exact local identities W16.7 c9a2ff06…, W16.8 1864d1b7… и patched W16.9 fbbfeaa3…, совпадающие с полными значениями, записанными в W16_10_D_FAULT_HARDENING_DESIGN_RU.md.
+
+Устройство и toolchain: NVIDIA GeForce GTX 1650 / SM75, PyTorch 2.5.1+cu121, CUDA 12.1, nvcc и MSVC обнаружены. W16.9 CUDA SHA-256 extension загрузился и прошёл известный SHA-256 known-answer self-test.
+
+Все три проверки завершились PASS:
+- W16.8 tiled CUDA XOR round-trip на 196,731 byte, 7 tiles в каждом направлении; Target и Base совпали с CPU byte oracle.
+- Успешный W16.9/D13 Target path: GPU chunk SHA-256 13 чанков, Target bytes/token сохранены, transient metrics очищены.
+- Post-apply fault rollback: fault после Target verification/token; обратный XOR выполнен реальным W16.8 CUDA path; Base SHA восстановлен реальным W16.7 tiled GPU-to-pinned-host path; Base token прошёл _trusted_base_matches; transient state очищен.
+
+Final status: PASS_GPU_D13_INTEGRATION_SEAM, exit code 0. Тестовые Target/Base SHA-256 и полный JSON result приведены в разделе 17 design doc.
+
+Ограничение: Reader metadata/footer и Delta decoder были synthetic boundaries. Настоящий .rfsrf не открывался; full graph-reader-decode-runtime end-to-end не проверялся. Production source и archive не менялись.
+
+**D13 status:** guarded patch applied locally; 14/14 W16.9 CPU tests passed; targeted D13 GPU rollback seam passed на GTX 1650 SM75. Не распространять этот результат на всю D01–D14 matrix. Отдельный D-B-01 whole-model partial-update gap остаётся; model-level transaction, cancellation, concurrency и прочие несуществующие seams остаются открытыми/непроверенными.
