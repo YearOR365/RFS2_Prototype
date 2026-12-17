@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-"""Opt-in W16.10-B profiling overlay. Does not modify RFS2 source files."""
+"""Opt-in W16.10-B/C profiling overlay. Does not modify RFS2 source files."""
 
 import os
 import sys
@@ -8,7 +8,8 @@ import time
 import threading
 from typing import Any
 
-if os.environ.get("RFS_W16_10_B_TIMING") == "1":
+if (os.environ.get("RFS_W16_10_B_TIMING") == "1" or
+        os.environ.get("RFS_W16_10_C_MODE") in {"baseline_profile", "skip_parameter_init"}):
     _STATE: dict[str, Any] = {
         "reader_events": [],
         "helper_calls": {},
@@ -276,6 +277,11 @@ if os.environ.get("RFS_W16_10_B_TIMING") == "1":
         # profile captures both Base and Target reference-load calls.
         _wrap_helper(w167, "_tracked_load_safetensors_into_mixed_model", _STATE["helper_calls"])
 
+        c_mode = os.environ.get("RFS_W16_10_C_MODE", "")
+        if c_mode in {"baseline_profile", "skip_parameter_init"}:
+            from w16_10_c_overlay import install as install_w16_10_c
+            install_w16_10_c(w165, _STATE)
+
         def wrap_stage_run(owner: Any, stage: str) -> None:
             original = owner.run
             if getattr(original, "_w16_10_b_wrapped", False):
@@ -316,6 +322,7 @@ if os.environ.get("RFS_W16_10_B_TIMING") == "1":
                 "helper_calls": _STATE["helper_calls"],
                 "w16_9_helper_calls": _STATE["w16_9_helper_calls"],
                 "reader_open_events": _STATE["reader_events"],
+                "w16_10_c_initialization": _STATE.get("w16_10_c"),
                 "overlay_installed": _STATE["installed"],
                 "python_executable": sys.executable,
                 "timing_semantics": [
