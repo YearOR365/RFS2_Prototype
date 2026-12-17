@@ -191,6 +191,7 @@ def run_trial(label: str, output_dir: Path, args: argparse.Namespace) -> dict[st
         raise RuntimeError("W16.10-B report validation failed: " + "; ".join(problems))
 
     phase = report["w16_10_b_phase_timing"]
+    process_memory = phase.get("process_memory_peak", {})
     events = phase.get("reader_open_events", [])
     sidecar_reader = next((item for item in events if item.get("verify_footer_requested") is False), {})
     runtime_reader = next((item for item in events if item.get("verify_footer_requested") is True), {})
@@ -270,6 +271,10 @@ def run_trial(label: str, output_dir: Path, args: argparse.Namespace) -> dict[st
         ),
         "host_to_device_bytes": apply.get("host_to_device_bytes"),
         "gpu_peak_allocated_bytes": report.get("max_cuda_peak_allocated_bytes"),
+        "process_peak_working_set_bytes": process_memory.get("peak_working_set_bytes"),
+        "process_peak_pagefile_usage_bytes": process_memory.get("peak_pagefile_usage_bytes"),
+        "process_memory_counters_available": process_memory.get("available"),
+        "process_memory_measurement": process_memory.get("measurement"),
         "target_full_tensor_sha256_readback_direct": (
             report.get("w16_9_backend_selection", {}).get("selected") == "w16_7_strict_readback_sha256"
         ),
