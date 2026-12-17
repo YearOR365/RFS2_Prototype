@@ -297,3 +297,33 @@ Guarded patcher сообщил `W16.10-D13 patch applied.` Изменены дв
 **Что подтверждено:** локальный W16.9 source patch применён после exact-source SHA guards; три детерминированных CPU regression cases и все прежние W16.9 unit tests прошли. В post-apply exception case тест проверяет возврат bytes к Base и восстановление Base trust; rollback failure приводит к invalidation trust; happy path сохраняет Target.
 
 **Границы доказательства:** три новых теста используют синтетические CPU tensors и fake tiled/hash seams; CUDA kernel/device execution не подтверждён. Это не GPU integration test и не полная проверка fault matrix. D13 считается **PATCHED + CPU REGRESSION TESTS PASSED**, но GPU integration validation остаётся открытой. D-B-01 — partial update нескольких параметров без whole-model rollback — не исправлен этим изменением. Полная D01–D14 acceptance остаётся **NOT PASS / INCOMPLETE**; D09, D10, D12 и D14 требуют API/seams, описанных в матрице.
+
+
+## 17. D13 GPU integration seam — пользовательский прогон на GTX 1650
+
+Пользователь выполнил commit-pinned GPU integration probe через Windows BAT. Source identity gate прошёл: локальные модули точно совпали с ожидаемыми SHA-256:
+- W16.7: c9a2ff06045490a58ae1b01769f9cc05920153d0c2c275e21df6c0f97da086ea.
+- W16.8: 1864d1b7878d398493bd187a15ffe4679392e828ad1d36ed4ac5a5cc6dbde4ea.
+- W16.9 (после локального D13 patch): fbbfeaa30b11ce7f01f9deebb1259754c6567021ebf726f94c4b674fdc57db6b.
+
+Фактическая среда:
+- NVIDIA GeForce GTX 1650, compute capability 7.5 (SM75).
+- PyTorch 2.5.1+cu121, CUDA 12.1.
+- CUDA Toolkit 12.1 nvcc.exe и MSVC host compiler были обнаружены.
+- W16.9 CUDA SHA-256 extension успешно собран/загружен и прошёл known-answer self-test.
+
+**Результаты — все три GPU проверки PASS:**
+
+1. cuda_tiled_xor_roundtrip — W16.8 реальный CUDA tiled XOR обработал 196,731 bytes с tile 32 KiB: 7 tiles вперёд и 7 назад. Полученные Target и восстановленный Base совпали с точными CPU byte-oracle SHA-256. Ring сообщил 0 внутренних D2H bytes; отдельная проверка oracle читала результат обратно на CPU.
+2. d13_gpu_successful_target_path — нормальный путь через W16.9 wrapper оставил точные Target bytes, прошёл GPU SHA-256 для 13 чанков, сохранил Target trust token и очистил transient metrics.
+3. d13_gpu_post_apply_fault_rollback — fault был внедрён после Target chunk verification и установки Target trust token. D13 реально выполнил обратный W16.8 CUDA XOR, затем W16.7 tiled GPU-to-pinned-host Base SHA-256 readback. Base восстановлен байт-в-байт; SHA-256 совпал; Base trust token восстановлен и прошёл проверку _trusted_base_matches; transient metrics и active tensor context очищены.
+
+Контрольные SHA-256 тестового payload:
+- Target: 2aef3e5ade70510c61e1433e7e5f805a07624be8893388ab7603b300d11955d6.
+- Base: 1308398e426e4c955c1d4d2b7f78a729acba1f27f32099c61bbf7fa39360ced5.
+
+Итоговый report: PASS_GPU_D13_INTEGRATION_SEAM, exit code 0.
+
+**Точная граница доказательства:** W16.7/W16.8/W16.9 и CUDA операции исполнялись реально на GTX 1650. Reader metadata/footer flag и результат Delta decoder были синтетическими; тест не открывал настоящий .rfsrf archive и не проверял full end-to-end graph/reader/decode path. Ни runtime source, ни архив не изменялись этим GPU probe.
+
+**Обновлённая оценка:** D13 теперь подтверждён на трёх уровнях: guarded local patch application, 14/14 W16.9 CPU unit tests, и targeted GPU integration seam на SM75. Это закрывает целевую D13 post-apply rollback boundary в пределах проверенного seam. Это не означает, что прошла вся D01–D14 fault matrix: D-B-01 whole-model partial update остаётся открытым; concurrency/cancellation/whole-model transaction и прочие отсутствующие API/seams не получают PASS от этого теста. Следующий отдельный этап — D-C/D-D fault matrix и проектирование model-level failure semantics.
