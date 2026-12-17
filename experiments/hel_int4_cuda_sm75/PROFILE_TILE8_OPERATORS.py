@@ -28,6 +28,37 @@ def sync_cuda() -> None:
     torch.cuda.synchronize(torch.device("cuda:0"))
 
 
+def event_time_us(event, *attribute_names: str) -> float:
+    """Read profiler time fields across PyTorch's CUDA/device naming variants."""
+    for name in attribute_names:
+        try:
+            value = getattr(event, name)
+        except (AttributeError, RuntimeError, TypeError):
+            continue
+        if value is not None:
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                continue
+    return 0.0
+
+
+def print_top(rows: list[dict], title: str, sort_key: str, limit: int) -> None:
+    print("=" * 100)
+    print(title)
+    print("=" * 100)
+    selected = sorted(rows, key=lambda item: item[sort_key], reverse=True)[:limit]
+    print(f"{'OPERATOR':58} {'CALLS':>9} {sort_key.upper():>16}")
+    print("-" * 100)
+    for row in selected:
+        name = row["operator"]
+        if len(name) > 57:
+            name = name[:54] + "..."
+        print(f"{name:58} {row['calls']:>9} {row[sort_key]:>15.3f}")
+    if not selected:
+        print("(no profiler events)")
+
+
 def main() -> int:
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA unavailable")
@@ -118,6 +149,8 @@ def main() -> int:
         trace_path = report_dir / f"hel_tile8_trace_{stamp}.json"
         csv_path = report_dir / f"hel_tile8_operators_{stamp}.csv"
 
+        # Export trace before formatting the tabular summary so that the
+        # detailed timeline survives even if a reporting field is unavailable.
         prof.export_chrome_trace(str(trace_path))
         events = prof.key_averages()
 
@@ -125,13 +158,22 @@ def main() -> int:
         for event in events:
             rows.append({
                 "operator": event.key,
-                "calls": event.count,
-                "self_cpu_ms": event.self_cpu_time_total / 1000.0,
-                "cpu_total_ms": event.cpu_time_total / 1000.0,
-                "self_cuda_ms": event.self_cuda_time_total / 1000.0,
-                "cuda_total_ms": event.cuda_time_total / 1000.0,
+                "calls": int(event.count),
+                "self_cpu_ms": event_time_us(
+                    event, "self_cpu_time_total"
+                ) / 1000.0,
+                "cpu_total_ms": event_time_us(
+                    event, "cpu_time_total"
+                ) / 1000.0,
+                "self_gpu_ms": event_time_us(
+                    event, "self_device_time_total", "self_cuda_time_total"
+                ) / 1000.0,
+                "gpu_total_ms": event_time_us(
+                    event, "device_time_total", "cuda_time_total"
+                ) / 1000.0,
             })
-        rows.sort(key=lambda item: item["self_cuda_ms"], reverse=True)
+
+        rows.sort(key=lambda item: item["self_gpu_ms"], reverse=True)
 
         with csv_path.open("w", newline="", encoding="utf-8-sig") as handle:
             writer = csv.DictWriter(
@@ -141,23 +183,17 @@ def main() -> int:
                     "calls",
                     "self_cpu_ms",
                     "cpu_total_ms",
-                    "self_cuda_ms",
-                    "cuda_total_ms",
+                    "self_gpu_ms",
+                    "gpu_total_ms",
                 ],
             )
             writer.writeheader()
             writer.writerows(rows)
 
-        print("=" * 80)
-        print("TOP GPU OPERATORS")
-        print("=" * 80)
-        print(events.table(sort_by="self_cuda_time_total", row_limit=35))
+        print_top(rows, "TOP GPU OPERATORS (self GPU time)", "self_gpu_ms", 35)
+        print_top(rows, "TOP CPU OPERATORS (self CPU time)", "self_cpu_ms", 25)
 
-        print("=" * 80)
-        print("TOP CPU OPERATORS")
-        print("=" * 80)
-        print(events.table(sort_by="self_cpu_time_total", row_limit=25))
-
+        gpu_time_sum = sum(row["self_gpu_ms"] for row in rows)
         print("=" * 80)
         print("PROFILE SUMMARY")
         print("=" * 80)
@@ -165,6 +201,12 @@ def main() -> int:
         print("Baseline calls:", calls["baseline"])
         print(f"Peak allocated VRAM: {peak_allocated:.1f} MB")
         print(f"Peak reserved VRAM:  {peak_reserved:.1f} MB")
+        print(f"Summed self GPU event time: {gpu_time_sum:.3f} ms")
+        if gpu_time_sum <= 0:
+            print(
+                "WARNING: This PyTorch build did not expose per-operator GPU "
+                "time fields. Use the Chrome trace for the CUDA timeline."
+            )
         print("CSV:", csv_path)
         print("Chrome trace:", trace_path)
         print("PROFILING COMPLETED")
