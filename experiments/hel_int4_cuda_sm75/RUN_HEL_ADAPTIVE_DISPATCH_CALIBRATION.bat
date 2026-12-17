@@ -50,7 +50,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='
 if errorlevel 1 goto :fail
 
 echo.
-echo [1/2] Dispatch calibration smoke test (8 matrices)...
+echo [1/3] Dispatch calibration smoke test (8 matrices)...
 ".venv\Scripts\python.exe" ".\hel_int4_cuda_sm75\benchmark_hel_int4_dispatch_calibration.py" --limit 8 --tokens 128 512 1024 2048 --warmup 1 --repeats 2
 if errorlevel 1 goto :fail
 
