@@ -72,7 +72,7 @@ def build_extension():
         name="hel_rfs2_groupwise_int4_sm75",
         sources=[str(CPP_SOURCE), str(CUDA_SOURCE)],
         extra_cflags=["/O2"],
-        extra_cuda_cflags=["-O3", "-std=c++17"],
+        extra_cuda_cflags=["-O3", "-std=c++20", "-Xcompiler=/Zc:preprocessor"],
         with_cuda=True,
         verbose=True,
     )
