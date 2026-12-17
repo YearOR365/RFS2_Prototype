@@ -253,3 +253,37 @@ path no longer reduced the measured peak allocation at that context length.
 These are two-repeat, user-supplied local measurements, not CI results.
 The candidate remains opt-in. See
 \`PREFILL_CONTEXT_SWEEP_RESULTS.md\` for all raw rows and calculation details.
+
+## Experimental Vec8 Tile16 prefill candidate (benchmark-only)
+
+A Tile16 launch variant is now available through the standalone CUDA extension
+for controlled projection-only A/B testing. It reuses the same Vec8 INT4
+weight decode and increases the token tile from 8 to 16. The normal runtime
+dispatch is intentionally unchanged and continues to use validated Tile8.
+Do not edit the runtime dispatch or enable Tile16 in chat based only on this
+microbenchmark.
+
+The benchmark compares legacy scalar, Vec8 Tile4, Vec8 Tile8 and Vec8 Tile16
+on all 98 real RFS2 projection matrices, validates each candidate against the
+legacy output, and reports aggregate CUDA-event time by context length. The
+default lengths are 128, 256, 512 and 1024 tokens, with two measured repeats.
+
+Run from an x64 Native Tools Command Prompt for VS 2022, at the project root:
+
+\`\`\`cmd
+set "CUDA_HOME=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.5"
+set "CUDA_PATH=%CUDA_HOME%"
+set "PATH=%CUDA_HOME%\bin;%PATH%"
+set "TORCH_CUDA_ARCH_LIST=7.5"
+set "MAX_JOBS=2"
+set "PYTHONPATH=%CD%\vendor\RFS2_Prototype;%CD%"
+.venv\Scripts\python.exe .\hel_int4_cuda_sm75\test_hel_int4_cuda.py
+.venv\Scripts\python.exe .\hel_int4_cuda_sm75\benchmark_hel_int4_prefill_tile16.py --tokens 128 256 512 1024 --warmup 1 --repeats 2
+\`\`\`
+
+The first command rebuilds the extension from the current \`hel_int4_ext.cpp\`
+and \`hel_int4_kernel.cu\`. The second tests Tile16 on all 98 matrices and writes
+\`reports/hel_int4_prefill_tile16_ab_*.csv\`. If compilation, parity or resource
+limits fail, keep Tile8 unchanged. Tile16 is only a candidate; a full-model
+context sweep is warranted only if Tile16 reliably beats Tile8 across the
+real matrices and contexts without unacceptable resource use.
