@@ -130,6 +130,19 @@ Auto имеет на 2.087% лучшую медиану Target switch. Разн�
 Вывод: **W16.10-A repeated screening PASS / COMPLETE.**
 ## W16.10-B — Phase timing and integrity-mode comparison
 
+### W16.10-B source-report audit
+
+Перед изменением кода проверены полные JSON auto_repeat_1 и workers4_repeat_1. Важная поправка к исходному плану: W16.9 уже публикует много Delta-phase timers. Нельзя повторно инструментировать их без необходимости.
+
+Уже есть: Delta payload read/decode wall, Base copy/hash, CPU XOR, GPU XOR event + pipeline wall, per-tensor GPU device event и host-stage copy, target hash, per-tensor GPU chunk hash, commit, H2D/D2H bytes, host-stage peak и reader counters. Все эти поля остаются; их семантику надо описать, а не дублировать.
+
+Недостающая детализация сосредоточена в Base graph path. Сейчас graph_load выдаёт один load_seconds плюс reader counters (3196 leaf decodes, 6118 node visits, ~2.829 GB decoded raw bytes); footer verification и manifest parse имеют счётчики вызова, но не отдельные длительности. GPU layer transfer записывается отдельно.
+
+Есть важная асимметрия сравнения: graph_load после операции сообщает CPU-resident tensors, затем отдельно измеряется GPU layer transfer; source_reference_load уже включает 2,417,205,248 bytes copied to CUDA и source SHA checks. Поэтому старое сравнение 27 s vs 5.8 s не является строго одинаковой границей измерения. W16.10-B обязан сравнить одинаковое конечное device residency либо представить CPU/GPU варианты отдельно.
+
+Подробный фазовый контракт: [W16_10_B_PHASE_TIMING_DESIGN_RU.md](W16_10_B_PHASE_TIMING_DESIGN_RU.md).
+
+
 After W16.10-A, add measurement fields with distinct semantics:
 
 - graph reader construction / archive footer validation;
