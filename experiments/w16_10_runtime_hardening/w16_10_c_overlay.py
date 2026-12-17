@@ -429,22 +429,43 @@ def _install_base_load_verifier(w165: Any, state: dict[str, Any]) -> None:
         model_buffers = dict(model.named_buffers())
         graph_parameter_names = set(parameters)
         graph_buffer_names = set(reader.tensors) - graph_parameter_names
-        if set(model_buffers) != graph_buffer_names:
+
+        # Transformers 4.46.3 has one model-level RoPE inv_freq buffer in
+        # addition to the 72 per-layer buffers present in this RFS graph.
+        # GPTNeoXModel.forward() uses this root buffer to create shared
+        # position_embeddings, which are then passed into each layer. It is
+        # configuration-derived and must match every archived per-layer copy.
+        derived_rope_name = "gpt_neox.rotary_emb.inv_freq"
+        derived_rope_buffer = model_buffers.get(derived_rope_name)
+        graph_model_buffer_names = set(model_buffers) - {derived_rope_name}
+        if graph_model_buffer_names != graph_buffer_names:
             problems.append(
-                "model buffer names do not exactly match Recursive Family non-parameter tensors"
+                "model buffers, excluding the one documented root RoPE buffer, "
+                "do not exactly match Recursive Family non-parameter tensors"
             )
+        if derived_rope_buffer is None:
+            problems.append(f"missing expected model-level derived buffer {derived_rope_name}")
 
         buffer_bytes_checked = 0
         buffer_tensors_verified = 0
+        layer_rope_tensors_verified = 0
+        root_rope_matches_all_layer_copies = derived_rope_buffer is not None
         buffer_started = time.perf_counter()
-        for name, buffer in model_buffers.items():
-            if name not in graph_buffer_names:
+        root_rope_raw = (
+            _raw_numpy(derived_rope_buffer, torch_mod)
+            if derived_rope_buffer is not None else None
+        )
+        for name in sorted(graph_buffer_names):
+            buffer = model_buffers.get(name)
+            if buffer is None:
+                problems.append(f"{name}: graph structural buffer is absent from model")
                 continue
             array = reader.read_tensor(str(version), name)
             source_array = np.array(array, copy=True, order="C", subok=False)
             source_tensor = torch_mod.from_numpy(source_array)
             if tuple(source_tensor.shape) != tuple(buffer.shape) or source_tensor.dtype != buffer.dtype:
                 problems.append(f"{name}: model buffer dtype/shape differs from graph tensor")
+                del source_tensor, source_array, array
                 continue
             actual_raw = _raw_numpy(buffer, torch_mod)
             source_raw = source_tensor.contiguous().reshape(-1).view(torch_mod.uint8).numpy().reshape(-1)
@@ -453,7 +474,22 @@ def _install_base_load_verifier(w165: Any, state: dict[str, Any]) -> None:
                 problems.append(f"{name}: model structural buffer bytes differ from graph Base tensor")
             else:
                 buffer_tensors_verified += 1
+
+            if name.endswith(".attention.rotary_emb.inv_freq"):
+                layer_rope_tensors_verified += 1
+                if root_rope_raw is None or not np.array_equal(root_rope_raw, source_raw):
+                    root_rope_matches_all_layer_copies = False
+
             del source_tensor, source_array, array
+
+        if layer_rope_tensors_verified != 24:
+            problems.append(
+                f"expected 24 archived per-layer RoPE buffers, got {layer_rope_tensors_verified}"
+            )
+        if not root_rope_matches_all_layer_copies:
+            problems.append(
+                "derived root RoPE inv_freq does not match every archived per-layer Base copy"
+            )
 
         buffer_verify_wall = time.perf_counter() - buffer_started
         total_wall = time.perf_counter() - started
@@ -463,13 +499,19 @@ def _install_base_load_verifier(w165: Any, state: dict[str, Any]) -> None:
             "parameter_count": len(parameters),
             "parameter_hashes_verified_after_copy": parameter_hashes_verified,
             "parameter_bytes_checked_after_copy": parameter_bytes_checked,
-            "buffer_count": len(model_buffers),
+            "model_buffer_count": len(model_buffers),
             "graph_non_parameter_tensor_count": len(graph_buffer_names),
-            "buffer_tensors_verified_against_graph": buffer_tensors_verified,
-            "buffer_bytes_checked_against_graph": buffer_bytes_checked,
-            "all_buffers_match_graph_base_exactly": (
-                set(model_buffers) == graph_buffer_names
-                and buffer_tensors_verified == len(model_buffers)
+            "graph_buffer_tensors_verified": buffer_tensors_verified,
+            "graph_buffer_bytes_checked": buffer_bytes_checked,
+            "derived_model_buffer_names": [derived_rope_name] if derived_rope_buffer is not None else [],
+            "derived_root_rope_matches_all_24_graph_layer_copies": (
+                root_rope_matches_all_layer_copies and layer_rope_tensors_verified == 24
+            ),
+            "all_model_buffers_verified": (
+                set(model_buffers) == graph_buffer_names | {derived_rope_name}
+                and buffer_tensors_verified == len(graph_buffer_names)
+                and root_rope_matches_all_layer_copies
+                and layer_rope_tensors_verified == 24
             ),
             "buffer_verify_wall_seconds": buffer_verify_wall,
             "total_post_load_verification_wall_seconds": total_wall,
