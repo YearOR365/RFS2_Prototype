@@ -1,7 +1,7 @@
 # W16.10 — Runtime Hardening: Baseline Audit and Worker Screening
 
 **Дата:** 2026-12-17  
-**Статус:** W16.10-A screening завершён; повторный сравнительный runner подготовлен; W16.10-B/C ещё не выполнены. Рабочая реализация Runtime не менялась.
+**Статус:** W16.10-A screening и повторные замеры завершены (PASS); рабочая policy для дальнейших измерений — auto. W16.10-B/C ещё не выполнены. Рабочая реализация Runtime не менялась.
 
 ## Цель W16.10
 
@@ -109,6 +109,25 @@ The runner does not edit the graph archive, checkpoint files, model/runtime sour
 
 Критерии для каждого запуска: `ok=true`, целостность всех параметров, нулевой target-data D2H, совпадение generated token IDs, ошибки prefill/decode в пределах `atol`, 290 GPU SHA-256 параметров и 2 CPU full-SHA fallback параметра. Runner не меняет worker default и не модифицирует Runtime, архивы или исходные checkpoint. Пока замеры не выполнены на локальной машине, выбор политики не считается завершённым.
 
+### W16.10-A repeated policy results — завершено
+
+Отчёт: [W16_10_A_REPEATED_POLICY_RESULTS_RU.md](W16_10_A_REPEATED_POLICY_RESULTS_RU.md). Исходные локальные JSON/CSV отчёты загружены в каталог [repeat_20261217_181217](https://github.com/YearOR365/RFS2_Prototype/tree/main/repeat_20261217_181217) на main.
+
+После одного исключённого из статистики warm-up выполнено три auto и три workers=4 запуска в чередующемся порядке; все measured trials имеют sidecar cache hit.
+
+| Метрика | auto (n=3) | workers=4 (n=3) |
+|---|---:|---:|
+| Target switch median | **10.083339 s** | 10.298305 s |
+| Target switch range | 9.958357–10.925017 s | 10.142131–10.752228 s |
+| Delta decode wall median | **5.362080 s** | 5.560229 s |
+| Payload read median (nested in decode) | 2.183354 s | **1.765754 s** |
+| Graph load median | 25.664924 s | 25.701055 s |
+
+Auto имеет на 2.087% лучшую медиану Target switch. Разница небольшая, поэтому фиксированный workers=4 не принимается. Для последующих W16.10-B измерений использовать auto; глобальный default Runtime не менять.
+
+Корректность: 6/6 measured reports ok=true; все 292 параметра проверены; 290 GPU chunk-SHA параметров / 147,650 chunks и 2 CPU full-SHA fallback; target tensor data D2H = 0; prefill/decode max absolute error = 0.0; generated token IDs совпали; dependency nodes read = 0. Peak CUDA allocated = 2,559,967,744 bytes. validation_problems=[]
+
+Вывод: **W16.10-A repeated screening PASS / COMPLETE.**
 ## W16.10-B — Phase timing and integrity-mode comparison
 
 After W16.10-A, add measurement fields with distinct semantics:
@@ -151,4 +170,4 @@ Test corrupted/missing Delta leaf, invalid Base trust token, archive/footer mism
 
 ## Next decision
 
-The initial worker screening is complete. Run the prepared repeated auto vs workers=4 protocol and inspect its saved reports before selecting a policy. Then move to W16.10-B phase instrumentation and the GPU-SHA versus strict-readback integrity comparison.
+W16.10-A initial and repeated worker screening are complete. Use auto for W16.10-B experiments; do not change the Runtime's global worker default. Proceed to W16.10-B phase instrumentation and the GPU-SHA versus strict-readback integrity comparison.
