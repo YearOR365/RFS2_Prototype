@@ -264,3 +264,23 @@ Feasibility probe подготовлена:
 Probe будет использовать точные локальные SHA W16.5–W16.9, реальные W16.7/W16.6 функции и synthetic CPU graph/reader. Она проверит fault до/после второго parameter commit, reverse order, unsupported topology preflight и fail-closed trust invalidation при rollback failure.
 
 **Статус:** design completed; probe PREPARED / NOT RUN; production code unchanged. D-B-01 remains OPEN until probe evidence, followed by guarded W16.7 patch and regression review.
+
+
+## 17. D-B-01 feasibility result и W16.7 guarded patch prepared
+
+Пользовательская CPU synthetic feasibility probe завершилась `PASS_REVERSE_ROLLBACK_FEASIBILITY`. Exact SHA identity gate прошёл для W16.5–W16.9. Проверены:
+- reverse-incompatible topology отклоняется до mutation;
+- fault перед вторым parameter commit → первый параметр восстанавливается в Base;
+- fault после второго commit → параметры восстанавливаются в обратном порядке second → first;
+- недоступный Base leaf при rollback → model POISONED и все trust tokens invalidated.
+
+На основе результата подготовлен W16.7 guarded patcher:
+`experiments/w16_10_runtime_hardening/w16_10_db01_apply_patch.py`
+и runner:
+`experiments/w16_10_runtime_hardening/RUN_W16_10_D_B01_MODEL_TRANSACTION_PATCH_AND_TEST.bat`.
+
+Patcher требует exact original W16.7 SHA и supporting SHA для W16.5/W16.6/W16.8/W16.9 и существующего W16.7 test module. До записи он компилирует in-memory patch + новые тесты, сохраняет pristine W16.7 backup, затем добавляет reverse preflight, attempted-parameter journal, reverse W16.6 apply, post-rollback Base SHA verification и fail-closed POISONED state.
+
+Новый test module создаёт patcher: `tests/test_rfs2_w16_10_model_transaction.py`. Он проверяет fault before/after second commit, reverse restore order, reverse topology preflight и rollback failure/token clearing. BAT затем запускает прежние W16.7 regression tests и четыре новых D-B-01 tests.
+
+**До пользовательского прогона:** code patch PREPARED / NOT APPLIED; production source unchanged; main unchanged. Probe feasibility result сам по себе не является production acceptance. Ограничения: CPU synthetic graph/reader, no real .rfsrf, no CUDA. Предложенный wrapper обеспечивает failure rollback на границе синхронного apply call, но не concurrent inference isolation/serving publication. D-B-01 остаётся OPEN до локального patch/test result.
