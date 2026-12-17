@@ -22,6 +22,7 @@ from transformers import AutoConfig
 
 from core.mistral.int4_runtime import RFS2Int4LayerLoader
 import core.mistral.int4_runtime as int4_runtime
+import core.mistral.hel_int4_cuda_backend as hel_int4_backend
 from core.mistral.mistral_model import RFS2MistralModel
 from core.mistral.text_generator import RFS2TextGenerator
 from core.mistral.lora import LoRAConfig
@@ -122,6 +123,11 @@ def run_prefill_trial(
         raise RuntimeError(
             "Adaptive prefill must account for all 98 projections; "
             f"fused={fused_calls}, baseline={baseline_calls}."
+        )
+    if mode == "fused" and dispatch_mode == "auto" and hel_int4_backend._PROFILE is None:
+        raise RuntimeError(
+            "Adaptive mode did not load a compatible calibration profile. "
+            "Check reports/hel_int4_dispatch_profile_sm75.json and its GPU/build metadata."
         )
 
     peak_gpu_mb = (
