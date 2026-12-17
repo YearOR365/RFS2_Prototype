@@ -236,3 +236,31 @@ Final status: PASS_GPU_D13_INTEGRATION_SEAM, exit code 0. Тестовые Targe
 Ограничение: Reader metadata/footer и Delta decoder были synthetic boundaries. Настоящий .rfsrf не открывался; full graph-reader-decode-runtime end-to-end не проверялся. Production source и archive не менялись.
 
 **D13 status:** guarded patch applied locally; 14/14 W16.9 CPU tests passed; targeted D13 GPU rollback seam passed на GTX 1650 SM75. Не распространять этот результат на всю D01–D14 matrix. Отдельный D-B-01 whole-model partial-update gap остаётся; model-level transaction, cancellation, concurrency и прочие несуществующие seams остаются открытыми/непроверенными.
+
+
+## 16. D-B-01 model rollback — exact-source design
+
+W16.7 `_adaptive_apply_version_to_model` последовательно проходит параметры и вызывает per-tensor helper. При exception на более позднем tensor ранее завершённые commits остаются. W16.6 `_apply_recursive_delta_to_parameter` даёт verified per-tensor pipeline: Base SHA → host/pinned reconstruction → Target SHA → commit copy. Она не образует model-wide transaction.
+
+Проверен возможный rollback без полного snapshot модели: вызывать W16.6 для конкретного уже committed parameter в обратном направлении (`base_version=target_version`, `target_version=base_version`). При обратимом graph W16.5 collector представляет исходные Base leafs как replacement payloads, проверяет resident Target SHA и Base SHA до commit. Это позволяет восстановить только изменённые параметры в reverse commit order, не удерживая полную копию модели в VRAM.
+
+Но reverse graph traversal **не универсально симметричен**. Например, прямой Base SPLIT → Target XOR-root допустим, тогда как обратный target SPLIT не paired с Base XOR и collector откажет. Поэтому обязательны reverse-plan preflight всех параметров до первого forward commit. Если preflight не проходит, транзакция не должна начинать mutation.
+
+Предложенная семантика:
+- ordered logical journal для committed + in-flight tensor;
+- при fault SHA-классификация resident bytes как Base / Target / unknown;
+- Target восстанавливается реальным W16.6 reverse apply;
+- Base пропускается;
+- unknown hash или любая rollback ошибка → удалить все resident trust tokens и пометить model `POISONED`;
+- после полного rollback проверить Base hashes и восстановить сохранённые Base tokens с актуальными pointer/version/device;
+- только после этого сообщать `transaction_aborted_rolled_back`.
+
+Данная схема не создаёт полную модель-копию и не меняет steady-state VRAM footprint. Она добавляет archive decode/transfer стоимость только при аварийном rollback. Это failure atomicity на границе функции для одного синхронного updater, но не atomic visibility для параллельных inference readers; serving publication/lock остаётся отдельной задачей.
+
+Feasibility probe подготовлена:
+- `experiments/w16_10_runtime_hardening/w16_10_db01_reverse_rollback_probe.py`
+- `experiments/w16_10_runtime_hardening/RUN_W16_10_D_B01_REVERSE_ROLLBACK_PROBE.bat`
+
+Probe будет использовать точные локальные SHA W16.5–W16.9, реальные W16.7/W16.6 функции и synthetic CPU graph/reader. Она проверит fault до/после второго parameter commit, reverse order, unsupported topology preflight и fail-closed trust invalidation при rollback failure.
+
+**Статус:** design completed; probe PREPARED / NOT RUN; production code unchanged. D-B-01 remains OPEN until probe evidence, followed by guarded W16.7 patch and regression review.
