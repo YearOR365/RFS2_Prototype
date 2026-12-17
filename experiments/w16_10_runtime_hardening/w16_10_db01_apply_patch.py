@@ -28,7 +28,7 @@ def _sha(path: Path) -> str:
 def _patch_runtime(source: str) -> str:
     if PATCH_MARKER in source:
         return source
-    signature = "def _adaptive_apply_version_to_model(\\n"
+    signature = "def _adaptive_apply_version_to_model(\n"
     if source.count(signature) != 1:
         raise RuntimeError("Expected exactly one W16.7 _adaptive_apply_version_to_model function")
     updated = source.replace(
@@ -39,7 +39,7 @@ def _patch_runtime(source: str) -> str:
     marker = "def run(args: argparse.Namespace) -> dict[str, Any]:"
     if updated.count(marker) != 1:
         raise RuntimeError("Expected exactly one W16.7 run() insertion point")
-    return updated.replace(marker, WRAPPER.strip() + "\\n\\n\\n" + marker, 1)
+    return updated.replace(marker, WRAPPER.strip() + "\n\n\n" + marker, 1)
 
 
 def main() -> int:
@@ -83,11 +83,11 @@ def main() -> int:
     if test_file.exists():
         raise RuntimeError(f"Refusing to overwrite existing test file: {test_file}")
 
-    newline = "\\r\\n" if b"\\r\\n" in raw_runtime else "\\n"
-    runtime_text = raw_runtime.decode("utf-8").replace("\\r\\n", "\\n")
-    updated = _patch_runtime(runtime_text).replace("\\n", newline)
+    newline = "\r\n" if b"\r\n" in raw_runtime else "\n"
+    runtime_text = raw_runtime.decode("utf-8").replace("\r\n", "\n")
+    updated = _patch_runtime(runtime_text).replace("\n", newline)
     patched_runtime = updated.encode("utf-8")
-    test_bytes = TEST_SOURCE.replace("\\n", newline).encode("utf-8")
+    test_bytes = TEST_SOURCE.replace("\n", newline).encode("utf-8")
 
     backup = runtime.with_name(runtime.name + ".w16_10_db01.bak")
     if backup.exists():
