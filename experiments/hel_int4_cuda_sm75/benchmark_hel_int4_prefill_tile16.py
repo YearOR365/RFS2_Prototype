@@ -205,7 +205,7 @@ def main() -> int:
     parser.add_argument("archive", nargs="?", default=str(DEFAULT_ARCHIVE))
     parser.add_argument("--tokens", type=int, nargs="+", default=[128, 256, 512, 1024])
     parser.add_argument("--warmup", type=int, default=1)
-    parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument(
         "--limit",
         type=int,
@@ -277,7 +277,7 @@ def main() -> int:
 
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    report = REPORT_DIR / f"hel_int4_prefill_ab_{stamp}.csv"
+    report = REPORT_DIR / f"hel_int4_prefill_tile16_ab_{stamp}.csv"
     fieldnames = list(all_rows[0].keys())
     with report.open("w", newline="", encoding="utf-8-sig") as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames)
