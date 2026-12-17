@@ -63,7 +63,7 @@ def _median(values: list[float]) -> float | None:
     return statistics.median(values) if values else None
 
 
-def _summarize_backend(rows: list[dict[str, Any]]) -> dict[str, Any]:
+def _summarize_backend(rows: list[dict[str, Any]], atol: float) -> dict[str, Any]:
     metrics: dict[str, Any] = {}
     for key in METRIC_KEYS:
         values = [
@@ -89,7 +89,9 @@ def _summarize_backend(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "all_logits_errors_within_atol": bool(rows)
         and all(
             isinstance(row.get("prefill_max_absolute_error"), (int, float))
+            and row.get("prefill_max_absolute_error") <= atol
             and isinstance(row.get("decode_max_absolute_error"), (int, float))
+            and row.get("decode_max_absolute_error") <= atol
             for row in rows
         ),
         "all_gpu_sidecar_cache_hits": (
@@ -165,6 +167,7 @@ def main() -> int:
         print(f"\n[2/3] Warm-cache primer: {backend_name}", flush=True)
         row = phase.run_trial(f"{backend_name}_warmup", output_dir, args)
         row["is_warmup"] = True
+        row["paired_trial_index"] = None
         warmups[backend_name] = row
 
     trials: list[dict[str, Any]] = []
@@ -203,7 +206,7 @@ def main() -> int:
             )
 
     summaries = {
-        name: _summarize_backend(rows)
+        name: _summarize_backend(rows, args.atol)
         for name, rows in by_backend.items()
     }
 
@@ -233,7 +236,15 @@ def main() -> int:
 
     summary = {
         "stage": "W16.10_B_GPU_SHA256_VS_STRICT_READBACK",
-        "ok": all(item["all_ok"] and item["all_timing_validation_pass"] for item in summaries.values()),
+        "ok": all(
+            item["all_ok"]
+            and item["all_timing_validation_pass"]
+            and item["all_parameter_integrity_verified"]
+            and item["all_token_parity_passed"]
+            and item["all_logits_errors_within_atol"]
+            and item["all_gpu_sidecar_cache_hits"] is not False
+            for item in summaries.values()
+        ),
         "worker_policy": "auto",
         "measured_pairs_per_backend": args.runs,
         "warmups": warmups,
