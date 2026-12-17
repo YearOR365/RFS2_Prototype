@@ -94,6 +94,40 @@ Overlay измеряет reader constructor, footer SHA, manifest validation, ve
 
 Запуск: `python experiments/w16_10_runtime_hardening/w16_10_b_phase_timing_runner.py --runs 3` из корня package repository при установленном `RFS2_PROJECT_ROOT`. Рекомендуемый Windows launcher закрепляет commit и подготавливает MSVC/CUDA 12.1 environment.
 
+## 5B. Сравнение GPU chunk-SHA256 и strict-readback — runner подготовлен
+
+Создан отдельный paired runner: `experiments/w16_10_runtime_hardening/w16_10_b_integrity_comparison_runner.py`. Он вызывает тот же фазовый overlay и тот же W16.9 runtime entry point, но выполняет два integrity режима в чередующемся порядке:
+
+- один warm-up для `gpu_sha256` (создаёт целевой sidecar);
+- один warm-up для `strict_readback`;
+- затем measured pairs с чередованием порядка: GPU→strict, strict→GPU, GPU→strict для трёх пар.
+
+Measured GPU-SHA trials обязаны сообщать `sidecar_cache_hit=true`; холодная подготовка sidecar исключается из сравнения warm measured runs, но остаётся в warm-up report. Для обоих режимов используются одинаковые graph/checkpoints, prompt, token count, tile, reserves, cache limit, hash chunk size и worker policy `auto`.
+
+### Разные acceptance gates по backend
+
+Изначальный общий критерий `target_data_d2h_bytes == 0` применим только к GPU chunk-SHA path. Он был заменён backend-aware validation:
+
+- **GPU chunk-SHA:** selected backend = `custom_cuda_sha256_chunks`; 290 GPU SHA parameter tensors + 2 CPU full-SHA fallback = 292; все chunks проверены; Target parameter data D2H = 0; sidecar reader без footer scan присутствует; основной reader всё равно выполняет footer SHA.
+- **Strict readback:** selected backend = `w16_7_strict_readback_sha256`; подтверждена per-tensor target SHA-256 verification для всех 292 параметров; Target D2H должен быть ненулевым, так как это прямое чтение GPU Target bytes для CPU full-tensor SHA. Это не failure.
+- **Оба режима:** footer SHA обязательна; graph tensor loader timing присутствует; report `ok=true`; prefill/decode ошибки не выше `atol`; generated token IDs совпадают.
+
+GPU chunk-SHA и strict-readback являются разными integrity mechanisms. GPU-SHA проверяет независимые chunk digests, полученные из source full-tensor hashes, ранее сверенных с authenticated graph target hashes; это не следует описывать как повторный расчёт canonical whole-tensor SHA на GPU. Strict-readback прямо пересчитывает полный SHA-256 каждого Target tensor на CPU после bounded D2H readback.
+
+### Что попадёт в comparison summary
+
+Для каждого backend сохраняются median/min/max по трём measured runs, а также:
+- parent subprocess wall (полный процессный интервал);
+- reader constructor, footer, manifest/DAG и Base leaf phases;
+- Base graph load, post-load GPU transfer и direct source reference timings;
+- Target switch, Delta read/decode, GPU XOR и commit timers;
+- H2D / Target D2H bytes и peak CUDA allocation;
+- integrity coverage, logits errors и token parity.
+
+Legacy report `elapsed_seconds` публикуется отдельно: он не включает все pre-run construction/open/preflight phases. Subphase и inclusive timers не складываются повторно. Python overlay добавляет измерительный overhead; это диагностическая серия. При выявлении устойчивой разницы производительности её надо подтвердить без overlay до изменения Runtime defaults.
+
+Запуск выполняется Windows BAT, который скачивает файлы с закреплённого commit и задаёт CUDA 12.1 / MSVC environment. Полный BAT предоставляется отдельно; локальное выполнение и результаты пока не подтверждены.
+
 ## 6. Acceptance criteria
 
 - каждый phase timer имеет документированный start/end и единицы измерения;
