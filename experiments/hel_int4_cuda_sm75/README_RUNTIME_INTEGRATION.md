@@ -222,3 +222,34 @@ Run from the project root:
 
 For a safer first pass on a memory-constrained GPU, run
 \`--lengths 128 256 512\` and then add 1024 separately.
+
+
+### Target-GPU result — prefill context sweep
+
+The user ran the context sweep on the GTX 1650 / SM75 with two measured
+repeats per mode and one warmup. The same model/adapter instance was used for
+all trials. Each fused prefill made exactly 98 successful INT4 calls; baseline
+made zero. Full-model logits remained close:
+
+- 128 tokens: cosine 0.99999690, relative RMSE 0.001140.
+- 256 tokens: cosine 0.99999702, relative RMSE 0.000972.
+- 512 tokens: cosine 0.99999756, relative RMSE 0.000908.
+- 1024 tokens: cosine 0.99999690, relative RMSE 0.001724.
+
+| Context | Baseline median | Fused median | Speedup | Fused prefill rate |
+|---:|---:|---:|---:|---:|
+| 128 | 3.481 s | 1.443 s | **2.41x** | 88.7 tok/s |
+| 256 | 6.230 s | 2.926 s | **2.13x** | 87.5 tok/s |
+| 512 | 10.489 s | 5.943 s | **1.76x** | 86.2 tok/s |
+| 1024 | 20.243 s | 12.315 s | **1.64x** | 83.2 tok/s |
+
+The relative speedup decreases as context grows, while the absolute time saved
+increases from 2.04 s at 128 tokens to 7.93 s at 1024 tokens. This suggests
+that non-projection work and/or longer-context behavior increasingly limits
+the full-model prefill; it does not by itself identify the remaining bottleneck.
+At 1024 tokens, peak allocated VRAM was 2656.95 MB in both modes, so the fused
+path no longer reduced the measured peak allocation at that context length.
+
+These are two-repeat, user-supplied local measurements, not CI results.
+The candidate remains opt-in. See
+\`PREFILL_CONTEXT_SWEEP_RESULTS.md\` for all raw rows and calculation details.
