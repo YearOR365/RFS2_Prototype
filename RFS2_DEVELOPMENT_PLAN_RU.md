@@ -489,9 +489,13 @@ W16.10-A полностью закрыт. Повторная warm-cache сери
 
 Ключевая исследовательская задача — объяснить разницу между ~25.7 s median graph load через .rfsrf и ~5.7–5.8 s direct source load. Не менять archive/family format и не ослаблять integrity ради ускорения.
 
-После B — W16.10-C fault hardening: corrupted/missing Delta, invalid Base trust token, footer/hash mismatch, CUDA failure, rollback failure и interrupted switch. Критерий: failed Target никогда не публикуется как active; подтверждённая Base/last-good version остаётся доступной.
+W16.10-C — deferred parameter initialization — выполнен отдельной экспериментальной серией на Pythia-1.4B / GPT-NeoX в ветке rfs2/w16-10-runtime-hardening. Standard builder reference составил 55.122 s; candidate build median — 0.953 s; builder-only speedup — 57.83x, экономия — 98.27%. Проведены три измеряемых candidate run. Все прошли: 292/292 Base parameter hashes, 72/72 archived structural buffers с документированными точными dtype normalizations, 73/73 model buffers vs standard builder, Target integrity, D2H=0 и точный prefill/decode/token parity. Полный процесс всё ещё занимал 56.99–59.66 s: ускорение относится только к model construction, а не к полному archive load. Полный отчёт и raw reports: https://github.com/YearOR365/RFS2_Prototype/tree/main/model_init_20261217_201423.
 
-**Статус:** W16.10-A initial screening и повторные измерения — COMPLETE / PASS; W16.10-B — NEXT; W16.10-C — PENDING.
+W16.10-C принят как COMPLETE / PASS только для проверенной конфигурации. Он не включён в Runtime: экспериментальный global monkeypatch PyTorch initializers не годится как production API. Отдельный дизайн безопасного opt-in API с architecture adapter, meta parameter slots, eager buffers, tied-weight checks, integrity gate и atomic publication подготовлен в W16_10_C_PARAMETER_INIT_API_DESIGN_RU.md в ветке rfs2/w16-10-runtime-hardening. Это design proposal, не реализованная возможность.
+
+После B — W16.10-D fault hardening: corrupted/missing Delta, invalid Base trust token, footer/hash mismatch, CUDA failure, rollback failure и interrupted switch. Критерий: failed Target никогда не публикуется как active; подтверждённая Base/last-good version остаётся доступной.
+
+**Статус:** W16.10-A initial screening и повторные измерения — COMPLETE / PASS; W16.10-C deferred parameter initialization — COMPLETE / PASS для Pythia-1.4B на протестированном окружении; W16.10-B — NEXT; W16.10-D fault hardening — PENDING.
 
 ---
 
