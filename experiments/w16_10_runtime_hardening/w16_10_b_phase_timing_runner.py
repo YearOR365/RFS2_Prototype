@@ -174,7 +174,10 @@ def run_trial(label: str, output_dir: Path, args: argparse.Namespace) -> dict[st
         "base_logical_tensor_sha256_wall_seconds": base_reader_delta.get("logical_tensor_sha256_wall_seconds"),
         "base_read_region_inclusive_wall_seconds": base_reader_delta.get("read_region_inclusive_wall_seconds"),
         "base_read_tensor_inclusive_wall_seconds": base_reader_delta.get("read_tensor_inclusive_wall_seconds"),
-        "source_reference_loader_wall_seconds": helpers.get("_load_safetensors_into_mixed_model", {}).get("wall_seconds"),
+        "source_reference_loader_wall_seconds": helpers.get("_tracked_load_safetensors_into_mixed_model", {}).get("wall_seconds"),
+        "source_reference_loader_calls": helpers.get("_tracked_load_safetensors_into_mixed_model", {}).get("calls"),
+        "source_reference_base_loader_wall_seconds": (helpers.get("_tracked_load_safetensors_into_mixed_model", {}).get("samples_wall_seconds", [None, None]) + [None, None])[0],
+        "source_reference_target_loader_wall_seconds": (helpers.get("_tracked_load_safetensors_into_mixed_model", {}).get("samples_wall_seconds", [None, None]) + [None, None])[1],
         "source_schema_scan_wall_seconds": (helpers.get("_validate_source_schema", {}).get("wall_seconds", 0.0) + helpers.get("_safetensors_schema", {}).get("wall_seconds", 0.0)),
         "helper_timing_json": json.dumps(helpers, ensure_ascii=False, sort_keys=True),
         "reader_events_json": json.dumps(events, ensure_ascii=False, sort_keys=True),
@@ -268,6 +271,8 @@ def main() -> int:
         "base_read_region_inclusive_wall_seconds",
         "base_read_tensor_inclusive_wall_seconds",
         "source_reference_loader_wall_seconds",
+        "source_reference_base_loader_wall_seconds",
+        "source_reference_target_loader_wall_seconds",
     ]
     medians = {}
     for key in metric_keys:
@@ -284,7 +289,9 @@ def main() -> int:
         "median_warm_runs": medians,
         "notes": [
             "Parent subprocess wall includes Python startup, imports, CUDA extension/sidecar work, runtime work and process teardown.",
-            "w16_2_run_wall_seconds begins at W16.2 run() entry; it excludes Python interpreter startup and module imports.",
+            "W16.5 run wall begins at W16.5.run entry and includes model construction; W16.7 and W16.8 run timers are nested wrappers.",
+            "W16.9 run wall also includes CUDA SHA backend setup and sidecar preparation; parent subprocess wall additionally includes interpreter startup, imports and teardown.",
+            "The legacy report elapsed_seconds starts after model construction, reader open, schema checks and preflight; it is not full process startup time.",
             "Reader constructor includes footer/hash and manifest validation; its subphase timers are nested and must not be added again.",
             "leaf_read_decode includes encoded_leaf_decode_integrity; do not add these values.",
             "read_region and read_tensor are inclusive nested timers; they are not additive to leaf timers.",
