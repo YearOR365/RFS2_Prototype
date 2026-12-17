@@ -138,5 +138,5 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("linear_prefill_legacy", &hel_int4_linear_prefill_legacy,
           "Legacy scalar INT4 prefill kernel (A/B benchmark only)");
     m.def("linear_prefill_vec8", &hel_int4_linear_prefill_vec8,
-          "Experimental vec8 INT4 prefill; token_tile must be 4 or 8");
+          "Experimental vec8 INT4 prefill; token_tile must be 4, 8 or 16");
 }
