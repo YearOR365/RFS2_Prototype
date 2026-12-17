@@ -314,6 +314,40 @@ def run_trial(
     return row
 
 
+def _validate_environment() -> dict[str, Any]:
+    import torch
+    import transformers
+
+    if sys.version_info[:3] != (3, 11, 9):
+        raise RuntimeError(f"W16.10-C requires Python 3.11.9 from the W16.10-B environment; got {sys.version}")
+    if str(torch.__version__) != "2.5.1+cu121":
+        raise RuntimeError(f"W16.10-C requires PyTorch 2.5.1+cu121; got {torch.__version__}")
+    if str(torch.version.cuda) != "12.1":
+        raise RuntimeError(f"W16.10-C requires PyTorch CUDA 12.1; got {torch.version.cuda}")
+    if str(transformers.__version__) != "4.46.3":
+        raise RuntimeError(f"W16.10-C requires Transformers 4.46.3; got {transformers.__version__}")
+    if not torch.cuda.is_available():
+        raise RuntimeError("W16.10-C requires a working CUDA device; CUDA is unavailable")
+    device = torch.cuda.get_device_properties(0)
+    capability = tuple(int(x) for x in torch.cuda.get_device_capability(0))
+    if capability != (7, 5):
+        raise RuntimeError(f"W16.10-C expects GTX 1650 / SM75; got {device.name} capability={capability}")
+    if str(torch.get_default_dtype()) != "torch.float32":
+        raise RuntimeError(
+            "PyTorch default dtype must be float32 before W16.10-C starts; "
+            f"got {torch.get_default_dtype()}"
+        )
+    return {
+        "python": sys.version,
+        "torch": str(torch.__version__),
+        "torch_cuda": str(torch.version.cuda),
+        "transformers": str(transformers.__version__),
+        "device_name": str(device.name),
+        "compute_capability": list(capability),
+        "default_dtype_before_runner": str(torch.get_default_dtype()),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="W16.10-C: skip redundant Parameter initialization and prove exact RFS Base/structural state."
@@ -333,6 +367,7 @@ def main() -> int:
     parser.add_argument("--rtol", type=float, default=1e-2)
     parser.add_argument("--skip-tests", action="store_true")
     args = parser.parse_args()
+    environment = _validate_environment()
 
     if args.runs < 1 or args.threads < 1 or args.max_new_tokens < 1 or args.hash_chunk_kib < 1:
         raise ValueError("runs, threads, max-new-tokens and hash chunk must be positive")
@@ -350,6 +385,7 @@ def main() -> int:
     print("Package root:", baseline.PACKAGE_ROOT)
     print("Model project root:", baseline.PROJECT_ROOT)
     print("Python:", sys.executable)
+    print("Environment:", json.dumps(environment, ensure_ascii=False))
     print("Output:", output_dir)
     print("Standard builder: normal PyTorch / Transformers initialization")
     print("Candidate builder: skip writes only to registered nn.Parameter storage")
