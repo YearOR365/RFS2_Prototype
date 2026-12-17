@@ -430,7 +430,7 @@ def _install_base_load_verifier(w165: Any, state: dict[str, Any]) -> None:
             if name not in graph_buffer_names:
                 continue
             array = reader.read_tensor(str(version), name)
-            source_array = np.ascontiguousarray(array)
+            source_array = np.array(array, copy=True, order="C", subok=False)
             source_tensor = torch_mod.from_numpy(source_array)
             if tuple(source_tensor.shape) != tuple(buffer.shape) or source_tensor.dtype != buffer.dtype:
                 problems.append(f"{name}: model buffer dtype/shape differs from graph tensor")
