@@ -18,3 +18,13 @@ It reports parity and CUDA-event timings, then writes a CSV under reports/.
 The sum of per-matrix timings is an aggregate projection-only measure, not
 whole-model latency and not tokens/second. A model-level chat comparison is
 still required separately with fixed generation settings.
+
+
+## Prefill kernel revision
+
+The current experimental CUDA kernel now uses a 4-token tile for inputs with
+more than one token. One CTA processes one output row across four input tokens,
+reusing each decoded INT4 weight and scale across those token rows. Single-token
+decode keeps the original one-token kernel. Rebuild the extension after updating
+hel_int4_kernel.cu, then rerun this benchmark to measure whether the tiled path
+improves prompt processing on the target GTX 1650.
