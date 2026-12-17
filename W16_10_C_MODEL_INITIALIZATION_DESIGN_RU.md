@@ -36,18 +36,21 @@ GPT-NeoX на установленной версии Transformers может и
 
 Кандидат создаётся в отдельном процессе с теми же Torch/Transformers, seed и CPU thread count. До загрузки RFS сравниваются:
 - полное множество параметров, их shapes/dtypes/devices;
-- все 72 buffer-тензора по имени, shape, dtype, device, размеру и SHA-256.
+- все 73 buffer-тензора HF-модели по имени, shape, dtype, device, размеру и SHA-256.
 
-Для текущего GPT-NeoX граф содержит 72 non-parameter тензора — attention bias, masked bias и rotary `inv_freq` для 24 слоёв.
+Важное уточнение по Transformers 4.46.3: HF GPTNeoXModel регистрирует дополнительный корневой buffer `gpt_neox.rotary_emb.inv_freq`. Он создаётся из конфигурации и используется в `GPTNeoXModel.forward()` для общих position embeddings. В RFS manifest находятся 72 per-layer non-parameter тензора; корневого buffer там нет. Поэтому этот один buffer не считается пропущенным архивным весом: после загрузки Base он должен побайтно совпасть с каждым из 24 архивных `gpt_neox.layers.*.attention.rotary_emb.inv_freq` буферов.
+
+Для текущего GPT-NeoX граф содержит 72 non-parameter тензора — attention bias, masked bias и rotary `inv_freq` для 24 слоёв. HF-модель содержит 73 buffers: эти 72 плюс производный корневой `gpt_neox.rotary_emb.inv_freq`.
 
 ## 4. Независимая проверка после загрузки Base
 
 Сразу после штатного `_load_model_from_recursive_graph(..., "step142000")`, но до перемещения Transformer stack на CUDA и до inference, overlay выполняет независимые проверки:
 
 1. Для каждого из 292 model parameters вычисляет SHA-256 уже скопированных байтов в модели и сравнивает его с Base SHA-256 из Recursive Family manifest.
-2. Проверяет, что набор model buffers точно соответствует 72 non-parameter тензорам graph.
-3. Для каждого buffer читает Base tensor через `RFSRecursiveFamilyReader.read_tensor()`. Этот вызов сохраняет стандартную проверку integrity листьев и полного логического тензора.
-4. Побайтно сравнивает полученный graph tensor с соответствующим buffer стандартно/кандидатно построенной модели.
+2. Проверяет, что 72 model buffers за исключением единственного корневого `gpt_neox.rotary_emb.inv_freq` точно соответствуют 72 non-parameter тензорам graph.
+3. Для каждого из 72 archived buffers читает Base tensor через `RFSRecursiveFamilyReader.read_tensor()`. Этот вызов сохраняет стандартную проверку integrity листьев и полного логического тензора.
+4. Побайтно сравнивает полученный graph tensor с соответствующим model buffer.
+5. Отдельно побайтно сравнивает корневой `gpt_neox.rotary_emb.inv_freq` с каждым из 24 archived per-layer RoPE buffers. Все 24 копии должны совпасть с корневым буфером.
 
 Таким образом, проверяются и фактические веса после копирования, и buffers как до загрузки относительно стандартного конструктора, так и после загрузки относительно архива.
 
@@ -75,9 +78,10 @@ GPT-NeoX на установленной версии Transformers может и
 **PASS возможен только при выполнении всех условий:**
 - кандидат действительно пропустил initializer writes в зарегистрированные Parameter storage;
 - все 292 parameter schema совпадают со standard builder;
-- все 72 buffer hashes совпадают со standard builder;
+- все 73 HF buffer hashes совпадают со standard builder;
 - все 292 post-copy parameter hashes совпадают с graph Base;
-- все 72 buffers совпадают побайтно с graph Base;
+- все 72 archived buffers совпадают побайтно с graph Base;
+- дополнительный корневой RoPE buffer совпадает с каждой из 24 архивных per-layer копий;
 - W16.9 integrity, zero Target D2H и inference parity сохранены.
 
 Любая проблема со схемой, buffer hash, post-copy parameter hash или inference parity означает FAIL. В таком случае нельзя продвигать no-init путь в Runtime.
@@ -97,8 +101,8 @@ Overlay opt-in, не редактирует `rfs2/` runtime source. Не мен�
 
 Подготовленные файлы ещё не исполнены в пользовательском Windows/PyTorch 2.5.1+cu121 окружении. В частности, до локального прогона остаётся проверить:
 - что все необходимые Tensor initializer methods перехватываются именно в установленной сборке PyTorch;
-- что baseline и candidate buffers совпадают;
-- что все 292 post-copy hashes и 72 buffer comparisons проходят;
+- что все 73 baseline/candidate HF buffers совпадают;
+- что все 292 post-copy hashes, 72 archived buffer comparisons и root RoPE comparison проходят;
 - что фактическая экономия на конструкторе превосходит instrumentation overhead.
 
 Пока локальный прогон не завершён, W16.10-C считается **prepared / not yet validated**, а не PASS.
