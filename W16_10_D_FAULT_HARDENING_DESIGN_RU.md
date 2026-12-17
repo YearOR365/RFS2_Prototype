@@ -327,3 +327,61 @@ Guarded patcher сообщил `W16.10-D13 patch applied.` Изменены дв
 **Точная граница доказательства:** W16.7/W16.8/W16.9 и CUDA операции исполнялись реально на GTX 1650. Reader metadata/footer flag и результат Delta decoder были синтетическими; тест не открывал настоящий .rfsrf archive и не проверял full end-to-end graph/reader/decode path. Ни runtime source, ни архив не изменялись этим GPU probe.
 
 **Обновлённая оценка:** D13 теперь подтверждён на трёх уровнях: guarded local patch application, 14/14 W16.9 CPU unit tests, и targeted GPU integration seam на SM75. Это закрывает целевую D13 post-apply rollback boundary в пределах проверенного seam. Это не означает, что прошла вся D01–D14 fault matrix: D-B-01 whole-model partial update остаётся открытым; concurrency/cancellation/whole-model transaction и прочие отсутствующие API/seams не получают PASS от этого теста. Следующий отдельный этап — D-C/D-D fault matrix и проектирование model-level failure semantics.
+
+
+## 18. D-B-01 — проект model-level failure rollback
+
+### 18.1. Подтверждённая структура update path
+
+Точный source bundle показывает две разные границы:
+- W16.6 `_apply_recursive_delta_to_parameter` создаёт host/pinned staging для одного параметра, проверяет входной Base SHA-256, декодирует XOR/replace leaves, проверяет Target SHA-256 и только затем выполняет один commit copy. Это **per-tensor** validation/commit boundary.
+- W16.7 `_adaptive_apply_version_to_model` последовательно обходит `model.named_parameters()`, вызывает W16.8/GPU путь либо W16.6 fallback и добавляет tensor report после успешного возврата helper. При исключении на следующем параметре уже выполненные предыдущие per-tensor commits остаются в model storage. Общего model-level rollback в этой функции нет.
+
+W16.7 CPU fallback использует W16.6 с обратимо направляемыми аргументами версии; W16.9 D13 wrapper относится к GPU provenance path и не должен переиспользоваться для восстановления через W16.6 fallback.
+
+### 18.2. Предпочтительный вариант: logical reverse journal
+
+Не рекомендуется делать безусловный полный clone модели в VRAM/RAM: для крупной FP16 модели это удваивает resident footprint и может сделать переход невозможным на GPU с 4 GiB.
+
+Предпочтительная гипотеза — transaction journal без копирования весов:
+1. До первого изменения параметра заранее построить reverse plan для **каждого** параметра через `_collect_target_leaf_groups(reader, name, target_version, base_version)`. Проверить split geometry, shapes, dtype, roots и наличие обратимых leaf operations. Если preflight хотя бы одного параметра не прошёл, отклонить транзакцию **до первого commit**.
+2. Во время прямого прохода вести ordered journal: текущий in-flight tensor плюс список tensor names, per-tensor commit которых подтвердился. Сохранять Base/Target SHA-256 и исходный Base trust token, но не копировать весь tensor payload.
+3. При исключении обходить journal в обратном порядке. Для каждого кандидата классифицировать resident state:
+   - SHA == Base: tensor не был изменён либо уже восстановлен; пропустить.
+   - SHA == Target: вызвать реальный W16.6 helper в обратном направлении `base=target_version, target=base_version`. W16.6 сверит Target перед восстановлением и Base перед commit.
+   - SHA не совпал ни с Base, ни с Target: считать tensor повреждённым и прекращать rollback с fail-closed статусом.
+4. После обратного прохода проверить Base SHA всех параметров транзакции и восстановить только те trust tokens, которые существовали до транзакции, обновив `data_ptr`, PyTorch `_version` и `device`.
+5. Если любой rollback шаг или финальная проверка не прошли: удалить все trust tokens модели, выставить model state `POISONED`, не разрешать повторный update/inference на этом объекте и потребовать discard/reinitialize.
+6. При полном rollback вернуть состояние Base и выбросить исходное исключение как `transaction_aborted_rolled_back`, добавив имена восстановленных параметров и время rollback.
+
+Для обратного восстановления следует использовать W16.6 verified host/pinned path, даже если прямой переход использовал W16.8/W16.9 GPU XOR. Это намеренный failure-only fallback: W16.9 sidecar содержит chunk hashes прямого Target и не должен ошибочно применяться к Base как к ожидаемому Target.
+
+### 18.3. Reverse topology gate — обязательное условие
+
+`_collect_target_leaf_groups` использует операцию **target node** для определения преобразования. Поэтому направленный обход нельзя без проверки считать симметричным для любого допустимого graph:
+- При одинаковой split geometry на Base/Target split roots обратный проход может представить Base leafs как replacement leaves.
+- При Base root SPLIT и Target root XOR на весь tensor прямой обход корректен, но обратный `_collect_target_leaf_groups` отклоняется: reverse Target SPLIT не paired с reverse Base SPLIT.
+
+Следовательно, reverse plan для всех параметров должен быть построен до мутаций. Если текущий builder не гарантирует совместимую геометрию для всех версий, нужны либо другой Base materialization path, либо disk-backed undo snapshot для таких graph; нельзя обходить preflight и надеяться на rollback после partial commit.
+
+### 18.4. In-flight tensor и границы гарантии
+
+Даже W16.6 single-copy commit может выдать исключение после начала host-to-device commit/synchronization. Поэтому текущий in-flight tensor также входит в recovery journal. Перед обратным применением требуется SHA-классификация Base/Target/unknown; partial/corrupt bytes означают POISONED, а не предположение, что per-tensor helper обязательно оставил Base.
+
+Эта схема даёт failure atomicity на границе завершения функции при единственном синхронном updater. Она **не** обеспечивает isolation/atomic visibility для параллельного inference reader во время самого перехода. Для serving Runtime дополнительно понадобятся model update lock или generation/active-model publication boundary; D10/concurrency остаётся отдельной задачей.
+
+### 18.5. Подготовленная feasibility probe
+
+Добавлены:
+- `experiments/w16_10_runtime_hardening/w16_10_db01_reverse_rollback_probe.py`
+- `experiments/w16_10_runtime_hardening/RUN_W16_10_D_B01_REVERSE_ROLLBACK_PROBE.bat`
+
+Probe проверяет exact local SHA-256 W16.5–W16.9 и использует реальные W16.7 orchestration и W16.6 per-tensor apply на небольшом CPU synthetic graph/reader. Сценарии:
+- fault до commit второго параметра → reverse restore первого;
+- fault после commit второго → reverse restore второго и первого в обратном порядке;
+- намеренно несовместимая reverse topology → отказ preflight до mutation;
+- недоступный Base leaf во время rollback → очистка всех trust tokens и fail-closed POISONED status.
+
+Synthetic reader/graph и payloads не являются настоящим .rfsrf; probe не меняет production source и не использует CUDA. Он подтверждает feasibility обратной per-tensor реконструкции и семантику fail-closed для тестовой модели, но **не** доказывает полную Runtime transaction.
+
+**Статус:** D-B-01 failure mechanism подтверждён; reverse rollback design сформулирован; feasibility probe PREPARED / NOT YET EXECUTED. Production W16.7 не изменён. До пользовательского результата probe и отдельного patch review D-B-01 остаётся OPEN.
