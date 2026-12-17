@@ -200,6 +200,10 @@ def run_trial(label: str, output_dir: Path, args: argparse.Namespace) -> dict[st
     graph_loader_calls = graph_loader.get("samples_wall_seconds", [])
     graph_loader_reader_deltas = graph_loader.get("reader_event_deltas", [])
     base_reader_delta = graph_loader_reader_deltas[0] if graph_loader_reader_deltas else {}
+    versions = report.get("versions", [])
+    target = next((item for item in versions if item.get("version") == "step143000"), {})
+    apply = target.get("resident_delta_apply", {})
+    integrity = report.get("gpu_integrity_verification", {})
     row = baseline.extract_summary(report_path, label, "auto")
     stage_wall = phase.get("stage_wall_seconds", {})
     row.update({
