@@ -13,6 +13,10 @@ EXPECTED = {
     "rfs2/w16_9_gpu_integrity_runtime.py": "4e5d065c1f4f6df22fdcda591cad326b67ac9aabd375a917373fe00d90738e39",
     "tests/test_rfs2_w16_9_gpu_integrity.py": "3d1f69fe7a50afbfddf2481068c6d53f1b6e2bab8ff5954a30c46e5232f9790e",
 }
+SUPPORTING_EXPECTED = {
+    "rfs2/w16_7_gpu_delta_runtime.py": "c9a2ff06045490a58ae1b01769f9cc05920153d0c2c275e21df6c0f97da086ea",
+    "rfs2/w16_8_gpu_resident_runtime.py": "1864d1b7878d398493bd187a15ffe4679392e828ad1d36ed4ac5a5cc6dbde4ea",
+}
 PATCH_MARKER = "_W16_10_D13_OUTER_ROLLBACK_V1"
 TEST_MARKER = "class W169D13RollbackTests(unittest.TestCase):"
 
@@ -372,6 +376,16 @@ def main() -> int:
     args = parser.parse_args()
 
     root = Path(args.source_root).expanduser().resolve()
+    for rel, expected_sha in SUPPORTING_EXPECTED.items():
+        support_path = root / Path(rel)
+        if not support_path.is_file():
+            raise FileNotFoundError(f"Required supporting runtime source not found: {support_path}")
+        actual_sha = _sha(support_path)
+        if actual_sha != expected_sha:
+            raise RuntimeError(
+                f"Supporting source identity mismatch for {rel}: {actual_sha}; expected {expected_sha}. "
+                "No files have been modified."
+            )
     targets = {rel: root / Path(rel) for rel in EXPECTED}
 
     if args.apply:
