@@ -5,6 +5,7 @@
 #include <c10/cuda/CUDAException.h>
 #include <cuda.h>
 #include <cuda_runtime.h>
+#include <cuda_fp16.h>
 #include <cstdint>
 
 // Decode path: one CTA computes one output row for one token.
