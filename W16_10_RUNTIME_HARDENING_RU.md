@@ -134,6 +134,17 @@ Auto имеет на 2.087% лучшую медиану Target switch. Разн�
 
 ### W16.10-B source-code audit — завершён
 
+### W16.10-B profiling overlay — подготовлен
+
+Создан non-invasive opt-in overlay: `experiments/w16_10_runtime_hardening/sitecustomize.py` и runner `w16_10_b_phase_timing_runner.py`. Он активируется только в диагностическом child process через `RFS_W16_10_B_TIMING=1` и не меняет исходники `rfs2/`, archive, checkpoints, CUDA kernels либо глобальный worker default.
+
+Runner выполняет один warm primer и три warm `auto` измерения, сохраняет raw JSON/CSV и проверяет 292-parameter integrity, Target tensor D2H=0, logits/token parity. Включены таймеры footer/manifest/DAG, leaf pipeline, logical tensor hash, W16.2 loader/source phases и W16.9 sidecar/backend. Python wrapper overhead делает данные диагностическими; итоговый perf benchmark после исправлений должен проводиться без overlay.
+
+Полные файлы: [sitecustomize.py](experiments/w16_10_runtime_hardening/sitecustomize.py), [W16.10-B runner](experiments/w16_10_runtime_hardening/w16_10_b_phase_timing_runner.py).
+
+**Статус:** overlay/runner подготовлены; локальный прогон и анализ результатов — NEXT. Runtime code не изменялся.
+
+
 Исходный Python snapshot `W16_10_B_SOURCE_SNAPSHOT_20261217_183502.txt` разобран. Найдено важное расхождение в понимании текущих времён: `graph_load.load_seconds` измеряет только Base tensor loop. До старта `all_started` уже выполняются reader construction, полный footer SHA-256 scan, manifest JSON parse и graph/DAG validation, source schema scans, graph/model schema validation и preflight. Поэтому report `elapsed_seconds` также не является полной длительностью запуска.
 
 Footer reader pass хэширует весь архив до последних 32 bytes — около 4.184 GB на каждом полном `RFSRecursiveFamilyReader(..., verify_footer=True)` open. В W16.9 перед основным reader отдельный sidecar reader с `verify_footer=False` всё равно парсит и валидирует manifest/DAG; затем второй reader делает обязательную footer check. Manifest/DAG validation поэтому дублируется.
