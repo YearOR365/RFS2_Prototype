@@ -384,8 +384,19 @@ static at::Tensor hel_int4_linear_prefill_launch(
                             in_width,
                             out_width,
                             static_cast<int>(group_size));
-                } else {
+                } else if (token_tile == 8) {
                     hel_int4_linear_prefill_vec8_kernel<scalar_t, 8>
+                        <<<grid, threads, 0, stream>>>(
+                            x.data_ptr<scalar_t>(),
+                            qweight.data_ptr<uint8_t>(),
+                            scales.data_ptr<float>(),
+                            output.data_ptr<scalar_t>(),
+                            tokens,
+                            in_width,
+                            out_width,
+                            static_cast<int>(group_size));
+                } else {
+                    hel_int4_linear_prefill_vec8_kernel<scalar_t, 16>
                         <<<grid, threads, 0, stream>>>(
                             x.data_ptr<scalar_t>(),
                             qweight.data_ptr<uint8_t>(),
