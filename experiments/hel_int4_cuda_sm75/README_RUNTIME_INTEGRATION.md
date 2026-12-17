@@ -152,3 +152,37 @@ powershell -NoProfile -Command "Invoke-WebRequest -UseBasicParsing 'https://raw.
 ```
 
 The three commands must pass in order. The first rebuilds the cached extension; the next two verify all real weights and the full model. Do not launch normal chat with the candidate until those checks pass.
+
+## Experimental Vec8 Tile8 prefill dispatch
+
+The real-weight prefill A/B benchmark compared the legacy scalar Tile4 path
+against vectorized INT4 Tile4 and Tile8. The submitted CSV showed Tile8 ahead
+of Tile4 for nearly all tested projections at both 15 and 53 input tokens,
+with cosine similarity approximately 1 and relative RMSE generally around
+1e-5. These are per-projection measurements, not whole-model throughput.
+
+The runtime dispatch now selects `hel_int4_linear_prefill_vec8_kernel<T, 8>`
+for multi-token forward calls only when all of the following hold:
+
+- CUDA device is SM75 (enforced by the Python backend);
+- input dtype is FP16;
+- RFS2 group size is 128;
+- input width is divisible by 2048.
+
+The one-token Vec8 decode path is unchanged. Unsupported prefill shapes and
+dtypes continue to use the established scalar four-token prefill kernel.
+The feature remains opt-in through `RFS2_USE_FUSED_INT4=1`; the default stays
+disabled. Backward is unchanged.
+
+This dispatch change is experimental until it has passed, on the target GTX
+1650, all of the following in order:
+
+1. `test_hel_int4_cuda.py` — rebuild and synthetic parity.
+2. `benchmark_hel_int4_all_projections.py` — all 98 real projection matrices,
+   including decode and prefill parity.
+3. `benchmark_hel_int4_end_to_end.py --tokens 32 --repeats 2` — same-process
+   full-model A/B with fused-call accounting.
+
+Do not enable fused mode for normal chat until all three pass. Keep the prior
+source backup and compare end-to-end prefill time; per-matrix ratios must not
+be presented as whole-model speedup.
