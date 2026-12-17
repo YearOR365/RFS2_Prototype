@@ -134,17 +134,28 @@ Auto имеет на 2.087% лучшую медиану Target switch. Разн�
 
 ### W16.10-B source-code audit — завершён
 
-### W16.10-B profiling overlay — подготовлен
+### W16.10-B profiling overlay и paired comparison — результаты получены
 
-Создан non-invasive opt-in overlay: `experiments/w16_10_runtime_hardening/sitecustomize.py`, фазовый runner `w16_10_b_phase_timing_runner.py` и paired comparison runner `w16_10_b_integrity_comparison_runner.py`. Overlay активируется только в диагностическом child process через `RFS_W16_10_B_TIMING=1` и не меняет исходники `rfs2/`, archive, checkpoints, CUDA kernels либо глобальный worker default.
+Созданы non-invasive opt-in overlay, phase runner и paired comparison runner. Overlay активируется только в диагностическом child process через `RFS_W16_10_B_TIMING=1`; исходники `rfs2/`, archive, checkpoints, CUDA kernels и глобальный worker default не менялись.
 
-Фазовый runner измеряет reader open/footer/manifest/DAG, leaf pipeline, logical tensor hash, W16.2 loader/source phases и W16.9 sidecar/backend. Paired runner выполняет warm-up обоих режимов и три чередующиеся пары `gpu_sha256` / `strict_readback`, сохраняя raw JSON/CSV и medians.
+Measured set [integrity_comparison_20261217_210838](https://github.com/YearOR365/RFS2_Prototype/tree/main/integrity_comparison_20261217_210838): один warm-up на backend и три interleaved measured pairs GPU-SHA / strict-readback. Все шесть запусков прошли `ok=true`, timing validation, footer, 292/292 integrity и inference/token parity.
 
-**Исправлен важный критерий проверки отчётов:** GPU chunk-SHA обязан иметь 292/292 parameter integrity и Target parameter D2H=0; strict-readback обязан подтвердить per-tensor full SHA-256 и ненулевой Target D2H. Strict path не открывает GPU SHA sidecar reader, поэтому для него обязательна только основная reader/footer verification. Оба режима обязаны пройти footer, logits и token parity checks. Это не позволяет корректному strict control ошибочно считаться неуспешным из-за отличающегося D2H контракта.
+**Главные результаты:**
+- Target switch median: 9.153 s GPU-SHA против 9.870 s strict readback (GPU-SHA быстрее на 7.27%);
+- Target D2H: 0 против 2,417,205,248 bytes;
+- GPU XOR pipeline wall: 0.646 s против 2.459 s;
+- peak CUDA allocated: одинаково 2,559,967,744 bytes;
+- parent subprocess wall: 111.91 s против 112.17 s (только 0.24% разницы).
 
-Файлы: [sitecustomize.py](experiments/w16_10_runtime_hardening/sitecustomize.py), [phase timing runner](experiments/w16_10_runtime_hardening/w16_10_b_phase_timing_runner.py), [paired integrity comparison runner](experiments/w16_10_runtime_hardening/w16_10_b_integrity_comparison_runner.py), [phase timing design](W16_10_B_PHASE_TIMING_DESIGN_RU.md).
+GPU-SHA: 290 parameter tensors / 147,650 chunks плюс 2 CPU full-SHA fallback; strict-readback: direct full-tensor SHA для 292 parameter tensors. D2H в strict является ожидаемой частью контрольного контракта. Полная фазовая интерпретация, Base loader и footer timings: [W16_10_B_INTEGRITY_COMPARISON_RESULTS_RU.md](W16_10_B_INTEGRITY_COMPARISON_RESULTS_RU.md).
 
-**Статус:** overlay и paired runner подготовлены и проверены по контрактам исходного W16.9 пути; локальный прогон и анализ результатов — NEXT. Runtime code не изменялся. Wrapper overhead делает эти данные диагностическими; подтверждающий perf benchmark после локализации bottleneck должен проводиться без overlay.
+Base profile показал median main reader/footer open около 3.7 s и Base tensor loader около 25 s (ещё около 0.6 s для GPU layer transfer). Direct Safetensors Base load — около 5.7 s, но не выполняет тот же набор leaf/tensor/footer integrity операций в том же timed scope. Внутренние leaf timers nested/parallel и не складываются.
+
+**Остался один memory telemetry gap:** первоначальная серия не сохранила process peak RAM; preflight estimate и 412,090,368-byte host staging peak не заменяют process high-water measurement. В новую overlay revision добавлен Windows GetProcessMemoryInfo PROCESS_MEMORY_COUNTERS_EX (PeakWorkingSetSize / PeakPagefileUsage). Нужен один paired measured run на backend с warm-up, чтобы закрыть этот dimension.
+
+Файлы: [sitecustomize.py](experiments/w16_10_runtime_hardening/sitecustomize.py), [phase timing runner](experiments/w16_10_runtime_hardening/w16_10_b_phase_timing_runner.py), [paired comparison runner](experiments/w16_10_runtime_hardening/w16_10_b_integrity_comparison_runner.py), [phase timing design](W16_10_B_PHASE_TIMING_DESIGN_RU.md), [результаты сравнения](W16_10_B_INTEGRITY_COMPARISON_RESULTS_RU.md).
+
+**Статус:** integrity comparison and GPU/reader phase profile — PASS; final RAM comparison — PENDING. Runtime code не изменялся. Wrapper overhead делает performance данные диагностическими; подтверждающий perf benchmark без overlay нужен перед любыми изменениями production defaults.
 
 
 Исходный Python snapshot `W16_10_B_SOURCE_SNAPSHOT_20261217_183502.txt` разобран. Найдено важное расхождение в понимании текущих времён: `graph_load.load_seconds` измеряет только Base tensor loop. До старта `all_started` уже выполняются reader construction, полный footer SHA-256 scan, manifest JSON parse и graph/DAG validation, source schema scans, graph/model schema validation и preflight. Поэтому report `elapsed_seconds` также не является полной длительностью запуска.
