@@ -304,7 +304,7 @@ def main() -> int:
         )
         subprocess.run(
             [python, "-m", "unittest", "discover", "-s", "tests", "-v"],
-            cwd=ROOT,
+            cwd=PACKAGE_ROOT,
             check=True,
         )
     else:
