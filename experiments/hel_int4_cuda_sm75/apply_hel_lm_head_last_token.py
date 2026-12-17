@@ -11,29 +11,48 @@ MODEL_PATH = ROOT / "core" / "mistral" / "mistral_model.py"
 GENERATOR_PATH = ROOT / "core" / "mistral" / "text_generator.py"
 
 
-def function_span(source: str, name: str) -> tuple[int, int, list[str]]:
+def function_span(
+    source: str,
+    class_name: str,
+    method_name: str,
+) -> tuple[int, int, list[str]]:
     lines = source.splitlines(keepends=True)
     tree = ast.parse(source)
+
+    classes = [
+        node for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == class_name
+    ]
+    if len(classes) != 1:
+        raise RuntimeError(
+            f"Expected exactly one class {class_name}; found {len(classes)}."
+        )
+
     candidates = [
-        node for node in ast.walk(tree)
+        node for node in classes[0].body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.name == name
-        and node.col_offset == 4
+        and node.name == method_name
     ]
     if len(candidates) != 1:
         raise RuntimeError(
-            f"Expected exactly one class method {name} at indent 4; "
+            f"Expected exactly one method {class_name}.{method_name}; "
             f"found {len(candidates)}."
         )
+
     node = candidates[0]
     start = node.lineno - 1
     end = node.end_lineno
     return start, end, lines[start:end]
 
 
-def transform_method(source: str, name: str, transform) -> str:
+def transform_method(
+    source: str,
+    class_name: str,
+    method_name: str,
+    transform,
+) -> str:
     lines = source.splitlines(keepends=True)
-    start, end, method_lines = function_span(source, name)
+    start, end, method_lines = function_span(source, class_name, method_name)
     old_method = "".join(method_lines)
     new_method = transform(old_method)
     if new_method == old_method:
@@ -135,18 +154,18 @@ def validate(model_source: str, generator_source: str) -> None:
     ast.parse(generator_source)
 
     for name in ("forward", "_adapter_inference_forward", "_inference_forward"):
-        _start, _end, lines = function_span(model_source, name)
+        _start, _end, lines = function_span(model_source, "RFS2MistralModel", name)
         method = "".join(lines)
         if "last_token_only" not in method:
             raise RuntimeError(f"Validation failed: {name} lacks last_token_only.")
 
     for name in ("_adapter_inference_forward", "_inference_forward"):
-        _start, _end, lines = function_span(model_source, name)
+        _start, _end, lines = function_span(model_source, "RFS2MistralModel", name)
         method = "".join(lines)
         if "hidden_states = hidden_states[:, -1:, :]" not in method:
             raise RuntimeError(f"Validation failed: {name} does not slice hidden states.")
 
-    _start, _end, lines = function_span(generator_source, "_forward")
+    _start, _end, lines = function_span(generator_source, "RFS2TextGenerator", "_forward")
     if "last_token_only=True" not in "".join(lines):
         raise RuntimeError("Validation failed: generator does not request last-token logits.")
 
@@ -164,18 +183,18 @@ def main() -> int:
     generator_source = GENERATOR_PATH.read_text(encoding="utf-8")
 
     model_source = transform_method(
-        model_source, "_adapter_inference_forward",
+        model_source, "RFS2MistralModel", "_adapter_inference_forward",
         lambda method: patch_inference_method(method, "_adapter_inference_forward"),
     )
     model_source = transform_method(
-        model_source, "_inference_forward",
+        model_source, "RFS2MistralModel", "_inference_forward",
         lambda method: patch_inference_method(method, "_inference_forward"),
     )
     model_source = transform_method(
-        model_source, "forward", patch_public_forward
+        model_source, "RFS2MistralModel", "forward", patch_public_forward
     )
     generator_source = transform_method(
-        generator_source, "_forward", patch_generator_forward
+        generator_source, "RFS2TextGenerator", "_forward", patch_generator_forward
     )
 
     validate(model_source, generator_source)
