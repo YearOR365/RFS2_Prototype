@@ -142,10 +142,13 @@ def run_trial(label: str, output_dir: Path, args: argparse.Namespace) -> dict[st
     graph_loader_reader_deltas = graph_loader.get("reader_event_deltas", [])
     base_reader_delta = graph_loader_reader_deltas[0] if graph_loader_reader_deltas else {}
     row = baseline.extract_summary(report_path, label, "auto")
+    stage_wall = phase.get("stage_wall_seconds", {})
     row.update({
         "parent_subprocess_wall_seconds": parent_wall,
-        "w16_2_run_wall_seconds": phase.get("w16_2_run_wall_seconds"),
-        "w16_9_run_wall_seconds": phase.get("w16_9_run_wall_seconds"),
+        "w16_5_run_wall_seconds": stage_wall.get("w16_5_run_wall_seconds"),
+        "w16_7_run_wall_seconds": stage_wall.get("w16_7_run_wall_seconds"),
+        "w16_8_run_wall_seconds": stage_wall.get("w16_8_run_wall_seconds"),
+        "w16_9_run_wall_seconds": stage_wall.get("w16_9_run_wall_seconds"),
         "sidecar_prepare_wall_seconds": w169_helpers.get("_build_or_load_sidecar", {}).get("wall_seconds"),
         "sidecar_reader_constructor_wall_seconds": sidecar_reader.get("constructor_wall_seconds"),
         "runtime_reader_constructor_wall_seconds": runtime_reader.get("constructor_wall_seconds"),
@@ -239,7 +242,10 @@ def main() -> int:
 
     metric_keys = [
         "parent_subprocess_wall_seconds",
-        "w16_2_run_wall_seconds",
+        "w16_5_run_wall_seconds",
+        "w16_7_run_wall_seconds",
+        "w16_8_run_wall_seconds",
+        "w16_9_run_wall_seconds",
         "runtime_reader_constructor_wall_seconds",
         "runtime_reader_open_manifest_parse_index_residual_seconds",
         "sidecar_reader_manifest_validation_wall_seconds",
@@ -282,7 +288,8 @@ def main() -> int:
             "Reader constructor includes footer/hash and manifest validation; its subphase timers are nested and must not be added again.",
             "leaf_read_decode includes encoded_leaf_decode_integrity; do not add these values.",
             "read_region and read_tensor are inclusive nested timers; they are not additive to leaf timers.",
-            "helper timing totals may be nested inside w16_2_run_wall_seconds.",
+            "W16.5, W16.7, W16.8 and W16.9 run wall timers are nested; do not add them.",
+            "Helper timing totals may be nested inside W16.5 and outer stage wall timers.",
             "Base reader deltas are captured during the first _load_model_from_recursive_graph call; target load is the second call.",
             "No Runtime source file, archive, checkpoint, format contract, worker default or CUDA kernel is modified.",
             "The overlay wraps functions at runtime and is active only when RFS_W16_10_B_TIMING=1.",
