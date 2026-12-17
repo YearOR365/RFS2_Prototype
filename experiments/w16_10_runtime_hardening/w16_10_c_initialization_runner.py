@@ -159,8 +159,8 @@ def _validate_report(report: dict[str, Any], args: argparse.Namespace) -> list[s
         problems.append("constructed model buffer count is not 72")
 
     init_aggregate = c.get("initialization_profile", {}).get("aggregate", {})
-    if int(init_aggregate.get("skipped_parameter_initializer_calls", 0)) <= 0:
-        problems.append("no registered Parameter initializer calls were skipped")
+    if int(init_aggregate.get("skipped_parameter_initializer_calls", 0)) < EXPECTED_PARAMETERS:
+        problems.append("fewer than 292 registered Parameter initializer calls were skipped")
     if int(init_aggregate.get("unique_parameter_storage_count_seen_by_initializers", 0)) < EXPECTED_PARAMETERS:
         problems.append("initializer hooks did not observe all 292 Parameter storage objects")
 
@@ -175,12 +175,17 @@ def _validate_report(report: dict[str, Any], args: argparse.Namespace) -> list[s
         problems.append("graph buffer verification count is not 72")
 
     events = phase.get("reader_open_events")
-    if not isinstance(events, list) or not any(
-        item.get("verify_footer_requested") is True
-        and float(item.get("footer_sha256_wall_seconds", 0.0)) > 0
-        for item in events
-    ):
-        problems.append("verified Runtime graph footer scan was not observed")
+    if not isinstance(events, list):
+        problems.append("reader-open events are missing")
+    else:
+        if not any(item.get("verify_footer_requested") is False for item in events):
+            problems.append("W16.9 sidecar reader without footer scan was not observed")
+        if not any(
+            item.get("verify_footer_requested") is True
+            and float(item.get("footer_sha256_wall_seconds", 0.0)) > 0
+            for item in events
+        ):
+            problems.append("verified Runtime graph footer scan was not observed")
 
     versions = report.get("versions", [])
     base = next((item for item in versions if item.get("version") == "step142000"), {})
@@ -188,12 +193,24 @@ def _validate_report(report: dict[str, Any], args: argparse.Namespace) -> list[s
     base_graph = base.get("graph_load", {})
     if int(base_graph.get("loaded_parameter_tensors", -1)) != EXPECTED_PARAMETERS:
         problems.append("Base graph loader did not report all 292 parameter tensors")
+    if base.get("passed") is not True or target.get("passed") is not True:
+        problems.append("Base or Target source-reference comparison did not pass")
+    if int(report.get("versions_passed", 0)) != 2:
+        problems.append("W16.9 did not pass both Base and Target versions")
 
     apply = target.get("resident_delta_apply", {})
     integrity = report.get("gpu_integrity_verification", {})
     comparison = target.get("comparison", {})
     if integrity.get("all_model_parameter_integrity_verified") is not True:
         problems.append("W16.9 model parameter integrity verification failed")
+    if int(integrity.get("gpu_chunk_sha256_verified_parameter_tensors", -1)) != 290:
+        problems.append("GPU chunk SHA-256 parameter count is not 290")
+    if int(integrity.get("gpu_chunk_sha256_verified_chunks", -1)) != 147650:
+        problems.append("GPU SHA-256 chunk count is not 147650")
+    if int(integrity.get("cpu_fallback_full_sha256_verified_parameter_tensors", -1)) != 2:
+        problems.append("CPU full-SHA fallback parameter count is not 2")
+    if int(apply.get("target_integrity_verified_parameter_count", -1)) != EXPECTED_PARAMETERS:
+        problems.append("Target transition did not verify all 292 parameters")
     if int(apply.get("target_data_d2h_bytes", integrity.get("target_data_d2h_bytes", -1))) != 0:
         problems.append("Target tensor D2H is not zero")
     if comparison.get("generated_token_ids_match") is not True:
@@ -203,8 +220,8 @@ def _validate_report(report: dict[str, Any], args: argparse.Namespace) -> list[s
         ("decode", comparison.get("kv_decode_logits", {})),
     ):
         value = obj.get("max_absolute_error") if isinstance(obj, dict) else None
-        if not isinstance(value, (int, float)) or float(value) > float(args.atol):
-            problems.append(f"{label} logits error is missing or exceeds atol={args.atol}")
+        if not isinstance(value, (int, float)) or float(value) != 0.0:
+            problems.append(f"{label} logits are not exactly equal to source reference")
     return problems
 
 
