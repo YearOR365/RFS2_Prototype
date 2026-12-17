@@ -317,7 +317,10 @@ def run_trial(
         "derived_model_buffer_names": json.dumps(post.get("derived_model_buffer_names", [])),
         "derived_root_rope_matches_all_24_graph_layer_copies": post.get("derived_root_rope_matches_all_24_graph_layer_copies"),
         "all_model_buffers_verified": post.get("all_model_buffers_verified"),
-        "graph_buffer_bytes_checked": post.get("buffer_bytes_checked_against_graph"),
+        "graph_buffer_bytes_checked": post.get("graph_buffer_bytes_checked"),
+        "graph_buffer_dtype_normalization_counts": json.dumps(
+            post.get("normalized_buffer_dtype_conversions", {}), sort_keys=True
+        ),
         "graph_buffer_verification_seconds": post.get("buffer_verify_wall_seconds"),
         "all_buffers_match_graph_base_exactly": post.get("all_model_buffers_verified"),
         "model_initialization_json": json.dumps(c, ensure_ascii=False, sort_keys=True),
@@ -512,10 +515,14 @@ def main() -> int:
             "all_292_parameters_match_graph_base_after_copy": all(
                 row.get("post_load_parameter_hashes_verified") == EXPECTED_PARAMETERS for row in rows
             ),
-            "all_72_buffers_match_graph_base_exactly": all(
+            "all_72_archived_buffers_match_after_exact_dtype_normalization": all(
                 row.get("graph_buffers_verified") == EXPECTED_GRAPH_BUFFERS
                 and row.get("all_model_buffers_verified") is True
                 and row.get("derived_root_rope_matches_all_24_graph_layer_copies") is True
+                and row.get("graph_buffer_dtype_normalization_counts") == json.dumps(
+                    {"bool_to_uint8": 24, "exact": 24, "float32_to_float16": 24},
+                    sort_keys=True,
+                )
                 for row in rows
             ),
             "all_target_integrity_checks_passed": all(
@@ -536,7 +543,7 @@ def main() -> int:
             "Both torch.nn.init entry points and in-place Tensor methods such as normal_(), zero_() and fill_() are instrumented.",
             "Candidate buffers are SHA-256 compared with the standard builder before any RFS weights are loaded.",
             "After Base load, every model Parameter is SHA-256 compared with its authenticated step142000 Recursive Family manifest hash.",
-            "All 72 model buffers are independently read through RFSRecursiveFamilyReader (leaf/footer integrity remains enabled) and compared byte-for-byte with the constructed model buffers.",
+            "All 72 archived buffers are independently read through RFSRecursiveFamilyReader (leaf/footer integrity remains enabled). Comparison is exact after only two validated dtype normalizations: model bool masks to graph uint8 (graph values must be 0/1), and model float32 RoPE frequencies to graph float16; 24 masked_bias buffers compare byte-for-byte without conversion.",
             "The post-load parameter and buffer checks add diagnostic wall time after the model build. They do not change the measured model_build wall.",
             "The W16.9 GPU chunk SHA-256 integrity, zero Target tensor D2H, inference parity and generated token checks remain mandatory.",
             "The experiment does not modify Runtime source, archive format, model checkpoints, CUDA kernels or global worker defaults.",
