@@ -19,6 +19,7 @@ from core.mistral.int4_runtime import (  # noqa: E402
     RFS2Int4Linear,
     _dequantize_packed,
 )
+from core.mistral.hel_int4_cuda_backend import _load_cached_extension  # noqa: E402
 
 
 def choose_entries(loader):
@@ -131,6 +132,12 @@ def main() -> int:
 
     device = torch.device("cuda:0")
     print("GPU:", torch.cuda.get_device_name(device))
+
+    if _load_cached_extension() is None:
+        raise RuntimeError(
+            "The compiled fused INT4 extension was not loaded. "
+            "Run the standalone CUDA build test first."
+        )
 
     loader = RFS2Int4LayerLoader(archive)
     try:
