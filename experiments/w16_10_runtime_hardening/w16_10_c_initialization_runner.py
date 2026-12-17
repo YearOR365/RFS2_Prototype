@@ -17,6 +17,7 @@ import w16_10_worker_sweep as baseline
 SCRIPT_DIR = Path(__file__).resolve().parent
 EXPECTED_PARAMETERS = 292
 EXPECTED_BUFFERS = 72
+W16_10_B_STANDARD_BUILDER_MEDIAN_SECONDS = 52.2591265
 
 
 def _median(values: list[float]) -> float | None:
@@ -423,6 +424,10 @@ def main() -> int:
         standard_build - candidate_build
         if isinstance(candidate_build, (int, float)) else None
     )
+    saved_vs_w16_10_b = (
+        W16_10_B_STANDARD_BUILDER_MEDIAN_SECONDS - candidate_build
+        if isinstance(candidate_build, (int, float)) else None
+    )
     summary = {
         "stage": "W16.10_C_SKIP_REDUNDANT_PARAMETER_INITIALIZATION",
         "ok": True,
@@ -440,6 +445,12 @@ def main() -> int:
         "estimated_model_build_seconds_saved_vs_standard": saved,
         "estimated_model_build_saved_percent_vs_standard": (
             100.0 * saved / standard_build if saved is not None and standard_build > 0 else None
+        ),
+        "w16_10_b_standard_builder_median_seconds": W16_10_B_STANDARD_BUILDER_MEDIAN_SECONDS,
+        "estimated_model_build_seconds_saved_vs_w16_10_b_median": saved_vs_w16_10_b,
+        "estimated_model_build_saved_percent_vs_w16_10_b_median": (
+            100.0 * saved_vs_w16_10_b / W16_10_B_STANDARD_BUILDER_MEDIAN_SECONDS
+            if saved_vs_w16_10_b is not None and W16_10_B_STANDARD_BUILDER_MEDIAN_SECONDS > 0 else None
         ),
         "acceptance": {
             "all_parameter_schema_matches_standard_builder": all(
