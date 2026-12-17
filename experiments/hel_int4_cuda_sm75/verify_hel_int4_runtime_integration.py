@@ -42,7 +42,7 @@ def choose_entries(loader):
 def compare_one(loader, name: str, semantic: str, device: torch.device):
     packed = loader.load_tensor(name)
     layer = RFS2Int4Linear(packed).to(device=device)
-    module = layer.quantized
+    module = layer  # RFS2Int4Linear owns qweight/scales directly.
 
     out_features, in_features = packed.shape
     torch.manual_seed(20261217)
