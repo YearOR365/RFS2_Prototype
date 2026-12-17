@@ -248,6 +248,9 @@ def run_trial(
     env["RFS_W16_10_B_TIMING"] = "1"
     env["RFS_W16_10_C_MODE"] = "skip_parameter_init"
     env["RFS_W16_10_C_BUFFER_REFERENCE"] = str(reference_path)
+    env["RFS_W16_10_C_DIAGNOSTIC_PATH"] = str(
+        output_dir / f"w16_10_c_{label}_post_load_diagnostic.json"
+    )
     env["RFS_W16_9_DECODE_WORKERS"] = "auto"
     env["RFS_W16_9_INTEGRITY_BACKEND"] = "gpu_sha256"
     env["RFS_W16_9_HASH_CHUNK_KIB"] = str(args.hash_chunk_kib)
