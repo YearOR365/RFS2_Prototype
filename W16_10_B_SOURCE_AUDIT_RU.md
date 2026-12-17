@@ -158,3 +158,15 @@
 - Timer instrumentation patch — NEXT; пока не создан и не применён.
 - Archive/family formats, runtime algorithms, CUDA kernels, model weights и global worker default не менялись.
 
+
+## 10. Подготовлен способ измерения без изменения Runtime
+
+Создан opt-in profiling overlay в `experiments/w16_10_runtime_hardening/sitecustomize.py` и runner `w16_10_b_phase_timing_runner.py`. Overlay подключается только в child process через `PYTHONPATH` и `RFS_W16_10_B_TIMING=1`; никаких файлов в `rfs2/` он не переписывает.
+
+За счёт wrapper probes записываются reader constructor/footer/manifest/DAG, leaf read/decode, inflate/inverse-transform, leaf SHA/CRC, logical tensor SHA, inclusive region/tensor reads и длительности основных W16.2/W16.9 helper calls. Для каждого вызова Base/Target graph tensor loader собирается разница reader timers.
+
+Runner делает один auto primer и три measured warm auto runs по умолчанию, сохраняет полные JSON, CSV и медианы; валидация требует успешный runtime, целостность всех параметров, target tensor D2H=0 и inference parity.
+
+Инструмент не меняет формат архива, runtime algorithms, kernel code, weights или глобальную worker policy. Timer wrappers добавляют небольшой Python overhead; поэтому это диагностическое профилирование, а не итоговый throughput benchmark. Любую последующую оптимизацию надо повторно подтвердить без overlay.
+
+**Статус:** instrumentation prepared; локальное выполнение и проверка отчётов — PENDING.
