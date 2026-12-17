@@ -19,6 +19,65 @@ if (os.environ.get("RFS_W16_10_B_TIMING") == "1" or
     }
     _TLS = threading.local()
 
+    def _process_memory_peak() -> dict[str, Any]:
+        """Read OS-maintained process high-water memory counters on Windows."""
+        if sys.platform != "win32":
+            return {"available": False, "reason": "windows_process_counters_unavailable"}
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD),
+                    ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                    ("PrivateUsage", ctypes.c_size_t),
+                ]
+
+            kernel32 = ctypes.WinDLL("Kernel32.dll", use_last_error=True)
+            psapi = ctypes.WinDLL("Psapi.dll", use_last_error=True)
+            get_current_process = kernel32.GetCurrentProcess
+            get_current_process.restype = wintypes.HANDLE
+            get_memory_info = psapi.GetProcessMemoryInfo
+            get_memory_info.argtypes = (
+                wintypes.HANDLE,
+                ctypes.POINTER(PROCESS_MEMORY_COUNTERS_EX),
+                wintypes.DWORD,
+            )
+            get_memory_info.restype = wintypes.BOOL
+
+            counters = PROCESS_MEMORY_COUNTERS_EX()
+            counters.cb = ctypes.sizeof(counters)
+            if not get_memory_info(
+                get_current_process(), ctypes.byref(counters), counters.cb
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+
+            return {
+                "available": True,
+                "peak_working_set_bytes": int(counters.PeakWorkingSetSize),
+                "current_working_set_bytes": int(counters.WorkingSetSize),
+                "peak_pagefile_usage_bytes": int(counters.PeakPagefileUsage),
+                "current_pagefile_usage_bytes": int(counters.PagefileUsage),
+                "private_usage_bytes": int(counters.PrivateUsage),
+                "page_fault_count": int(counters.PageFaultCount),
+                "measurement": "Windows GetProcessMemoryInfo PROCESS_MEMORY_COUNTERS_EX",
+                "scope": "entire child process lifetime including imports/model construction",
+            }
+        except Exception as exc:
+            return {
+                "available": False,
+                "reason": f"{type(exc).__name__}: {exc}",
+            }
+
     def _accumulate(bucket: dict[str, Any], key: str, seconds: float) -> None:
         item = bucket.setdefault(key, {"calls": 0, "wall_seconds": 0.0, "samples_wall_seconds": [], "reader_event_deltas": []})
         item["calls"] += 1
@@ -314,6 +373,7 @@ if (os.environ.get("RFS_W16_10_B_TIMING") == "1" or
             _STATE["stage_wall_seconds"]["w16_9_run_wall_seconds"] = time.perf_counter() - started
             phase = {
                 "instrumentation": "W16.10-B-python-overlay-v1",
+                "process_memory_peak": _process_memory_peak(),
                 "w16_5_run_wall_seconds": _STATE["stage_wall_seconds"].get("w16_5_run_wall_seconds"),
                 "w16_7_run_wall_seconds": _STATE["stage_wall_seconds"].get("w16_7_run_wall_seconds"),
                 "w16_8_run_wall_seconds": _STATE["stage_wall_seconds"].get("w16_8_run_wall_seconds"),
