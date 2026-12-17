@@ -214,6 +214,13 @@ W16.9 также предварительно создаёт sidecar reader с v
 
 Подробные выводы и план измерений: [W16_10_B_SOURCE_AUDIT_RU.md](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2/w16-10-runtime-hardening/W16_10_B_SOURCE_AUDIT_RU.md).
 
+Подготовлен non-invasive profiling overlay и runner:
+- [sitecustomize.py](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2/w16-10-runtime-hardening/experiments/w16_10_runtime_hardening/sitecustomize.py);
+- [W16.10-B phase runner](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2/w16-10-runtime-hardening/experiments/w16_10_runtime_hardening/w16_10_b_phase_timing_runner.py).
+
+Overlay активируется только в диагностическом subprocess, не меняет исходники Runtime, формат графа, веса, kernels или default. Runner выполняет auto primer + три warm auto trials, проверяет integrity/parity и публикует raw JSON/CSV. Пока runner не выполнен локально, W16.10-B execution status остаётся PENDING.
+
+
 **Новый входной критерий W16.10-B:** измерить process wall и все ранее неучтённые open/footer/manifest/DAG/schema/preflight фазы; отделить их от Base tensor loop и post-load H2D. Footer verification нельзя отключать ради ускорения.
 
 
