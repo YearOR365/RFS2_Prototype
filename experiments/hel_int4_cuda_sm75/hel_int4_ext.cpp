@@ -90,8 +90,8 @@ static void check_prefill_benchmark_inputs(
                 "experimental vectorized prefill requires group_size=128");
     TORCH_CHECK(in_features > 0 && in_features % 2048 == 0,
                 "in_features must be divisible by 2048");
-    TORCH_CHECK(token_tile == 4 || token_tile == 8,
-                "token_tile must be 4 or 8");
+    TORCH_CHECK(token_tile == 4 || token_tile == 8 || token_tile == 16,
+                "token_tile must be 4, 8 or 16");
     TORCH_CHECK((reinterpret_cast<uintptr_t>(x.data_ptr()) & 0x0f) == 0,
                 "x must be 16-byte aligned for vector loads");
     TORCH_CHECK((reinterpret_cast<uintptr_t>(qweight.data_ptr()) & 0x03) == 0,
