@@ -142,7 +142,12 @@ def run_partial_model_probe(torch: Any, w165: Any, w167: Any) -> dict[str, Any]:
 
 
 def run_d13_post_apply_probe(torch: Any, w167: Any, w168: Any, w169: Any) -> dict[str, Any]:
-    parameter = torch.nn.Parameter(torch.zeros(8, dtype=torch.uint8))
+    # uint8 is intentional: this probe models resident packed bytes, not a trainable parameter.
+    # torch.nn.Parameter defaults to requires_grad=True, which is invalid for integer tensors.
+    parameter = torch.nn.Parameter(
+        torch.zeros(8, dtype=torch.uint8),
+        requires_grad=False,
+    )
     original_apply = w168._apply_gpu_delta_provenance
     original_trusted = w167._TRUSTED_RESIDENT
     original_metrics = w169._HASH_METRICS
