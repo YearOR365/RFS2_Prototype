@@ -202,6 +202,10 @@ Auto имеет на 2.087% лучшую медиану Target switch относ
 
 **Следующий этап: W16.10-B phase timing и GPU-SHA vs strict-readback comparison. W16.10-C fault hardening остаётся после B.**
 
+Уточнённая область W16.10-B после аудита полных JSON: Delta path уже содержит payload read/decode, Base copy/hash, CPU XOR, GPU XOR pipeline/device, target hash, commit, H2D/D2H и per-tensor timers. Не дублировать эти измерения без причины. Главный пробел — разложение Base graph_load.load_seconds на reader open/footer/manifest/index, encoded payload read, leaf decode/integrity, tensor assembly и отдельный GPU transfer. Сравнение с direct source loader нужно привести к одинаковому конечному device residency или явно разделить CPU/GPU режимы.
+
+Подробный фазовый контракт: [W16_10_B_PHASE_TIMING_DESIGN_RU.md](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2/w16-10-runtime-hardening/W16_10_B_PHASE_TIMING_DESIGN_RU.md).
+
 ### 4.4. HEL 3B — отдельная executor-линия
 
 HEL 3B — executor/backend эксперименты на Ministral 3B Instruct, а не сам RFS2 и пока не integration с `.rfsrf`.
