@@ -80,10 +80,11 @@ def run_trial(
         torch.cuda.reset_peak_memory_stats(torch.device("cuda:0"))
 
     # Prefill: one full prompt pass, timed with CUDA synchronization.
-    prefill_start = time.perf_counter()
-    logits = generator._forward(prompt_ids)
-    sync_cuda()
-    prefill_seconds = time.perf_counter() - prefill_start
+    with torch.inference_mode():
+        prefill_start = time.perf_counter()
+        logits = generator._forward(prompt_ids)
+        sync_cuda()
+        prefill_seconds = time.perf_counter() - prefill_start
 
     generated_tokens: list[torch.Tensor] = []
     eos_id = generator.tokenizer.eos_token_id
@@ -303,7 +304,9 @@ def main() -> int:
         os.environ["RFS2_USE_FUSED_INT4"] = "0"
         loader, model, generator = load_model()
         prompt_ids = build_prompt(generator, args.prompt)
+        repetition_penalty = project_repetition_penalty()
         print("Prompt tokens:", int(prompt_ids.shape[-1]))
+        print("Repetition penalty:", repetition_penalty)
 
         warmup_tokens = min(args.warmup_tokens, args.tokens)
         print(f"\nWarmup: {warmup_tokens} tokens per mode (excluded from results)")
@@ -315,7 +318,7 @@ def main() -> int:
                 warmup_tokens,
                 args.temperature,
                 args.top_p,
-                1.0,
+                repetition_penalty,
                 args.seed,
                 fused_counter,
             )
@@ -337,7 +340,7 @@ def main() -> int:
                     args.tokens,
                     args.temperature,
                     args.top_p,
-                    float(project_repetition_penalty()),
+                    repetition_penalty,
                     args.seed,
                     fused_counter,
                 )
