@@ -231,7 +231,7 @@ class W169D13RollbackTests(unittest.TestCase):
         def fake_resident_hash(torch_mod, resident_bytes, **kwargs):
             return hashlib.sha256(resident_bytes.detach().cpu().numpy().tobytes()).hexdigest()
 
-        outcome = {"result": None, "exception": None}
+        outcome = {"result": None, "exception": None, "target_bytes": target.cpu().tolist()}
         try:
             w168._apply_gpu_delta_provenance = fake_apply
             w168._apply_tiled_xor_ring = fake_tiled
@@ -302,6 +302,7 @@ class W169D13RollbackTests(unittest.TestCase):
         got = self._run_case()
         self.assertIsNone(got["exception"])
         self.assertEqual(got["calls"], 1)
+        self.assertEqual(got["bytes"], got["target_bytes"])
         self.assertEqual(got["token"]["sha256"], got["target_sha"])
         self.assertTrue(got["trust_matches_target"])
         self.assertFalse(got["metrics_left"])
@@ -372,6 +373,20 @@ def main() -> int:
 
     root = Path(args.source_root).expanduser().resolve()
     targets = {rel: root / Path(rel) for rel in EXPECTED}
+
+    if args.apply:
+        runtime_path = targets["rfs2/w16_9_gpu_integrity_runtime.py"]
+        tests_path = targets["tests/test_rfs2_w16_9_gpu_integrity.py"]
+        if runtime_path.is_file() and tests_path.is_file():
+            runtime_text = runtime_path.read_text(encoding="utf-8")
+            tests_text = tests_path.read_text(encoding="utf-8")
+            runtime_done = PATCH_MARKER in runtime_text
+            tests_done = TEST_MARKER in tests_text
+            if runtime_done and tests_done:
+                print("W16.10-D13 patch is already installed; no files changed.")
+                return 0
+            if runtime_done != tests_done:
+                raise RuntimeError("Partial D13 patch state detected; inspect backups before retrying.")
 
     if args.check:
         runtime = targets["rfs2/w16_9_gpu_integrity_runtime.py"].read_text(encoding="utf-8")
