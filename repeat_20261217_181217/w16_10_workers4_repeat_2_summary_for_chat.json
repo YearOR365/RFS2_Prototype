@@ -1,0 +1,38 @@
+{
+  "ok": true,
+  "stage": "W16.9_GPU_CHUNK_SHA256_VERIFIED_RESIDENT_DELTA",
+  "versions_passed": 2,
+  "integrity_backend": "custom_cuda_sha256_chunks",
+  "integrity_mode": "gpu_chunk_sha256",
+  "gpu_sha256_tensors_verified": 290,
+  "gpu_sha256_chunks_verified": 147650,
+  "cpu_fallback_sha256_tensors_verified": 2,
+  "all_model_parameters_integrity_verified": true,
+  "target_load_seconds": 10.142130699998233,
+  "gpu_xor_tensor_count": 290,
+  "gpu_xor_kernel_count": 362,
+  "target_delta_raw_bytes_decoded": 2829295616,
+  "target_encoded_payload_bytes_read": 1752466697,
+  "target_data_d2h_bytes": 0,
+  "hash_status_d2h_bytes_estimate": 1160,
+  "expected_hashes_h2d_bytes": 4724800,
+  "decode_worker_mode": "manual",
+  "decode_workers_histogram": {
+    "1": 218,
+    "3": 24,
+    "4": 50
+  },
+  "prefill_max_absolute_error": 0.0,
+  "decode_max_absolute_error": 0.0,
+  "generated_token_ids_match": true,
+  "generated_token_ids": [
+    13,
+    285,
+    253,
+    751
+  ],
+  "max_cuda_peak_allocated_bytes": 2559967744,
+  "elapsed_seconds": 53.4244761000009,
+  "fallback_reason": null,
+  "full_report": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\repeat_20261217_181217\\w16_10_workers4_repeat_2.json"
+}
