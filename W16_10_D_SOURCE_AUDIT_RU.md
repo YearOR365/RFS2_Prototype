@@ -165,3 +165,14 @@ BAT использует W16 Python 3.11 venv и локальный `RFS2_SOURCE
 Обе пробы CPU-only. Поле `cuda_available=true` означает только доступность CUDA в Python environment и не доказывает, что probes исполнялись на GPU. Пользовательский архив не открывался/не изменялся; Runtime source не изменялся.
 
 **Обновлённая оценка:** D-A завершён для доступного source baseline; D-B CPU characterization выполнена, две известных gap boundaries воспроизведены. Полная D01–D14 fault matrix не запускалась и не прошла acceptance. D-C/D-D остаются открытыми; не объявлять model-level atomicity, cancellation, concurrency safety, cleanup semantics или duplicate-commit safety доказанными.
+
+## 12. D-C source identity gate
+
+The D-B report recorded exact local module SHA-256 values:
+- W16.7: `c9a2ff06045490a58ae1b01769f9cc05920153d0c2c275e21df6c0f97da086ea`
+- W16.8: `1864d1b7878d398493bd187a15ffe4679392e828ad1d36ed4ac5a5cc6dbde4ea`
+- W16.9: `4e5d065c1f4f6df22fdcda591cad326b67ac9aabd375a917373fe00d90738e39`
+
+These local source identities do not match the files in the archived text snapshot, including after LF/CRLF normalization. The runtime source paths are not separately tracked in the currently inspected GitHub trees. Consequently, the snapshot-level implementation detail is insufficient for a safe production patch against the user's actual working tree.
+
+No D13 runtime patch has been applied. The next safe step is to review an explicit bundle of the exact local W16.7/W16.8/W16.9 modules and related tests. Do not patch by line number or blindly replace the function using the historical snapshot.
