@@ -150,7 +150,9 @@ Lossy-профили — отдельный, явно маркированный
 
 ### 4.3. W16.10 — текущее состояние
 
-**W16.10-A: controlled decode-worker screening — SCREENING COMPLETE / PASS.**
+**W16.10-A: controlled worker screening — SCREENING COMPLETE / PASS.**  
+**W16.10-A repeated policy comparison — COMPLETE / PASS.**  
+**Рабочая policy для дальнейших W16.10-B измерений: auto. Глобальный default Runtime не менялся.**
 
 Подтверждённая среда:
 - Python 3.11.9;
@@ -158,53 +160,47 @@ Lossy-профили — отдельный, явно маркированный
 - CUDA Toolkit 12.1;
 - MSVC Build Tools 2022 17.14.47 с `CL=/Zc:preprocessor`;
 - GTX 1650, capability 7.5;
-- GPU SHA-256 extension успешно собралось и использовалось во всех шести прогонах;
-- `MAX_JOBS=1`, `TORCH_CUDA_ARCH_LIST=7.5`;
-- 180 unit/regression tests прошли за 3.276 s.
+- GPU SHA-256 extension успешно собиралось и использовалось;
+- 180 unit/regression tests прошли в исходном W16.10-A screening.
 
-Первоначальный blocker был устранён:
-- CUDA 13.5/CCCL завершал компиляцию ошибкой MSVC C1189 из-за traditional preprocessor;
-- рабочий screening выполнен на CUDA 12.1, согласованной с PyTorch cu121, и с `/Zc:preprocessor`.
+Исходный скрининг завершился PASS: шесть конфигураций auto/cold, auto/warm, workers 1/2/4/8. Он показал, что workers 1 и 2 существенно медленнее, workers 8 не дают выигрыша относительно 4, а auto и workers 4 близки. Это был предварительный screening, поэтому default не выбирался.
 
-Все шесть прогонов завершились `ok=true`:
-- auto_cold_primer;
-- auto_warm;
-- workers_1;
-- workers_2;
-- workers_4;
-- workers_8.
+#### Повторный warm-cache protocol
 
-Итоги:
-| Режим | Target switch | Delta decode wall |
+Один прогревочный auto запуск (не включён в медианы), затем три auto и три workers=4 в чередующемся порядке. Все шесть measured запусков имели sidecar cache hit=true и завершились ok=true.
+
+| Метрика | auto (n=3) | workers=4 (n=3) |
 |---|---:|---:|
-| auto_cold_primer | 10.480 s | 5.180 s |
-| auto_warm | **10.450 s** | 5.488 s |
-| workers_1 | 22.358 s | 16.206 s |
-| workers_2 | 14.343 s | 8.972 s |
-| workers_4 | 10.694 s | 5.710 s |
-| workers_8 | 10.771 s | 5.775 s |
+| Target switch median | **10.083339 s** | 10.298305 s |
+| Target switch min–max | 9.958357–10.925017 s | 10.142131–10.752228 s |
+| Delta decode wall median | **5.362080 s** | 5.560229 s |
+| Payload read median (nested in decode) | 2.183354 s | **1.765754 s** |
+| Graph load median | 25.664924 s | 25.701055 s |
+| Full process elapsed median | 53.235029 s | 53.424476 s |
 
-Integrity/parity во всех шести прогонах:
-- 290 параметров проверены GPU SHA-256 по 147,650 chunks × 16 KiB;
+Auto имеет на 2.087% лучшую медиану Target switch относительно workers=4. Разрыв небольшой; считать его крупным преимуществом нельзя. Workers=4 показал меньшую медиану чтения payload, но большая общая Delta decode wall означает, что payload read не является единственной составляющей decode. Payload read — вложенная часть decode wall и не должна прибавляться к ней.
+
+#### Integrity и parity
+
+Во всех шести measured runs:
+- все 292 параметра проверены;
+- 290 параметров проверены GPU chunk SHA-256 по 147,650 чанкам × 16 KiB;
 - 2 параметра прошли CPU full-SHA fallback;
-- 292/292 параметра integrity verified;
 - Target tensor data D2H = 0 bytes;
 - prefill и decode max absolute error = 0.0;
-- generated token IDs match = true;
-- все отчёты содержат `ok=true`.
+- generated token IDs match = true, IDs = [13, 285, 253, 751];
+- Target Base dependency nodes read = 0;
+- max CUDA allocated = 2,559,967,744 bytes;
+- итоговый validation_problems = [].
 
-Интерпретация:
-- единичный лучший результат показал auto warm (10.450 s);
-- workers_4 близок (10.694 s, около 2.3% медленнее);
-- workers_8 не быстрее workers_4;
-- workers_1 и workers_2 заметно медленнее;
-- большая часть decode tasks фактически использовала один worker; верхний предел влияет только на более крупные задачи;
-- Graph Base load в этих прогонах занимал около 23.9–26.3 s и остаётся важным кандидатом для W16.10-B phase timing;
-- sidecar preparation: 6.494 s cold, около 0.14–0.15 s warm.
+**Решение W16.10-A:** использовать auto как policy следующих измерений W16.10-B. Фиксированный workers=4 не продвигается. Глобальное поведение/default Runtime не меняется.
 
-**Worker default не меняется.** Одна screening-серия недостаточна для окончательного выбора. Следующий шаг — повторить auto и workers_4 минимум по три раза в одинаковом warm-cache protocol.
+Подробные документы:
+- [Исходный screening](W16_10_A_SCREENING_RESULTS_RU.md).
+- [Повторные измерения и решение](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2/w16-10-runtime-hardening/W16_10_A_REPEATED_POLICY_RESULTS_RU.md).
+- [Полные исходные отчёты повторов на main](https://github.com/YearOR365/RFS2_Prototype/tree/main/repeat_20261217_181217).
 
-Подробный сохранённый разбор: [`W16_10_A_SCREENING_RESULTS_RU.md`](W16_10_A_SCREENING_RESULTS_RU.md).
+**Следующий этап: W16.10-B phase timing и GPU-SHA vs strict-readback comparison. W16.10-C fault hardening остаётся после B.**
 
 ### 4.4. HEL 3B — отдельная executor-линия
 
@@ -311,21 +307,22 @@ HEL 3B — executor/backend эксперименты на Ministral 3B Instruct,
 
 ### Этап 6. W16.10 runtime hardening и performance
 
-**Цель:** превратить W16.9 демонстрацию в воспроизводимую систему измерений.
+**Цель:** превратить W16.9 демонстрацию в воспроизводимую, наблюдаемую и отказоустойчивую систему.
 
 Порядок:
-1. добиться воспроизводимой сборки GPU SHA extension на согласованном toolchain — DONE на CUDA 12.1 + PyTorch cu121 + MSVC `/Zc:preprocessor`;
-2. выполнить W16.10-A: cold primer, warm auto, workers 1/2/4/8 — SCREENING PASS, все шесть запусков завершились успешно;
-3. сверить integrity всех параметров, parity logits/tokens и D2H — PASS: 292/292 parameters, logits max error 0, token match, Target tensor data D2H 0;
-4. повторить auto и workers_4 минимум по три раза с одинаковым warm-cache protocol — NEXT;
-5. выбрать worker default только по повторяемым warm/cold measurements; до этого default не менять;
-6. добавить W16.10-B phase timing без суммирования nested timers;
-7. сравнить GPU-SHA и strict-readback режимы;
+1. воспроизводимая сборка GPU SHA extension на согласованном toolchain — DONE на CUDA 12.1 + PyTorch cu121 + MSVC /Zc:preprocessor;
+2. W16.10-A initial worker screening — PASS, все шесть запусков ok=true;
+3. integrity/parity gate — PASS: 292/292 parameter integrity, logits max error 0, token match, Target tensor data D2H 0;
+4. W16.10-A repeated warm-cache comparison — PASS: три auto и три workers=4, все шесть успешно;
+5. выбрать рабочую policy для дальнейших измерений — DONE: auto имеет медиану Target switch 10.083339 s против 10.298305 s у workers=4 (2.087%); разрыв небольшой, поэтому Runtime global default не меняется;
+6. W16.10-B phase instrumentation: независимые wall-clock границы, CPU phase durations и CUDA event durations;
+7. W16.10-B integrity-mode comparison: GPU-SHA vs strict-readback, D2H/H2D/RAM/VRAM и parity;
 8. W16.10-C fault injection: corrupt/missing Delta, bad Base token, footer mismatch, hash mismatch, CUDA failure, rollback/interruption.
 
-**Gate:** screening-прогоны завершены с `ok=true`, 292/292 parameter integrity checks, inference parity и сохранённым сводным отчётом; worker default принят только после повторных серий.
+**Gate:** W16.10-A завершён с ok=true на всех запусках, 292/292 integrity checks, exact smoke parity и сохранёнными summary/raw reports. W16.10-B должен публиковать неперекрывающиеся wall-clock границы и вложенные CPU/CUDA длительности отдельно. W16.10-C должен доказать, что failed Target никогда не становится активным.
 
-**Screening conclusion:** auto warm = 10.450 s target switch; fixed 4 = 10.694 s; fixed 8 = 10.771 s; fixed 1/2 существенно медленнее. Это предварительное сравнение, не смена default.
+**Текущий статус:** A — COMPLETE / PASS; B — NEXT; C — PENDING.
+**Рабочая policy для B:** auto. Никакой глобальный worker default в Runtime не изменён.
 
 ### Этап 7. Multi-version family workflow
 
@@ -452,16 +449,23 @@ HEL 3B — executor/backend эксперименты на Ministral 3B Instruct,
 
 ## 9. Ближайший следующий шаг
 
-**Сейчас: повторная серия W16.10-A для подтверждения worker policy.**
+**Сейчас: W16.10-B — phase timing и integrity-mode comparison.**
 
-1. Повторить auto (warm-cache) минимум три раза.
-2. Повторить workers_4 минимум три раза при тех же входах, integrity backend, cache policy и RAM/VRAM reserves.
-3. Сравнить median и разброс Target switch / Delta decode wall, одновременно проверяя 292/292 integrity, logits/token parity и Target tensor D2H=0.
-4. Не менять worker default до завершения повторов.
-5. Затем перейти к W16.10-B: отдельно инструментировать graph open/footer/index, Base decode/materialization, Base→GPU transfer, Delta I/O/decode, CPU fallback, GPU XOR, GPU chunk SHA, commit и end-to-end wall time.
-6. После W16.10-B выполнить W16.10-C fault hardening.
+W16.10-A полностью закрыт. Повторная warm-cache серия подтвердила auto как рабочую policy дальнейших измерений: median Target switch 10.083 s против 10.298 s у workers=4. Разница небольшая (2.09%), поэтому Runtime global default не менялся.
 
-**Статус:** W16.10-A screening завершён успешно; повторная серия и выбор worker default остаются PENDING. GPU SHA-256 extension собралось и работало на CUDA 12.1 + PyTorch cu121 + MSVC `/Zc:preprocessor`. Все 180 тестов и все шесть screening reports прошли.
+План W16.10-B:
+1. Сначала зафиксировать текущую структуру loader/reader и все существующие timers.
+2. Определить единые start/end границы для Base graph open, footer/manifest/index initialization, Base leaf read/decode/materialization и Base→GPU transfer.
+3. Отдельно инструментировать Target Delta payload I/O, leaf transform/decode, integrity, CPU fallback, pinned-host stage, H2D wall/CUDA event, GPU XOR event, GPU chunk SHA и commit.
+4. Явно маркировать nested/overlapping timers; агрегаты per-tensor/worker не выдавать за end-to-end wall time.
+5. Снять end-to-end wall и CPU/device durations отдельно на auto policy.
+6. Выполнить GPU-SHA vs strict-readback control на одинаковом Base→Target переходе: integrity semantics, D2H/H2D, peak RAM/VRAM, switch wall и inference parity.
+
+Ключевая исследовательская задача — объяснить разницу между ~25.7 s median graph load через .rfsrf и ~5.7–5.8 s direct source load. Не менять archive/family format и не ослаблять integrity ради ускорения.
+
+После B — W16.10-C fault hardening: corrupted/missing Delta, invalid Base trust token, footer/hash mismatch, CUDA failure, rollback failure и interrupted switch. Критерий: failed Target никогда не публикуется как active; подтверждённая Base/last-good version остаётся доступной.
+
+**Статус:** W16.10-A initial screening и повторные измерения — COMPLETE / PASS; W16.10-B — NEXT; W16.10-C — PENDING.
 
 ---
 
