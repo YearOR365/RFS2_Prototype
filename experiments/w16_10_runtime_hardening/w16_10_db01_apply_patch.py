@@ -33,7 +33,7 @@ def _patch_runtime(source: str) -> str:
         raise RuntimeError("Expected exactly one W16.7 _adaptive_apply_version_to_model function")
     updated = source.replace(
         signature,
-        "def _adaptive_apply_version_to_model_nontransactional(\\n",
+        "def _adaptive_apply_version_to_model_nontransactional(\n",
         1,
     )
     marker = "def run(args: argparse.Namespace) -> dict[str, Any]:"
