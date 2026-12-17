@@ -1,6 +1,6 @@
 # W16.10-D — Fault Hardening Design (RU)
 
-**Статус:** DESIGN / READY FOR IMPLEMENTATION  
+**Статус:** SOURCE AUDIT COMPLETE / IMPLEMENTATION REQUIRED  
 **Ветка:** rfs2/w16-10-d-fault-hardening  
 **База:** W16.10-B measured integrity comparison + W16.10-C deferred initialization experiment  
 **Область:** экспериментальная проверка отказов переключения Recursive Family Runtime. Не production certification.
@@ -187,3 +187,21 @@ W16.10-D may be marked **EXPERIMENTAL PASS** only when:
 - raw reports are archived and reviewed.
 
 Until then the status remains **DESIGN / NOT RUN**.
+
+
+## 11. Результат D-A: source audit
+
+Подробный аудит: [W16.10-D Source Audit](W16_10_D_SOURCE_AUDIT_RU.md).
+
+Аудит доступного baseline подтвердил, что текущая реализация является синхронным диагностическим runner, а не serving Runtime с единым `active_version` и модельным commit pointer. W16.5, W16.7 и W16.8 фиксируют результат на уровне отдельного параметра. При исключении на более позднем параметре ранее успешно изменённые параметры не откатываются общим model-level rollback. В W16.8 при сбое внутри XOR ring откатывается текущий параметр; W16.9 добавляет отдельную post-apply проверку метрик, отказ в которой требует явного теста судьбы текущего Target и его trust token.
+
+Также найдены два независимых concurrency риска: module-global состояние/временные monkeypatch в W16.7–W16.9 не защищены общей блокировкой; Reader не синхронизирует независимые одновременные операции над file cursor, LRU и stats. Встроенный decode worker path читает encoded payload в вызывающем потоке последовательно, поэтому обычное использование decoder pool не следует путать с concurrent Reader access.
+
+**Коррекция применимости D-матрицы:**
+- D01 применим к текущему Reader. Для D02 и D03 нужно пересчитывать footer модифицированной тестовой копии, иначе сработает только общий footer check.
+- D09 пока тестирует только фазовый abort: публичного cancellation API нет.
+- D10 и D14 не имеют текущего model transaction commit seam/counter; не объявлять PASS до появления такого seam.
+- D12 пока относится к cleanup runner, который swallowing cleanup exception должен начать отражать как warning; post-commit semantics отложить до появления общего commit boundary.
+- D13 — приоритетная fault injection на границе после W16.8 success, но до завершения post-apply проверки W16.9.
+
+D-A считается завершённым **для доступного source snapshot**. Поскольку бинарные payload-файлы RAR не были декодированы побайтно, перед привязкой fault hooks к точным строкам требуется контрольная сверка с рабочими исходниками из архива. Runtime code, archive format и глобальные defaults не менялись. W16.10-D остаётся **IMPLEMENTATION REQUIRED / NOT RUN**.
