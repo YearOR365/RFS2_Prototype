@@ -1,6 +1,6 @@
 # W16.10-B — фазовое профилирование Base graph load
 
-**Статус:** design + source audit complete; instrumentation patch pending. Никаких изменений Runtime пока не внесено.
+**Статус:** design + source audit complete; non-invasive profiling overlay и runner подготовлены; эксперимент ещё не выполнен. Исходники Runtime не изменены.
 
 ## 0. Source audit: важное уточнение границ таймеров
 
@@ -80,6 +80,19 @@
 Source snapshot найден на main: `W16_10_B_SOURCE_SNAPSHOT_20261217_183502.txt`. Изучены RFSRecursiveFamilyReader, W16.2 loader, W16.8/W16.9 wrappers и связанные функции Safetensors loader. Source review завершён; подробные выводы находятся в `W16_10_B_SOURCE_AUDIT_RU.md`.
 
 Следующий шаг — подготовить отдельный instrumentation-only patch и tests. До применения и проверки этого patch изменения Runtime не заявляются.
+
+## 5A. Реализация профилирования без правки Runtime
+
+Вместо прямого изменения файлов `rfs2/` подготовлен opt-in runtime overlay:
+- `experiments/w16_10_runtime_hardening/sitecustomize.py` — загружается только при `RFS_W16_10_B_TIMING=1` и оборачивает существующие функции для записи wall timers;
+- `experiments/w16_10_runtime_hardening/w16_10_b_phase_timing_runner.py` — запускает один auto primer и заданное число warm auto trials, собирает полный JSON/CSV и проверяет integrity/parity;
+- `experiments/w16_10_runtime_hardening/w16_10_worker_sweep.py` используется как общий источник путей и компактного summary.
+
+Overlay измеряет reader constructor, footer SHA, manifest validation, version graph и node DAG, leaf read/decode, inflate/inverse transform, leaf SHA/CRC, logical tensor SHA, read_region/read_tensor inclusive scopes и helper walls W16.2/W16.9. Для Base и Target graph tensor loader wrapper сохраняет отдельные per-call reader timing deltas.
+
+Это instrumentation-only: исходники Runtime, `.rfsrf`, checkpoints, sidecar, CUDA kernels и worker defaults не изменяются. Overlay добавляет Python wrapper overhead, поэтому эти замеры диагностические, не финальный performance benchmark. Для итоговых оптимизационных сравнений после локализации bottleneck потребуется подтвердить эффект без overlay.
+
+Запуск: `python experiments/w16_10_runtime_hardening/w16_10_b_phase_timing_runner.py --runs 3` из корня package repository при установленном `RFS2_PROJECT_ROOT`. Рекомендуемый Windows launcher закрепляет commit и подготавливает MSVC/CUDA 12.1 environment.
 
 ## 6. Acceptance criteria
 
