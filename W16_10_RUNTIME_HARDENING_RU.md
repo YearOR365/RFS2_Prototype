@@ -136,13 +136,15 @@ Auto имеет на 2.087% лучшую медиану Target switch. Разн�
 
 ### W16.10-B profiling overlay — подготовлен
 
-Создан non-invasive opt-in overlay: `experiments/w16_10_runtime_hardening/sitecustomize.py` и runner `w16_10_b_phase_timing_runner.py`. Он активируется только в диагностическом child process через `RFS_W16_10_B_TIMING=1` и не меняет исходники `rfs2/`, archive, checkpoints, CUDA kernels либо глобальный worker default.
+Создан non-invasive opt-in overlay: `experiments/w16_10_runtime_hardening/sitecustomize.py`, фазовый runner `w16_10_b_phase_timing_runner.py` и paired comparison runner `w16_10_b_integrity_comparison_runner.py`. Overlay активируется только в диагностическом child process через `RFS_W16_10_B_TIMING=1` и не меняет исходники `rfs2/`, archive, checkpoints, CUDA kernels либо глобальный worker default.
 
-Runner выполняет один warm primer и три warm `auto` измерения, сохраняет raw JSON/CSV и проверяет 292-parameter integrity, Target tensor D2H=0, logits/token parity. Включены таймеры footer/manifest/DAG, leaf pipeline, logical tensor hash, W16.2 loader/source phases и W16.9 sidecar/backend. Python wrapper overhead делает данные диагностическими; итоговый perf benchmark после исправлений должен проводиться без overlay.
+Фазовый runner измеряет reader open/footer/manifest/DAG, leaf pipeline, logical tensor hash, W16.2 loader/source phases и W16.9 sidecar/backend. Paired runner выполняет warm-up обоих режимов и три чередующиеся пары `gpu_sha256` / `strict_readback`, сохраняя raw JSON/CSV и medians.
 
-Полные файлы: [sitecustomize.py](experiments/w16_10_runtime_hardening/sitecustomize.py), [W16.10-B runner](experiments/w16_10_runtime_hardening/w16_10_b_phase_timing_runner.py).
+**Исправлен важный критерий проверки отчётов:** GPU chunk-SHA обязан иметь 292/292 parameter integrity и Target parameter D2H=0; strict-readback обязан подтвердить per-tensor full SHA-256 и ненулевой Target D2H. Strict path не открывает GPU SHA sidecar reader, поэтому для него обязательна только основная reader/footer verification. Оба режима обязаны пройти footer, logits и token parity checks. Это не позволяет корректному strict control ошибочно считаться неуспешным из-за отличающегося D2H контракта.
 
-**Статус:** overlay/runner подготовлены; локальный прогон и анализ результатов — NEXT. Runtime code не изменялся.
+Файлы: [sitecustomize.py](experiments/w16_10_runtime_hardening/sitecustomize.py), [phase timing runner](experiments/w16_10_runtime_hardening/w16_10_b_phase_timing_runner.py), [paired integrity comparison runner](experiments/w16_10_runtime_hardening/w16_10_b_integrity_comparison_runner.py), [phase timing design](W16_10_B_PHASE_TIMING_DESIGN_RU.md).
+
+**Статус:** overlay и paired runner подготовлены и проверены по контрактам исходного W16.9 пути; локальный прогон и анализ результатов — NEXT. Runtime code не изменялся. Wrapper overhead делает эти данные диагностическими; подтверждающий perf benchmark после локализации bottleneck должен проводиться без overlay.
 
 
 Исходный Python snapshot `W16_10_B_SOURCE_SNAPSHOT_20261217_183502.txt` разобран. Найдено важное расхождение в понимании текущих времён: `graph_load.load_seconds` измеряет только Base tensor loop. До старта `all_started` уже выполняются reader construction, полный footer SHA-256 scan, manifest JSON parse и graph/DAG validation, source schema scans, graph/model schema validation и preflight. Поэтому report `elapsed_seconds` также не является полной длительностью запуска.
