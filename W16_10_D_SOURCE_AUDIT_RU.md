@@ -134,3 +134,21 @@ Leaf decode проверяет размер, raw SHA-256 и CRC32. Однако 
 5. Только после доказательства текущих failure modes проектировать minimal transaction seam или явно ограничить Runtime одним serialized request и discard-on-failure. D09–D10 и D12–D14 помечать NOT TESTED/NOT APPLICABLE, пока соответствующий API не существует.
 
 **Статус W16.10-D остаётся DESIGN / IMPLEMENTATION REQUIRED.** Этот аудит не меняет runtime source, глобальные defaults, формат `.rfsrf`, ветку `main` и не означает, что fault matrix была выполнена.
+
+
+## 10. D-B CPU characterization harness added
+
+Добавлены opt-in файлы:
+
+- `experiments/w16_10_runtime_hardening/w16_10_d_cpu_probes.py`
+- `experiments/w16_10_runtime_hardening/RUN_W16_10_D_CPU_PROBES.bat`
+
+Harness содержит две CPU-only synthetic probes:
+1. Вызов реального W16.7 orchestration loop с двумя параметрами и контролируемой ошибкой во втором per-tensor apply. W16.6 helper подменён stub-границей, чтобы тест не требовал архива и больших tensor payloads.
+2. Вызов реального W16.9 wrapper seam с контролируемой ошибкой при metrics lookup после имитации успешного нижнего W16.8 apply и установки Target trust token.
+
+Отчёт сохраняет SHA-256 четырёх используемых исходных модулей, параметры synthetic model, fault/exception и фактическое состояние после ошибки. Статус результата `REPRODUCED_KNOWN_GAPS_NOT_PASS` означает воспроизведение двух известных пробелов, **не** успешное прохождение D-matrix.
+
+BAT использует W16 Python 3.11 venv и локальный `RFS2_SOURCE_ROOT`; пути соответствуют текущей рабочей машине и могут быть исправлены в BAT при иной структуре каталогов. Запуск не читает/изменяет `.rfsrf`, не создаёт CUDA allocations и не меняет runtime source.
+
+**Фактический запуск пока не выполнен.** Код добавлен в GitHub ветку; до пользовательского локального запуска D-B остаётся IMPLEMENTED / NOT EXECUTED. Синтаксис и runtime-совместимость на пользовательском Python 3.11 ещё не подтверждены исполнением.
