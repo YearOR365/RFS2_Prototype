@@ -1,6 +1,8 @@
 # HEL RFS2 INT4 end-to-end A/B benchmark
 
-**Result: fixed-length end-to-end generation is 8.41x faster with the fused SM75 INT4 path.**
+**Latest result: fixed-length end-to-end generation is 20.64x faster with the Vec8 decode + Vec8 Tile8 prefill path.**
+
+The earlier 8.41x result below is retained as a historical baseline for the first fused revision.
 
 ## Test setup
 
@@ -43,3 +45,60 @@ Peak allocated GPU memory was 2,197.79 MB for baseline and 2,086.06 MB for fused
 - The baseline/fused timing pairs are stable across the two repetitions, and the fused-call counter confirms the intended operator was actually used rather than silently falling back.
 
 This report records user-provided local benchmark output. It does not claim independent execution by CI or by GitHub. The feature remains opt-in via `RFS2_USE_FUSED_INT4=1`; the default-off behavior is preserved.
+
+
+## Follow-up result — Vec8 decode + Vec8 Tile8 prefill
+
+This run uses the subsequent CUDA revision that keeps the validated vectorized
+single-token decode kernel and dispatches multi-token FP16 prefill to the Vec8
+Tile8 kernel for the supported SM75 / group_size=128 / input-width-divisible-by-2048
+shape contract. The fused feature remains opt-in; the benchmark toggles it only
+inside its own process.
+
+### Test setup
+
+- GPU: NVIDIA GTX 1650, compute capability SM75.
+- Prompt: same 53-token formatted prompt.
+- Output: exactly 32 generated tokens per trial.
+- One loaded model and adapter; KV cache reset between trials; alternating A/B order.
+- Greedy decoding; four warmup tokens per mode excluded from measurements.
+- Two measured repeats per mode.
+- Fused-path guard: 0 calls in baseline and 3,234 successful fused linear calls
+  in each fused run (33 model forwards × 98 quantized projections).
+
+### Raw measurements
+
+| Mode | Repeat | Prompt tokens | Output tokens | Prefill (s) | Generation (s) | Total (s) | Generation tok/s | End-to-end tok/s | Fused calls | Peak GPU MB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| baseline | 1 | 53 | 32 | 2.36870 | 41.33660 | 43.70530 | 0.77413 | 0.73218 | 0 | 2197.79 |
+| fused | 1 | 53 | 32 | 0.63119 | 1.48678 | 2.11797 | 21.52299 | 15.10883 | 3234 | 2086.06 |
+| fused | 2 | 53 | 32 | 0.63597 | 1.47528 | 2.11125 | 21.69073 | 15.15689 | 3234 | 2086.06 |
+| baseline | 2 | 53 | 32 | 2.36949 | 41.20985 | 43.57934 | 0.77651 | 0.73429 | 0 | 2197.79 |
+
+### Median results
+
+| Metric | Baseline | Vec8 decode + Tile8 prefill | Improvement |
+|---|---:|---:|---:|
+| Prefill | 2.36910 s | 0.63358 s | **3.74x faster** |
+| Generation | 41.27323 s | 1.48103 s | **27.87x faster** |
+| Total | 43.64232 s | 2.11461 s | **20.64x faster** |
+| Generation throughput | 0.77532 tok/s | 21.60686 tok/s | **27.87x** |
+| End-to-end throughput | 0.73323 tok/s | 15.13286 tok/s | **20.64x** |
+
+Peak allocated GPU memory was 2,197.79 MB for baseline and 2,086.06 MB
+for fused (about 111.73 MB / 5.08% lower).
+
+### Interpretation and limits
+
+- Tile8 prefill is now validated in the full model benchmark: the 53-token
+  prompt pass fell from 2.369 s to 0.634 s.
+- Decode performance was preserved/improved relative to the first fused
+  revision; measured generation throughput reached 21.61 tok/s in this run.
+- The total fixed-work A/B time fell from 43.64 s to 2.115 s.
+- The fused-call counter confirms the operator was active in all expected
+  quantized projection calls.
+- The result is a two-repeat measurement at a 53-token prompt and 32-token
+  output. Longer-context behavior still needs separate measurement.
+- These figures were supplied by the user from a local GTX 1650 run and are
+  not independently reproduced by CI.
+
