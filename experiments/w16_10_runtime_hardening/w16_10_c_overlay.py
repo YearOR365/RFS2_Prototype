@@ -62,7 +62,7 @@ def _raw_numpy(tensor: Any, torch_mod: Any):
             "W16.10-C expected CPU model tensors during construction/Base verification; "
             f"got device={tensor.device}"
         )
-    raw_tensor = tensor.detach().contiguous().view(torch_mod.uint8)
+    raw_tensor = tensor.detach().contiguous().reshape(-1).view(torch_mod.uint8)
     return raw_tensor.numpy().reshape(-1)
 
 
@@ -436,7 +436,7 @@ def _install_base_load_verifier(w165: Any, state: dict[str, Any]) -> None:
                 problems.append(f"{name}: model buffer dtype/shape differs from graph tensor")
                 continue
             actual_raw = _raw_numpy(buffer, torch_mod)
-            source_raw = source_tensor.contiguous().view(torch_mod.uint8).numpy().reshape(-1)
+            source_raw = source_tensor.contiguous().reshape(-1).view(torch_mod.uint8).numpy().reshape(-1)
             buffer_bytes_checked += int(source_raw.nbytes)
             if not np.array_equal(actual_raw, source_raw):
                 problems.append(f"{name}: model structural buffer bytes differ from graph Base tensor")
