@@ -78,3 +78,32 @@ It checks and times every 2-D quantized weight under model.layers for one-token
 decode and 15-token prefill. The CSV is written under reports/. These are
 projection-only measurements; retain a separate end-to-end chat benchmark
 for model tokens/second.
+
+## End-to-end generation A/B benchmark
+
+The local application-level benchmark is provided as
+\`benchmark_hel_int4_end_to_end.py\`. Copy it into the user's project-root
+\`hel_int4_cuda_sm75\` directory (beside the other local experiment scripts),
+then run from the project root:
+
+\`\`\`powershell
+.venv\Scripts\python.exe .\hel_int4_cuda_sm75\benchmark_hel_int4_end_to_end.py --tokens 32 --repeats 2
+\`\`\`
+
+It imports the application's own \`chat.py\` configuration, prompt formatter,
+RFS2 model loader, LoRA adapter and text generator. The RFS2 archive and adapter
+are loaded once; A/B trials share the same model instance, alternate order,
+reset KV cache before each trial, and use identical prompt and fixed output
+length. EOS is masked only inside the benchmark loop to ensure every trial
+generates the requested token count; normal chat behavior is not modified.
+
+The script toggles \`RFS2_USE_FUSED_INT4\` between 0 and 1 inside the same
+process. It counts successful fused-operator calls and rejects a fused trial
+that silently falls back, as well as a baseline trial that accidentally uses
+the fused path. It reports prefill time, decode time, generation tok/s,
+end-to-end tok/s, peak VRAM, and writes a CSV under \`reports/\`.
+
+Defaults: 32 generated tokens, two measured repeats per mode, four warmup
+tokens, greedy decoding (\`temperature=0\`). Warmups are excluded from the
+reported medians. This is an application-level benchmark, not a projection-only
+microbenchmark.
