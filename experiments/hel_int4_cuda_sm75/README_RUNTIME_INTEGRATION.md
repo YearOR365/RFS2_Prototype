@@ -58,9 +58,10 @@ To disable it again, set:
 
 ## Important limits
 
-- The earlier standalone benchmark was synthetic. This branch adds real-weight
-  parity validation, but the actual model generation throughput has not yet
-  been measured.
+- Real-weight projection parity and full-model generation throughput have
+  been measured on the target GTX 1650. The validated Vec8 decode + Vec8 Tile8
+  prefill result for a 53-token prompt and 32 generated tokens is recorded
+  below and in END_TO_END_AB_RESULTS.md.
 - The initial operator uses one CUDA block per output row/token and is not a
   tuned production GEMV/GEMM for every prompt length.
 - Forward is fused; backward still uses the original dequantized weight path.
@@ -119,8 +120,10 @@ The candidate is selected only when \`tokens == 1\`, \`group_size == 128\`,
 shapes/dtypes retain the previous kernel. The four-token tiled prefill path is
 unchanged.
 
-This is a performance experiment, not yet validated on the user's GPU. Before
-using it in chat, rebuild and run all checks in order:
+The Vec8 decode path has been compiled and validated on the target GTX 1650
+with synthetic parity, all 98 real INT4 projection matrices, and the
+application-level A/B benchmark. Keep the feature flag opt-in; repeat these
+checks after any kernel or runtime change:
 
 1. \`test_hel_int4_cuda.py\` — compile and synthetic parity/timing checks.
 2. \`benchmark_hel_int4_all_projections.py\` — validate parity and timing for all
@@ -174,8 +177,19 @@ dtypes continue to use the established scalar four-token prefill kernel.
 The feature remains opt-in through `RFS2_USE_FUSED_INT4=1`; the default stays
 disabled. Backward is unchanged.
 
-This dispatch change is experimental until it has passed, on the target GTX
-1650, all of the following in order:
+This dispatch has now passed the target-GPU validation sequence: synthetic
+kernel parity, all 98 real projection matrices, and the full-model
+application-level A/B benchmark. The 53-token / 32-generated-token result was:
+
+- Median prefill: 2.369 s baseline -> 0.634 s fused (**3.74x**).
+- Median decode throughput: 0.775 -> 21.607 tokens/s (**27.87x**).
+- Median full run: 43.642 s -> 2.115 s (**20.64x**).
+- Fused-call counter: 3234 per run (33 model forwards x 98 projections).
+- Peak allocated VRAM: 2198 MB baseline -> 2086 MB fused.
+
+These are measured full-model values, not sums of projection microbenchmarks.
+The RFS2_USE_FUSED_INT4 default remains disabled; the candidate is opt-in.
+
 
 1. `test_hel_int4_cuda.py` — rebuild and synthetic parity.
 2. `benchmark_hel_int4_all_projections.py` — all 98 real projection matrices,
