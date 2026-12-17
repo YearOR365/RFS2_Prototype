@@ -1,0 +1,189 @@
+# W16.10-D — Fault Hardening Design (RU)
+
+**Статус:** DESIGN / READY FOR IMPLEMENTATION  
+**Ветка:** rfs2/w16-10-d-fault-hardening  
+**База:** W16.10-B measured integrity comparison + W16.10-C deferred initialization experiment  
+**Область:** экспериментальная проверка отказов переключения Recursive Family Runtime. Не production certification.
+
+## 1. Цель
+
+Доказать, что сбой на любой стадии подготовки Target не публикует частично обновлённую версию и не повреждает уже активную Base. До успешного атомарного commit активная версия остаётся Base. После commit активной становится полностью проверенная Target.
+
+W16.10-D не меняет формат .rfsrf, сериализацию графа, алгоритм XOR, CUDA kernels, глобальную политику workers или default integrity backend.
+
+## 2. Инварианты безопасности
+
+1. **Active-version invariant:** до commit active_version == Base; после commit active_version == Target.
+2. **No partial publication:** Target не виден читателям как активный, пока все параметры/буферы, зависимости и integrity проверки не завершены.
+3. **Base preservation:** любой отказ до commit оставляет Base читаемой и её проверенные тензоры неизменными.
+4. **Integrity mandatory:** footer, leaf/tensor checksums и выбранный backend проверки Target остаются включёнными. Ошибка проверки — hard failure, не warning.
+5. **Resource failure is failure:** OOM, allocation failure, CUDA error, I/O error, cancellation и worker exception не переводятся в успешный статус.
+6. **Commit boundary is explicit:** единственная точка публикации Target — короткая атомарная операция после полной подготовки.
+7. **Rollback is bounded:** до commit освобождаются только временные Target allocations/resources; общие Base allocations не освобождаются.
+8. **No false rollback claim:** после commit ошибка последующей необязательной очистки не должна объявлять Target неактивной, если commit уже состоялся. Результат отражает committed state и cleanup warning отдельно.
+
+## 3. Модель фаз переключения
+
+| Фаза | Состояние | Разрешено менять active? |
+|---|---|---|
+| P0 — Validate request/dependencies | Base active | Нет |
+| P1 — Read/decode Target delta | Base active; Target staging | Нет |
+| P2 — Apply XOR/FULL/REF | Base active; Target staging | Нет |
+| P3 — Integrity verification | Base active; Target staging | Нет |
+| P4 — Prepare device/model state | Base active; Target ready-to-commit | Нет |
+| P5 — Atomic commit | Короткая критическая секция | Да, ровно один раз |
+| P6 — Retire old resources | Target active | Нет; cleanup отдельно |
+
+Для каждой попытки должен быть уникальный transaction/request ID. Повторная или устаревшая попытка не должна перезаписывать более новую активную версию.
+
+## 4. Fault injection matrix
+
+Инъекции выполняются только в отдельном тестовом harness/overlay. Не портить реальные checkpoints и не изменять пользовательский .rfsrf.
+
+| ID | Инъекция | Ожидаемое поведение | Обязательные доказательства |
+|---|---|---|---|
+| D01 | Footer byte corruption в копии графа | Reader отвергает граф до публикации | footer error; Base active; никаких Target allocations retained |
+| D02 | Leaf payload byte corruption | leaf checksum/CRC отвергает чтение | точный failing node/tensor; Base active |
+| D03 | Неверный leaf SHA descriptor в тестовой копии manifest | integrity mismatch | hard failure; Target не commit |
+| D04 | Ошибка CUDA SHA kernel / injected kernel exception | integrity backend возвращает failure | CPU fallback только если это явно разрешённая политика; иначе abort; Base active |
+| D05 | CUDA allocation OOM при подготовке Target | abort + освобождение staging | Base active; VRAM после cleanup возвращается в допустимый диапазон |
+| D06 | Host allocation OOM / injected MemoryError | abort + staging cleanup | Base active; no partial publication |
+| D07 | I/O short read / injected OSError | abort | reader закрыт; Base active |
+| D08 | Worker exception во время decode | все futures завершены/отменены безопасно; abort | exception сохранён; Base active; нет висящих workers |
+| D09 | Cancellation до P5 | abort | Base active; staging released |
+| D10 | Cancellation непосредственно перед P5 | deterministic winner: либо отмена до commit, либо commit; никогда partial | единый итог transaction state |
+| D11 | Два параллельных switch запроса | сериализация или CAS/version guard | только одна допустимая публикация; stale request rejected |
+| D12 | Ошибка cleanup после P5 | Target остаётся active; cleanup warning | commit marker неизменен; состояние не ложно откатывается |
+| D13 | Ошибка после apply XOR, до integrity | staging discarded | Base tensors не изменились |
+| D14 | Повторный commit одной транзакции | idempotent reject/no-op | active version не меняется повторно |
+
+### Обязательные fault points
+
+Fault points должны быть детерминированы и именованы по фазам, например:
+- after_target_decode
+- after_delta_apply
+- during_target_integrity
+- after_integrity_before_commit
+- before_commit_lock
+- after_commit_before_cleanup
+
+Никаких sleep-based race tests. Использовать barriers/events и контролируемые исключения.
+
+## 5. Проверки после каждой инъекции
+
+Каждый сценарий фиксирует:
+- transaction ID, fault ID, фазу и exception type/message;
+- active version до/после;
+- commit count (0 или 1);
+- Base tensor identity/hash sentinel до/после;
+- Target integrity state;
+- количество/объём staging allocations до/после;
+- CUDA allocated/reserved и host memory counters, если доступны;
+- reader/file handle closure;
+- worker/future termination;
+- результат повторного штатного switch Base→Target после отказа.
+
+Успешный fault case требует одновременно:
+1. ожидаемый отказ наблюдаем;
+2. active version соответствует commit boundary;
+3. Base не повреждена;
+4. staging resources очищены либо явно зарегистрированы как cleanup warning;
+5. следующий штатный switch проходит и даёт прежнюю parity.
+
+## 6. Безопасная архитектура транзакции
+
+Рекомендуемая логическая модель (не утверждение о текущей реализации):
+
+    Base ACTIVE
+       |
+       v
+    Target STAGING -> Decode -> Apply -> Verify -> Prepare
+       |                                      |
+       | failure/cancel                       | all checks pass
+       v                                      v
+    Abort + release staging              ATOMIC COMMIT
+       |                                      |
+       v                                      v
+    Base ACTIVE                           Target ACTIVE
+                                              |
+                                              v
+                                        Retire old resources
+
+Требования к реализации:
+- staging должен быть отдельным от active state;
+- не выполнять in-place XOR над единственными активными Base буферами;
+- если переиспользуются общие REF/Base allocations, они должны быть immutable или иметь refcount/lease;
+- commit должен менять единый version/state pointer под lock или через корректный compare-and-swap;
+- читатель должен получать согласованный snapshot активной версии;
+- освобождение Base allocations откладывается до завершения всех читателей старого snapshot;
+- commit metadata записывается после всех обязательных проверок, но до публикации нового snapshot в соответствии с одной согласованной атомарной схемой.
+
+Если текущая реализация не обеспечивает staging/atomic commit, W16.10-D сначала документирует gap и создаёт минимальный тестируемый transaction seam. Нельзя объявлять инвариант подтверждённым только по успешным happy-path тестам.
+
+## 7. План реализации и запуска
+
+**D-A — Source audit**
+- Найти фактические места изменения active version, записи параметров и освобождения Base.
+- Нарисовать текущую фазовую схему с конкретными функциями.
+- Определить, есть ли staging или Target пишет поверх активных буферов.
+- Проверить reader lifecycle, worker join/cancel и CUDA stream synchronization.
+- Зафиксировать gaps до написания fault harness.
+
+**D-B — Fault harness**
+- Добавить opt-in fault injection в отдельный экспериментальный overlay.
+- По умолчанию все fault points выключены.
+- Harness запускает каждый сценарий в отдельном subprocess, чтобы OOM/CUDA context failure не загрязняли следующие случаи.
+- Для повреждения данных работать только с временной копией графа/manifest.
+- Не выполнять destructive tests на единственном пользовательском архиве.
+
+**D-C — Matrix execution**
+- Прогнать каждую инъекцию минимум 3 раза там, где это детерминировано.
+- Race/cancellation сценарии запускать с контролируемыми barriers, не статистическим повторением.
+- После каждого failure выполнить контрольный штатный switch и inference parity.
+- Сохранить JSON на сценарий, CSV summary и общий PASS/FAIL.
+
+**D-D — Acceptance**
+- PASS только при полном покрытии обязательной матрицы.
+- Любая ошибка Base preservation, partial publication, unhandled worker или resource leak = FAIL.
+- Недоступный fault point отмечается NOT TESTED, а не PASS.
+- После успешного overlay run повторить минимальный набор без overlay.
+- Только затем рассматривать production changes отдельным PR.
+
+## 8. Что не входит
+
+- Изменение .rfsrf wire format или footer contract.
+- Ослабление SHA-256/CRC проверки.
+- Переключение глобального integrity backend.
+- Перевод всех Runtime операций на новый transaction API.
+- Производительная оптимизация decode/load.
+- Изменения ветки main или merge без отдельного решения.
+
+## 9. Стартовые baseline
+
+W16.10-B (GTX 1650, Pythia-1.4B, три paired runs):
+- GPU chunk-SHA Target hash median: 0.18795 s.
+- Strict readback Target hash median: 2.14994 s.
+- GPU Target D2H: 0 bytes; strict readback: 2,417,205,248 bytes.
+- Target switch median: 9.15265 s vs 9.86969 s.
+- All three runs per backend passed integrity and token parity.
+- Full subprocess median: 111.909 s vs 112.174 s; difference small.
+- These are instrumented diagnostic measurements, not production performance claims.
+
+W16.10-C:
+- Deferred parameter initialization experiment: 57.83x builder-only speedup (one standard reference build vs three measured candidate runs).
+- 292/292 parameters, 72/72 archived structural buffers, derived root RoPE checks and inference parity passed.
+- This does not establish transaction atomicity; it is separate evidence.
+
+## 10. Exit criteria
+
+W16.10-D may be marked **EXPERIMENTAL PASS** only when:
+- source audit identifies the real commit boundary;
+- all required deterministic fault cases are executed or explicitly justified as not applicable;
+- every pre-commit failure preserves Base;
+- post-commit cleanup failure preserves Target active state;
+- no partial Target is ever observable;
+- resources and workers are accounted for;
+- normal switch after each injected failure passes integrity and inference parity;
+- raw reports are archived and reviewed.
+
+Until then the status remains **DESIGN / NOT RUN**.
