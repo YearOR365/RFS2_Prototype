@@ -174,10 +174,16 @@ def _load_dispatch_profile(device: torch.device):
 
         if not entries:
             raise ValueError("profile contains no usable calibrated shapes")
+        max_runtime_tokens = int(payload.get("runtime_validated_max_tokens", 0))
+        if max_runtime_tokens < 16:
+            raise ValueError(
+                "profile has no safe full-model-validated runtime token limit"
+            )
 
         _PROFILE = {
             "path": str(profile_path),
             "margin": float(payload.get("baseline_margin", 0.03)),
+            "max_runtime_tokens": int(payload.get("runtime_validated_max_tokens", 0)),
             "memory_reserve_mb": float(payload.get("memory_reserve_mb", 256.0)),
             "baseline_peak_safety_factor": float(
                 payload.get("baseline_peak_safety_factor", 1.25)
@@ -260,6 +266,10 @@ def _select_prefill_algorithm(
 
     profile = _load_dispatch_profile(inputs.device)
     if profile is None:
+        return "fused"
+    if tokens > profile["max_runtime_tokens"]:
+        # Projection-only calibration may extend farther than full-model
+        # validation. Keep larger M values on the tested fused path.
         return "fused"
 
     key = (int(shape[1]), int(shape[0]), int(group_size))
