@@ -1,0 +1,136 @@
+# W16.10-D — Source Audit (RU)
+
+**Статус:** D-A AUDIT COMPLETE / CRITICAL GAPS FOUND  
+**Ветка:** `rfs2/w16-10-d-fault-hardening`  
+**Область:** аудит пути W16.5 → W16.7 → W16.8 → W16.9, Reader и существующих fault-oriented тестов. Это не production certification и не доказательство атомарности.
+
+## 1. Источник и границы аудита
+
+Основной читаемый источник кода: `W16_10_B_SOURCE_SNAPSHOT_20261217_183502.txt` из `main`, blob SHA-256:
+
+`bad1cbd2052562e02d348735852afa4f066f35234bfb9dd92198030f2f47ae8b`
+
+В snapshot находятся 56 исходных файлов, включая все основные модули W16.2–W16.9 и тесты. Каталог RAR `RFS2_Prototype.rar` на `main` отдельно прочитан: 248 записей, включая `rfs2/recursive_family.py`, `w16_2_recursive_runtime.py`, `w16_7_gpu_delta_runtime.py`, `w16_8_gpu_resident_runtime.py`, `w16_9_gpu_integrity_runtime.py`, W16.10 overlays и тесты.
+
+**Ограничение:** исходные листинги ниже сверены по текстовому snapshot от 2026-12-17 18:35:02; бинарные payload-блоки RAR не были декодированы побайтно и идентичность каждого файла snapshot ↔ RAR не подтверждена. Перед привязкой fault hooks к точным строкам требуется контрольная сверка с исходниками из RAR/актуального рабочего дерева. Архив пользователя не изменялся.
+
+## 2. Критическое уточнение модели Runtime
+
+В проверенном коде нет общего объекта Runtime с публичными `active_version`, модельным snapshot pointer, transaction ID или единой точкой публикации Target. `w16_5_adaptive_delta_runtime.run()` создаёт локальный `model`, загружает Base, применяет Target и запускает сравнение. Это синхронный диагностический runner, а не полноценный multi-reader serving runtime.
+
+Поэтому формулировка «Base остаётся active для всех читателей до atomic commit» пока не соответствует существующему API: такого active-state API в проверенных файлах нет. Корректные текущие утверждения:
+
+- модель живёт внутри вызова runner; при исключении до возврата Target-модель наружу не публикуется как результат;
+- параметры внутри локальной модели могут быть частично переведены на Target до исключения;
+- общий rollback уже успешно обработанных параметров не выполняется;
+- повторное использование такой локальной модели после исключения не доказано безопасным.
+
+Требование единого active snapshot остаётся архитектурной целью будущего Runtime API, но его нельзя объявлять проверенным тестами текущего runner.
+
+## 3. Фактическая схема изменения параметров
+
+### 3.1 W16.5 — host-staged per-tensor commit
+
+Файл: `rfs2/w16_5_adaptive_delta_runtime.py`.
+
+Функция `_apply_recursive_delta_to_parameter` сначала копирует один параметр в host buffer, проверяет Base SHA-256, декодирует XOR/FULL/REF листья, собирает Target, проверяет Target SHA-256 и затем делает один `parameter.copy_`. Это корректная транзакционная граница **одного тензора**.
+
+Функция `_apply_recursive_version_to_model` последовательно обходит `model.named_parameters()` и вызывает этот helper для каждого параметра. Она не сохраняет snapshot всех предыдущих параметров и не имеет внешнего rollback при исключении на следующем тензоре. Поле отчёта называется `transactional_per_tensor_commit`, а не whole-model transaction.
+
+### 3.2 W16.7 — адаптивный путь с in-place GPU XOR
+
+Файл: `rfs2/w16_7_gpu_delta_runtime.py`.
+
+`_adaptive_apply_version_to_model` также последовательно обходит параметры. Для CUDA-параметра с чистым XOR и доверенным Base вызывается GPU helper; остальные случаи идут через W16.6 host fallback.
+
+GPU helper изменяет resident parameter in-place. Пер-тензорная транзакция восстанавливает текущий параметр при ошибке во время XOR/проверки, но внешний цикл не возвращает параметры, обработанные раньше. Следовательно, исключение на N-м параметре может оставить первые N−1 параметров на Target, а остальные — на Base.
+
+### 3.3 W16.8 — bounded XOR ring и rollback текущего тензора
+
+Файл: `rfs2/w16_8_gpu_resident_runtime.py`.
+
+`_apply_tiled_xor_ring` обновляет resident bytes через tiled in-place XOR. При ошибке helper синхронизирует поток и повторным XOR восстанавливает уже применённый prefix текущего тензора. Если rollback завершается ошибкой, вызывающий код удаляет trust token этого тензора и поднимает исключение.
+
+После успешного XOR `_apply_gpu_delta_provenance` сразу записывает Target trust token в `_TRUSTED_RESIDENT[tensor_name]`. Это per-tensor completion, не общий commit всей модели. Более ранние параметры не откатываются при отказе последующего параметра.
+
+### 3.4 W16.9 — chunk SHA и дополнительная fault boundary
+
+Файл: `rfs2/w16_9_gpu_integrity_runtime.py`.
+
+Обёртка `tiled_with_hash` вызывает XOR ring, проверяет SHA-256 каждого выходного chunk и при исключении/несовпадении повторно применяет XOR для rollback текущего тензора.
+
+Отдельно обнаружена узкая граница в `apply_with_tensor_context`: сначала вызывается W16.8 `old_apply`, который после успешного результата уже записывает Target trust token; только затем wrapper проверяет наличие успешной записи в `_HASH_METRICS`. Если fault внедрён между возвратом `old_apply` и успешным завершением этой проверки, wrapper поднимает исключение, но сам не откатывает текущий тензор и не удаляет его Target trust token. Это обязательная точка D13 для проверки и последующего исправления.
+
+## 4. Global state и конкурентные вызовы
+
+В проверенном коде есть изменяемое module-global состояние:
+
+- W16.7: `_TRUSTED_RESIDENT`, `_SCHEDULER`, `_RUNTIME_CONFIG`;
+- W16.8: временная подмена `w167._apply_gpu_delta_to_parameter`;
+- W16.9: `_ACTIVE_TENSOR_NAME`, `_SIDECAR`, `_HASH_METRICS`, `_EXTENSION`, а также временная подмена функций W16.8.
+
+W16.7/W16.8/W16.9 восстанавливают подменённые функции в `finally`, но в проверенном пути нет runtime-wide lock, сериализующего полный вызов. Параллельные вызовы runner могут пересекаться при reset trust map, установке/снятии monkeypatch и изменении active tensor context. D11 — реальный риск для параллельных вызовов; до появления lock/CAS или явного запрета параллельных запросов этот режим должен считаться неподдерживаемым.
+
+У `RFSRecursiveFamilyReader` тоже нет lock вокруг `_file.seek/read`, OrderedDict LRU и статистики. Важно не преувеличивать: стандартный `_decode_group_kind` читает encoded bytes в вызывающем потоке последовательно, а ThreadPoolExecutor получает уже прочитанные immutable bytes только для decode. Поэтому обычные decoder workers внутри одного switch сами по себе не создают параллельный seek. Риск возникает при одновременном использовании одного Reader из нескольких независимых потоков/запросов или смешивании разных reader consumers.
+
+## 5. Reader integrity и точная подготовка corruption tests
+
+Файл: `rfs2/recursive_family.py`.
+
+Конструктор Reader при `verify_footer=True` проверяет footer SHA-256 **до** чтения/валидации JSON manifest. Затем проверяет размер payload, descriptors, version graph, tensor roots и node DAG. При ошибках на этих этапах reader закрывает file handle. `close()` также закрывает открытый handle.
+
+Leaf decode проверяет размер, raw SHA-256 и CRC32. Однако простой byte-flip внутри payload при неизменном footer будет остановлен раньше — общей footer-проверкой. Чтобы D02 действительно дошёл до проверки leaf SHA/CRC, тестовая копия должна получить изменённый payload и заново рассчитанный корректный footer, не меняя leaf descriptor. Для D03 нужно изменить descriptor/manifest в копии и также пересчитать footer, иначе тест проверит только D01.
+
+Работать только с временными копиями. Оригинальный `.rfsrf` остаётся read-only.
+
+## 6. Worker и cleanup
+
+- W16.5 helper завершает собственный ThreadPoolExecutor в `finally` через `shutdown(wait=True, cancel_futures=True)`.
+- W16.7 shared executor находится в context manager; при исключении контекст ждёт завершения запущенных задач. Это не даёт основания заявлять про утечку worker threads, но отмена всей очереди не оформлена как отдельный transaction cancellation API.
+- В W16.5 outer cleanup переносит CUDA layers/buffers обратно на CPU внутри широкого `try/except: pass`. Ошибка cleanup не попадает в отдельный warning/state отчёта; если ранний шаг cleanup падает, последующие `synchronize/empty_cache` в этом блоке могут быть пропущены. Reader закрывается внешним `finally`.
+- В проверенном Runtime нет явного `cancel_event`, транзакционного shutdown или commit lock. Поэтому D09/D10 пока могут тестировать только инъецированное исключение в выбранной фазе, но не полноценную семантику user cancellation.
+
+## 7. Существующее покрытие тестами
+
+| Область | Что уже проверяется | Чего не доказывает |
+|---|---|---|
+| W16.7 XOR | точный hash; ручной повтор XOR | rollback нескольких уже обработанных параметров |
+| W16.8 ring | size mismatch; rollback prefix текущего тензора при CPU error | rollback всей модели |
+| W16.9 integrity | sidecar footer/hash; совпадение/несовпадение chunk hashes | исключение между W16.8 success и post-apply metrics check |
+| Recursive Family | footer и leaf integrity на копиях/без footer scan | безопасный параллельный доступ к одному Reader |
+| W16.2 runner | graph load, version load и output parity | отказ посреди per-tensor switch |
+
+В этих тестах нет детерминированного покрытия OOM во всех фазах, worker exception внутри multi-tensor switch, cancellation boundary, concurrent runner invocation или duplicate whole-model commit.
+
+## 8. Матрица D01–D14 после аудита
+
+| ID | Текущая применимость | Приоритет/реальная цель |
+|---|---|---|
+| D01 footer corruption | Применимо сейчас | Убедиться, что Reader отвергает копию до decode; Base исходного процесса не затронута |
+| D02 leaf corruption | Применимо сейчас | Пересчитать footer на изменённой копии, чтобы проверять leaf SHA/CRC, а не только footer |
+| D03 manifest descriptor | Применимо сейчас | Изменить descriptor и пересчитать footer, чтобы дойти до manifest/node/leaf validation |
+| D04 CUDA SHA failure | Применимо при GPU backend | Проверить rollback текущего тензора и очистку его trust token |
+| D05 CUDA OOM | Применимо с разбивкой по фазам | Различить разрешённый fallback при начальном allocation и ошибку во время XOR/hash |
+| D06 host MemoryError | Применимо | Инъекция до commit параметра; уже committed предыдущие параметры должны быть учтены |
+| D07 short read/OSError | Применимо | Ожидаемый abort и закрытие Reader после завершения вызова |
+| D08 worker exception | Применимо | Сохранить первичное исключение, дождаться worker shutdown; отдельно проверить partial-model state |
+| D09 cancellation pre-commit | API отсутствует | Пока только фазовый abort fault, не user-cancellation acceptance |
+| D10 commit boundary | Общего commit boundary нет | NOT APPLICABLE до появления transaction seam; сначала определить семантику модели |
+| D11 concurrent switches | Небезопасный режим по global state | Детерминированно выявить гонки patch/global context; затем ввести lock или явно reject concurrent calls |
+| D12 cleanup after commit | Отдельного model commit нет | Текущий swallowed cleanup error должен стать наблюдаемым; post-commit semantics отложить до transaction API |
+| D13 after XOR before integrity | Критическая проверка | Инъекция после W16.8 apply success, до завершения W16.9 wrapper; сейчас возможны Target bytes + Target token при exception |
+| D14 duplicate commit | Общего commit counter/API нет | NOT APPLICABLE до введения transaction seam; на per-tensor уровне проверить повторное применение и token consistency |
+
+## 9. Решение для W16.10-D
+
+**D-A выполнен на доступном текстовом source baseline; найдены блокирующие gaps. D-B нельзя выдавать за проверку atomic whole-model transaction, потому что такого commit seam в текущем runner нет.**
+
+Рекомендуемый порядок:
+
+1. Создать opt-in diagnostic harness, который сначала детерминированно воспроизводит multi-tensor partial update на synthetic model и W16.7 orchestration без запуска большой модели.
+2. Добавить отдельный D13 тест на post-apply/pre-metrics fault, чтобы зафиксировать судьбу параметра и trust token.
+3. Добавить Reader concurrency reproducer для двух независимых consumers одного экземпляра Reader с barrier-controlled I/O; не смешивать его с обычным decode-worker path.
+4. Выполнить D01–D08 в изолированных копиях/synthetic fixtures; CUDA fault cases — отдельными subprocess на пользовательской GTX 1650.
+5. Только после доказательства текущих failure modes проектировать minimal transaction seam или явно ограничить Runtime одним serialized request и discard-on-failure. D09–D10 и D12–D14 помечать NOT TESTED/NOT APPLICABLE, пока соответствующий API не существует.
+
+**Статус W16.10-D остаётся DESIGN / IMPLEMENTATION REQUIRED.** Этот аудит не меняет runtime source, глобальные defaults, формат `.rfsrf`, ветку `main` и не означает, что fault matrix была выполнена.
