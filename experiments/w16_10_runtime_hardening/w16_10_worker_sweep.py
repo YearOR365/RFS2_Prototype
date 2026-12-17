@@ -15,7 +15,10 @@ from typing import Any
 # The package and model project are separate directories in the W16.x layout:
 #   <project>\\RFS2_Prototype\\rfs2
 #   <project>\\models and <project>\\outputs
-PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+PACKAGE_ROOT = Path(
+    os.environ.get("RFS2_PACKAGE_ROOT", str(DEFAULT_PACKAGE_ROOT))
+).expanduser().resolve()
 if str(PACKAGE_ROOT) not in sys.path:
     sys.path.insert(0, str(PACKAGE_ROOT))
 
