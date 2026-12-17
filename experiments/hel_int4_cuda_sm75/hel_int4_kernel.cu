@@ -231,6 +231,212 @@ __global__ void hel_int4_linear_prefill_kernel(
     }
 }
 
+
+// Experimental vectorized prefill kernel. Each thread consumes eight adjacent
+// INT4 weights through one aligned uint32 load and reuses them across
+// TOKEN_TILE FP16 input rows. The legacy four-token kernel remains available
+// through a separate benchmark entry point as the A/B control.
+template <typename scalar_t, int TOKEN_TILE>
+__global__ void hel_int4_linear_prefill_vec8_kernel(
+    const scalar_t* __restrict__ x,
+    const uint8_t* __restrict__ qweight,
+    const float* __restrict__ scales,
+    scalar_t* __restrict__ output,
+    int tokens,
+    int in_features,
+    int out_features,
+    int group_size) {
+
+    const int row = static_cast<int>(blockIdx.x);
+    const int token_base = static_cast<int>(blockIdx.y) * TOKEN_TILE;
+    const int tid = static_cast<int>(threadIdx.x);
+    const int64_t row_offset = static_cast<int64_t>(row) * in_features;
+
+    float accumulators[TOKEN_TILE];
+    uint4 input_vectors[TOKEN_TILE];
+
+    #pragma unroll
+    for (int t = 0; t < TOKEN_TILE; ++t) {
+        accumulators[t] = 0.0f;
+        input_vectors[t] = make_uint4(0, 0, 0, 0);
+    }
+
+    // 256 threads * 8 values = 2048 input features per iteration.
+    // Model projection widths (4096 and 14336) are divisible by 2048.
+    for (int k = tid * 8; k < in_features; k += blockDim.x * 8) {
+        const int64_t flat_index = row_offset + k;
+        const uint32_t packed =
+            reinterpret_cast<const uint32_t*>(qweight)[flat_index >> 3];
+        const float scale = scales[flat_index / group_size];
+
+        // Each token row is contiguous; k is 8-half (16-byte) aligned.
+        #pragma unroll
+        for (int t = 0; t < TOKEN_TILE; ++t) {
+            const int token = token_base + t;
+            if (token < tokens) {
+                const int64_t x_index =
+                    static_cast<int64_t>(token) * in_features + k;
+                input_vectors[t] =
+                    *reinterpret_cast<const uint4*>(x + x_index);
+            } else {
+                input_vectors[t] = make_uint4(0, 0, 0, 0);
+            }
+        }
+
+        // Decode two signed INT4 values per byte. One scale covers all eight
+        // values because group_size=128 and the vector width is eight.
+        #pragma unroll
+        for (int pair = 0; pair < 4; ++pair) {
+            const int shift = pair * 8;
+            int q0 = static_cast<int>((packed >> shift) & 0x0f);
+            int q1 = static_cast<int>((packed >> (shift + 4)) & 0x0f);
+            q0 = (q0 >= 8) ? q0 - 16 : q0;
+            q1 = (q1 >= 8) ? q1 - 16 : q1;
+
+            const float w0 = static_cast<float>(q0) * scale;
+            const float w1 = static_cast<float>(q1) * scale;
+
+            #pragma unroll
+            for (int t = 0; t < TOKEN_TILE; ++t) {
+                const __half* values =
+                    reinterpret_cast<const __half*>(&input_vectors[t]);
+                const float x0 = __half2float(values[pair * 2]);
+                const float x1 = __half2float(values[pair * 2 + 1]);
+                accumulators[t] += x0 * w0;
+                accumulators[t] += x1 * w1;
+            }
+        }
+    }
+
+    __shared__ float warp_sums[TOKEN_TILE][8];
+    const int lane = tid & 31;
+    const int warp = tid >> 5;
+
+    #pragma unroll
+    for (int t = 0; t < TOKEN_TILE; ++t) {
+        float value = accumulators[t];
+
+        #pragma unroll
+        for (int offset = 16; offset > 0; offset >>= 1) {
+            value += __shfl_down_sync(0xffffffff, value, offset);
+        }
+
+        if (lane == 0) {
+            warp_sums[t][warp] = value;
+        }
+    }
+
+    __syncthreads();
+
+    if (warp == 0) {
+        #pragma unroll
+        for (int t = 0; t < TOKEN_TILE; ++t) {
+            float value = lane < 8 ? warp_sums[t][lane] : 0.0f;
+
+            #pragma unroll
+            for (int offset = 16; offset > 0; offset >>= 1) {
+                value += __shfl_down_sync(0xffffffff, value, offset);
+            }
+
+            const int token = token_base + t;
+            if (lane == 0 && token < tokens) {
+                output[static_cast<int64_t>(token) * out_features + row] =
+                    static_cast<scalar_t>(value);
+            }
+        }
+    }
+}
+
+static at::Tensor hel_int4_linear_prefill_launch(
+    const at::Tensor& x,
+    const at::Tensor& qweight,
+    const at::Tensor& scales,
+    int64_t out_features,
+    int64_t in_features,
+    int64_t group_size,
+    int token_tile,
+    bool use_vec8) {
+
+    const c10::cuda::CUDAGuard device_guard(x.device());
+    const int tokens = static_cast<int>(x.size(0));
+    const int in_width = static_cast<int>(in_features);
+    const int out_width = static_cast<int>(out_features);
+
+    auto output = at::empty({tokens, out_width}, x.options());
+    constexpr int threads = 256;
+    const int token_tiles = (tokens + token_tile - 1) / token_tile;
+    const dim3 grid(
+        static_cast<unsigned int>(out_width),
+        static_cast<unsigned int>(token_tiles));
+    cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
+
+    AT_DISPATCH_FLOATING_TYPES_AND_HALF(
+        x.scalar_type(), "hel_int4_linear_prefill_benchmark", [&] {
+            if (use_vec8) {
+                if (token_tile == 4) {
+                    hel_int4_linear_prefill_vec8_kernel<scalar_t, 4>
+                        <<<grid, threads, 0, stream>>>(
+                            x.data_ptr<scalar_t>(),
+                            qweight.data_ptr<uint8_t>(),
+                            scales.data_ptr<float>(),
+                            output.data_ptr<scalar_t>(),
+                            tokens,
+                            in_width,
+                            out_width,
+                            static_cast<int>(group_size));
+                } else {
+                    hel_int4_linear_prefill_vec8_kernel<scalar_t, 8>
+                        <<<grid, threads, 0, stream>>>(
+                            x.data_ptr<scalar_t>(),
+                            qweight.data_ptr<uint8_t>(),
+                            scales.data_ptr<float>(),
+                            output.data_ptr<scalar_t>(),
+                            tokens,
+                            in_width,
+                            out_width,
+                            static_cast<int>(group_size));
+                }
+            } else {
+                hel_int4_linear_prefill_kernel<scalar_t, 4>
+                    <<<grid, threads, 0, stream>>>(
+                        x.data_ptr<scalar_t>(),
+                        qweight.data_ptr<uint8_t>(),
+                        scales.data_ptr<float>(),
+                        output.data_ptr<scalar_t>(),
+                        tokens,
+                        in_width,
+                        out_width,
+                        static_cast<int>(group_size));
+            }
+        });
+
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return output;
+}
+
+at::Tensor hel_int4_linear_prefill_legacy_cuda(
+    const at::Tensor& x,
+    const at::Tensor& qweight,
+    const at::Tensor& scales,
+    int64_t out_features,
+    int64_t in_features,
+    int64_t group_size) {
+    return hel_int4_linear_prefill_launch(
+        x, qweight, scales, out_features, in_features, group_size, 4, false);
+}
+
+at::Tensor hel_int4_linear_prefill_vec8_cuda(
+    const at::Tensor& x,
+    const at::Tensor& qweight,
+    const at::Tensor& scales,
+    int64_t out_features,
+    int64_t in_features,
+    int64_t group_size,
+    int token_tile) {
+    return hel_int4_linear_prefill_launch(
+        x, qweight, scales, out_features, in_features, group_size, token_tile, true);
+}
+
 at::Tensor hel_int4_linear_cuda(
     const at::Tensor& x,
     const at::Tensor& qweight,
