@@ -1,6 +1,6 @@
 # W16.10-D — Fault Hardening Design (RU)
 
-**Статус:** SOURCE AUDIT COMPLETE / IMPLEMENTATION REQUIRED  
+**Статус:** D-A SOURCE AUDIT COMPLETE / D-B CPU CHARACTERIZATION EXECUTED / IMPLEMENTATION REQUIRED  
 **Ветка:** rfs2/w16-10-d-fault-hardening  
 **База:** W16.10-B measured integrity comparison + W16.10-C deferred initialization experiment  
 **Область:** экспериментальная проверка отказов переключения Recursive Family Runtime. Не production certification.
@@ -218,3 +218,25 @@ D-A считается завершённым **для доступного sour
 Запуск на Windows: выполнить `RUN_W16_10_D_CPU_PROBES.bat` из каталога `experiments\w16_10_runtime_hardening`. При необходимости поправить в BAT `PY` и `RFS2_SOURCE_ROOT` под локальные каталоги. Ожидаемый exit code 0 означает, что оба известных failure mode воспроизведены, но отчёт явно помечается `fault_matrix_pass=false`.
 
 **Текущий статус:** D-A source audit COMPLETE; D-B harness IMPLEMENTED / NOT EXECUTED. Мы не утверждаем, что скрипт был запущен на машине пользователя или что D13 уже исправлен. Следующий шаг после получения JSON — проверить результаты и решить, где вводить минимальную транзакционную границу либо явную discard-on-failure семантику.
+
+
+## 13. D-B CPU characterization — фактический запуск
+
+**Дата запуска:** 2026-12-17 (локальная машина пользователя, Windows; Python 3.11.9, PyTorch 2.5.1+cu121).  
+**Итог:** `REPRODUCED_KNOWN_GAPS_NOT_PASS`, exit code 0, `fault_matrix_pass=false`.
+
+Обе пробы завершились ожидаемым воспроизведением известных failure modes:
+
+| Probe | Фактический результат | Вывод |
+|---|---|---|
+| D-B-01 — multi-parameter partial update | `REPRODUCED_KNOWN_GAP`; вызовы `first`, `second`; первый параметр после fault `[11.0, 12.0]`, второй `[3.0, 4.0]` | W16.7 orchestration не откатывает параметр, успешно обработанный до исключения на следующем параметре. |
+| D-B-02 — D13 post-apply / pre-wrapper-return | `REPRODUCED_KNOWN_GAP`; после fault байты `[42, 42, 42, 42, 42, 42, 42, 42]`; Target trust token сохранён | На проверяемой границе W16.9 exception после имитации успешного нижнего W16.8 apply оставляет Target bytes и Target trust token. |
+
+**Ограничения доказательства:**
+- Это две синтетические CPU characterization probes. D-B-01 вызывает реальный W16.7 orchestration loop, но per-tensor W16.6 apply подменён контролируемым stub.
+- D-B-02 вызывает реальный W16.9 wrapper seam; успешный нижний W16.8 apply и установка Target trust token моделируются stub-функцией. Это воспроизводит fault boundary, но не заменяет полноценный GPU/integration fault test.
+- `cuda_available=true` отражает доступность CUDA в окружении, а не использование GPU этими CPU probes.
+- Ни пользовательский `.rfsrf` архив, ни production Runtime source не изменялись; `production_runtime_changed=false`, `archive_modified=false`.
+- Исходные модули, загруженные локальным harness, были зафиксированы в JSON по SHA-256. Python 3.11.9, PyTorch 2.5.1+cu121.
+
+**Решение:** D-B CPU characterization выполнена и обе целевые уязвимые границы воспроизведены. Это закрывает только characterization-подзадачу D-B, но **не** D-C matrix execution и **не** D-D acceptance. D01–D14 не считаются пройденными; неприменимые/неподдерживаемые fault points остаются NOT TESTED / NOT APPLICABLE до появления соответствующих API/seam. Следующий инженерный шаг — выбрать и спроектировать безопасную семантику: discard локальной модели после исключения и/или явную model-level transaction/staging boundary; отдельно устранить W16.9 D13 post-apply inconsistency. Никакие production изменения этим запуском не приняты.
