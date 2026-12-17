@@ -176,3 +176,16 @@ The D-B report recorded exact local module SHA-256 values:
 These local source identities do not match the files in the archived text snapshot, including after LF/CRLF normalization. The runtime source paths are not separately tracked in the currently inspected GitHub trees. Consequently, the snapshot-level implementation detail is insufficient for a safe production patch against the user's actual working tree.
 
 No D13 runtime patch has been applied. The next safe step is to review an explicit bundle of the exact local W16.7/W16.8/W16.9 modules and related tests. Do not patch by line number or blindly replace the function using the historical snapshot.
+## 13. Exact local bundle reviewed and D13 patch prepared
+
+The user-provided `w16_10_d13_source_bundle.zip` was fetched from the repository and parsed. Its `source_manifest.json` confirms the exact local W16.7, W16.8, W16.9 and W16.9 test SHA-256 values recorded by the previous CPU probe report. The D13 source identity mismatch against the historical B snapshot is therefore resolved for the current local source tree.
+
+A guarded patcher and Windows runner were added to this branch:
+- `experiments/w16_10_runtime_hardening/w16_10_d13_apply_patch.py`
+- `experiments/w16_10_runtime_hardening/RUN_W16_10_D13_PATCH_AND_TEST.bat`
+
+The proposed W16.9 wrapper retains the exact arguments for a successfully applied and chunk-hash-verified XOR. If any subsequent wrapper bookkeeping raises, it re-applies the same XOR using the original W16.8 tiled function, reads back and hashes Base, then restores the Base trust token with refreshed PyTorch version metadata. A rollback or Base verification failure removes the trust token. Three CPU regression tests cover successful rollback, the normal Target path, and rollback failure/token invalidation.
+
+The patcher verifies exact SHA-256 identities for W16.7, W16.8, W16.9 and the W16.9 test file before writing. It creates pristine `.w16_10_d13.bak` backups and uses temporary files plus atomic replacement. The BAT uses a commit-pinned download, verifies the patcher's raw SHA-256, applies it locally, then runs the W16.9 unittest module.
+
+**No local patch has yet been applied or executed.** This assistant can prepare the patch and test harness in the D branch but cannot modify the user's Windows source tree. D13 remains PREPARED / NOT RUN until the BAT result is returned. D-B-01 whole-model partial update is not addressed by this per-tensor patch.
