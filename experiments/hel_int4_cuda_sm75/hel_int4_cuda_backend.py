@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import sys
 import warnings
@@ -14,6 +15,10 @@ _EXTENSION_NAME = "hel_rfs2_groupwise_int4_sm75"
 _EXTENSION = None
 _LOAD_ATTEMPTED = False
 _WARNING_SENT = False
+
+_PROFILE = None
+_PROFILE_LOAD_ATTEMPTED = False
+_DISPATCH_LOGGED: set[tuple] = set()
 
 
 def _warn_once(message: str) -> None:
@@ -55,8 +60,8 @@ def _load_cached_extension():
             )
             return None
 
-        # Use the same import mechanism as torch.utils.cpp_extension.load(),
-        # but do not call load(): that could try to invoke MSVC at chat startup.
+        # Import the already-built module. Do not call load(): that could
+        # invoke MSVC/NVCC during normal chat startup.
         existing = sys.modules.get(_EXTENSION_NAME)
         if existing is not None:
             _EXTENSION = existing
@@ -92,6 +97,186 @@ def _load_cached_extension():
         return None
 
 
+def _load_dispatch_profile(device: torch.device):
+    """Load a device/build-specific offline calibration profile once."""
+    global _PROFILE, _PROFILE_LOAD_ATTEMPTED
+
+    if _PROFILE_LOAD_ATTEMPTED:
+        return _PROFILE
+    _PROFILE_LOAD_ATTEMPTED = True
+
+    configured = os.environ.get("RFS2_INT4_DISPATCH_PROFILE", "").strip()
+    if configured:
+        profile_path = Path(configured).expanduser()
+    else:
+        project_root = Path(__file__).resolve().parents[2]
+        profile_path = (
+            project_root / "reports" / "hel_int4_dispatch_profile_sm75.json"
+        )
+
+    try:
+        if not profile_path.is_file():
+            raise FileNotFoundError(profile_path)
+        payload = json.loads(profile_path.read_text(encoding="utf-8"))
+
+        expected = {
+            "schema_version": 1,
+            "device_name": torch.cuda.get_device_name(device),
+            "compute_capability": list(torch.cuda.get_device_capability(device)),
+            "torch_version": str(torch.__version__),
+            "cuda_version": str(torch.version.cuda),
+            "dtype": "float16",
+        }
+        for key, expected_value in expected.items():
+            if payload.get(key) != expected_value:
+                raise ValueError(
+                    f"profile {key} mismatch: found {payload.get(key)!r}, "
+                    f"expected {expected_value!r}"
+                )
+
+        entries = {}
+        for entry in payload.get("entries", []):
+            key = (
+                int(entry["in_features"]),
+                int(entry["out_features"]),
+                int(entry["group_size"]),
+            )
+            samples = sorted(
+                entry["samples"],
+                key=lambda item: int(item["tokens"]),
+            )
+            clean_samples = []
+            previous_tokens = 0
+            for sample in samples:
+                tokens = int(sample["tokens"])
+                baseline_ms = float(sample["baseline_ms"])
+                fused_ms = float(sample["fused_ms"])
+                if (
+                    tokens <= previous_tokens
+                    or baseline_ms <= 0
+                    or fused_ms <= 0
+                ):
+                    raise ValueError(f"invalid calibration sample for shape {key}")
+                previous_tokens = tokens
+                clean_samples.append({
+                    "tokens": tokens,
+                    "baseline_ms": baseline_ms,
+                    "fused_ms": fused_ms,
+                })
+            if clean_samples:
+                entries[key] = clean_samples
+
+        if not entries:
+            raise ValueError("profile contains no usable calibrated shapes")
+
+        _PROFILE = {
+            "path": str(profile_path),
+            "margin": float(payload.get("baseline_margin", 0.03)),
+            "entries": entries,
+        }
+        print(
+            "[RFS2 INT4 CUDA] Adaptive dispatch profile loaded: "
+            f"{profile_path} ({len(entries)} matrix shapes)"
+        )
+        return _PROFILE
+
+    except Exception as exc:
+        _warn_once(
+            "[RFS2 INT4 CUDA] Adaptive profile unavailable or incompatible "
+            f"({type(exc).__name__}: {exc}); retaining the current fused path."
+        )
+        return None
+
+
+def _interpolate_profile(samples: list[dict], tokens: int):
+    """Return interpolated baseline/fused milliseconds inside measured range."""
+    if not samples:
+        return None
+    if tokens < samples[0]["tokens"] or tokens > samples[-1]["tokens"]:
+        return None
+
+    for sample in samples:
+        if tokens == sample["tokens"]:
+            return sample["baseline_ms"], sample["fused_ms"]
+
+    for left, right in zip(samples, samples[1:]):
+        if left["tokens"] < tokens < right["tokens"]:
+            ratio = (tokens - left["tokens"]) / (
+                right["tokens"] - left["tokens"]
+            )
+            baseline_ms = (
+                left["baseline_ms"]
+                + ratio * (right["baseline_ms"] - left["baseline_ms"])
+            )
+            fused_ms = (
+                left["fused_ms"]
+                + ratio * (right["fused_ms"] - left["fused_ms"])
+            )
+            return baseline_ms, fused_ms
+    return None
+
+
+def _select_prefill_algorithm(
+    inputs: torch.Tensor,
+    shape: tuple[int, ...],
+    group_size: int,
+) -> str:
+    """Choose fused or reference GEMM. Unknown sizes conservatively use fused."""
+    mode = os.environ.get("RFS2_INT4_DISPATCH", "fused").strip().lower()
+
+    if mode in {"baseline", "dequant", "gemm", "reference"}:
+        return "baseline"
+    if mode not in {"auto", "adaptive"}:
+        return "fused"
+
+    # Calibration is FP16-only. Decode remains on the separately validated
+    # fused Vec8 kernel, and unsupported dtypes keep the pre-existing behavior.
+    if inputs.dtype != torch.float16 or inputs.ndim < 1 or len(shape) != 2:
+        return "fused"
+    if int(group_size) != 128 or inputs.shape[-1] != int(shape[1]):
+        return "fused"
+
+    tokens = int(inputs.numel() // inputs.shape[-1])
+    if tokens <= 1:
+        return "fused"
+
+    profile = _load_dispatch_profile(inputs.device)
+    if profile is None:
+        return "fused"
+
+    key = (int(shape[1]), int(shape[0]), int(group_size))
+    samples = profile["entries"].get(key)
+    if not samples:
+        return "fused"
+
+    interpolated = _interpolate_profile(samples, tokens)
+    if interpolated is None:
+        # Do not extrapolate beyond measured data. This is particularly
+        # important for long contexts such as 16K/128K.
+        return "fused"
+
+    baseline_ms, fused_ms = interpolated
+    margin = profile["margin"]
+    algorithm = (
+        "baseline"
+        if baseline_ms < fused_ms * (1.0 - margin)
+        else "fused"
+    )
+
+    if os.environ.get("RFS2_INT4_DISPATCH_LOG", "0").strip().lower() in {
+        "1", "true", "yes", "on"
+    }:
+        log_key = (tokens, key, algorithm)
+        if log_key not in _DISPATCH_LOGGED:
+            _DISPATCH_LOGGED.add(log_key)
+            print(
+                f"[RFS2 INT4 CUDA] auto M={tokens} K={key[0]} N={key[1]} "
+                f"-> {algorithm} "
+                f"(baseline={baseline_ms:.3f}ms, fused={fused_ms:.3f}ms)"
+            )
+    return algorithm
+
+
 def try_fused_int4_linear(
     inputs: torch.Tensor,
     qweight: torch.Tensor,
@@ -99,12 +284,12 @@ def try_fused_int4_linear(
     shape: tuple[int, ...],
     group_size: int,
 ) -> Optional[torch.Tensor]:
-    """Return fused CUDA output, or None to request the existing safe fallback.
+    """Return fused output, or None to invoke the original dequantize+F.linear.
 
-    The prototype binary is compiled specifically for SM75. The custom
-    autograd Function still owns backward; this helper only replaces its
-    forward calculation. Training gradients therefore continue to use the
-    existing dequantized-weight backward implementation.
+    RFS2_INT4_DISPATCH=fused preserves the original behavior.
+    RFS2_INT4_DISPATCH=baseline explicitly selects reference GEMM.
+    RFS2_INT4_DISPATCH=auto uses a device/build-specific offline profile.
+    The default RFS2_USE_FUSED_INT4=0 still disables this path entirely.
     """
     disabled = os.environ.get("RFS2_USE_FUSED_INT4", "0").strip().lower()
     if disabled in {"0", "false", "off", "no", "disable", "disabled"}:
@@ -125,6 +310,10 @@ def try_fused_int4_linear(
 
     try:
         if torch.cuda.get_device_capability(inputs.device) != (7, 5):
+            return None
+
+        algorithm = _select_prefill_algorithm(inputs, shape, group_size)
+        if algorithm == "baseline":
             return None
 
         extension = _load_cached_extension()
