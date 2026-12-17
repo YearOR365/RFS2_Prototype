@@ -477,7 +477,13 @@ def _install_base_load_verifier(w165: Any, state: dict[str, Any]) -> None:
 
             if name.endswith(".attention.rotary_emb.inv_freq"):
                 layer_rope_tensors_verified += 1
-                if root_rope_raw is None or not np.array_equal(root_rope_raw, source_raw):
+                if (
+                    derived_rope_buffer is None
+                    or tuple(derived_rope_buffer.shape) != tuple(source_tensor.shape)
+                    or derived_rope_buffer.dtype != source_tensor.dtype
+                    or root_rope_raw is None
+                    or not np.array_equal(root_rope_raw, source_raw)
+                ):
                     root_rope_matches_all_layer_copies = False
 
             del source_tensor, source_array, array
