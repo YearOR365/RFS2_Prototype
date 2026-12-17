@@ -261,3 +261,22 @@ D-A считается завершённым **для доступного sour
 6. имеет регрессионные тесты на post-apply exception, успешный rollback и rollback failure.
 
 До прохождения source identity gate D-C implementation остаётся **BLOCKED ON EXACT LOCAL SOURCE REVIEW**. Не считать, что Runtime уже исправлен.
+## 15. D13 guarded patch prepared from exact source bundle
+
+Пользовательский bundle `w16_10_d13_source_bundle.zip` получен из `main` и его `source_manifest.json` прочитан. Размер архива — 54,175 bytes, 10 ZIP entries. SHA локальных W16.7/W16.8/W16.9 и W16.9 test file совпадает с манифестом архива:
+- W16.7 `c9a2ff06045490a58ae1b01769f9cc05920153d0c2c275e21df6c0f97da086ea`.
+- W16.8 `1864d1b7878d398493bd187a15ffe4679392e828ad1d36ed4ac5a5cc6dbde4ea`.
+- W16.9 `4e5d065c1f4f6df22fdcda591cad326b67ac9aabd375a917373fe00d90738e39`.
+- W16.9 tests `3d1f69fe7a50afbfddf2481068c6d53f1b6e2bab8ff5954a30c46e5232f9790e`.
+
+Изменение подготовлено как guarded local patcher, чтобы не класть непроверенный пользовательский runtime source в GitHub tree:
+- `experiments/w16_10_runtime_hardening/w16_10_d13_apply_patch.py`.
+- `experiments/w16_10_runtime_hardening/RUN_W16_10_D13_PATCH_AND_TEST.bat`.
+
+Patch заменяет W16.9 `_patch_hashing_apply` и добавляет три CPU regression tests. После успешного W16.8 XOR + W16.9 chunk SHA wrapper сохраняет точные XOR args. При любой последующей ошибке wrapper повторяет прежний W16.8 tiled XOR, проверяет Base SHA через `w167._hash_resident_in_tiles`, и только после этого восстанавливает Base trust token с текущим `data_ptr`, PyTorch `_version` и `device`. При сбое повторного XOR или Base hash readback token удаляется. Временные `_HASH_METRICS[name]` и `_ACTIVE_TENSOR_NAME` очищаются в `finally`.
+
+Тесты покрывают: (1) injected post-apply metrics lookup failure → bytes возвращены на Base, Base token обновлён и валиден; (2) happy path → Target bytes/token сохранены; (3) rollback failure → trust token инвалидирован. Все три теста синтетические CPU-only; `use_cuda=True` проходит через fake tiled/hash functions, CUDA API не вызывается.
+
+Patch application имеет строгие SHA preconditions для W16.7, W16.8, W16.9 и W16.9 tests; создаёт `.w16_10_d13.bak` резервные копии двух изменяемых файлов; меняет файлы атомарно через temp + replace; при mismatch не пишет в исходники. `--check` проверяет наличие маркеров. BAT скачивает commit-pinned patcher, сверяет SHA-256 и запускает `unittest` для W16.9.
+
+**Статус:** exact source identity gate PASSED; D13 patch + tests PREPARED / NOT YET APPLIED OR EXECUTED ON USER MACHINE. Никакие локальные файлы пользователя этим GitHub commit не менялись. До локального прогона нельзя объявлять D13 исправленным. D-B-01 whole-model partial update не входит в этот patch и остаётся отдельным открытым gap; весь D01–D14 matrix остаётся NOT PASS.
