@@ -189,3 +189,32 @@ The proposed W16.9 wrapper retains the exact arguments for a successfully applie
 The patcher verifies exact SHA-256 identities for W16.7, W16.8, W16.9 and the W16.9 test file before writing. It creates pristine `.w16_10_d13.bak` backups and uses temporary files plus atomic replacement. The BAT uses a commit-pinned download, verifies the patcher's raw SHA-256, applies it locally, then runs the W16.9 unittest module.
 
 **No local patch has yet been applied or executed.** This assistant can prepare the patch and test harness in the D branch but cannot modify the user's Windows source tree. D13 remains PREPARED / NOT RUN until the BAT result is returned. D-B-01 whole-model partial update is not addressed by this per-tensor patch.
+
+## 14. D13 patch application и фактический результат регрессионного прогона
+
+Этот раздел supersedes прежние формулировки выше о том, что D13 patch ещё PREPARED / NOT APPLIED.
+
+Пользовательский BAT скачал commit-pinned patcher и подтвердил SHA-256:
+`6be9316c55aea481c2803a3cfb80e9cf57040cce801a639da2583a2c70bd2287`.
+Guarded patcher завершился сообщением `W16.10-D13 patch applied.` и создал резервные копии:
+- `rfs2/w16_9_gpu_integrity_runtime.py.w16_10_d13.bak`
+- `tests/test_rfs2_w16_9_gpu_integrity.py.w16_10_d13.bak`
+
+Зафиксированные post-patch SHA-256:
+- W16.9 runtime: `fbbfeaa30b11ce7f01f9deebb1259754c6567021ebf726f94c4b674fdc57db6b`.
+- W16.9 tests: `7fae19aa289452d116715468727fac98d3dc329f02d0a5ae074572bcb6e52ded`.
+
+Затем пользователь запустил:
+`python -m unittest discover -s tests -p "test_rfs2_w16_9_gpu_integrity.py" -v`
+(через настроенный W16 Python environment). Вывод: **Ran 14 tests in 0.032s — OK; exit code 0**.
+
+Пройденные новые D13 cases:
+1. `test_post_apply_exception_rolls_back_and_restores_base_trust` — post-apply exception откатывает resident bytes к Base и восстанавливает Base trust.
+2. `test_rollback_failure_invalidates_resident_trust` — при неудачном rollback resident trust инвалидируется.
+3. `test_successful_apply_keeps_target_and_clears_transient_metrics` — успешный путь сохраняет Target и очищает временные metrics.
+
+Также прошли все 11 ранее существовавших W16.9 integrity tests.
+
+**Актуальная оценка:** D13 — **PATCHED LOCALLY; CPU REGRESSION SUITE PASSED (14/14)**. Это подтверждает поведение wrapper boundary в синтетических CPU tests, а не работу на реальном CUDA device: новые tests используют fake tiled/hash seams и не исполняют GPU kernel. Отдельный GPU integration run ещё нужен, прежде чем объявлять GPU-path fault recovery проверенным.
+
+D-B-01 всё ещё подтверждает отсутствие whole-model rollback при ошибке на более позднем параметре; D13 patch этот gap не затрагивает. D01–D14 matrix целиком не пройдена; неприменимые пункты и отсутствующие API/seams не переводить в PASS. Архивы и checkpoints этим patch/test запуском не проверялись и не изменялись по представленному логу.
