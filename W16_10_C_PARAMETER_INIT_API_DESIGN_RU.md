@@ -67,7 +67,7 @@ Adapter обязан предоставить:
 
 Конкретный механизм materialization параметров нельзя считать решённым только фактом успешного meta construction. До выбора между assign-based loading, безопасной заменой parameter slots или иным PyTorch механизмом необходимо доказать, что он сохраняет registration, tied weights, hooks, parametrizations и module references для каждой поддерживаемой архитектуры.
 
-Для Pythia/GPT-NeOX сначала проверяется путь с eager buffers и meta parameters. В частности, необходимо удостовериться, что buffer registration / RoPE и causal-mask semantics не превращаются в meta tensors и не получают неинициализированную память при materialization.
+Для Pythia/GPT-NeoX сначала проверяется путь с eager buffers и meta parameters. В частности, необходимо удостовериться, что buffer registration / RoPE и causal-mask semantics не превращаются в meta tensors и не получают неинициализированную память при materialization.
 
 ### 3.2 Запрещённый production shortcut
 
