@@ -106,7 +106,7 @@ def try_fused_int4_linear(
     forward calculation. Training gradients therefore continue to use the
     existing dequantized-weight backward implementation.
     """
-    disabled = os.environ.get("RFS2_USE_FUSED_INT4", "1").strip().lower()
+    disabled = os.environ.get("RFS2_USE_FUSED_INT4", "0").strip().lower()
     if disabled in {"0", "false", "off", "no", "disable", "disabled"}:
         return None
 
