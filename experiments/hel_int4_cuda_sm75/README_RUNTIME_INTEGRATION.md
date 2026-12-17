@@ -45,14 +45,15 @@ models/rfs2/ministral-3b-int4.rfs2, compares the integrated module output
 against the existing dequantize + F.linear reference, and checks that the
 unchanged input-gradient backward path still works.
 
-The backend is enabled by default when the cached SM75 extension can be
-loaded. To disable it for rollback/comparison, set:
+The backend is deliberately disabled by default until the real-weight verifier
+passes. The verifier forces it on for its own process. After it passes, enable
+it in the chat launch environment with:
 
     $env:RFS2_USE_FUSED_INT4 = "0"
 
-To re-enable, set:
+To disable it again, set:
 
-    $env:RFS2_USE_FUSED_INT4 = "1"
+    $env:RFS2_USE_FUSED_INT4 = "0"
 
 ## Important limits
 
