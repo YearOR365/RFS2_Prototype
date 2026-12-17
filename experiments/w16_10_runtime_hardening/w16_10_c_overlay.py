@@ -66,6 +66,23 @@ def _raw_numpy(tensor: Any, torch_mod: Any):
     return raw_tensor.numpy().reshape(-1)
 
 
+def _compatible_buffer_raw(model_tensor: Any, graph_tensor: Any, torch_mod: Any):
+    """Return model bytes represented in graph dtype for narrowly allowed structural buffers."""
+    if tuple(model_tensor.shape) != tuple(graph_tensor.shape):
+        return None, "shape_mismatch"
+    if model_tensor.dtype == graph_tensor.dtype:
+        return _raw_numpy(model_tensor, torch_mod), "exact"
+    if model_tensor.dtype == torch_mod.bool and graph_tensor.dtype == torch_mod.uint8:
+        if not bool(torch_mod.all((graph_tensor == 0) | (graph_tensor == 1)).item()):
+            return None, "uint8_mask_contains_non_boolean_values"
+        converted = model_tensor.to(dtype=torch_mod.uint8)
+        return _raw_numpy(converted, torch_mod), "bool_to_uint8"
+    if model_tensor.dtype == torch_mod.float32 and graph_tensor.dtype == torch_mod.float16:
+        converted = model_tensor.to(dtype=torch_mod.float16)
+        return _raw_numpy(converted, torch_mod), "float32_to_float16"
+    return None, "unsupported_dtype_pair"
+
+
 def _sha256_tensor(tensor: Any, torch_mod: Any) -> tuple[str, int]:
     raw = _raw_numpy(tensor, torch_mod)
     return hashlib.sha256(memoryview(raw).cast("B")).hexdigest(), int(raw.nbytes)
@@ -451,10 +468,7 @@ def _install_base_load_verifier(w165: Any, state: dict[str, Any]) -> None:
         layer_rope_tensors_verified = 0
         root_rope_matches_all_layer_copies = derived_rope_buffer is not None
         buffer_started = time.perf_counter()
-        root_rope_raw = (
-            _raw_numpy(derived_rope_buffer, torch_mod)
-            if derived_rope_buffer is not None else None
-        )
+        normalized_buffer_conversions: dict[str, int] = {}
         for name in sorted(graph_buffer_names):
             buffer = model_buffers.get(name)
             if buffer is None:
@@ -463,30 +477,32 @@ def _install_base_load_verifier(w165: Any, state: dict[str, Any]) -> None:
             array = reader.read_tensor(str(version), name)
             source_array = np.array(array, copy=True, order="C", subok=False)
             source_tensor = torch_mod.from_numpy(source_array)
-            if tuple(source_tensor.shape) != tuple(buffer.shape) or source_tensor.dtype != buffer.dtype:
+            actual_raw, conversion = _compatible_buffer_raw(buffer, source_tensor, torch_mod)
+            if actual_raw is None:
                 problems.append(
-                    f"{name}: model shape={tuple(buffer.shape)} dtype={buffer.dtype}; "
-                    f"graph shape={tuple(source_tensor.shape)} dtype={source_tensor.dtype}"
+                    f"{name}: unsupported model shape={tuple(buffer.shape)} dtype={buffer.dtype}; "
+                    f"graph shape={tuple(source_tensor.shape)} dtype={source_tensor.dtype}; "
+                    f"reason={conversion}"
                 )
                 del source_tensor, source_array, array
                 continue
-            actual_raw = _raw_numpy(buffer, torch_mod)
-            source_raw = source_tensor.contiguous().reshape(-1).view(torch_mod.uint8).numpy().reshape(-1)
+            normalized_buffer_conversions[conversion] = normalized_buffer_conversions.get(conversion, 0) + 1
+            source_raw = _raw_numpy(source_tensor, torch_mod)
             buffer_bytes_checked += int(source_raw.nbytes)
             if not np.array_equal(actual_raw, source_raw):
-                problems.append(f"{name}: model structural buffer bytes differ from graph Base tensor")
+                problems.append(
+                    f"{name}: model buffer values differ from graph Base after {conversion} normalization"
+                )
             else:
                 buffer_tensors_verified += 1
 
             if name.endswith(".attention.rotary_emb.inv_freq"):
                 layer_rope_tensors_verified += 1
-                if (
-                    derived_rope_buffer is None
-                    or tuple(derived_rope_buffer.shape) != tuple(source_tensor.shape)
-                    or derived_rope_buffer.dtype != source_tensor.dtype
-                    or root_rope_raw is None
-                    or not np.array_equal(root_rope_raw, source_raw)
-                ):
+                root_raw, root_conversion = (
+                    _compatible_buffer_raw(derived_rope_buffer, source_tensor, torch_mod)
+                    if derived_rope_buffer is not None else (None, "missing_root_rope")
+                )
+                if root_raw is None or not np.array_equal(root_raw, source_raw):
                     root_rope_matches_all_layer_copies = False
 
             del source_tensor, source_array, array
@@ -512,6 +528,8 @@ def _install_base_load_verifier(w165: Any, state: dict[str, Any]) -> None:
             "graph_non_parameter_tensor_count": len(graph_buffer_names),
             "graph_buffer_tensors_verified": buffer_tensors_verified,
             "graph_buffer_bytes_checked": buffer_bytes_checked,
+            "normalized_buffer_dtype_conversions": normalized_buffer_conversions,
+            "allowed_dtype_normalizations": ["bool->uint8 (0/1 masks only)", "float32->float16 (cast-exact values)"],
             "derived_model_buffer_names": [derived_rope_name] if derived_rope_buffer is not None else [],
             "derived_root_rope_matches_all_24_graph_layer_copies": (
                 root_rope_matches_all_layer_copies and layer_rope_tensors_verified == 24
