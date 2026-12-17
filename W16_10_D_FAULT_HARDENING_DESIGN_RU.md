@@ -205,3 +205,16 @@ Until then the status remains **DESIGN / NOT RUN**.
 - D13 — приоритетная fault injection на границе после W16.8 success, но до завершения post-apply проверки W16.9.
 
 D-A считается завершённым **для доступного source snapshot**. Поскольку бинарные payload-файлы RAR не были декодированы побайтно, перед привязкой fault hooks к точным строкам требуется контрольная сверка с рабочими исходниками из архива. Runtime code, archive format и глобальные defaults не менялись. W16.10-D остаётся **IMPLEMENTATION REQUIRED / NOT RUN**.
+
+
+## 12. D-B CPU characterization probes
+
+Реализованы:
+- `experiments/w16_10_runtime_hardening/w16_10_d_cpu_probes.py`
+- `experiments/w16_10_runtime_hardening/RUN_W16_10_D_CPU_PROBES.bat`
+
+Две синтетические CPU probes вызывают реальный W16.7 orchestration loop и W16.9 post-apply wrapper seam. Per-tensor apply и нижний W16.8 successful-return boundary контролируются stub-инъекциями, чтобы изолировать именно две проверяемые границы без открытия пользовательского архива и без CUDA. Скрипт пишет JSON с source module SHA-256 и пост-fault state.
+
+Запуск на Windows: выполнить `RUN_W16_10_D_CPU_PROBES.bat` из каталога `experiments\w16_10_runtime_hardening`. При необходимости поправить в BAT `PY` и `RFS2_SOURCE_ROOT` под локальные каталоги. Ожидаемый exit code 0 означает, что оба известных failure mode воспроизведены, но отчёт явно помечается `fault_matrix_pass=false`.
+
+**Текущий статус:** D-A source audit COMPLETE; D-B harness IMPLEMENTED / NOT EXECUTED. Мы не утверждаем, что скрипт был запущен на машине пользователя или что D13 уже исправлен. Следующий шаг после получения JSON — проверить результаты и решить, где вводить минимальную транзакционную границу либо явную discard-on-failure семантику.
