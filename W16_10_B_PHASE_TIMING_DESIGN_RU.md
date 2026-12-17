@@ -1,6 +1,6 @@
 # W16.10-B — фазовое профилирование Base graph load
 
-**Статус:** design/audit complete; source-level instrumentation pending source snapshot review. Никаких изменений Runtime пока не внесено.
+**Статус:** design + source audit complete; instrumentation patch pending. Никаких изменений Runtime пока не внесено.
 
 ## 0. Source audit: важное уточнение границ таймеров
 
@@ -22,8 +22,10 @@
 Для direct source reference уже записывается:
 - source_reference_load.load_seconds;
 - source_payload_bytes, loaded_parameter_tensors;
-- bytes_copied_to_cuda_parameters, source_tensor_sha256_count;
+- bytes_copied_to_cuda_parameters;
 - parameter_devices — CPU и CUDA после reference load.
+
+Важное различие: сам `_load_safetensors_into_mixed_model()` внутри `load_seconds` делает Safetensors read и parameter copy, включая copy на CUDA, но не выполняет leaf SHA/CRC и полный logical tensor SHA, которые присутствуют в graph path. Поле `source_tensor_sha256_count` в обогащённом report не означает, что эти hash операции входят в `source_reference_load.load_seconds`.
 
 Для Delta apply уже есть детальные таймеры и счётчики, поэтому B не должен их дублировать:
 - delta_payload_read_seconds и delta_decode_wall_seconds;
@@ -38,11 +40,11 @@
 
 ## 2. Наблюдаемая проблема Base
 
-На auto_repeat_1: graph Base load = 27.412 s; отдельный GPU layer transfer = 0.505 s; direct source reference load = 5.793 s. Graph reader за Base load посетил 6,118 узлов, декодировал 3,196 листьев и 2,829,271,040 decoded raw bytes, при шести cache hits. Footer verification и manifest parse выполнялись по одному разу, но их отдельные длительности не публикуются.
+На auto_repeat_1: graph Base load = 27.412 s; отдельный GPU layer transfer = 0.505 s; direct source reference load = 5.793 s. Graph reader за Base load посетил 6,118 узлов, декодировал 3,196 листьев и 2,829,271,040 decoded raw bytes, при шести cache hits. Основной reader выполняет один полный footer scan; manifest/DAG validation выполняется дважды внутри W16.9 process: sidecar reader (verify_footer=false) и основной reader (verify_footer=true). Их отдельные длительности не публикуются.
 
 На workers4_repeat_1: graph Base load = 27.148 s; GPU layer transfer = 0.547 s; direct source reference load = 5.697 s. Структура счётчиков совпадает.
 
-Это пока не строгое apples-to-apples сравнение: graph path сообщает CPU-resident Base и отдельный post-load GPU transfer; source reference уже содержит 2,417,205,248 bytes copied to CUDA и SHA-256 checks в своём load boundary. B должен явно размечать конечное состояние и разложить оба пути на одинаковые подфазы.
+Это пока не строгое apples-to-apples сравнение: graph path сообщает CPU-resident Base и отдельный post-load GPU transfer; source reference уже содержит 2,417,205,248 bytes copied to CUDA внутри своего load boundary. При этом graph path timed scope включает дополнительные leaf/tensor integrity операции, отсутствующие внутри timed scope direct source loader. B должен явно размечать конечное состояние и разложить оба пути на сопоставимые подфазы, отдельно показывая цену integrity.
 
 ## 3. Целевой фазовый контракт для Base
 
@@ -75,9 +77,9 @@
 
 ## 5. Источники для source audit
 
-В GitHub ветке W16.10 Python package source tree не представлен отдельной директорией; есть runner scripts и binary audit bundle. До добавления timer hooks нужно получить читаемый source snapshot локальной директории RFS2_Prototype/rfs2 и изучить loader/reader implementation, а не вносить blind patch.
+Source snapshot найден на main: `W16_10_B_SOURCE_SNAPSHOT_20261217_183502.txt`. Изучены RFSRecursiveFamilyReader, W16.2 loader, W16.8/W16.9 wrappers и связанные функции Safetensors loader. Source review завершён; подробные выводы находятся в `W16_10_B_SOURCE_AUDIT_RU.md`.
 
-После source review подготовить отдельный instrumented patch и tests. До этого изменения Runtime не заявляются.
+Следующий шаг — подготовить отдельный instrumentation-only patch и tests. До применения и проверки этого patch изменения Runtime не заявляются.
 
 ## 6. Acceptance criteria
 
