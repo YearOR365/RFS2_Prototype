@@ -89,6 +89,19 @@ def compare_outputs(candidate, reference, name: str, tokens: int):
     return max_abs, rmse, relative_rmse, cosine
 
 
+def peak_delta_mb(fn, device) -> float:
+    sync_cuda()
+    torch.cuda.reset_peak_memory_stats(device)
+    before = torch.cuda.memory_allocated(device)
+    result = fn()
+    sync_cuda()
+    peak = torch.cuda.max_memory_allocated(device)
+    del result
+    gc.collect()
+    sync_cuda()
+    return max(0, peak - before) / (1024 ** 2)
+
+
 def benchmark_one(loader, extension, name, device, token_counts, warmup, repeats):
     packed = loader.load_tensor(name)
     layer = RFS2Int4Linear(packed).to(device=device)
@@ -149,6 +162,10 @@ def benchmark_one(loader, extension, name, device, token_counts, warmup, repeats
                 sync_cuda()
                 parity = compare_outputs(actual, reference, name, token_count)
 
+                # Measure temporary allocation peaks separately from timings.
+                baseline_peak_mb = peak_delta_mb(baseline, device)
+                fused_peak_mb = peak_delta_mb(fused, device)
+
                 # Alternate order between context buckets to reduce systematic
                 # thermal/clock bias while keeping paired A/B timings.
                 if token_count % 2:
@@ -168,6 +185,8 @@ def benchmark_one(loader, extension, name, device, token_counts, warmup, repeats
                 "baseline_ms": baseline_ms,
                 "fused_ms": fused_ms,
                 "baseline_over_fused": baseline_ms / max(fused_ms, 1e-9),
+                "baseline_peak_delta_mb": baseline_peak_mb,
+                "fused_peak_delta_mb": fused_peak_mb,
                 "max_abs": parity[0],
                 "rmse": parity[1],
                 "relative_rmse": parity[2],
@@ -201,6 +220,8 @@ def benchmark_one(loader, extension, name, device, token_counts, warmup, repeats
                 "baseline_ms": "",
                 "fused_ms": "",
                 "baseline_over_fused": "",
+                "baseline_peak_delta_mb": "",
+                "fused_peak_delta_mb": "",
                 "max_abs": "",
                 "rmse": "",
                 "relative_rmse": "",
@@ -274,6 +295,12 @@ def build_profile(rows, expected_by_shape, device, margin: float):
             "fused_ms": fused_ms,
             "winner": winner,
             "matrix_count": len(values),
+            "baseline_peak_delta_mb": max(
+                float(item["baseline_peak_delta_mb"]) for item in values
+            ),
+            "fused_peak_delta_mb": max(
+                float(item["fused_peak_delta_mb"]) for item in values
+            ),
         })
 
     entries = []
@@ -295,6 +322,8 @@ def build_profile(rows, expected_by_shape, device, margin: float):
         "cuda_version": str(torch.version.cuda),
         "dtype": "float16",
         "baseline_margin": margin,
+        "memory_reserve_mb": 256.0,
+        "baseline_peak_safety_factor": 1.25,
         "selection_policy": (
             "linear interpolation between measured M points; choose baseline "
             "only when its aggregate time is faster by at least baseline_margin; "
@@ -416,8 +445,9 @@ def main() -> int:
 
     fields = [
         "tensor", "in_features", "out_features", "group_size", "tokens", "status",
-        "baseline_ms", "fused_ms", "baseline_over_fused", "max_abs", "rmse",
-        "relative_rmse", "cosine",
+        "baseline_ms", "fused_ms", "baseline_over_fused",
+        "baseline_peak_delta_mb", "fused_peak_delta_mb",
+        "max_abs", "rmse", "relative_rmse", "cosine",
     ]
     with csv_path.open("w", newline="", encoding="utf-8-sig") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
