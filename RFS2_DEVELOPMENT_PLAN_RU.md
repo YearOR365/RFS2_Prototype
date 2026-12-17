@@ -202,6 +202,21 @@ Auto имеет на 2.087% лучшую медиану Target switch относ
 
 **Следующий этап: W16.10-B phase timing и GPU-SHA vs strict-readback comparison. W16.10-C fault hardening остаётся после B.**
 
+### Уточнение после source audit W16.10-B
+
+Аудит snapshot [W16_10_B_SOURCE_SNAPSHOT_20261217_183502.txt](https://github.com/YearOR365/RFS2_Prototype/blob/main/W16_10_B_SOURCE_SNAPSHOT_20261217_183502.txt) выявил, что текущие 25–27 s graph_load.load_seconds не являются полной задержкой открытия/загрузки .rfsrf.
+
+В w16_2_recursive_runtime.py reader создаётся с verify_footer=True до all_started. На этом этапе reader последовательно читает и хэширует все байты архива до 32-byte footer (~4.184 GB), парсит manifest и выполняет структурную проверку и DFS в _validate_node_dag. Затем выполняются source schema scans, graph/model schema check и preflight. Только после этого начинается elapsed_seconds; timer graph_load.load_seconds начинается ещё позже, внутри цикла загрузки 292 параметров. Следовательно, обе текущие величины исключают существенную часть startup.
+
+W16.9 также предварительно создаёт sidecar reader с verify_footer=False; этот reader всё равно парсит manifest и валидирует DAG. Затем основной W16.2 reader повторяет manifest/DAG validation и выполняет footer scan. Имеется возможность убрать повторную validation через reader reuse, но только сохранив обязательную проверку footer до доверия к графу.
+
+Внутри текущего Base tensor loop уже находятся recursive leaf I/O/traversal, DEFLATE/inverse-transform, leaf SHA-256 + CRC32, whole-tensor SHA-256, NumPy materialization и parameter.copy_. Один timer не позволяет определить долю каждого этапа.
+
+Подробные выводы и план измерений: [W16_10_B_SOURCE_AUDIT_RU.md](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2/w16-10-runtime-hardening/W16_10_B_SOURCE_AUDIT_RU.md).
+
+**Новый входной критерий W16.10-B:** измерить process wall и все ранее неучтённые open/footer/manifest/DAG/schema/preflight фазы; отделить их от Base tensor loop и post-load H2D. Footer verification нельзя отключать ради ускорения.
+
+
 Уточнённая область W16.10-B после аудита полных JSON: Delta path уже содержит payload read/decode, Base copy/hash, CPU XOR, GPU XOR pipeline/device, target hash, commit, H2D/D2H и per-tensor timers. Не дублировать эти измерения без причины. Главный пробел — разложение Base graph_load.load_seconds на reader open/footer/manifest/index, encoded payload read, leaf decode/integrity, tensor assembly и отдельный GPU transfer. Сравнение с direct source loader нужно привести к одинаковому конечному device residency или явно разделить CPU/GPU режимы.
 
 Подробный фазовый контракт: [W16_10_B_PHASE_TIMING_DESIGN_RU.md](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2/w16-10-runtime-hardening/W16_10_B_PHASE_TIMING_DESIGN_RU.md).
