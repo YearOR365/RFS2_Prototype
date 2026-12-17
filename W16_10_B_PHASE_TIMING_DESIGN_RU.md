@@ -126,7 +126,7 @@ GPU chunk-SHA и strict-readback являются разными integrity mecha
 
 Legacy report `elapsed_seconds` публикуется отдельно: он не включает все pre-run construction/open/preflight phases. Subphase и inclusive timers не складываются повторно. Python overlay добавляет измерительный overhead; это диагностическая серия. При выявлении устойчивой разницы производительности её надо подтвердить без overlay до изменения Runtime defaults.
 
-Запуск выполняется Windows BAT, который скачивает файлы с закреплённого commit и задаёт CUDA 12.1 / MSVC environment. Полный BAT предоставляется отдельно; локальное выполнение и результаты пока не подтверждены.
+Запуск выполняется Windows BAT, который скачивает файлы с закреплённого commit и задаёт CUDA 12.1 / MSVC environment. Так как каталог пакета и каталог моделей разнесены, launcher явно задаёт `RFS2_PACKAGE_ROOT` (каталог `RFS2_Prototype`) и `RFS2_PROJECT_ROOT` (каталог `RFSW11_Local_Windows`). Общий helper использует эти переменные при запуске тестов и child processes. Полный BAT предоставляется отдельно; локальное выполнение и результаты пока не подтверждены.
 
 ## 6. Acceptance criteria
 
