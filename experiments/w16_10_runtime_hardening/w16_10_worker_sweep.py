@@ -20,17 +20,45 @@ if str(PACKAGE_ROOT) not in sys.path:
     sys.path.insert(0, str(PACKAGE_ROOT))
 
 
-def locate_project_root() -> Path:
-    candidates = (PACKAGE_ROOT.parent, PACKAGE_ROOT, *PACKAGE_ROOT.parents[1:])
+def _has_w16_inputs(root: Path) -> bool:
     graph_rel = Path("outputs/w16_1/pythia14b_step142000_step143000_recursive_family.rfsrf")
     base_rel = Path("models/pythia-1.4b/step142000/model.safetensors")
     target_rel = Path("models/pythia-1.4b/step143000/model.safetensors")
-    for candidate in candidates:
-        if (candidate / graph_rel).is_file() and (candidate / base_rel).is_file() and (candidate / target_rel).is_file():
+    return (root / graph_rel).is_file() and (root / base_rel).is_file() and (root / target_rel).is_file()
+
+
+def locate_project_root() -> Path:
+    # The BAT launcher knows the model-project root. Prefer that explicit path;
+    # this avoids assuming that the model project is an ancestor of the package.
+    configured_root = os.environ.get("RFS2_PROJECT_ROOT")
+    if configured_root:
+        explicit = Path(configured_root).expanduser().resolve()
+        if _has_w16_inputs(explicit):
+            return explicit
+        expected = (
+            explicit / "outputs/w16_1/pythia14b_step142000_step143000_recursive_family.rfsrf",
+            explicit / "models/pythia-1.4b/step142000/model.safetensors",
+            explicit / "models/pythia-1.4b/step143000/model.safetensors",
+        )
+        missing = "\\n".join(f"  - {path}" for path in expected if not path.is_file())
+        raise FileNotFoundError(
+            f"RFS2_PROJECT_ROOT is set to '{explicit}', but required W16.9 inputs are missing:\\n{missing}"
+        )
+
+    candidates = (
+        PACKAGE_ROOT.parent,
+        PACKAGE_ROOT.parent / "RFSW11_Local_Windows",
+        PACKAGE_ROOT,
+        *PACKAGE_ROOT.parents[1:],
+    )
+    unique_candidates = tuple(dict.fromkeys(path.resolve() for path in candidates))
+    for candidate in unique_candidates:
+        if _has_w16_inputs(candidate):
             return candidate
-    searched = "\\n".join(str(item) for item in candidates)
+    searched = "\\n".join(str(item) for item in unique_candidates)
     raise FileNotFoundError(
-        "Could not locate the W16.9 project root containing outputs/w16_1 and models/pythia-1.4b. Searched:\\n"
+        "Could not locate the W16.9 project root containing outputs/w16_1 and models/pythia-1.4b. "
+        "Set RFS2_PROJECT_ROOT to that directory. Searched:\\n"
         + searched
     )
 
