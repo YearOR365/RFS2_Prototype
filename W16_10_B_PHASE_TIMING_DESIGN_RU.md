@@ -2,6 +2,13 @@
 
 **Статус:** design/audit complete; source-level instrumentation pending source snapshot review. Никаких изменений Runtime пока не внесено.
 
+## 0. Source audit: важное уточнение границ таймеров
+
+После чтения исходников уточнено: текущие 25–27 s `graph_load.load_seconds` — только последовательный Base tensor loop. `RFSRecursiveFamilyReader(..., verify_footer=True)` и `_validate_graph_schema()` выполняются до `all_started` в W16.2 runner. Поэтому полный footer SHA-256 pass по ~4.184 GB, manifest JSON parse/validation и DAG validation не входят ни в `graph_load.load_seconds`, ни в верхний `elapsed_seconds` report. См. [W16_10_B_SOURCE_AUDIT_RU.md](W16_10_B_SOURCE_AUDIT_RU.md).
+
+Дополнительно W16.9 `_graph_expected_tensor_hashes()` открывает отдельный reader с `verify_footer=False`, что всё равно парсит manifest и валидирует graph DAG; затем W16.2 runtime создаёт второй reader и делает footer verification. Таким образом, manifest validation повторяется внутри одного процесса. Оптимизацию reuse reader можно рассмотреть только после instrumentation и с сохранением обязательного footer validation.
+
+В Base loop уже включены recursive leaf reads, DEFLATE/inverse transforms (когда leaf сжат), leaf SHA-256 + CRC32, whole-tensor SHA-256, NumPy materialization и `parameter.copy_`. Их пока не разделить по времени.
 ## 1. Что уже измеряется в полных W16.10 отчётах
 
 Проверены полные JSON auto_repeat_1 и workers4_repeat_1 из repeat_20261217_181217.
