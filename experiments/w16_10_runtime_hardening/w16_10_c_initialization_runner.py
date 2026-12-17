@@ -16,7 +16,8 @@ import w16_10_worker_sweep as baseline
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 EXPECTED_PARAMETERS = 292
-EXPECTED_BUFFERS = 72
+EXPECTED_MODEL_BUFFERS = 73
+EXPECTED_GRAPH_BUFFERS = 72
 W16_10_B_STANDARD_BUILDER_MEDIAN_SECONDS = 52.2591265
 
 
@@ -80,9 +81,9 @@ def _capture_baseline_builder(args: argparse.Namespace, output_dir: Path) -> Pat
         raise RuntimeError(
             f"Expected {EXPECTED_PARAMETERS} baseline parameters, got {reference.get('parameter_count')}"
         )
-    if int(reference.get("buffer_count", -1)) != EXPECTED_BUFFERS:
+    if int(reference.get("buffer_count", -1)) != EXPECTED_MODEL_BUFFERS:
         raise RuntimeError(
-            f"Expected {EXPECTED_BUFFERS} baseline buffers, got {reference.get('buffer_count')}"
+            f"Expected {EXPECTED_MODEL_BUFFERS} baseline buffers, got {reference.get('buffer_count')}"
         )
     print(
         "Standard builder wall: %.6f s | parameter init calls: %s | unique parameter storages: %s"
@@ -156,7 +157,7 @@ def _validate_report(report: dict[str, Any], args: argparse.Namespace) -> list[s
         problems.append("structural buffers differ from standard builder")
     if int(c.get("parameter_count", -1)) != EXPECTED_PARAMETERS:
         problems.append("constructed model parameter count is not 292")
-    if int(c.get("buffer_count", -1)) != EXPECTED_BUFFERS:
+    if int(c.get("buffer_count", -1)) != EXPECTED_MODEL_BUFFERS:
         problems.append("constructed model buffer count is not 72")
 
     init_aggregate = c.get("initialization_profile", {}).get("aggregate", {})
@@ -172,8 +173,16 @@ def _validate_report(report: dict[str, Any], args: argparse.Namespace) -> list[s
         problems.append("post-load parameter hash count is not 292")
     if post.get("all_buffers_match_graph_base_exactly") is not True:
         problems.append("structural buffers do not match graph Base exactly")
-    if int(post.get("buffer_tensors_verified_against_graph", 0)) != EXPECTED_BUFFERS:
+    if int(post.get("graph_buffer_tensors_verified", 0)) != EXPECTED_GRAPH_BUFFERS:
         problems.append("graph buffer verification count is not 72")
+    if int(post.get("graph_non_parameter_tensor_count", 0)) != EXPECTED_GRAPH_BUFFERS:
+        problems.append("graph non-parameter tensor count is not 72")
+    if post.get("derived_model_buffer_names") != ["gpt_neox.rotary_emb.inv_freq"]:
+        problems.append("expected exactly one documented derived root RoPE buffer")
+    if post.get("derived_root_rope_matches_all_24_graph_layer_copies") is not True:
+        problems.append("root RoPE buffer does not match all 24 graph layer copies")
+    if post.get("all_model_buffers_verified") is not True:
+        problems.append("not all model buffers are verified")
 
     events = phase.get("reader_open_events")
     if not isinstance(events, list):
@@ -303,10 +312,13 @@ def run_trial(
         "post_load_parameter_hashes_verified": post.get("parameter_hashes_verified_after_copy"),
         "post_load_parameter_bytes_checked": post.get("parameter_bytes_checked_after_copy"),
         "post_load_parameter_verification_seconds": post.get("total_post_load_verification_wall_seconds"),
-        "graph_buffers_verified": post.get("buffer_tensors_verified_against_graph"),
+        "graph_buffers_verified": post.get("graph_buffer_tensors_verified"),
+        "derived_model_buffer_names": json.dumps(post.get("derived_model_buffer_names", [])),
+        "derived_root_rope_matches_all_24_graph_layer_copies": post.get("derived_root_rope_matches_all_24_graph_layer_copies"),
+        "all_model_buffers_verified": post.get("all_model_buffers_verified"),
         "graph_buffer_bytes_checked": post.get("buffer_bytes_checked_against_graph"),
         "graph_buffer_verification_seconds": post.get("buffer_verify_wall_seconds"),
-        "all_buffers_match_graph_base_exactly": post.get("all_buffers_match_graph_base_exactly"),
+        "all_buffers_match_graph_base_exactly": post.get("all_model_buffers_verified"),
         "model_initialization_json": json.dumps(c, ensure_ascii=False, sort_keys=True),
         "timing_validation": "PASS",
         "report_path": str(report_path),
@@ -389,7 +401,7 @@ def main() -> int:
     print("Output:", output_dir)
     print("Standard builder: normal PyTorch / Transformers initialization")
     print("Candidate builder: skip writes only to registered nn.Parameter storage")
-    print("Buffers: standard initialization preserved, hash-compared before load, then byte-compared to RFS Base")
+    print("Buffers: 73 model buffers; 72 archived graph buffers plus one derived root RoPE buffer")
     print("Runtime source modifications: NONE")
 
     if not args.skip_tests:
@@ -471,7 +483,8 @@ def main() -> int:
         "integrity_backend": "gpu_sha256",
         "worker_policy": "auto",
         "expected_parameter_count": EXPECTED_PARAMETERS,
-        "expected_structural_buffer_count": EXPECTED_BUFFERS,
+        "expected_model_buffer_count": EXPECTED_MODEL_BUFFERS,
+        "expected_archived_non_parameter_tensor_count": EXPECTED_GRAPH_BUFFERS,
         "baseline_builder_reference": str(reference_path),
         "baseline_model_build_wall_seconds": standard_build,
         "baseline_initialization_profile": reference.get("initialization_profile"),
@@ -499,8 +512,9 @@ def main() -> int:
                 row.get("post_load_parameter_hashes_verified") == EXPECTED_PARAMETERS for row in rows
             ),
             "all_72_buffers_match_graph_base_exactly": all(
-                row.get("graph_buffers_verified") == EXPECTED_BUFFERS
-                and row.get("all_buffers_match_graph_base_exactly") is True
+                row.get("graph_buffers_verified") == EXPECTED_GRAPH_BUFFERS
+                and row.get("all_model_buffers_verified") is True
+                and row.get("derived_root_rope_matches_all_24_graph_layer_copies") is True
                 for row in rows
             ),
             "all_target_integrity_checks_passed": all(
