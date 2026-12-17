@@ -37,11 +37,15 @@ mkdir "%BACKUP%"
 if exist "core\mistral\hel_int4_cuda_backend.py" (
     copy /y "core\mistral\hel_int4_cuda_backend.py" "%BACKUP%\hel_int4_cuda_backend.py" >nul
 )
+if exist "reports\hel_int4_dispatch_profile_sm75.json" (
+    copy /y "reports\hel_int4_dispatch_profile_sm75.json" "%BACKUP%\hel_int4_dispatch_profile_sm75.json" >nul
+    del /q "reports\hel_int4_dispatch_profile_sm75.json"
+)
 
 echo.
 echo Downloading pinned adaptive dispatcher and calibration benchmark...
 
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $base='https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/3a076c305c1f86eb755f66b17c1529fe6bd0b2b6734cf78c1f3c21b571b61cfd/experiments/hel_int4_cuda_sm75/'; $items=@(@{src='hel_int4_cuda_backend.py';dst='core\mistral\hel_int4_cuda_backend.py';min=5000},@{src='benchmark_hel_int4_dispatch_calibration.py';dst='hel_int4_cuda_sm75\benchmark_hel_int4_dispatch_calibration.py';min=10000}); foreach($item in $items){Invoke-WebRequest -UseBasicParsing -Uri ($base+$item.src) -OutFile $item.dst; if((Get-Item -LiteralPath $item.dst).Length -lt $item.min){throw ('Incomplete download: '+$item.src)}; Write-Host ('Installed '+$item.dst)}"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $base='https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/a68ecaac86d9320726ac8685819c5b4fafe2db42da610fb9e380b8804b60e9b2/experiments/hel_int4_cuda_sm75/'; $items=@(@{src='hel_int4_cuda_backend.py';dst='core\mistral\hel_int4_cuda_backend.py';min=5000},@{src='benchmark_hel_int4_dispatch_calibration.py';dst='hel_int4_cuda_sm75\benchmark_hel_int4_dispatch_calibration.py';min=10000},@{src='benchmark_hel_int4_prefill_context_sweep.py';dst='hel_int4_cuda_sm75\benchmark_hel_int4_prefill_context_sweep.py';min=12000}); foreach($item in $items){Invoke-WebRequest -UseBasicParsing -Uri ($base+$item.src) -OutFile $item.dst; if((Get-Item -LiteralPath $item.dst).Length -lt $item.min){throw ('Incomplete download: '+$item.src)}; Write-Host ('Installed '+$item.dst)}"
 
 if errorlevel 1 goto :fail
 
@@ -51,19 +55,29 @@ echo [1/2] Dispatch calibration smoke test (8 matrices)...
 if errorlevel 1 goto :fail
 
 echo.
-echo [2/2] Full calibration (all 98 matrices)...
+echo [2/3] Full calibration (all 98 matrices)...
 echo This tests M=128,256,512,1024,2048,4096,8192.
 ".venv\Scripts\python.exe" ".\hel_int4_cuda_sm75\benchmark_hel_int4_dispatch_calibration.py" --tokens 128 256 512 1024 2048 4096 8192 --warmup 1 --repeats 2
 if errorlevel 1 goto :fail
+if not exist "reports\hel_int4_dispatch_profile_sm75.json" (
+    echo ERROR: full calibration did not produce a dispatch profile.
+    goto :fail
+)
 
 echo.
-echo SUCCESS: calibration completed.
+echo [3/3] Full-model adaptive prefill validation...
+".venv\Scripts\python.exe" ".\hel_int4_cuda_sm75\benchmark_hel_int4_prefill_context_sweep.py" --lengths 128 256 512 1024 --dispatch auto --repeats 2 --warmup 1
+if errorlevel 1 goto :fail
+
+echo.
+echo SUCCESS: calibration and adaptive full-model validation completed.
 echo Inspect:
 echo   reports\hel_int4_dispatch_calibration_*.csv
 echo   reports\hel_int4_dispatch_profile_sm75.json
+echo   reports\hel_int4_prefill_context_sweep_*.csv
 echo.
-echo Adaptive mode is NOT enabled automatically.
-echo Restart chat only after reviewing the profile.
+echo Adaptive mode is NOT enabled automatically for normal chat.
+echo Restart chat and set RFS2_INT4_DISPATCH=auto only after reviewing the profile.
 goto :finish
 
 :fail
