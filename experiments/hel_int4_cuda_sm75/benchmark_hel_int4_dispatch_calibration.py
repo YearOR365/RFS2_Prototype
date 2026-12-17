@@ -266,7 +266,9 @@ def benchmark_one(loader, extension, name, device, token_counts, warmup, repeats
     return rows
 
 
-def build_profile(rows, expected_by_shape, device, margin: float):
+def build_profile(
+    rows, expected_by_shape, device, margin: float, runtime_validated_max_tokens: int
+):
     grouped = defaultdict(list)
     for row in rows:
         if row["status"] != "ok":
@@ -324,6 +326,7 @@ def build_profile(rows, expected_by_shape, device, margin: float):
         "cuda_version": str(torch.version.cuda),
         "dtype": "float16",
         "baseline_margin": margin,
+        "runtime_validated_max_tokens": runtime_validated_max_tokens,
         "memory_reserve_mb": 256.0,
         "baseline_peak_safety_factor": 1.25,
         "selection_policy": (
@@ -353,6 +356,15 @@ def main() -> int:
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--baseline-margin", type=float, default=0.03)
+    parser.add_argument(
+        "--runtime-validated-max-tokens",
+        type=int,
+        default=1024,
+        help=(
+            "Upper M limit for runtime GEMM decisions. Keep at 1024 until "
+            "larger contexts have passed full-model A/B validation."
+        ),
+    )
     parser.add_argument("--csv-out", default="")
     parser.add_argument("--profile-out", default="")
     args = parser.parse_args()
@@ -364,6 +376,14 @@ def main() -> int:
         raise ValueError("--warmup must be >=0 and --repeats must be >=1.")
     if not 0.0 <= args.baseline_margin < 0.5:
         raise ValueError("--baseline-margin must be in [0, 0.5).")
+    if (
+        args.runtime_validated_max_tokens < 16
+        or args.runtime_validated_max_tokens > max(token_counts)
+    ):
+        raise ValueError(
+            "--runtime-validated-max-tokens must be >=16 and no larger "
+            "than the largest calibrated --tokens value."
+        )
 
     archive = Path(args.archive).resolve()
     if not archive.is_file():
@@ -391,6 +411,7 @@ def main() -> int:
     print("Reference: actual RFS2 dequantization + PyTorch F.linear")
     print("Candidate: integrated fused Vec8 INT4 operator")
     print("Baseline wins only with >= {:.1f}% margin.".format(args.baseline_margin * 100))
+    print("Runtime GEMM decision cap:", args.runtime_validated_max_tokens, "tokens")
 
     loader = RFS2Int4LayerLoader(archive)
     rows = []
@@ -461,6 +482,7 @@ def main() -> int:
         expected_by_shape,
         device,
         args.baseline_margin,
+        args.runtime_validated_max_tokens,
     )
     if args.limit:
         print("\nDiagnostic subset only: dispatch profile will NOT be written.")
