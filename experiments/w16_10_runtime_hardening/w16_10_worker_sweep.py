@@ -13,6 +13,8 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 GRAPH = ROOT / "outputs" / "w16_1" / "pythia14b_step142000_step143000_recursive_family.rfsrf"
 BASE_SOURCE = ROOT / "models" / "pythia-1.4b" / "step142000" / "model.safetensors"
 TARGET_SOURCE = ROOT / "models" / "pythia-1.4b" / "step143000" / "model.safetensors"
@@ -56,6 +58,15 @@ def extract_summary(report_path: Path, worker_label: str, requested_workers: str
     )
 
     apply = target_version.get("resident_delta_apply") or {}
+    tensor_reports = apply.get("tensor_reports") or []
+    gpu_chunk_hash_seconds = sum(
+        finite_number(item.get("gpu_chunk_hash_seconds")) or 0.0
+        for item in tensor_reports
+    ) if tensor_reports else None
+    per_tensor_elapsed_sum = sum(
+        finite_number(item.get("elapsed_seconds")) or 0.0
+        for item in tensor_reports
+    ) if tensor_reports else None
     switch = report.get("version_switch_metrics") or {}
     integrity = report.get("gpu_integrity_verification") or {}
     scheduler = report.get("adaptive_decode_scheduler") or {}
@@ -120,6 +131,9 @@ def extract_summary(report_path: Path, worker_label: str, requested_workers: str
         "cpu_xor_seconds": first_number(apply.get("cpu_xor_seconds")),
         "cpu_xor_bytes": first_number(apply.get("cpu_xor_bytes")),
         "target_hash_seconds_reported": first_number(apply.get("target_hash_seconds")),
+        "gpu_chunk_hash_seconds_aggregate": gpu_chunk_hash_seconds,
+        "per_tensor_elapsed_sum_seconds": per_tensor_elapsed_sum,
+        "verbose_tensor_report_count": len(tensor_reports),
         "commit_seconds": first_number(apply.get("commit_seconds")),
         "host_to_device_bytes": first_number(apply.get("host_to_device_bytes")),
         "device_to_host_bytes": first_number(apply.get("device_to_host_bytes")),
