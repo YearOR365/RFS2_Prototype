@@ -10,6 +10,11 @@ shift
 cd /d "C:\Users\Admin\Desktop\RFS2_AI"
 if errorlevel 1 goto :fail
 
+set "CUDA_HOME=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.5"
+set "CUDA_PATH=%CUDA_HOME%"
+set "PATH=%CUDA_HOME%\bin;%PATH%"
+set "TORCH_CUDA_ARCH_LIST=7.5"
+set "MAX_JOBS=2"
 set "PYTHONPATH=%CD%\vendor\RFS2_Prototype;%CD%"
 set "RFS2_USE_FUSED_INT4=0"
 set "RFS2_INT4_DISPATCH=fused"
