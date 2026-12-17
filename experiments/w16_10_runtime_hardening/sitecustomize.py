@@ -18,9 +18,10 @@ if os.environ.get("RFS_W16_10_B_TIMING") == "1":
     _TLS = threading.local()
 
     def _accumulate(bucket: dict[str, Any], key: str, seconds: float) -> None:
-        item = bucket.setdefault(key, {"calls": 0, "wall_seconds": 0.0})
+        item = bucket.setdefault(key, {"calls": 0, "wall_seconds": 0.0, "samples_wall_seconds": [], "reader_event_deltas": []})
         item["calls"] += 1
         item["wall_seconds"] += float(seconds)
+        item["samples_wall_seconds"].append(float(seconds))
 
     def _reader_event(reader: Any | None = None) -> dict[str, Any] | None:
         active = reader if reader is not None else getattr(_TLS, "reader", None)
@@ -39,10 +40,21 @@ if os.environ.get("RFS_W16_10_B_TIMING") == "1":
 
         def wrapped(*args: Any, **kwargs: Any):
             started = time.perf_counter()
+            reader = args[2] if name == "_load_model_from_recursive_graph" and len(args) > 2 else None
+            event = _reader_event(reader)
+            before = dict(event) if event is not None else None
             try:
                 return original(*args, **kwargs)
             finally:
-                _accumulate(bucket, name, time.perf_counter() - started)
+                elapsed = time.perf_counter() - started
+                _accumulate(bucket, name, elapsed)
+                if event is not None and before is not None:
+                    delta = {}
+                    for metric, value in event.items():
+                        if isinstance(value, (int, float)) and not isinstance(value, bool):
+                            prior = before.get(metric, 0.0)
+                            delta[metric] = float(value) - float(prior) if isinstance(prior, (int, float)) else float(value)
+                    bucket[name].setdefault("reader_event_deltas", []).append(delta)
 
         wrapped._w16_10_b_wrapped = True
         setattr(owner, name, wrapped)
