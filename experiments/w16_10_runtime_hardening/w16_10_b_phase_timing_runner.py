@@ -247,10 +247,8 @@ def run_trial(label: str, output_dir: Path, args: argparse.Namespace) -> dict[st
         "integrity_backend_requested": args.integrity_backend,
         "integrity_backend_selected": report.get("w16_9_backend_selection", {}).get("selected"),
         "integrity_mode": report.get("integrity_mode"),
-        "target_data_d2h_bytes": report.get("gpu_integrity_verification", {}).get(
-            "target_data_d2h_bytes",
-            report.get("versions", [{}])[-1].get("resident_delta_apply", {}).get("device_to_host_bytes")
-            if report.get("versions") else None
+        "target_data_d2h_bytes": integrity.get(
+            "target_data_d2h_bytes", apply.get("device_to_host_bytes")
         ),
         "host_to_device_bytes": apply.get("host_to_device_bytes"),
         "gpu_peak_allocated_bytes": report.get("max_cuda_peak_allocated_bytes"),
