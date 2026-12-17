@@ -10,7 +10,7 @@ set "REPORT=%USERPROFILE%\Desktop\w16_10_d13_gpu_integration_report.json"
 set "CUDA121=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.1"
 set "VCVARS=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 set "URL=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/fee31c85fc097b5ae0bf126b8101e45deb5cf81a9b0042031a23b30f0756a6a5/experiments/w16_10_runtime_hardening/w16_10_d13_gpu_integration.py"
-set "EXPECTED_SHA256=8ac4f4ceb55aceda9a34abedf8a51ba1fd520a36c51397e55adfd684516a2a0e"
+set "EXPECTED_SHA256=109f2187afb0541173b02b2a245ea0f48d277762e8b82e536c458ed0a32395ad"
 
 echo.
 echo ============================================================
