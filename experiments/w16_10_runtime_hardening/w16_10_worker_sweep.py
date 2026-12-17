@@ -12,13 +12,34 @@ from pathlib import Path
 from typing import Any
 
 
-ROOT = Path(__file__).resolve().parents[2]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-GRAPH = ROOT / "outputs" / "w16_1" / "pythia14b_step142000_step143000_recursive_family.rfsrf"
-BASE_SOURCE = ROOT / "models" / "pythia-1.4b" / "step142000" / "model.safetensors"
-TARGET_SOURCE = ROOT / "models" / "pythia-1.4b" / "step143000" / "model.safetensors"
-CONFIG = ROOT / "models" / "pythia-1.4b" / "config.json"
+# The package and model project are separate directories in the W16.x layout:
+#   <project>\\RFS2_Prototype\\rfs2
+#   <project>\\models and <project>\\outputs
+PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+if str(PACKAGE_ROOT) not in sys.path:
+    sys.path.insert(0, str(PACKAGE_ROOT))
+
+
+def locate_project_root() -> Path:
+    candidates = (PACKAGE_ROOT.parent, PACKAGE_ROOT, *PACKAGE_ROOT.parents[1:])
+    graph_rel = Path("outputs/w16_1/pythia14b_step142000_step143000_recursive_family.rfsrf")
+    base_rel = Path("models/pythia-1.4b/step142000/model.safetensors")
+    target_rel = Path("models/pythia-1.4b/step143000/model.safetensors")
+    for candidate in candidates:
+        if (candidate / graph_rel).is_file() and (candidate / base_rel).is_file() and (candidate / target_rel).is_file():
+            return candidate
+    searched = "\\n".join(str(item) for item in candidates)
+    raise FileNotFoundError(
+        "Could not locate the W16.9 project root containing outputs/w16_1 and models/pythia-1.4b. Searched:\\n"
+        + searched
+    )
+
+
+PROJECT_ROOT = locate_project_root()
+GRAPH = PROJECT_ROOT / "outputs" / "w16_1" / "pythia14b_step142000_step143000_recursive_family.rfsrf"
+BASE_SOURCE = PROJECT_ROOT / "models" / "pythia-1.4b" / "step142000" / "model.safetensors"
+TARGET_SOURCE = PROJECT_ROOT / "models" / "pythia-1.4b" / "step143000" / "model.safetensors"
+CONFIG = PROJECT_ROOT / "models" / "pythia-1.4b" / "config.json"
 
 
 def require_inputs() -> None:
@@ -224,7 +245,7 @@ def run_trial(
     print("Report:", report_path, flush=True)
     print("=" * 88, flush=True)
 
-    completed = subprocess.run(command, cwd=ROOT, env=env, check=False)
+    completed = subprocess.run(command, cwd=PACKAGE_ROOT, env=env, check=False)
     if completed.returncode != 0:
         raise RuntimeError(
             f"W16.9 child run failed for {label} with exit code {completed.returncode}. "
@@ -267,7 +288,7 @@ def main() -> int:
 
     python = sys.executable
     print("RFS2 W16.10 Runtime Hardening — decode worker screening sweep")
-    print("Project root:", ROOT)
+    print("Package root:", PACKAGE_ROOT)\n    print("Model project root:", PROJECT_ROOT)
     print("Python:", python)
     print("Graph:", GRAPH)
     print("GPU SHA backend:", args.integrity_backend)
@@ -278,7 +299,7 @@ def main() -> int:
         print("\n[1/3] Compile package and run regression suite")
         subprocess.run(
             [python, "-m", "compileall", "-q", "rfs2", "tests"],
-            cwd=ROOT,
+            cwd=PACKAGE_ROOT,
             check=True,
         )
         subprocess.run(
@@ -289,7 +310,7 @@ def main() -> int:
     else:
         print("\n[1/3] Regression tests skipped by explicit request")
 
-    output_dir = ROOT / "outputs" / "w16_10_runtime_hardening" / datetime.now().strftime("%Y%m%d_%H%M%S")
+    output_dir = PROJECT_ROOT / "outputs" / "w16_10_runtime_hardening" / datetime.now().strftime("%Y%m%d_%H%M%S")
     output_dir.mkdir(parents=True, exist_ok=False)
 
     print("\n[2/3] Run cold-cache primer, then warm-cache worker comparisons")
