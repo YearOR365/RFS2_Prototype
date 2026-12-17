@@ -332,7 +332,8 @@ def build_profile(
         "selection_policy": (
             "linear interpolation between measured M points; choose baseline "
             "only when its aggregate time is faster by at least baseline_margin; "
-            "use fused outside the calibrated M range"
+            "use fused outside the calibrated M range or above the "
+            "full-model-validated runtime M cap"
         ),
         "entries": entries,
     }
