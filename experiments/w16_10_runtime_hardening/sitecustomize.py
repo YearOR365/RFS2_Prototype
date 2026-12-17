@@ -114,6 +114,7 @@ if os.environ.get("RFS_W16_10_B_TIMING") == "1":
                 event["constructor_wall_seconds"] = time.perf_counter() - started
                 try:
                     event["file_size_bytes"] = int(self.path.stat().st_size)
+                    event["footer_sha256_bytes"] = max(0, int(event["file_size_bytes"]) - int(rf.FOOTER_SIZE)) if verify_requested else 0
                     event["manifest_bytes"] = int(self.data_offset - rf.HEADER.size)
                     event["node_count"] = len(self.nodes)
                     event["tensor_count"] = len(self.tensors)
