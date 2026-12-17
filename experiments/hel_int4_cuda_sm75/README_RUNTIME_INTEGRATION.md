@@ -282,8 +282,10 @@ set "PYTHONPATH=%CD%\vendor\RFS2_Prototype;%CD%"
 \`\`\`
 
 The first command rebuilds the extension from the current \`hel_int4_ext.cpp\`
-and \`hel_int4_kernel.cu\`. The second tests Tile16 on all 98 matrices and writes
-\`reports/hel_int4_prefill_tile16_ab_*.csv\`. If compilation, parity or resource
-limits fail, keep Tile8 unchanged. Tile16 is only a candidate; a full-model
-context sweep is warranted only if Tile16 reliably beats Tile8 across the
-real matrices and contexts without unacceptable resource use.
+and \`hel_int4_kernel.cu\`. First run a short preflight (for example,
+\`--limit 8\`) to catch compile, parity or resource issues; then run the full
+98-matrix sweep without \`--limit\`. The CSV is written to
+\`reports/hel_int4_prefill_tile16_ab_*.csv\`. If the preflight fails, stop and
+keep Tile8 unchanged. Tile16 is only a candidate; a full-model context sweep
+is warranted only if Tile16 reliably beats Tile8 across the real matrices and
+contexts without unacceptable resource use.
