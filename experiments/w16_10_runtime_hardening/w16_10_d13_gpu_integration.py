@@ -202,6 +202,12 @@ def main() -> int:
         )
         chunk_count = (byte_count + chunk_bytes - 1) // chunk_bytes
         tensor_name = "D13_GPU_SYNTHETIC_UINT8"
+        old_extension = w169._EXTENSION
+        old_extension_error = w169._EXTENSION_ERROR
+        old_sidecar = w169._SIDECAR
+        old_metrics = w169._HASH_METRICS
+        old_active = w169._ACTIVE_TENSOR_NAME
+
         w169._SIDECAR = {
             "manifest": {
                 "chunk_bytes": chunk_bytes,
@@ -239,10 +245,6 @@ def main() -> int:
         patched_apply = w168._apply_gpu_delta_provenance
 
         old_token = w167._TRUSTED_RESIDENT.get(tensor_name)
-        old_extension = w169._EXTENSION
-        old_sidecar = w169._SIDECAR
-        old_metrics = w169._HASH_METRICS
-        old_active = w169._ACTIVE_TENSOR_NAME
 
         def make_case() -> tuple[Any, Any]:
             parameter = torch.nn.Parameter(
@@ -369,6 +371,7 @@ def main() -> int:
             else:
                 w167._TRUSTED_RESIDENT[tensor_name] = old_token
             w169._EXTENSION = old_extension
+            w169._EXTENSION_ERROR = old_extension_error
             w169._SIDECAR = old_sidecar
             w169._HASH_METRICS = old_metrics
             w169._ACTIVE_TENSOR_NAME = old_active
