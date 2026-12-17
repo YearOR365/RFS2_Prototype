@@ -186,3 +186,28 @@ This dispatch change is experimental until it has passed, on the target GTX
 Do not enable fused mode for normal chat until all three pass. Keep the prior
 source backup and compare end-to-end prefill time; per-matrix ratios must not
 be presented as whole-model speedup.
+
+## Prefill-only context scaling sweep
+
+After the Vec8 Tile8 runtime dispatch has passed the target-GPU checks, use
+\`benchmark_hel_int4_prefill_context_sweep.py\` to measure how the full-model
+prefill scales at 128, 256, 512 and 1024 tokens. The model, RFS2 archive and
+LoRA adapter are loaded once. Each input is an exact-length prefix of the same
+tokenized chat prompt; baseline and fused trials share the same model instance,
+reset the KV cache before each run, and alternate execution order.
+
+The benchmark measures prefill only (there is no token generation or dialogue
+quality test). It reports prefill latency, tokens/second, peak VRAM, and
+full-model logits parity. It requires exactly 98 successful fused INT4 calls
+per fused prefill and rejects silent fallback. Results are written to
+\`reports/hel_int4_prefill_context_sweep_*.csv\`. If a longer context fails,
+the completed measurements are still saved as a partial CSV.
+
+Run from the project root:
+
+\`\`\`powershell
+.venv\\Scripts\\python.exe .\\hel_int4_cuda_sm75\\benchmark_hel_int4_prefill_context_sweep.py --lengths 128 256 512 1024 --repeats 2 --warmup 1
+\`\`\`
+
+For a safer first pass on a memory-constrained GPU, run
+\`--lengths 128 256 512\` and then add 1024 separately.
