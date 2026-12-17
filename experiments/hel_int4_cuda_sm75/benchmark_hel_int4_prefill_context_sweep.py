@@ -80,13 +80,16 @@ def run_prefill_trial(
     generator: RFS2TextGenerator,
     prompt_ids: torch.Tensor,
     mode: str,
-    fused_counter: dict[str, int],
+    dispatch_mode: str,
+    call_counter: dict[str, int],
 ) -> dict:
     if mode not in {"baseline", "fused"}:
         raise ValueError(f"Unknown mode: {mode}")
 
     os.environ["RFS2_USE_FUSED_INT4"] = "1" if mode == "fused" else "0"
-    fused_counter["calls"] = 0
+    os.environ["RFS2_INT4_DISPATCH"] = dispatch_mode
+    call_counter["fused_calls"] = 0
+    call_counter["baseline_calls"] = 0
 
     generator._reset_model_cache()
     gc.collect()
@@ -101,15 +104,24 @@ def run_prefill_trial(
         elapsed = time.perf_counter() - start
         logits_cpu = logits.detach().float().cpu()
 
-    calls = fused_counter["calls"]
-    if mode == "baseline" and calls != 0:
+    fused_calls = call_counter["fused_calls"]
+    baseline_calls = call_counter["baseline_calls"]
+    if mode == "baseline":
+        if fused_calls != 0 or baseline_calls != 98:
+            raise RuntimeError(
+                "Baseline control must run the original dequantize path for all "
+                f"98 projections; fused={fused_calls}, baseline={baseline_calls}."
+            )
+    elif dispatch_mode == "fused":
+        if fused_calls != 98 or baseline_calls != 0:
+            raise RuntimeError(
+                "Fused control must invoke all 98 fused projections; "
+                f"fused={fused_calls}, baseline={baseline_calls}."
+            )
+    elif fused_calls + baseline_calls != 98:
         raise RuntimeError(
-            f"Baseline unexpectedly invoked the fused operator {calls} times."
-        )
-    if mode == "fused" and calls != 98:
-        raise RuntimeError(
-            "Expected exactly 98 fused INT4 projection calls for one full model "
-            f"prefill, observed {calls}. This run is invalid (fallback suspected)."
+            "Adaptive prefill must account for all 98 projections; "
+            f"fused={fused_calls}, baseline={baseline_calls}."
         )
 
     peak_gpu_mb = (
@@ -118,7 +130,8 @@ def run_prefill_trial(
     del logits
     return {
         "prefill_seconds": elapsed,
-        "fused_linear_calls": calls,
+        "fused_linear_calls": fused_calls,
+        "baseline_linear_calls": baseline_calls,
         "peak_gpu_mb": peak_gpu_mb,
         "logits": logits_cpu,
     }
@@ -238,9 +251,11 @@ def save_report(rows: list[dict], stamp: str) -> Path | None:
         "prompt_tokens",
         "repeat",
         "mode",
+        "dispatch_mode",
         "prefill_seconds",
         "prefill_tokens_per_second",
         "fused_linear_calls",
+        "baseline_linear_calls",
         "peak_gpu_mb",
         "max_abs",
         "rmse",
@@ -270,6 +285,12 @@ def main() -> int:
     )
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--warmup", type=int, default=1)
+    parser.add_argument(
+        "--dispatch",
+        choices=("fused", "auto"),
+        default="fused",
+        help="Fused-only control or profile-driven adaptive dispatch.",
+    )
     args = parser.parse_args()
 
     lengths = sorted(set(args.lengths))
@@ -293,7 +314,7 @@ def main() -> int:
         )
 
     print("=" * 92)
-    print("HEL — PREFILL CONTEXT SCALING A/B")
+    print("HEL — PREFILL CONTEXT SCALING A/B / ADAPTIVE DISPATCH")
     print("=" * 92)
     print("GPU:", torch.cuda.get_device_name(0))
     print("PyTorch:", torch.__version__)
@@ -302,18 +323,26 @@ def main() -> int:
     print("Measured repeats per mode/context:", args.repeats)
     print("Warmups per mode/context:", args.warmup)
     print("Mode: prefill only; no token generation and no dialogue-quality test.")
+    print("Adaptive candidate:", args.dispatch)
     print("The model, RFS2 archive and LoRA adapter are loaded once and shared by A/B.")
 
-    fused_counter = {"calls": 0}
+    call_counter = {"fused_calls": 0, "baseline_calls": 0}
     original_fused = int4_runtime.try_fused_int4_linear
+    original_dequantize = int4_runtime._dequantize_packed
 
     def counted_fused(*call_args, **call_kwargs):
         result = original_fused(*call_args, **call_kwargs)
         if result is not None:
-            fused_counter["calls"] += 1
+            call_counter["fused_calls"] += 1
+        return result
+
+    def counted_dequantize(*call_args, **call_kwargs):
+        result = original_dequantize(*call_args, **call_kwargs)
+        call_counter["baseline_calls"] += 1
         return result
 
     int4_runtime.try_fused_int4_linear = counted_fused
+    int4_runtime._dequantize_packed = counted_dequantize
 
     loader = None
     model = None
@@ -322,6 +351,7 @@ def main() -> int:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     try:
         os.environ["RFS2_USE_FUSED_INT4"] = "0"
+        os.environ["RFS2_INT4_DISPATCH"] = "fused"
         loader, model, generator = load_model()
         prompts = build_context_prompts(generator, lengths)
         print("Exact input token counts:", {
@@ -337,12 +367,13 @@ def main() -> int:
             for mode in ("baseline", "fused"):
                 for warm_index in range(1, args.warmup + 1):
                     warm = run_prefill_trial(
-                        generator, prompt_ids, mode, fused_counter
+                        generator, prompt_ids, mode, args.dispatch, call_counter
                     )
                     print(
                         f"[WARMUP] {mode:8} {warm_index}/{args.warmup} | "
                         f"{warm['prefill_seconds']:.3f}s | "
-                        f"fused_calls={warm['fused_linear_calls']}"
+                        f"fused_calls={warm['fused_linear_calls']} | "
+                        f"baseline_calls={warm['baseline_linear_calls']}"
                     )
                     del warm
                     gc.collect()
@@ -357,7 +388,7 @@ def main() -> int:
                 pair: dict[str, dict] = {}
                 for mode in order:
                     result = run_prefill_trial(
-                        generator, prompt_ids, mode, fused_counter
+                        generator, prompt_ids, mode, args.dispatch, call_counter
                     )
                     pair[mode] = result
                     measured[mode].append(result)
@@ -366,6 +397,7 @@ def main() -> int:
                         f"prefill={result['prefill_seconds']:.3f}s | "
                         f"rate={length / max(result['prefill_seconds'], 1e-9):.1f} tok/s | "
                         f"fused_calls={result['fused_linear_calls']} | "
+                        f"baseline_calls={result['baseline_linear_calls']} | "
                         f"peakVRAM={result['peak_gpu_mb']:.0f} MB"
                     )
 
@@ -384,11 +416,13 @@ def main() -> int:
                         "prompt_tokens": length,
                         "repeat": repeat,
                         "mode": mode,
+                        "dispatch_mode": args.dispatch,
                         "prefill_seconds": result["prefill_seconds"],
                         "prefill_tokens_per_second": (
                             length / max(result["prefill_seconds"], 1e-9)
                         ),
                         "fused_linear_calls": result["fused_linear_calls"],
+                        "baseline_linear_calls": result["baseline_linear_calls"],
                         "peak_gpu_mb": result["peak_gpu_mb"],
                         **parity,
                     })
@@ -415,7 +449,7 @@ def main() -> int:
         print("\n" + "=" * 92)
         print("PREFILL CONTEXT SCALING SUMMARY")
         print("=" * 92)
-        print("tokens | baseline_s | fused_s | speedup | fused_tok_s")
+        print("tokens | baseline_s | candidate_s | speedup | candidate_tok_s | path mix")
         for length in lengths:
             subset = [row for row in rows if row["prompt_tokens"] == length]
             baseline = statistics.median(
@@ -426,13 +460,20 @@ def main() -> int:
                 row["prefill_seconds"] for row in subset
                 if row["mode"] == "fused"
             )
+            fused_calls = round(statistics.median(
+                row["fused_linear_calls"] for row in subset if row["mode"] == "fused"
+            ))
+            baseline_calls = round(statistics.median(
+                row["baseline_linear_calls"] for row in subset if row["mode"] == "fused"
+            ))
             print(
-                f"{length:6d} | {baseline:10.3f} | {fused:7.3f} | "
+                f"{length:6d} | {baseline:10.3f} | {fused:11.3f} | "
                 f"{baseline / max(fused, 1e-9):6.2f}x | "
-                f"{length / max(fused, 1e-9):11.1f}"
+                f"{length / max(fused, 1e-9):14.1f} | "
+                f"fused={fused_calls}, gemm={baseline_calls}"
             )
         print("CSV report:", report)
-        print("All fused trials must report exactly 98 successful INT4 calls.")
+        print("Each candidate prefill must account for exactly 98 projections across fused and baseline paths.")
         print("Feature flag is restored to disabled before exit.")
         print("=" * 92)
         return 0
