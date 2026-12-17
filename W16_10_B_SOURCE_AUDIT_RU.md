@@ -84,7 +84,7 @@
 - затем отдельно `_move_transformer_stack()` переносит 24 слоя на GPU (0.505 s в auto_repeat_1);
 - direct source reference load выполняется уже после размещения model layers на CUDA и сообщает 2,417,205,248 bytes copied to CUDA внутри `source_reference_load.load_seconds` (5.793 s).
 
-Поэтому честное сравнение наблюдаемого времени после получения GPU-ready состояния — примерно 27.412 + 0.505 = 27.917 s против 5.793 s. Это всё ещё около 4.8×, но graph path и source path имеют разные операции внутри timed scope: graph path включает recursive decode, leaf SHA/CRC и logical tensor SHA; source path использует Safetensors read/materialize/hash path. B должен измерить subphases обоих, не ослабляя integrity.
+Поэтому честное сравнение наблюдаемого времени после получения GPU-ready состояния — примерно 27.412 + 0.505 = 27.917 s против 5.793 s. Это всё ещё около 4.8×, но graph path и source path имеют разные операции внутри timed scope: graph path включает recursive decode, leaf SHA/CRC и logical tensor SHA; `_load_safetensors_into_mixed_model()` в своём `load_seconds` измеряет Safetensors read и parameter copy, включая CUDA copies, но не выполняет соответствующий полный набор graph leaf/tensor hashes внутри этого таймера. Поэтому существующее сравнение не изолирует чистую цену контейнера от цены integrity. B должен измерить subphases обоих путей и явно сопоставить гарантии, не ослабляя integrity.
 
 ## 6. Дополнительный невидимый preprocessing
 
