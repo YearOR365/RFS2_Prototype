@@ -132,3 +132,23 @@ using it in chat, rebuild and run all checks in order:
 If any stage fails, do not use the rebuilt extension for normal chat. The
 previous source is backed up by the provided rebuild command; the runtime
 feature flag default remains off.
+
+### Rebuild and validate on Windows
+
+Run from the **x64 Native Tools Command Prompt for VS 2022** so `cl.exe` is already configured:
+
+```cmd
+set "CUDA_HOME=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.5"
+set "CUDA_PATH=%CUDA_HOME%"
+set "PATH=%CUDA_HOME%\bin;%PATH%"
+set "TORCH_CUDA_ARCH_LIST=7.5"
+set "MAX_JOBS=2"
+cd /d C:\Users\Admin\Desktop\RFS2_AI
+
+powershell -NoProfile -Command "Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/hel/int4-cuda-runtime-integration/experiments/hel_int4_cuda_sm75/hel_int4_kernel.cu' -OutFile 'hel_int4_cuda_sm75\hel_int4_kernel.cu'"
+.venv\Scripts\python.exe .\hel_int4_cuda_sm75\test_hel_int4_cuda.py
+.venv\Scripts\python.exe .\hel_int4_cuda_sm75\benchmark_hel_int4_all_projections.py
+.venv\Scripts\python.exe .\hel_int4_cuda_sm75\benchmark_hel_int4_end_to_end.py --tokens 32 --repeats 2
+```
+
+The three commands must pass in order. The first rebuilds the cached extension; the next two verify all real weights and the full model. Do not launch normal chat with the candidate until those checks pass.
