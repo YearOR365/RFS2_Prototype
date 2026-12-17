@@ -107,3 +107,28 @@ Defaults: 32 generated tokens, two measured repeats per mode, four warmup
 tokens, greedy decoding (\`temperature=0\`). Warmups are excluded from the
 reported medians. This is an application-level benchmark, not a projection-only
 microbenchmark.
+
+## Experimental vectorized single-token decode kernel
+
+A new candidate kernel, \`hel_int4_linear_decode_vec8_kernel\`, has been added for
+FP16 decode on SM75. Each thread handles eight consecutive signed INT4 values
+from one aligned 32-bit packed-weight load, reuses one group scale across those
+eight values, and loads eight FP16 activations as one aligned 16-byte vector.
+The candidate is selected only when \`tokens == 1\`, \`group_size == 128\`,
+\`in_features\` is divisible by 2048, and the input is FP16. All other decode
+shapes/dtypes retain the previous kernel. The four-token tiled prefill path is
+unchanged.
+
+This is a performance experiment, not yet validated on the user's GPU. Before
+using it in chat, rebuild and run all checks in order:
+
+1. \`test_hel_int4_cuda.py\` — compile and synthetic parity/timing checks.
+2. \`benchmark_hel_int4_all_projections.py\` — validate parity and timing for all
+   98 real INT4 projection matrices.
+3. \`benchmark_hel_int4_end_to_end.py --tokens 32 --repeats 2\` — compare the
+   full model with a fixed token count and assert that the fused path actually
+   ran.
+
+If any stage fails, do not use the rebuilt extension for normal chat. The
+previous source is backed up by the provided rebuild command; the runtime
+feature flag default remains off.
