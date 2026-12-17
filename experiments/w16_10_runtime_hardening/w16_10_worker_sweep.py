@@ -288,7 +288,8 @@ def main() -> int:
 
     python = sys.executable
     print("RFS2 W16.10 Runtime Hardening — decode worker screening sweep")
-    print("Package root:", PACKAGE_ROOT)\n    print("Model project root:", PROJECT_ROOT)
+    print("Package root:", PACKAGE_ROOT)
+    print("Model project root:", PROJECT_ROOT)
     print("Python:", python)
     print("Graph:", GRAPH)
     print("GPU SHA backend:", args.integrity_backend)
