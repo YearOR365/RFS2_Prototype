@@ -260,6 +260,10 @@ def main() -> int:
         print("Quantized 2-D matrices in model.layers:", len(entries))
         if not entries:
             raise RuntimeError("No quantized model projection matrices found.")
+        if not args.limit and len(entries) != 98:
+            raise RuntimeError(
+                f"Expected all 98 real quantized projection matrices, found {len(entries)}."
+            )
         if args.limit:
             entries = entries[:args.limit]
             print("Diagnostic limit applied:", len(entries))
