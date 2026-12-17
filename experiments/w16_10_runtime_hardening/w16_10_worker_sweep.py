@@ -40,9 +40,9 @@ def locate_project_root() -> Path:
             explicit / "models/pythia-1.4b/step142000/model.safetensors",
             explicit / "models/pythia-1.4b/step143000/model.safetensors",
         )
-        missing = "\\n".join(f"  - {path}" for path in expected if not path.is_file())
+        missing = "\n".join(f"  - {path}" for path in expected if not path.is_file())
         raise FileNotFoundError(
-            f"RFS2_PROJECT_ROOT is set to '{explicit}', but required W16.9 inputs are missing:\\n{missing}"
+            f"RFS2_PROJECT_ROOT is set to '{explicit}', but required W16.9 inputs are missing:\n{missing}"
         )
 
     candidates = (
@@ -55,10 +55,10 @@ def locate_project_root() -> Path:
     for candidate in unique_candidates:
         if _has_w16_inputs(candidate):
             return candidate
-    searched = "\\n".join(str(item) for item in unique_candidates)
+    searched = "\n".join(str(item) for item in unique_candidates)
     raise FileNotFoundError(
         "Could not locate the W16.9 project root containing outputs/w16_1 and models/pythia-1.4b. "
-        "Set RFS2_PROJECT_ROOT to that directory. Searched:\\n"
+        "Set RFS2_PROJECT_ROOT to that directory. Searched:\n"
         + searched
     )
 
