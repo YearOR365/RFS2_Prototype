@@ -240,3 +240,24 @@ D-A считается завершённым **для доступного sour
 - Исходные модули, загруженные локальным harness, были зафиксированы в JSON по SHA-256. Python 3.11.9, PyTorch 2.5.1+cu121.
 
 **Решение:** D-B CPU characterization выполнена и обе целевые уязвимые границы воспроизведены. Это закрывает только characterization-подзадачу D-B, но **не** D-C matrix execution и **не** D-D acceptance. D01–D14 не считаются пройденными; неприменимые/неподдерживаемые fault points остаются NOT TESTED / NOT APPLICABLE до появления соответствующих API/seam. Следующий инженерный шаг — выбрать и спроектировать безопасную семантику: discard локальной модели после исключения и/или явную model-level transaction/staging boundary; отдельно устранить W16.9 D13 post-apply inconsistency. Никакие production изменения этим запуском не приняты.
+
+## 14. D-C source identity gate — локальные runtime sources
+
+Перед внесением D13 production-source patch были сопоставлены SHA-256 модулей, зафиксированные локальным D-B harness, с содержимым доступного source snapshot `W16_10_B_SOURCE_SNAPSHOT_20261217_183502.txt`.
+
+Локальные файлы из D-B report:
+- W16.7 `rfs2/w16_7_gpu_delta_runtime.py`: `c9a2ff06045490a58ae1b01769f9cc05920153d0c2c275e21df6c0f97da086ea`
+- W16.8 `rfs2/w16_8_gpu_resident_runtime.py`: `1864d1b7878d398493bd187a15ffe4679392e828ad1d36ed4ac5a5cc6dbde4ea`
+- W16.9 `rfs2/w16_9_gpu_integrity_runtime.py`: `4e5d065c1f4f6df22fdcda591cad326b67ac9aabd375a917373fe00d90738e39`
+
+Проверка показала, что локальные хэши не совпадают с соответствующими исходниками snapshot даже после нормализации LF и CRLF. Отдельные Python-модули также не доступны как tracked paths в GitHub tree этой ветки; snapshot остаётся только audit baseline, не источником для слепого patch application.
+
+**D-C safety gate:** не вносить patch в локальный Runtime до сверки точных локальных файлов W16.7–W16.9 и связанных unit tests. Следующее действие — передать эти исходники в виде узкого source bundle (только Python runtime/test файлы, без `.rfsrf`, checkpoints, моделей, sidecars и конфигурационных секретов). После проверки bundle создать patch, который:
+1. фиксирует rollback context после успешного W16.8 XOR + успешной W16.9 chunk verification;
+2. при любом последующем исключении до wrapper return повторно применяет тот же XOR через исходный known-good tiled path;
+3. восстанавливает Base trust token с актуальным параметром `_version` только если rollback полностью завершился;
+4. удаляет/инвалидирует trust token, если rollback завершился ошибкой, и сохраняет первичное и rollback исключения;
+5. очищает временную hash metric для текущего тензора;
+6. имеет регрессионные тесты на post-apply exception, успешный rollback и rollback failure.
+
+До прохождения source identity gate D-C implementation остаётся **BLOCKED ON EXACT LOCAL SOURCE REVIEW**. Не считать, что Runtime уже исправлен.
