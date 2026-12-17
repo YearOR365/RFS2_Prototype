@@ -1,0 +1,4382 @@
+HEL LM_HEAD / LAST-TOKEN PATH INSPECTION
+Timestamp: 2026-12-17T16:43:19
+Project root: C:\Users\Admin\Desktop\RFS2_AI
+
+This is static source inspection only. No model weights are loaded.
+No source files are changed and no CUDA kernels are executed.
+
+====================================================================================================
+RFS2MistralModel.forward(self, input_ids: 'torch.Tensor', position_ids: 'Optional[torch.Tensor]' = None, use_cache: 'bool' = True) -> 'torch.Tensor'
+====================================================================================================
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        position_ids: Optional[torch.Tensor] = None,
+        use_cache: bool = True,
+    ) -> torch.Tensor:
+
+        if not self.loaded:
+            raise RuntimeError(
+                "Model is not loaded. Call model.load() first."
+            )
+
+        # Gradient training.
+        if self.training_mode and self.training:
+            if use_cache:
+                raise ValueError(
+                    "KV cache is disabled during gradient training. "
+                    "Call model(input_ids, use_cache=False)."
+                )
+
+            return self._training_forward(
+                input_ids,
+                position_ids,
+            )
+
+        # LoRA inference.
+        if self.training_mode:
+            with torch.inference_mode():
+                return self._adapter_inference_forward(
+                    input_ids,
+                    position_ids,
+                    use_cache,
+                )
+
+        # Base RFS2 inference.
+        with torch.inference_mode():
+            return self._inference_forward(
+                input_ids,
+                position_ids,
+                use_cache,
+            )
+
+
+====================================================================================================
+RFS2TextGenerator._forward(self, input_ids: 'torch.Tensor') -> 'torch.Tensor'
+====================================================================================================
+    def _forward(
+        self,
+        input_ids: torch.Tensor,
+    ) -> torch.Tensor:
+
+        outputs = self.model(
+            input_ids,
+            use_cache=True,
+        )
+
+        if not isinstance(outputs, torch.Tensor):
+            raise TypeError(
+                "RFS2MistralModel must return logits Tensor."
+            )
+
+        if outputs.ndim != 3:
+            raise ValueError(
+                "Expected logits with shape [batch, sequence, vocab]."
+            )
+
+        return outputs[:, -1, :].float()
+
+
+====================================================================================================
+RFS2TextGenerator._sample(logits: 'torch.Tensor', temperature: 'float', top_p: 'float') -> 'torch.Tensor'
+====================================================================================================
+    @staticmethod
+    def _sample(
+        logits: torch.Tensor,
+        temperature: float,
+        top_p: float,
+    ) -> torch.Tensor:
+
+        if temperature <= 0:
+            return torch.argmax(
+                logits,
+                dim=-1,
+                keepdim=True,
+            )
+
+        if not 0 < top_p <= 1:
+            raise ValueError(
+                "top_p must be in (0, 1]."
+            )
+
+        logits = logits / temperature
+
+        if top_p < 1.0:
+            sorted_logits, sorted_indices = torch.sort(
+                logits,
+                descending=True,
+                dim=-1,
+            )
+
+            probabilities = torch.softmax(
+                sorted_logits,
+                dim=-1,
+            )
+
+            cumulative = probabilities.cumsum(
+                dim=-1
+            )
+
+            remove = cumulative > top_p
+
+            remove[..., 1:] = remove[
+                ..., :-1
+            ].clone()
+
+            remove[..., 0] = False
+
+            sorted_logits = sorted_logits.masked_fill(
+                remove,
+                float("-inf"),
+            )
+
+            filtered_logits = torch.full_like(
+                logits,
+                float("-inf"),
+            )
+
+            filtered_logits.scatter_(
+                dim=-1,
+                index=sorted_indices,
+                src=sorted_logits,
+            )
+
+            logits = filtered_logits
+
+        probabilities = torch.softmax(
+            logits,
+            dim=-1,
+        )
+
+        return torch.multinomial(
+            probabilities,
+            num_samples=1,
+        )
+
+
+====================================================================================================
+RFS2TextGenerator._apply_repetition_penalty(logits: 'torch.Tensor', input_ids: 'torch.Tensor', penalty: 'float') -> 'torch.Tensor'
+====================================================================================================
+    @staticmethod
+    def _apply_repetition_penalty(
+        logits: torch.Tensor,
+        input_ids: torch.Tensor,
+        penalty: float,
+    ) -> torch.Tensor:
+
+        if penalty == 1.0:
+            return logits
+
+        if penalty <= 0:
+            raise ValueError(
+                "repetition_penalty must be positive."
+            )
+
+        token_ids = torch.unique(input_ids)
+
+        selected = logits[:, token_ids]
+
+        adjusted = torch.where(
+            selected < 0,
+            selected * penalty,
+            selected / penalty,
+        )
+
+        logits[:, token_ids] = adjusted
+
+        return logits
+
+
+====================================================================================================
+GENERATOR METHODS
+====================================================================================================
+_forward(self, input_ids: 'torch.Tensor') -> 'torch.Tensor'
+_sample(logits: 'torch.Tensor', temperature: 'float', top_p: 'float') -> 'torch.Tensor'
+generate(self, prompt: 'str', max_new_tokens: 'int' = 128, temperature: 'float' = 0.7, top_p: 'float' = 0.9, repetition_penalty: 'float' = 1.1, use_chat_template: 'bool' = True) -> 'str'
+generate_stream(self, prompt: 'str', max_new_tokens: 'int' = 128, temperature: 'float' = 0.7, top_p: 'float' = 0.9, repetition_penalty: 'float' = 1.1, use_chat_template: 'bool' = True) -> 'str'
+
+####################################################################################################
+FILE: core\mistral\gpu_memory_guard.py
+####################################################################################################
+   76:         "largest_dequant_bytes": largest_dequant,
+   77:         "largest_dequant_name": largest_name,
+   78:     }
+   79: 
+   80: 
+   81: def estimate_cuda_training_memory(
+   82:     *,
+   83:     loader,
+   84:     layer_config: dict,
+   85:     num_layers: int,
+   86:     compute_dtype: torch.dtype,
+   87:     lora_config: Any,
+   88:     sequence_length: int,
+   89:     gradient_checkpointing: bool = True,
+   90:     lm_head_elements: int = 0,
+   91:     final_norm_elements: int = 0,
+   92:     reserve_mb: int = 512,
+   93:     safety_factor: float = 1.10,
+   94: ) -> dict:
+   95:     """Estimate GPU memory for packed INT4 base layers + FP32 LoRA/AdamW.
+   96: 
+   97:     Embeddings stay on CPU. FinalNorm and lm_head are moved to GPU to keep
+   98:     the model's output projection off the CPU path.
+   99:     """
+  100:     if not torch.cuda.is_available():
+  101:         raise RuntimeError("CUDA is not available")
+  102:     if sequence_length < 2:
+  103:         raise ValueError("sequence_length must be >= 2")
+  104:     if safety_factor < 1.0:
+  105:         raise ValueError("safety_factor must be >= 1.0")
+  106: 
+  107:     stats = _archive_stats(loader, num_layers, compute_dtype)
+  108:     lora_count = _lora_parameter_count(layer_config, num_layers, lora_config)
+  109:     adapter_dtype = getattr(lora_config, "adapter_dtype", torch.float32)
+  110:     adapter_bytes = torch.empty((), dtype=adapter_dtype).element_size()
+  111: 
+-----
+  112:     # LoRA parameter + gradient + two FP32 Adam moment buffers.
+  113:     lora_parameters = lora_count * adapter_bytes
+  114:     lora_gradients = lora_count * adapter_bytes
+  115:     optimizer_states = lora_count * 4 * 2
+  116: 
+  117:     hidden = int(layer_config["hidden_size"])
+  118:     intermediate = int(layer_config["intermediate_size"])
+-----
+  130:         retained_activations = boundary_activations
+  131:     else:
+  132:         retained_activations = (
+  133:             num_layers * sequence_length * (hidden * 8 + intermediate * 3) * 4
+  134:         )
+  135:         recompute_workspace = num_layers * attention_workspace
+  136: 
+  137:     logits_workspace = sequence_length * vocab_size * 4
+  138:     activation_bytes = retained_activations + recompute_workspace + logits_workspace
+  139: 
+  140:     # One projection is expanded at a time by the current PyTorch INT4 operator.
+  141:     dequant_workspace = stats["largest_dequant_bytes"] + 64 * 1024 * 1024
+  142: 
+  143:     # Only the LM head and final norm are placed on CUDA; embeddings remain CPU.
+  144:     globals_gpu = (int(lm_head_elements) + int(final_norm_elements)) * compute_bytes
+  145: 
+  146:     working = (
+  147:         stats["layer_bytes"]
+  148:         + globals_gpu
+  149:         + lora_parameters
+  150:         + lora_gradients
+  151:         + optimizer_states
+  152:         + activation_bytes
+  153:         + dequant_workspace
+  154:     )
+  155:     working = int(working * safety_factor)
+  156:     reserve = int(reserve_mb * 1024 * 1024)
+  157:     required = working + reserve
+  158: 
+  159:     device = torch.device("cuda", torch.cuda.current_device())
+  160:     free_bytes, total_bytes = torch.cuda.mem_get_info(device)
+  161:     mib = 1024 * 1024
+  162: 
+  163:     return {
+  164:         "safe": free_bytes >= required,
+  165:         "device": torch.cuda.get_device_name(device),
+-----
+
+####################################################################################################
+FILE: core\mistral\int4_quantizer.py
+####################################################################################################
+  109: 
+  110:     return dimensions
+  111: 
+  112: 
+  113: def _dtype_name(descriptor: dict[str, Any], name: str) -> str:
+  114:     value = descriptor.get("dtype")
+  115:     if value is None:
+  116:         raise ValueError(f"Missing dtype metadata for tensor {name!r}.")
+  117:     return str(value).upper().replace("TORCH.", "")
+  118: 
+  119: 
+  120: def _should_quantize(name: str, descriptor: dict[str, Any]) -> bool:
+  121:     """Quantize only 2-D floating-point transformer-layer weights.
+  122: 
+  123:     Embeddings, lm_head, normalization vectors, and non-layer tensors stay
+  124:     lossless in their original dtype. The current model's seven projection
+  125:     matrices per layer are all included.
+  126:     """
+  127:     if not name.startswith("model.layers."):
+  128:         return False
+  129: 
+  130:     shape = _shape_of(descriptor, name)
+  131:     if len(shape) != 2 or not name.endswith(".weight"):
+  132:         return False
+  133: 
+  134:     dtype = _dtype_name(descriptor, name)
+  135:     return dtype in FLOAT_DTYPES
+  136: 
+  137: 
+  138: def _validate_projection_inventory(
+  139:     descriptors: dict[str, dict[str, Any]],
+  140: ) -> tuple[int, list[str]]:
+  141:     layer_indices = set()
+  142: 
+  143:     for name in descriptors:
+  144:         if not name.startswith("model.layers."):
+-----
+
+####################################################################################################
+FILE: core\mistral\mistral_compat.py
+####################################################################################################
+   13:     "intermediate_size",
+   14:     "num_hidden_layers",
+   15:     "num_attention_heads",
+   16:     "num_key_value_heads",
+   17:     "vocab_size",
+   18: ]
+   19: 
+   20: MISTRAL_KEY_MARKERS = (
+   21:     "model.layers.",
+   22:     "self_attn.",
+   23:     "mlp.",
+   24:     "input_layernorm.",
+   25:     "post_attention_layernorm.",
+   26:     "embed_tokens.",
+   27:     "lm_head.",
+   28: )
+   29: 
+   30: 
+   31: def load_config(model_dir):
+   32:     path = model_dir / "config.json"
+   33: 
+   34:     if not path.exists():
+   35:         return None
+   36: 
+   37:     with path.open("r", encoding="utf-8") as file:
+   38:         return json.load(file)
+   39: 
+   40: 
+   41: def find_weight_files(model_dir):
+   42:     index_path = model_dir / "model.safetensors.index.json"
+   43: 
+   44:     if index_path.exists():
+   45:         with index_path.open("r", encoding="utf-8") as file:
+   46:             index = json.load(file)
+   47: 
+   48:         files = sorted(set(index.get("weight_map", {}).values()))
+-----
+
+####################################################################################################
+FILE: core\mistral\mistral_model.py
+####################################################################################################
+   96: 
+   97:         if (
+   98:             self.requested_device.type == "cuda"
+   99:             and dtype == torch.bfloat16
+  100:         ):
+  101:             compute_dtype = torch.float16
+  102:         else:
+  103:             compute_dtype = dtype
+  104: 
+  105:         self.dtype = compute_dtype
+  106:         self.cpu_dtype = dtype
+  107: 
+  108:         self.embed_tokens: Optional[RFS2Embedding] = None
+  109:         self.final_norm: Optional[RFS2FinalNorm] = None
+  110:         self.lm_head: Optional[RFS2LMHead] = None
+  111: 
+  112:         self.training_layers = nn.ModuleList()
+  113: 
+  114:         self.runtime = RFS2MistralRuntime(
+  115:             loader=self.loader,
+  116:             num_layers=self.num_layers,
+  117:             layer_config=self._layer_config(),
+  118:             device=self.device_name,
+  119:             compute_dtype=self.dtype,
+  120:             cpu_dtype=self.cpu_dtype,
+  121:             sliding_window=config.sliding_window or 4096,
+  122:             gpu_layer_reserve_mb=gpu_layer_reserve_mb,
+  123:             max_cache_mb=max_cache_mb,
+  124:             ram_reserve_mb=ram_reserve_mb,
+  125:         )
+  126: 
+  127:         self.kv_cache = self.runtime.kv_cache
+  128:         self.memory_manager = self.runtime.memory
+  129: 
+  130:         self._tokens_seen = 0
+  131:         self.loaded = False
+-----
+  197: 
+  198:         self.final_norm = RFS2FinalNorm(
+  199:             norm,
+  200:             self.config.rms_norm_eps,
+  201:         ).to(
+  202:             device="cpu",
+  203:             dtype=self.cpu_dtype,
+  204:         )
+  205: 
+  206:         del norm
+  207:         gc.collect()
+  208: 
+  209:         print("[RFS2 MODEL] Loading language head")
+  210: 
+  211:         head = self._load_global_tensor("lm_head.weight")
+  212: 
+  213:         self.lm_head = RFS2LMHead(head).to(
+  214:             device="cpu",
+  215:             dtype=self.cpu_dtype,
+  216:         )
+  217: 
+  218:         del head
+  219:         gc.collect()
+  220: 
+  221:         print("[RFS2 MODEL] Global components ready on CPU")
+  222: 
+  223:     # -------------------------------------------------
+  224:     # INITIALIZATION
+  225:     # -------------------------------------------------
+  226: 
+  227:     def load(self):
+  228:         if self.loaded:
+  229:             return
+  230: 
+  231:         print("[RFS2 MODEL] Initializing Ministral")
+  232: 
+-----
+  233:         self.runtime.initialize()
+  234:         self.load_global_components()
+-----
+  284:                 raise RuntimeError("CUDA was requested for QLoRA, but CUDA is unavailable.")
+  285:             if self.dtype != torch.float16:
+  286:                 raise RuntimeError(
+  287:                     "GTX 1650 QLoRA requires FP16 compute. Initialize the model with BF16 source weights "
+  288:                     "and device='cuda' so compute dtype is converted to FP16."
+  289:                 )
+  290:             gpu_report = estimate_cuda_training_memory(
+  291:                 loader=self.loader,
+  292:                 layer_config=self._layer_config(),
+  293:                 num_layers=self.num_layers,
+  294:                 compute_dtype=self.dtype,
+  295:                 lora_config=self.lora_config,
+  296:                 sequence_length=self.training_sequence_length,
+  297:                 gradient_checkpointing=self.gradient_checkpointing,
+  298:                 lm_head_elements=self.lm_head.weight.numel(),
+  299:                 final_norm_elements=self.final_norm.weight.numel(),
+  300:                 reserve_mb=512,
+  301:                 safety_factor=1.10,
+  302:             )
+  303:             print_cuda_training_preflight(gpu_report)
+  304:             if not gpu_report["safe"]:
+  305:                 raise MemoryError(
+  306:                     "Insufficient free VRAM for GPU QLoRA. "
+  307:                     f"Available: {gpu_report['free_mb']:.1f} MB; "
+  308:                     f"estimated requirement including reserve: {gpu_report['required_mb']:.1f} MB. "
+  309:                     "No training layers have been loaded."
+  310:                 )
+  311: 
+  312:         for component in (self.embed_tokens, self.final_norm, self.lm_head):
+  313:             for parameter in component.parameters():
+  314:                 parameter.requires_grad_(False)
+  315: 
+  316:         print("[RFS2 TRAINING] Preparing LoRA training")
+  317:         print(f"[RFS2 TRAINING] Rank: {self.lora_config.rank}")
+  318:         print(f"[RFS2 TRAINING] Alpha: {self.lora_config.alpha}")
+  319:         print(f"[RFS2 TRAINING] Sequence length: {self.training_sequence_length}")
+-----
+  320:         print(f"[RFS2 TRAINING] Gradient checkpointing: {self.gradient_checkpointing}")
+  321: 
+  322:         layers = self.runtime.load_all_training_layers(
+  323:             self.lora_config,
+  324:             sequence_length=self.training_sequence_length,
+  325:             gradient_checkpointing=self.gradient_checkpointing,
+  326:         )
+  327:         self.training_layers.extend(layers)
+  328:         del layers
+  329: 
+  330:         if target_device.type == "cuda":
+  331:             try:
+  332:                 print(f"[RFS2 TRAINING] Moving packed INT4 layers to {target_device}")
+  333:                 # Move only by device: INT4 buffers remain uint8 and scales remain FP32.
+-----
+  369:                     f"{moved_lora_parameters}/{expected_lora_parameters}"
+  370:                 )
+  371: 
+  372:                 # Base norms are FP16 for GTX 1650. Keep LoRA A/B in FP32.
+  373:                 for layer in self.training_layers:
+  374:                     for name, parameter in layer.named_parameters():
+  375:                         if "lora_A" in name or "lora_B" in name:
+  376:                             continue
+  377:                         if parameter.is_floating_point():
+  378:                             parameter.data = parameter.data.to(dtype=self.dtype)
+  379: 
+  380:                 # Keep the large embedding table on CPU. Move the final norm
+  381:                 # and language head to CUDA so the output projection is accelerated.
+  382:                 self.final_norm.to(device=target_device, dtype=self.dtype)
+  383:                 self.lm_head.to(device=target_device, dtype=self.dtype)
+  384:                 torch.cuda.synchronize(target_device)
+  385:                 self.training_device = target_device
+  386:                 print(
+  387:                     "[RFS2 TRAINING] GPU placement complete; "
+  388:                     f"allocated={torch.cuda.memory_allocated(target_device) / 1024**2:.0f} MB, "
+  389:                     f"reserved={torch.cuda.memory_reserved(target_device) / 1024**2:.0f} MB"
+  390:                 )
+  391:             except Exception:
+  392:                 print("[RFS2 TRAINING] GPU placement failed; releasing partially moved layers.")
+  393:                 self.training_layers = nn.ModuleList()
+  394:                 self.runtime.clear_training_layers()
+  395:                 try:
+  396:                     self.final_norm.to(device="cpu", dtype=self.cpu_dtype)
+  397:                     self.lm_head.to(device="cpu", dtype=self.cpu_dtype)
+  398:                 except Exception:
+  399:                     pass
+  400:                 self.training_device = torch.device("cpu")
+  401:                 gc.collect()
+  402:                 torch.cuda.empty_cache()
+  403:                 raise
+  404:         else:
+-----
+  405:             self.training_device = torch.device("cpu")
+  406: 
+  407:         mark_only_lora_trainable(self)
+  408:         self.training_mode = True
+  409:         self.train(True)
+  410:         self.reset_cache()
+  411: 
+  412:         report = get_lora_report(self)
+  413:         print("[RFS2 TRAINING] LoRA preparation complete")
+  414:         print(f"[RFS2 TRAINING] Total model parameters: {report['total_model_parameters']:,}")
+  415:         print(f"[RFS2 TRAINING] Trainable parameters: {report['trainable_parameters']:,}")
+  416:         print(f"[RFS2 TRAINING] Trainable percentage: {report['trainable_percentage']:.4f}%")
+  417:         print(f"[RFS2 TRAINING] Compute device: {self.training_device}")
+  418:         return report
+-----
+  473:                     )
+  474:                 hidden_states = checkpoint(
+  475:                     custom_forward,
+  476:                     hidden_states,
+  477:                     use_reentrant=False,
+  478:                 )
+  479:             else:
+  480:                 hidden_states = layer(
+  481:                     hidden_states,
+  482:                     position_ids=position_ids,
+  483:                     kv_cache=None,
+  484:                 )
+  485: 
+  486:         hidden_states = self.final_norm(hidden_states)
+  487:         logits = self.lm_head(hidden_states)
+  488:         # SFT labels are CPU tensors. This differentiable copy keeps the
+  489:         # trainer API unchanged while all transformer layers compute on CUDA.
+  490:         return logits.to(output_device)
+  491: 
+  492:     # -------------------------------------------------
+  493:     # LORA ADAPTER INFERENCE
+  494:     # -------------------------------------------------
+  495: 
+  496: 
+  497:     def enable_lora_inference(
+  498:         self,
+  499:         config: Optional[LoRAConfig] = None,
+  500:         reserve_mb: int = 512,
+  501:     ):
+  502:         """
+  503:         Prepare frozen INT4 + LoRA adapter layers for CUDA inference.
+  504: 
+  505:         Unlike enable_lora_training(), this method does not reserve
+  506:         memory for gradients, optimizer states or backward activations.
+  507:         Embeddings remain on CPU. KV cache uses CUDA when preflight permits.
+  508:         """
+-----
+  526:             raise RuntimeError("No groupwise INT4 projection matrices were found.")
+  527: 
+  528:         target_device = self.requested_device
+  529:         if target_device.type != "cuda":
+  530:             raise RuntimeError(
+  531:                 "CUDA inference requested, but model device is not CUDA."
+  532:             )
+  533:         if target_device.index is None:
+  534:             target_device = torch.device("cuda:0")
+  535: 
+  536:         torch.cuda.set_device(target_device)
+  537: 
+  538:         self.lora_config = config or LoRAConfig()
+  539: 
+  540:         if self.final_norm is None or self.lm_head is None:
+  541:             raise RuntimeError("Global model components are not loaded.")
+  542: 
+  543:         mib = 1024 ** 2
+  544:         free_bytes, total_bytes = torch.cuda.mem_get_info(target_device)
+  545:         free_mb = free_bytes / mib
+  546: 
+  547:         layer_bytes = sum(self.runtime.layer_sizes.values())
+  548:         layer_mb = layer_bytes / mib
+  549: 
+  550:         item_size = torch.empty((), dtype=self.dtype).element_size()
+  551:         kv_heads = int(self.config.num_key_value_heads)
+  552:         head_dim = int(self.config.hidden_size // self.config.num_attention_heads)
+  553:         kv_window = int(self.config.sliding_window or 4096)
+  554:         kv_elements = self.num_layers * 2 * kv_heads * kv_window * head_dim
+  555:         kv_bytes = kv_elements * item_size
+  556:         kv_positions_bytes = (
+  557:             self.num_layers * kv_window * torch.empty((), dtype=torch.long).element_size()
+  558:         )
+  559:         kv_cache_mb = (kv_bytes + kv_positions_bytes) / mib
+  560: 
+  561:         global_bytes = (
+-----
+  562:             self.lm_head.weight.numel()
+  563:             + self.final_norm.weight.numel()
+  564:         ) * item_size
+  565:         global_mb = global_bytes / mib
+  566: 
+  567:         largest_projection_elements = max(
+  568:             int(entry["original_shape"][0])
+  569:             * int(entry["original_shape"][1])
+  570:             for entry in quantized_entries
+  571:         )
+  572:         dequant_workspace_mb = (
+  573:             largest_projection_elements * item_size * 1.5 / mib
+  574:         )
+  575: 
+  576:         # Conservative inference allowance; KV cache is budgeted separately below.
+  577:         lora_allowance_mb = 64.0
+  578:         activation_allowance_mb = 128.0
+  579:         reserve_mb = max(512, int(reserve_mb))
+  580: 
+  581:         required_without_kv_mb = (
+  582:             layer_mb
+  583:             + global_mb
+-----
+  692:                             dtype=self.dtype,
+  693:                             non_blocking=False,
+  694:                         )
+  695: 
+  696:             if moved_lora != expected_lora:
+  697:                 raise RuntimeError(
+  698:                     f"LoRA parameter count mismatch: "
+  699:                     f"{moved_lora}/{expected_lora}."
+  700:                 )
+  701: 
+  702:             self.final_norm.to(
+  703:                 device=target_device,
+  704:                 dtype=self.dtype,
+  705:             )
+  706:             self.lm_head.to(
+  707:                 device=target_device,
+  708:                 dtype=self.dtype,
+  709:             )
+  710: 
+  711:             for parameter in self.parameters():
+  712:                 parameter.requires_grad_(False)
+  713: 
+  714:             torch.cuda.synchronize(target_device)
+  715: 
+  716:             # All transformer layers are already resident on CUDA.
+  717:             # Place the ring-buffer K/V storage there too when preflight allows.
+  718:             self.kv_cache.clear()
+  719:             self.kv_cache.storage_device = (
+  720:                 target_device if gpu_kv_cache_enabled else torch.device("cpu")
+  721:             )
+  722: 
+  723:             self.training_device = target_device
+  724:             self.training_mode = True
+  725:             self.train(False)
+  726:             self.reset_cache()
+  727: 
+-----
+  746:         except Exception:
+  747:             print("[RFS2 INFERENCE] CUDA placement failed; releasing partial state.")
+  748: 
+  749:             self.kv_cache.clear()
+  750:             self.kv_cache.storage_device = torch.device("cpu")
+  751:             self.training_mode = False
+  752:             self.training_device = torch.device("cpu")
+  753:             self.training_layers = nn.ModuleList()
+  754: 
+  755:             try:
+  756:                 self.runtime.clear_training_layers()
+  757:             except Exception:
+  758:                 pass
+  759: 
+  760:             for component in (self.final_norm, self.lm_head):
+  761:                 if component is not None:
+  762:                     try:
+  763:                         component.to(device="cpu", dtype=self.cpu_dtype)
+  764:                     except Exception:
+  765:                         pass
+  766: 
+  767:             gc.collect()
+  768:             torch.cuda.empty_cache()
+  769:             raise
+  770: 
+  771:         return {
+  772:             "device": str(target_device),
+  773:             "layers": self.num_layers,
+  774:             "lora_tensors": moved_lora,
+  775:             "vram_allocated_mb": allocated_mb,
+  776:             "vram_free_mb": free_after_mb,
+  777:         }
+  778: 
+  779:     def set_adapter_enabled(self, enabled: bool) -> int:
+  780:         """Toggle LoRA residuals without moving or rebuilding resident INT4 layers."""
+  781:         if not self.training_mode or len(self.training_layers) != self.num_layers:
+-----
+  839:         hidden_states = hidden_states.to(
+  840:             device=self.training_device,
+  841:             dtype=self.dtype,
+  842:             non_blocking=False,
+  843:         )
+  844: 
+  845:         for layer in self.training_layers:
+  846:             hidden_states = layer(
+  847:                 hidden_states,
+  848:                 position_ids=position_ids,
+  849:                 kv_cache=cache,
+  850:             )
+  851: 
+  852:         hidden_states = self.final_norm(hidden_states)
+  853:         logits = self.lm_head(hidden_states)
+  854: 
+  855:         if use_cache:
+  856:             self._tokens_seen = max(
+  857:                 self._tokens_seen,
+  858:                 int(position_ids[-1].item()) + 1,
+  859:             )
+  860:         return logits.to(output_device)
+  861: 
+  862:     # -------------------------------------------------
+  863:     # BASE MODEL INFERENCE
+  864:     # -------------------------------------------------
+  865: 
+  866:     def _inference_forward(
+  867:         self,
+  868:         input_ids: torch.Tensor,
+  869:         position_ids: Optional[torch.Tensor] = None,
+  870:         use_cache: bool = True,
+  871:     ) -> torch.Tensor:
+  872: 
+  873:         if input_ids.ndim != 2 or input_ids.shape[0] != 1:
+  874:             raise ValueError(
+-----
+  935: 
+  936:                 del layer_input
+  937:                 del layer_output
+  938:                 del layer_positions
+  939: 
+  940:             finally:
+  941:                 self.runtime.release_layer(layer)
+  942: 
+  943:             print(
+  944:                 f"[RFS2 MODEL] Completed layer "
+  945:                 f"{index + 1}/{self.num_layers}"
+  946:             )
+  947: 
+  948:         hidden_states = self.final_norm(hidden_states)
+  949:         logits = self.lm_head(hidden_states)
+  950: 
+  951:         if use_cache:
+  952:             self._tokens_seen = max(
+  953:                 self._tokens_seen,
+  954:                 int(position_ids[-1].item()) + 1,
+  955:             )
+  956: 
+  957:         return logits.to(output_device)
+  958: 
+  959:     # -------------------------------------------------
+  960:     # PUBLIC FORWARD / MODE ROUTING
+  961:     # -------------------------------------------------
+  962: 
+  963:     def forward(
+  964:         self,
+  965:         input_ids: torch.Tensor,
+  966:         position_ids: Optional[torch.Tensor] = None,
+  967:         use_cache: bool = True,
+  968:     ) -> torch.Tensor:
+  969: 
+  970:         if not self.loaded:
+-----
+ 1103:         self.runtime.print_report()
+ 1104: 
+ 1105:     # -------------------------------------------------
+ 1106:     # SHUTDOWN
+ 1107:     # -------------------------------------------------
+ 1108: 
+ 1109:     def shutdown(self):
+ 1110:         self.reset_cache()
+ 1111: 
+ 1112:         self.training_mode = False
+ 1113:         self.training_layers = nn.ModuleList()
+ 1114: 
+ 1115:         self.embed_tokens = None
+ 1116:         self.final_norm = None
+ 1117:         self.lm_head = None
+ 1118: 
+ 1119:         self.runtime.cleanup()
+ 1120: 
+ 1121:         self.loaded = False
+ 1122: 
+ 1123:         gc.collect()
+ 1124: 
+ 1125:         print("[RFS2 MODEL] Model resources released")
+-----
+
+####################################################################################################
+FILE: core\mistral\tensor_mapper.py
+####################################################################################################
+   49:     errors = []
+   50: 
+   51:     for layer_id in range(layer_count):
+   52:         prefix = f"model.layers.{layer_id}."
+   53: 
+   54:         for suffix in required:
+   55:             key = prefix + suffix
+   56: 
+   57:             if key not in tensor_map:
+   58:                 errors.append(f"Missing tensor: {key}")
+   59: 
+   60:     global_keys = [
+   61:         "model.embed_tokens.weight",
+   62:         "model.norm.weight",
+   63:         "lm_head.weight",
+   64:     ]
+   65: 
+   66:     for key in global_keys:
+   67:         if key not in tensor_map:
+   68:             errors.append(f"Missing global tensor: {key}")
+   69: 
+   70:     return errors
+   71: 
+   72: 
+   73: def main():
+   74:     model_dir = Path("models/ministral-3b-hf")
+   75: 
+   76:     with open(
+   77:         model_dir / "config.json",
+   78:         "r",
+   79:         encoding="utf-8"
+   80:     ) as file:
+   81:         config = json.load(file)
+   82: 
+   83:     tensor_map = build_tensor_map(model_dir)
+   84: 
+-----
+
+####################################################################################################
+FILE: hel_int4_cuda_sm75\INSPECT_HEL_LM_HEAD.py
+####################################################################################################
+   38:             "",
+   39:             f"### {owner.__name__}.{method_name}",
+   40:             "<method not found>",
+   41:         ])
+   42:         return
+   43:     lines.extend([
+   44:         "",
+   45:         "=" * 100,
+   46:         f"{owner.__name__}.{method_name}{safe_signature(obj)}",
+   47:         "=" * 100,
+   48:         get_source(obj),
+   49:     ])
+   50: 
+   51: 
+   52: def find_lm_head_references(root: Path) -> list[str]:
+   53:     results: list[str] = []
+   54:     search_roots = [root / "core" / "mistral", root]
+   55:     seen: set[Path] = set()
+   56:     for search_root in search_roots:
+   57:         if not search_root.exists():
+   58:             continue
+   59:         files = [search_root / "chat.py"] if search_root.name == root.name else []
+   60:         files += list(search_root.rglob("*.py"))
+   61:         for file_path in files:
+   62:             try:
+   63:                 resolved = file_path.resolve()
+   64:                 if resolved in seen or "vendor" in resolved.parts or ".venv" in resolved.parts:
+   65:                     continue
+   66:                 seen.add(resolved)
+   67:                 source_lines = file_path.read_text(encoding="utf-8", errors="replace").splitlines()
+   68:             except Exception:
+   69:                 continue
+   70: 
+   71:             hits = [
+   72:                 index for index, line in enumerate(source_lines)
+   73:                 if "lm_head" in line.lower()
+-----
+   74:                 or "language_head" in line.lower()
+   75:                 or "output_head" in line.lower()
+   76:             ]
+   77:             if not hits:
+   78:                 continue
+   79: 
+   80:             results.extend([
+   81:                 "",
+   82:                 "#" * 100,
+   83:                 f"FILE: {file_path.relative_to(root)}",
+   84:                 "#" * 100,
+   85:             ])
+   86:             emitted: set[int] = set()
+   87:             for hit in hits:
+   88:                 start = max(0, hit - 14)
+   89:                 end = min(len(source_lines), hit + 22)
+   90:                 for index in range(start, end):
+   91:                     if index not in emitted:
+   92:                         results.append(f"{index + 1:5d}: {source_lines[index]}")
+   93:                         emitted.add(index)
+   94:                 results.append("-----")
+-----
+   95:     return results
+-----
+   96: 
+-----
+   97: 
+   98: def main() -> int:
+   99:     output: list[str] = [
+  100:         "HEL LM_HEAD / LAST-TOKEN PATH INSPECTION",
+  101:         f"Timestamp: {datetime.now().isoformat(timespec='seconds')}",
+  102:         f"Project root: {ROOT}",
+  103:         "",
+  104:         "This is static source inspection only. No model weights are loaded.",
+  105:         "No source files are changed and no CUDA kernels are executed.",
+  106:     ]
+  107: 
+  108:     append_method(output, RFS2MistralModel, "forward")
+  109:     append_method(output, RFS2TextGenerator, "_forward")
+  110:     append_method(output, RFS2TextGenerator, "_sample")
+  111:     append_method(output, RFS2TextGenerator, "_apply_repetition_penalty")
+  112: 
+  113:     output.extend([
+  114:         "",
+  115:         "=" * 100,
+  116:         "GENERATOR METHODS",
+  117:         "=" * 100,
+  118:     ])
+  119:     for name in dir(RFS2TextGenerator):
+  120:         if any(token in name.lower() for token in ("forward", "generate", "sample", "prefill", "logit")):
+  121:             obj = getattr(RFS2TextGenerator, name, None)
+-----
+  122:             if callable(obj):
+  123:                 output.append(f"{name}{safe_signature(obj)}")
+  124: 
+  125:     output.extend(find_lm_head_references(ROOT))
+  126: 
+  127:     report_dir = ROOT / "reports"
+  128:     report_dir.mkdir(parents=True, exist_ok=True)
+  129:     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+  130:     report_path = report_dir / f"hel_lm_head_source_inspection_{stamp}.txt"
+  131:     report_path.write_text("\n".join(output) + "\n", encoding="utf-8")
+  132: 
+  133:     print("\n".join(output))
+  134:     print()
+  135:     print("INSPECTION REPORT:", report_path)
+  136:     print("INSPECTION COMPLETED")
+  137:     return 0
+  138: 
+  139: 
+  140: if __name__ == "__main__":
+  141:     raise SystemExit(main())
+-----
+-----
+
+####################################################################################################
+FILE: hel_runtime_sources\chat.py
+####################################################################################################
+  296:                 print("\n[HEL] До встречи.")
+  297:                 break
+  298: 
+  299:             if command == "/base":
+  300:                 history.clear()
+  301:                 model.reset_cache()
+  302: 
+  303:                 # Return global output components from CUDA to CPU.
+  304:                 if model.final_norm is not None:
+  305:                     model.final_norm.to(
+  306:                         device="cpu",
+  307:                         dtype=model.cpu_dtype,
+  308:                     )
+  309: 
+  310:                 if model.lm_head is not None:
+  311:                     model.lm_head.to(
+  312:                         device="cpu",
+  313:                         dtype=model.cpu_dtype,
+  314:                     )
+  315: 
+  316:                 # Disable and release LoRA inference layers.
+  317:                 model.training_mode = False
+  318:                 model.training_layers = torch.nn.ModuleList()
+  319:                 model.runtime.clear_training_layers()
+  320:                 model.training_device = torch.device("cpu")
+  321: 
+  322:                 gc.collect()
+  323: 
+  324:                 if torch.cuda.is_available():
+  325:                     torch.cuda.empty_cache()
+  326: 
+  327:                 model.eval()
+  328: 
+  329:                 print("[HEL] LoRA ?????????.")
+  330:                 print("[HEL] ????????? ?????????? ?????????? ?? CPU.")
+  331:                 print("[HEL] ??????? ??????? INT4-??????.")
+-----
+  332:                 continue
+-----
+
+####################################################################################################
+FILE: rfs2_cuda_training\apply_cuda_qlora.py
+####################################################################################################
+   96:                 raise RuntimeError("CUDA was requested for QLoRA, but CUDA is unavailable.")
+   97:             if self.dtype != torch.float16:
+   98:                 raise RuntimeError(
+   99:                     "GTX 1650 QLoRA requires FP16 compute. Initialize the model with BF16 source weights "
+  100:                     "and device='cuda' so compute dtype is converted to FP16."
+  101:                 )
+  102:             gpu_report = estimate_cuda_training_memory(
+  103:                 loader=self.loader,
+  104:                 layer_config=self._layer_config(),
+  105:                 num_layers=self.num_layers,
+  106:                 compute_dtype=self.dtype,
+  107:                 lora_config=self.lora_config,
+  108:                 sequence_length=self.training_sequence_length,
+  109:                 gradient_checkpointing=self.gradient_checkpointing,
+  110:                 lm_head_elements=self.lm_head.weight.numel(),
+  111:                 final_norm_elements=self.final_norm.weight.numel(),
+  112:                 reserve_mb=512,
+  113:                 safety_factor=1.10,
+  114:             )
+  115:             print_cuda_training_preflight(gpu_report)
+  116:             if not gpu_report["safe"]:
+  117:                 raise MemoryError(
+  118:                     "Insufficient free VRAM for GPU QLoRA. "
+  119:                     f"Available: {gpu_report['free_mb']:.1f} MB; "
+  120:                     f"estimated requirement including reserve: {gpu_report['required_mb']:.1f} MB. "
+  121:                     "No training layers have been loaded."
+  122:                 )
+  123: 
+  124:         for component in (self.embed_tokens, self.final_norm, self.lm_head):
+  125:             for parameter in component.parameters():
+  126:                 parameter.requires_grad_(False)
+  127: 
+  128:         print("[RFS2 TRAINING] Preparing LoRA training")
+  129:         print(f"[RFS2 TRAINING] Rank: {self.lora_config.rank}")
+  130:         print(f"[RFS2 TRAINING] Alpha: {self.lora_config.alpha}")
+  131:         print(f"[RFS2 TRAINING] Sequence length: {self.training_sequence_length}")
+-----
+  132:         print(f"[RFS2 TRAINING] Gradient checkpointing: {self.gradient_checkpointing}")
+  133: 
+  134:         layers = self.runtime.load_all_training_layers(
+  135:             self.lora_config,
+  136:             sequence_length=self.training_sequence_length,
+  137:             gradient_checkpointing=self.gradient_checkpointing,
+  138:         )
+  139:         self.training_layers.extend(layers)
+  140:         del layers
+  141: 
+  142:         if target_device.type == "cuda":
+  143:             try:
+  144:                 print(f"[RFS2 TRAINING] Moving packed INT4 layers to {target_device}")
+  145:                 # Move only by device: INT4 buffers remain uint8 and scales remain FP32.
+-----
+  146:                 self.training_layers.to(device=target_device)
+  147: 
+  148:                 # Base norms are FP16 for GTX 1650. Keep LoRA A/B in FP32.
+  149:                 for layer in self.training_layers:
+  150:                     for name, parameter in layer.named_parameters():
+  151:                         if "lora_A" in name or "lora_B" in name:
+  152:                             continue
+  153:                         if parameter.is_floating_point():
+  154:                             parameter.data = parameter.data.to(dtype=self.dtype)
+  155: 
+  156:                 # Keep the large embedding table on CPU. Move the final norm
+  157:                 # and language head to CUDA so the output projection is accelerated.
+  158:                 self.final_norm.to(device=target_device, dtype=self.dtype)
+  159:                 self.lm_head.to(device=target_device, dtype=self.dtype)
+  160:                 torch.cuda.synchronize(target_device)
+  161:                 self.training_device = target_device
+  162:                 print(
+  163:                     "[RFS2 TRAINING] GPU placement complete; "
+  164:                     f"allocated={torch.cuda.memory_allocated(target_device) / 1024**2:.0f} MB, "
+  165:                     f"reserved={torch.cuda.memory_reserved(target_device) / 1024**2:.0f} MB"
+  166:                 )
+  167:             except Exception:
+  168:                 print("[RFS2 TRAINING] GPU placement failed; releasing partially moved layers.")
+  169:                 self.training_layers = nn.ModuleList()
+  170:                 self.runtime.clear_training_layers()
+  171:                 try:
+  172:                     self.final_norm.to(device="cpu", dtype=self.cpu_dtype)
+  173:                     self.lm_head.to(device="cpu", dtype=self.cpu_dtype)
+  174:                 except Exception:
+  175:                     pass
+  176:                 self.training_device = torch.device("cpu")
+  177:                 gc.collect()
+  178:                 torch.cuda.empty_cache()
+  179:                 raise
+  180:         else:
+-----
+  181:             self.training_device = torch.device("cpu")
+  182: 
+  183:         mark_only_lora_trainable(self)
+  184:         self.training_mode = True
+  185:         self.train(True)
+  186:         self.reset_cache()
+  187: 
+  188:         report = get_lora_report(self)
+  189:         print("[RFS2 TRAINING] LoRA preparation complete")
+  190:         print(f"[RFS2 TRAINING] Total model parameters: {report['total_model_parameters']:,}")
+  191:         print(f"[RFS2 TRAINING] Trainable parameters: {report['trainable_parameters']:,}")
+  192:         print(f"[RFS2 TRAINING] Trainable percentage: {report['trainable_percentage']:.4f}%")
+  193:         print(f"[RFS2 TRAINING] Compute device: {self.training_device}")
+  194:         return report
+-----
+  246:                     )
+  247:                 hidden_states = checkpoint(
+  248:                     custom_forward,
+  249:                     hidden_states,
+  250:                     use_reentrant=False,
+  251:                 )
+  252:             else:
+  253:                 hidden_states = layer(
+  254:                     hidden_states,
+  255:                     position_ids=position_ids,
+  256:                     kv_cache=None,
+  257:                 )
+  258: 
+  259:         hidden_states = self.final_norm(hidden_states)
+  260:         logits = self.lm_head(hidden_states)
+  261:         # SFT labels are CPU tensors. This differentiable copy keeps the
+  262:         # trainer API unchanged while all transformer layers compute on CUDA.
+  263:         return logits.to(output_device)
+  264: '''
+  265: 
+  266:     adapter_forward = '''    def _adapter_inference_forward(
+  267:         self,
+  268:         input_ids: torch.Tensor,
+  269:         position_ids: Optional[torch.Tensor] = None,
+  270:         use_cache: bool = True,
+  271:     ) -> torch.Tensor:
+  272:         if len(self.training_layers) != self.num_layers:
+  273:             raise RuntimeError(
+  274:                 "LoRA adapters are enabled, but resident adapter layers are incomplete."
+  275:             )
+  276:         if input_ids.ndim != 2 or input_ids.shape[0] != 1:
+  277:             raise ValueError("LoRA inference currently supports batch size 1.")
+  278: 
+  279:         output_device = input_ids.device
+  280:         input_ids = input_ids.to(device="cpu", dtype=torch.long)
+  281:         seq_len = input_ids.shape[1]
+-----
+  303:         hidden_states = hidden_states.to(
+  304:             device=self.training_device,
+  305:             dtype=self.dtype,
+  306:             non_blocking=False,
+  307:         )
+  308: 
+  309:         for layer in self.training_layers:
+  310:             hidden_states = layer(
+  311:                 hidden_states,
+  312:                 position_ids=position_ids,
+  313:                 kv_cache=cache,
+  314:             )
+  315: 
+  316:         hidden_states = self.final_norm(hidden_states)
+  317:         logits = self.lm_head(hidden_states)
+  318: 
+  319:         if use_cache:
+  320:             self._tokens_seen = max(
+  321:                 self._tokens_seen,
+  322:                 int(position_ids[-1].item()) + 1,
+  323:             )
+  324:         return logits.to(output_device)
+  325: '''
+  326: 
+  327:     text = replace_method(
+  328:         text, "enable_lora_training",
+  329:         "    # -------------------------------------------------\n    # TRAINING FORWARD",
+  330:         enable,
+  331:     )
+  332:     text = replace_method(
+  333:         text, "_training_forward",
+  334:         "    # -------------------------------------------------\n    # LORA ADAPTER INFERENCE",
+  335:         training_forward,
+  336:     )
+  337:     text = replace_method(
+  338:         text, "_adapter_inference_forward",
+-----
+
+####################################################################################################
+FILE: tools\check_rfs2_int4_compat.py
+####################################################################################################
+   71:         require(manifest.get("format") == "RFS2-INT4", "Wrong archive format marker")
+   72:         require(
+   73:             manifest.get("scheme") == "groupwise_symmetric_int4",
+   74:             "Unsupported quantization scheme",
+   75:         )
+   76:         require(loader.num_layers == config.num_hidden_layers, "Layer count mismatch")
+   77:         require(loader.group_size == 128, "Expected group_size=128")
+   78:         require(len(loader.entries) == 129, "Expected 129 original logical tensors")
+   79:         require(manifest.get("quantized_tensor_count") == 98, "Expected 98 INT4 tensors")
+   80:         require(manifest.get("lossless_tensor_count") == 31, "Expected 31 lossless tensors")
+   81: 
+   82:         required_global = (
+   83:             "model.embed_tokens.weight",
+   84:             "model.norm.weight",
+   85:             "lm_head.weight",
+   86:         )
+   87:         for name in required_global:
+   88:             require(name in loader.tensor_map, f"Missing global tensor: {name}")
+   89:         print("  OK: 14 layers, 129 logical tensors, 98 INT4 / 31 lossless")
+   90: 
+   91:         # 3. Check all seven matrices in each layer have valid packed metadata.
+   92:         print("\n[3/6] All layer projection descriptors")
+   93:         projection_suffixes = (
+   94:             "self_attn.q_proj.weight",
+   95:             "self_attn.k_proj.weight",
+   96:             "self_attn.v_proj.weight",
+   97:             "self_attn.o_proj.weight",
+   98:             "mlp.gate_proj.weight",
+   99:             "mlp.up_proj.weight",
+  100:             "mlp.down_proj.weight",
+  101:         )
+  102:         expected_shapes = {
+  103:             "self_attn.q_proj.weight": (4096, 4096),
+  104:             "self_attn.k_proj.weight": (1024, 4096),
+  105:             "self_attn.v_proj.weight": (1024, 4096),
+  106:             "self_attn.o_proj.weight": (4096, 4096),
+-----
+
+####################################################################################################
+FILE: rfs2_cuda_training\core\mistral\gpu_memory_guard.py
+####################################################################################################
+   76:         "largest_dequant_bytes": largest_dequant,
+   77:         "largest_dequant_name": largest_name,
+   78:     }
+   79: 
+   80: 
+   81: def estimate_cuda_training_memory(
+   82:     *,
+   83:     loader,
+   84:     layer_config: dict,
+   85:     num_layers: int,
+   86:     compute_dtype: torch.dtype,
+   87:     lora_config: Any,
+   88:     sequence_length: int,
+   89:     gradient_checkpointing: bool = True,
+   90:     lm_head_elements: int = 0,
+   91:     final_norm_elements: int = 0,
+   92:     reserve_mb: int = 512,
+   93:     safety_factor: float = 1.10,
+   94: ) -> dict:
+   95:     """Estimate GPU memory for packed INT4 base layers + FP32 LoRA/AdamW.
+   96: 
+   97:     Embeddings stay on CPU. FinalNorm and lm_head are moved to GPU to keep
+   98:     the model's output projection off the CPU path.
+   99:     """
+  100:     if not torch.cuda.is_available():
+  101:         raise RuntimeError("CUDA is not available")
+  102:     if sequence_length < 2:
+  103:         raise ValueError("sequence_length must be >= 2")
+  104:     if safety_factor < 1.0:
+  105:         raise ValueError("safety_factor must be >= 1.0")
+  106: 
+  107:     stats = _archive_stats(loader, num_layers, compute_dtype)
+  108:     lora_count = _lora_parameter_count(layer_config, num_layers, lora_config)
+  109:     adapter_dtype = getattr(lora_config, "adapter_dtype", torch.float32)
+  110:     adapter_bytes = torch.empty((), dtype=adapter_dtype).element_size()
+  111: 
+-----
+  112:     # LoRA parameter + gradient + two FP32 Adam moment buffers.
+  113:     lora_parameters = lora_count * adapter_bytes
+  114:     lora_gradients = lora_count * adapter_bytes
+  115:     optimizer_states = lora_count * 4 * 2
+  116: 
+  117:     hidden = int(layer_config["hidden_size"])
+  118:     intermediate = int(layer_config["intermediate_size"])
+-----
+  130:         retained_activations = boundary_activations
+  131:     else:
+  132:         retained_activations = (
+  133:             num_layers * sequence_length * (hidden * 8 + intermediate * 3) * 4
+  134:         )
+  135:         recompute_workspace = num_layers * attention_workspace
+  136: 
+  137:     logits_workspace = sequence_length * vocab_size * 4
+  138:     activation_bytes = retained_activations + recompute_workspace + logits_workspace
+  139: 
+  140:     # One projection is expanded at a time by the current PyTorch INT4 operator.
+  141:     dequant_workspace = stats["largest_dequant_bytes"] + 64 * 1024 * 1024
+  142: 
+  143:     # Only the LM head and final norm are placed on CUDA; embeddings remain CPU.
+  144:     globals_gpu = (int(lm_head_elements) + int(final_norm_elements)) * compute_bytes
+  145: 
+  146:     working = (
+  147:         stats["layer_bytes"]
+  148:         + globals_gpu
+  149:         + lora_parameters
+  150:         + lora_gradients
+  151:         + optimizer_states
+  152:         + activation_bytes
+  153:         + dequant_workspace
+  154:     )
+  155:     working = int(working * safety_factor)
+  156:     reserve = int(reserve_mb * 1024 * 1024)
+  157:     required = working + reserve
+  158: 
+  159:     device = torch.device("cuda", torch.cuda.current_device())
+  160:     free_bytes, total_bytes = torch.cuda.mem_get_info(device)
+  161:     mib = 1024 * 1024
+  162: 
+  163:     return {
+  164:         "safe": free_bytes >= required,
+  165:         "device": torch.cuda.get_device_name(device),
+-----
+
+####################################################################################################
+FILE: hel_runtime_sources\rfs2_cuda_training\apply_cuda_qlora.py
+####################################################################################################
+   96:                 raise RuntimeError("CUDA was requested for QLoRA, but CUDA is unavailable.")
+   97:             if self.dtype != torch.float16:
+   98:                 raise RuntimeError(
+   99:                     "GTX 1650 QLoRA requires FP16 compute. Initialize the model with BF16 source weights "
+  100:                     "and device='cuda' so compute dtype is converted to FP16."
+  101:                 )
+  102:             gpu_report = estimate_cuda_training_memory(
+  103:                 loader=self.loader,
+  104:                 layer_config=self._layer_config(),
+  105:                 num_layers=self.num_layers,
+  106:                 compute_dtype=self.dtype,
+  107:                 lora_config=self.lora_config,
+  108:                 sequence_length=self.training_sequence_length,
+  109:                 gradient_checkpointing=self.gradient_checkpointing,
+  110:                 lm_head_elements=self.lm_head.weight.numel(),
+  111:                 final_norm_elements=self.final_norm.weight.numel(),
+  112:                 reserve_mb=512,
+  113:                 safety_factor=1.10,
+  114:             )
+  115:             print_cuda_training_preflight(gpu_report)
+  116:             if not gpu_report["safe"]:
+  117:                 raise MemoryError(
+  118:                     "Insufficient free VRAM for GPU QLoRA. "
+  119:                     f"Available: {gpu_report['free_mb']:.1f} MB; "
+  120:                     f"estimated requirement including reserve: {gpu_report['required_mb']:.1f} MB. "
+  121:                     "No training layers have been loaded."
+  122:                 )
+  123: 
+  124:         for component in (self.embed_tokens, self.final_norm, self.lm_head):
+  125:             for parameter in component.parameters():
+  126:                 parameter.requires_grad_(False)
+  127: 
+  128:         print("[RFS2 TRAINING] Preparing LoRA training")
+  129:         print(f"[RFS2 TRAINING] Rank: {self.lora_config.rank}")
+  130:         print(f"[RFS2 TRAINING] Alpha: {self.lora_config.alpha}")
+  131:         print(f"[RFS2 TRAINING] Sequence length: {self.training_sequence_length}")
+-----
+  132:         print(f"[RFS2 TRAINING] Gradient checkpointing: {self.gradient_checkpointing}")
+  133: 
+  134:         layers = self.runtime.load_all_training_layers(
+  135:             self.lora_config,
+  136:             sequence_length=self.training_sequence_length,
+  137:             gradient_checkpointing=self.gradient_checkpointing,
+  138:         )
+  139:         self.training_layers.extend(layers)
+  140:         del layers
+  141: 
+  142:         if target_device.type == "cuda":
+  143:             try:
+  144:                 print(f"[RFS2 TRAINING] Moving packed INT4 layers to {target_device}")
+  145:                 # Move only by device: INT4 buffers remain uint8 and scales remain FP32.
+-----
+  146:                 self.training_layers.to(device=target_device)
+  147: 
+  148:                 # Base norms are FP16 for GTX 1650. Keep LoRA A/B in FP32.
+  149:                 for layer in self.training_layers:
+  150:                     for name, parameter in layer.named_parameters():
+  151:                         if "lora_A" in name or "lora_B" in name:
+  152:                             continue
+  153:                         if parameter.is_floating_point():
+  154:                             parameter.data = parameter.data.to(dtype=self.dtype)
+  155: 
+  156:                 # Keep the large embedding table on CPU. Move the final norm
+  157:                 # and language head to CUDA so the output projection is accelerated.
+  158:                 self.final_norm.to(device=target_device, dtype=self.dtype)
+  159:                 self.lm_head.to(device=target_device, dtype=self.dtype)
+  160:                 torch.cuda.synchronize(target_device)
+  161:                 self.training_device = target_device
+  162:                 print(
+  163:                     "[RFS2 TRAINING] GPU placement complete; "
+  164:                     f"allocated={torch.cuda.memory_allocated(target_device) / 1024**2:.0f} MB, "
+  165:                     f"reserved={torch.cuda.memory_reserved(target_device) / 1024**2:.0f} MB"
+  166:                 )
+  167:             except Exception:
+  168:                 print("[RFS2 TRAINING] GPU placement failed; releasing partially moved layers.")
+  169:                 self.training_layers = nn.ModuleList()
+  170:                 self.runtime.clear_training_layers()
+  171:                 try:
+  172:                     self.final_norm.to(device="cpu", dtype=self.cpu_dtype)
+  173:                     self.lm_head.to(device="cpu", dtype=self.cpu_dtype)
+  174:                 except Exception:
+  175:                     pass
+  176:                 self.training_device = torch.device("cpu")
+  177:                 gc.collect()
+  178:                 torch.cuda.empty_cache()
+  179:                 raise
+  180:         else:
+-----
+  181:             self.training_device = torch.device("cpu")
+  182: 
+  183:         mark_only_lora_trainable(self)
+  184:         self.training_mode = True
+  185:         self.train(True)
+  186:         self.reset_cache()
+  187: 
+  188:         report = get_lora_report(self)
+  189:         print("[RFS2 TRAINING] LoRA preparation complete")
+  190:         print(f"[RFS2 TRAINING] Total model parameters: {report['total_model_parameters']:,}")
+  191:         print(f"[RFS2 TRAINING] Trainable parameters: {report['trainable_parameters']:,}")
+  192:         print(f"[RFS2 TRAINING] Trainable percentage: {report['trainable_percentage']:.4f}%")
+  193:         print(f"[RFS2 TRAINING] Compute device: {self.training_device}")
+  194:         return report
+-----
+  246:                     )
+  247:                 hidden_states = checkpoint(
+  248:                     custom_forward,
+  249:                     hidden_states,
+  250:                     use_reentrant=False,
+  251:                 )
+  252:             else:
+  253:                 hidden_states = layer(
+  254:                     hidden_states,
+  255:                     position_ids=position_ids,
+  256:                     kv_cache=None,
+  257:                 )
+  258: 
+  259:         hidden_states = self.final_norm(hidden_states)
+  260:         logits = self.lm_head(hidden_states)
+  261:         # SFT labels are CPU tensors. This differentiable copy keeps the
+  262:         # trainer API unchanged while all transformer layers compute on CUDA.
+  263:         return logits.to(output_device)
+  264: '''
+  265: 
+  266:     adapter_forward = '''    def _adapter_inference_forward(
+  267:         self,
+  268:         input_ids: torch.Tensor,
+  269:         position_ids: Optional[torch.Tensor] = None,
+  270:         use_cache: bool = True,
+  271:     ) -> torch.Tensor:
+  272:         if len(self.training_layers) != self.num_layers:
+  273:             raise RuntimeError(
+  274:                 "LoRA adapters are enabled, but resident adapter layers are incomplete."
+  275:             )
+  276:         if input_ids.ndim != 2 or input_ids.shape[0] != 1:
+  277:             raise ValueError("LoRA inference currently supports batch size 1.")
+  278: 
+  279:         output_device = input_ids.device
+  280:         input_ids = input_ids.to(device="cpu", dtype=torch.long)
+  281:         seq_len = input_ids.shape[1]
+-----
+  303:         hidden_states = hidden_states.to(
+  304:             device=self.training_device,
+  305:             dtype=self.dtype,
+  306:             non_blocking=False,
+  307:         )
+  308: 
+  309:         for layer in self.training_layers:
+  310:             hidden_states = layer(
+  311:                 hidden_states,
+  312:                 position_ids=position_ids,
+  313:                 kv_cache=cache,
+  314:             )
+  315: 
+  316:         hidden_states = self.final_norm(hidden_states)
+  317:         logits = self.lm_head(hidden_states)
+  318: 
+  319:         if use_cache:
+  320:             self._tokens_seen = max(
+  321:                 self._tokens_seen,
+  322:                 int(position_ids[-1].item()) + 1,
+  323:             )
+  324:         return logits.to(output_device)
+  325: '''
+  326: 
+  327:     text = replace_method(
+  328:         text, "enable_lora_training",
+  329:         "    # -------------------------------------------------\n    # TRAINING FORWARD",
+  330:         enable,
+  331:     )
+  332:     text = replace_method(
+  333:         text, "_training_forward",
+  334:         "    # -------------------------------------------------\n    # LORA ADAPTER INFERENCE",
+  335:         training_forward,
+  336:     )
+  337:     text = replace_method(
+  338:         text, "_adapter_inference_forward",
+-----
+
+####################################################################################################
+FILE: hel_runtime_sources\tools\check_rfs2_int4_compat.py
+####################################################################################################
+   71:         require(manifest.get("format") == "RFS2-INT4", "Wrong archive format marker")
+   72:         require(
+   73:             manifest.get("scheme") == "groupwise_symmetric_int4",
+   74:             "Unsupported quantization scheme",
+   75:         )
+   76:         require(loader.num_layers == config.num_hidden_layers, "Layer count mismatch")
+   77:         require(loader.group_size == 128, "Expected group_size=128")
+   78:         require(len(loader.entries) == 129, "Expected 129 original logical tensors")
+   79:         require(manifest.get("quantized_tensor_count") == 98, "Expected 98 INT4 tensors")
+   80:         require(manifest.get("lossless_tensor_count") == 31, "Expected 31 lossless tensors")
+   81: 
+   82:         required_global = (
+   83:             "model.embed_tokens.weight",
+   84:             "model.norm.weight",
+   85:             "lm_head.weight",
+   86:         )
+   87:         for name in required_global:
+   88:             require(name in loader.tensor_map, f"Missing global tensor: {name}")
+   89:         print("  OK: 14 layers, 129 logical tensors, 98 INT4 / 31 lossless")
+   90: 
+   91:         # 3. Check all seven matrices in each layer have valid packed metadata.
+   92:         print("\n[3/6] All layer projection descriptors")
+   93:         projection_suffixes = (
+   94:             "self_attn.q_proj.weight",
+   95:             "self_attn.k_proj.weight",
+   96:             "self_attn.v_proj.weight",
+   97:             "self_attn.o_proj.weight",
+   98:             "mlp.gate_proj.weight",
+   99:             "mlp.up_proj.weight",
+  100:             "mlp.down_proj.weight",
+  101:         )
+  102:         expected_shapes = {
+  103:             "self_attn.q_proj.weight": (4096, 4096),
+  104:             "self_attn.k_proj.weight": (1024, 4096),
+  105:             "self_attn.v_proj.weight": (1024, 4096),
+  106:             "self_attn.o_proj.weight": (4096, 4096),
+-----
+
+####################################################################################################
+FILE: hel_runtime_sources\rfs2_cuda_training\core\mistral\gpu_memory_guard.py
+####################################################################################################
+   76:         "largest_dequant_bytes": largest_dequant,
+   77:         "largest_dequant_name": largest_name,
+   78:     }
+   79: 
+   80: 
+   81: def estimate_cuda_training_memory(
+   82:     *,
+   83:     loader,
+   84:     layer_config: dict,
+   85:     num_layers: int,
+   86:     compute_dtype: torch.dtype,
+   87:     lora_config: Any,
+   88:     sequence_length: int,
+   89:     gradient_checkpointing: bool = True,
+   90:     lm_head_elements: int = 0,
+   91:     final_norm_elements: int = 0,
+   92:     reserve_mb: int = 512,
+   93:     safety_factor: float = 1.10,
+   94: ) -> dict:
+   95:     """Estimate GPU memory for packed INT4 base layers + FP32 LoRA/AdamW.
+   96: 
+   97:     Embeddings stay on CPU. FinalNorm and lm_head are moved to GPU to keep
+   98:     the model's output projection off the CPU path.
+   99:     """
+  100:     if not torch.cuda.is_available():
+  101:         raise RuntimeError("CUDA is not available")
+  102:     if sequence_length < 2:
+  103:         raise ValueError("sequence_length must be >= 2")
+  104:     if safety_factor < 1.0:
+  105:         raise ValueError("safety_factor must be >= 1.0")
+  106: 
+  107:     stats = _archive_stats(loader, num_layers, compute_dtype)
+  108:     lora_count = _lora_parameter_count(layer_config, num_layers, lora_config)
+  109:     adapter_dtype = getattr(lora_config, "adapter_dtype", torch.float32)
+  110:     adapter_bytes = torch.empty((), dtype=adapter_dtype).element_size()
+  111: 
+-----
+  112:     # LoRA parameter + gradient + two FP32 Adam moment buffers.
+  113:     lora_parameters = lora_count * adapter_bytes
+  114:     lora_gradients = lora_count * adapter_bytes
+  115:     optimizer_states = lora_count * 4 * 2
+  116: 
+  117:     hidden = int(layer_config["hidden_size"])
+  118:     intermediate = int(layer_config["intermediate_size"])
+-----
+  130:         retained_activations = boundary_activations
+  131:     else:
+  132:         retained_activations = (
+  133:             num_layers * sequence_length * (hidden * 8 + intermediate * 3) * 4
+  134:         )
+  135:         recompute_workspace = num_layers * attention_workspace
+  136: 
+  137:     logits_workspace = sequence_length * vocab_size * 4
+  138:     activation_bytes = retained_activations + recompute_workspace + logits_workspace
+  139: 
+  140:     # One projection is expanded at a time by the current PyTorch INT4 operator.
+  141:     dequant_workspace = stats["largest_dequant_bytes"] + 64 * 1024 * 1024
+  142: 
+  143:     # Only the LM head and final norm are placed on CUDA; embeddings remain CPU.
+  144:     globals_gpu = (int(lm_head_elements) + int(final_norm_elements)) * compute_bytes
+  145: 
+  146:     working = (
+  147:         stats["layer_bytes"]
+  148:         + globals_gpu
+  149:         + lora_parameters
+  150:         + lora_gradients
+  151:         + optimizer_states
+  152:         + activation_bytes
+  153:         + dequant_workspace
+  154:     )
+  155:     working = int(working * safety_factor)
+  156:     reserve = int(reserve_mb * 1024 * 1024)
+  157:     required = working + reserve
+  158: 
+  159:     device = torch.device("cuda", torch.cuda.current_device())
+  160:     free_bytes, total_bytes = torch.cuda.mem_get_info(device)
+  161:     mib = 1024 * 1024
+  162: 
+  163:     return {
+  164:         "safe": free_bytes >= required,
+  165:         "device": torch.cuda.get_device_name(device),
+-----
+
+####################################################################################################
+FILE: hel_runtime_sources\core\mistral\gpu_memory_guard.py
+####################################################################################################
+   76:         "largest_dequant_bytes": largest_dequant,
+   77:         "largest_dequant_name": largest_name,
+   78:     }
+   79: 
+   80: 
+   81: def estimate_cuda_training_memory(
+   82:     *,
+   83:     loader,
+   84:     layer_config: dict,
+   85:     num_layers: int,
+   86:     compute_dtype: torch.dtype,
+   87:     lora_config: Any,
+   88:     sequence_length: int,
+   89:     gradient_checkpointing: bool = True,
+   90:     lm_head_elements: int = 0,
+   91:     final_norm_elements: int = 0,
+   92:     reserve_mb: int = 512,
+   93:     safety_factor: float = 1.10,
+   94: ) -> dict:
+   95:     """Estimate GPU memory for packed INT4 base layers + FP32 LoRA/AdamW.
+   96: 
+   97:     Embeddings stay on CPU. FinalNorm and lm_head are moved to GPU to keep
+   98:     the model's output projection off the CPU path.
+   99:     """
+  100:     if not torch.cuda.is_available():
+  101:         raise RuntimeError("CUDA is not available")
+  102:     if sequence_length < 2:
+  103:         raise ValueError("sequence_length must be >= 2")
+  104:     if safety_factor < 1.0:
+  105:         raise ValueError("safety_factor must be >= 1.0")
+  106: 
+  107:     stats = _archive_stats(loader, num_layers, compute_dtype)
+  108:     lora_count = _lora_parameter_count(layer_config, num_layers, lora_config)
+  109:     adapter_dtype = getattr(lora_config, "adapter_dtype", torch.float32)
+  110:     adapter_bytes = torch.empty((), dtype=adapter_dtype).element_size()
+  111: 
+-----
+  112:     # LoRA parameter + gradient + two FP32 Adam moment buffers.
+  113:     lora_parameters = lora_count * adapter_bytes
+  114:     lora_gradients = lora_count * adapter_bytes
+  115:     optimizer_states = lora_count * 4 * 2
+  116: 
+  117:     hidden = int(layer_config["hidden_size"])
+  118:     intermediate = int(layer_config["intermediate_size"])
+-----
+  130:         retained_activations = boundary_activations
+  131:     else:
+  132:         retained_activations = (
+  133:             num_layers * sequence_length * (hidden * 8 + intermediate * 3) * 4
+  134:         )
+  135:         recompute_workspace = num_layers * attention_workspace
+  136: 
+  137:     logits_workspace = sequence_length * vocab_size * 4
+  138:     activation_bytes = retained_activations + recompute_workspace + logits_workspace
+  139: 
+  140:     # One projection is expanded at a time by the current PyTorch INT4 operator.
+  141:     dequant_workspace = stats["largest_dequant_bytes"] + 64 * 1024 * 1024
+  142: 
+  143:     # Only the LM head and final norm are placed on CUDA; embeddings remain CPU.
+  144:     globals_gpu = (int(lm_head_elements) + int(final_norm_elements)) * compute_bytes
+  145: 
+  146:     working = (
+  147:         stats["layer_bytes"]
+  148:         + globals_gpu
+  149:         + lora_parameters
+  150:         + lora_gradients
+  151:         + optimizer_states
+  152:         + activation_bytes
+  153:         + dequant_workspace
+  154:     )
+  155:     working = int(working * safety_factor)
+  156:     reserve = int(reserve_mb * 1024 * 1024)
+  157:     required = working + reserve
+  158: 
+  159:     device = torch.device("cuda", torch.cuda.current_device())
+  160:     free_bytes, total_bytes = torch.cuda.mem_get_info(device)
+  161:     mib = 1024 * 1024
+  162: 
+  163:     return {
+  164:         "safe": free_bytes >= required,
+  165:         "device": torch.cuda.get_device_name(device),
+-----
+
+####################################################################################################
+FILE: hel_runtime_sources\core\mistral\int4_quantizer.py
+####################################################################################################
+  109: 
+  110:     return dimensions
+  111: 
+  112: 
+  113: def _dtype_name(descriptor: dict[str, Any], name: str) -> str:
+  114:     value = descriptor.get("dtype")
+  115:     if value is None:
+  116:         raise ValueError(f"Missing dtype metadata for tensor {name!r}.")
+  117:     return str(value).upper().replace("TORCH.", "")
+  118: 
+  119: 
+  120: def _should_quantize(name: str, descriptor: dict[str, Any]) -> bool:
+  121:     """Quantize only 2-D floating-point transformer-layer weights.
+  122: 
+  123:     Embeddings, lm_head, normalization vectors, and non-layer tensors stay
+  124:     lossless in their original dtype. The current model's seven projection
+  125:     matrices per layer are all included.
+  126:     """
+  127:     if not name.startswith("model.layers."):
+  128:         return False
+  129: 
+  130:     shape = _shape_of(descriptor, name)
+  131:     if len(shape) != 2 or not name.endswith(".weight"):
+  132:         return False
+  133: 
+  134:     dtype = _dtype_name(descriptor, name)
+  135:     return dtype in FLOAT_DTYPES
+  136: 
+  137: 
+  138: def _validate_projection_inventory(
+  139:     descriptors: dict[str, dict[str, Any]],
+  140: ) -> tuple[int, list[str]]:
+  141:     layer_indices = set()
+  142: 
+  143:     for name in descriptors:
+  144:         if not name.startswith("model.layers."):
+-----
+
+####################################################################################################
+FILE: hel_runtime_sources\core\mistral\mistral_compat.py
+####################################################################################################
+   13:     "intermediate_size",
+   14:     "num_hidden_layers",
+   15:     "num_attention_heads",
+   16:     "num_key_value_heads",
+   17:     "vocab_size",
+   18: ]
+   19: 
+   20: MISTRAL_KEY_MARKERS = (
+   21:     "model.layers.",
+   22:     "self_attn.",
+   23:     "mlp.",
+   24:     "input_layernorm.",
+   25:     "post_attention_layernorm.",
+   26:     "embed_tokens.",
+   27:     "lm_head.",
+   28: )
+   29: 
+   30: 
+   31: def load_config(model_dir):
+   32:     path = model_dir / "config.json"
+   33: 
+   34:     if not path.exists():
+   35:         return None
+   36: 
+   37:     with path.open("r", encoding="utf-8") as file:
+   38:         return json.load(file)
+   39: 
+   40: 
+   41: def find_weight_files(model_dir):
+   42:     index_path = model_dir / "model.safetensors.index.json"
+   43: 
+   44:     if index_path.exists():
+   45:         with index_path.open("r", encoding="utf-8") as file:
+   46:             index = json.load(file)
+   47: 
+   48:         files = sorted(set(index.get("weight_map", {}).values()))
+-----
+
+####################################################################################################
+FILE: hel_runtime_sources\core\mistral\mistral_model.py
+####################################################################################################
+   95: 
+   96:         if (
+   97:             self.requested_device.type == "cuda"
+   98:             and dtype == torch.bfloat16
+   99:         ):
+  100:             compute_dtype = torch.float16
+  101:         else:
+  102:             compute_dtype = dtype
+  103: 
+  104:         self.dtype = compute_dtype
+  105:         self.cpu_dtype = dtype
+  106: 
+  107:         self.embed_tokens: Optional[RFS2Embedding] = None
+  108:         self.final_norm: Optional[RFS2FinalNorm] = None
+  109:         self.lm_head: Optional[RFS2LMHead] = None
+  110: 
+  111:         self.training_layers = nn.ModuleList()
+  112: 
+  113:         self.runtime = RFS2MistralRuntime(
+  114:             loader=self.loader,
+  115:             num_layers=self.num_layers,
+  116:             layer_config=self._layer_config(),
+  117:             device=self.device_name,
+  118:             compute_dtype=self.dtype,
+  119:             cpu_dtype=self.cpu_dtype,
+  120:             sliding_window=config.sliding_window or 4096,
+  121:             gpu_layer_reserve_mb=gpu_layer_reserve_mb,
+  122:             max_cache_mb=max_cache_mb,
+  123:             ram_reserve_mb=ram_reserve_mb,
+  124:         )
+  125: 
+  126:         self.kv_cache = self.runtime.kv_cache
+  127:         self.memory_manager = self.runtime.memory
+  128: 
+  129:         self._tokens_seen = 0
+  130:         self.loaded = False
+-----
+  196: 
+  197:         self.final_norm = RFS2FinalNorm(
+  198:             norm,
+  199:             self.config.rms_norm_eps,
+  200:         ).to(
+  201:             device="cpu",
+  202:             dtype=self.cpu_dtype,
+  203:         )
+  204: 
+  205:         del norm
+  206:         gc.collect()
+  207: 
+  208:         print("[RFS2 MODEL] Loading language head")
+  209: 
+  210:         head = self._load_global_tensor("lm_head.weight")
+  211: 
+  212:         self.lm_head = RFS2LMHead(head).to(
+  213:             device="cpu",
+  214:             dtype=self.cpu_dtype,
+  215:         )
+  216: 
+  217:         del head
+  218:         gc.collect()
+  219: 
+  220:         print("[RFS2 MODEL] Global components ready on CPU")
+  221: 
+  222:     # -------------------------------------------------
+  223:     # INITIALIZATION
+  224:     # -------------------------------------------------
+  225: 
+  226:     def load(self):
+  227:         if self.loaded:
+  228:             return
+  229: 
+  230:         print("[RFS2 MODEL] Initializing Ministral")
+  231: 
+-----
+  232:         self.runtime.initialize()
+  233:         self.load_global_components()
+-----
+  283:                 raise RuntimeError("CUDA was requested for QLoRA, but CUDA is unavailable.")
+  284:             if self.dtype != torch.float16:
+  285:                 raise RuntimeError(
+  286:                     "GTX 1650 QLoRA requires FP16 compute. Initialize the model with BF16 source weights "
+  287:                     "and device='cuda' so compute dtype is converted to FP16."
+  288:                 )
+  289:             gpu_report = estimate_cuda_training_memory(
+  290:                 loader=self.loader,
+  291:                 layer_config=self._layer_config(),
+  292:                 num_layers=self.num_layers,
+  293:                 compute_dtype=self.dtype,
+  294:                 lora_config=self.lora_config,
+  295:                 sequence_length=self.training_sequence_length,
+  296:                 gradient_checkpointing=self.gradient_checkpointing,
+  297:                 lm_head_elements=self.lm_head.weight.numel(),
+  298:                 final_norm_elements=self.final_norm.weight.numel(),
+  299:                 reserve_mb=512,
+  300:                 safety_factor=1.10,
+  301:             )
+  302:             print_cuda_training_preflight(gpu_report)
+  303:             if not gpu_report["safe"]:
+  304:                 raise MemoryError(
+  305:                     "Insufficient free VRAM for GPU QLoRA. "
+  306:                     f"Available: {gpu_report['free_mb']:.1f} MB; "
+  307:                     f"estimated requirement including reserve: {gpu_report['required_mb']:.1f} MB. "
+  308:                     "No training layers have been loaded."
+  309:                 )
+  310: 
+  311:         for component in (self.embed_tokens, self.final_norm, self.lm_head):
+  312:             for parameter in component.parameters():
+  313:                 parameter.requires_grad_(False)
+  314: 
+  315:         print("[RFS2 TRAINING] Preparing LoRA training")
+  316:         print(f"[RFS2 TRAINING] Rank: {self.lora_config.rank}")
+  317:         print(f"[RFS2 TRAINING] Alpha: {self.lora_config.alpha}")
+  318:         print(f"[RFS2 TRAINING] Sequence length: {self.training_sequence_length}")
+-----
+  319:         print(f"[RFS2 TRAINING] Gradient checkpointing: {self.gradient_checkpointing}")
+  320: 
+  321:         layers = self.runtime.load_all_training_layers(
+  322:             self.lora_config,
+  323:             sequence_length=self.training_sequence_length,
+  324:             gradient_checkpointing=self.gradient_checkpointing,
+  325:         )
+  326:         self.training_layers.extend(layers)
+  327:         del layers
+  328: 
+  329:         if target_device.type == "cuda":
+  330:             try:
+  331:                 print(f"[RFS2 TRAINING] Moving packed INT4 layers to {target_device}")
+  332:                 # Move only by device: INT4 buffers remain uint8 and scales remain FP32.
+-----
+  368:                     f"{moved_lora_parameters}/{expected_lora_parameters}"
+  369:                 )
+  370: 
+  371:                 # Base norms are FP16 for GTX 1650. Keep LoRA A/B in FP32.
+  372:                 for layer in self.training_layers:
+  373:                     for name, parameter in layer.named_parameters():
+  374:                         if "lora_A" in name or "lora_B" in name:
+  375:                             continue
+  376:                         if parameter.is_floating_point():
+  377:                             parameter.data = parameter.data.to(dtype=self.dtype)
+  378: 
+  379:                 # Keep the large embedding table on CPU. Move the final norm
+  380:                 # and language head to CUDA so the output projection is accelerated.
+  381:                 self.final_norm.to(device=target_device, dtype=self.dtype)
+  382:                 self.lm_head.to(device=target_device, dtype=self.dtype)
+  383:                 torch.cuda.synchronize(target_device)
+  384:                 self.training_device = target_device
+  385:                 print(
+  386:                     "[RFS2 TRAINING] GPU placement complete; "
+  387:                     f"allocated={torch.cuda.memory_allocated(target_device) / 1024**2:.0f} MB, "
+  388:                     f"reserved={torch.cuda.memory_reserved(target_device) / 1024**2:.0f} MB"
+  389:                 )
+  390:             except Exception:
+  391:                 print("[RFS2 TRAINING] GPU placement failed; releasing partially moved layers.")
+  392:                 self.training_layers = nn.ModuleList()
+  393:                 self.runtime.clear_training_layers()
+  394:                 try:
+  395:                     self.final_norm.to(device="cpu", dtype=self.cpu_dtype)
+  396:                     self.lm_head.to(device="cpu", dtype=self.cpu_dtype)
+  397:                 except Exception:
+  398:                     pass
+  399:                 self.training_device = torch.device("cpu")
+  400:                 gc.collect()
+  401:                 torch.cuda.empty_cache()
+  402:                 raise
+  403:         else:
+-----
+  404:             self.training_device = torch.device("cpu")
+  405: 
+  406:         mark_only_lora_trainable(self)
+  407:         self.training_mode = True
+  408:         self.train(True)
+  409:         self.reset_cache()
+  410: 
+  411:         report = get_lora_report(self)
+  412:         print("[RFS2 TRAINING] LoRA preparation complete")
+  413:         print(f"[RFS2 TRAINING] Total model parameters: {report['total_model_parameters']:,}")
+  414:         print(f"[RFS2 TRAINING] Trainable parameters: {report['trainable_parameters']:,}")
+  415:         print(f"[RFS2 TRAINING] Trainable percentage: {report['trainable_percentage']:.4f}%")
+  416:         print(f"[RFS2 TRAINING] Compute device: {self.training_device}")
+  417:         return report
+-----
+  472:                     )
+  473:                 hidden_states = checkpoint(
+  474:                     custom_forward,
+  475:                     hidden_states,
+  476:                     use_reentrant=False,
+  477:                 )
+  478:             else:
+  479:                 hidden_states = layer(
+  480:                     hidden_states,
+  481:                     position_ids=position_ids,
+  482:                     kv_cache=None,
+  483:                 )
+  484: 
+  485:         hidden_states = self.final_norm(hidden_states)
+  486:         logits = self.lm_head(hidden_states)
+  487:         # SFT labels are CPU tensors. This differentiable copy keeps the
+  488:         # trainer API unchanged while all transformer layers compute on CUDA.
+  489:         return logits.to(output_device)
+  490: 
+  491:     # -------------------------------------------------
+  492:     # LORA ADAPTER INFERENCE
+  493:     # -------------------------------------------------
+  494: 
+  495: 
+  496:     def enable_lora_inference(
+  497:         self,
+  498:         config: Optional[LoRAConfig] = None,
+  499:         reserve_mb: int = 512,
+  500:     ):
+  501:         """
+  502:         Prepare frozen INT4 + LoRA adapter layers for CUDA inference.
+  503: 
+  504:         Unlike enable_lora_training(), this method does not reserve
+  505:         memory for gradients, optimizer states or backward activations.
+  506:         Embeddings and KV cache remain on CPU.
+  507:         """
+-----
+  525:             raise RuntimeError("No groupwise INT4 projection matrices were found.")
+  526: 
+  527:         target_device = self.requested_device
+  528:         if target_device.type != "cuda":
+  529:             raise RuntimeError(
+  530:                 "CUDA inference requested, but model device is not CUDA."
+  531:             )
+  532:         if target_device.index is None:
+  533:             target_device = torch.device("cuda:0")
+  534: 
+  535:         torch.cuda.set_device(target_device)
+  536: 
+  537:         self.lora_config = config or LoRAConfig()
+  538: 
+  539:         if self.final_norm is None or self.lm_head is None:
+  540:             raise RuntimeError("Global model components are not loaded.")
+  541: 
+  542:         mib = 1024 ** 2
+  543:         free_bytes, total_bytes = torch.cuda.mem_get_info(target_device)
+  544:         free_mb = free_bytes / mib
+  545: 
+  546:         layer_bytes = sum(self.runtime.layer_sizes.values())
+  547:         layer_mb = layer_bytes / mib
+  548: 
+  549:         item_size = torch.empty((), dtype=self.dtype).element_size()
+  550:         global_bytes = (
+  551:             self.lm_head.weight.numel()
+  552:             + self.final_norm.weight.numel()
+  553:         ) * item_size
+  554:         global_mb = global_bytes / mib
+  555: 
+  556:         largest_projection_elements = max(
+  557:             int(entry["original_shape"][0])
+  558:             * int(entry["original_shape"][1])
+  559:             for entry in quantized_entries
+  560:         )
+-----
+  561:         dequant_workspace_mb = (
+  562:             largest_projection_elements * item_size * 1.5 / mib
+  563:         )
+  564: 
+  565:         # Conservative inference allowance. KV cache remains on CPU.
+  566:         lora_allowance_mb = 64.0
+  567:         activation_allowance_mb = 128.0
+  568:         reserve_mb = max(512, int(reserve_mb))
+  569: 
+  570:         required_mb = (
+  571:             layer_mb
+  572:             + global_mb
+-----
+  669:                             dtype=self.dtype,
+  670:                             non_blocking=False,
+  671:                         )
+  672: 
+  673:             if moved_lora != expected_lora:
+  674:                 raise RuntimeError(
+  675:                     f"LoRA parameter count mismatch: "
+  676:                     f"{moved_lora}/{expected_lora}."
+  677:                 )
+  678: 
+  679:             self.final_norm.to(
+  680:                 device=target_device,
+  681:                 dtype=self.dtype,
+  682:             )
+  683:             self.lm_head.to(
+  684:                 device=target_device,
+  685:                 dtype=self.dtype,
+  686:             )
+  687: 
+  688:             for parameter in self.parameters():
+  689:                 parameter.requires_grad_(False)
+  690: 
+  691:             torch.cuda.synchronize(target_device)
+  692: 
+  693:             self.training_device = target_device
+  694:             self.training_mode = True
+  695:             self.train(False)
+  696:             self.reset_cache()
+  697: 
+  698:             allocated_mb = (
+  699:                 torch.cuda.memory_allocated(target_device) / mib
+  700:             )
+  701:             reserved_vram_mb = (
+  702:                 torch.cuda.memory_reserved(target_device) / mib
+  703:             )
+  704:             free_after_mb = (
+-----
+  714:             print("[RFS2 INFERENCE] Gradients and optimizer are disabled.")
+  715: 
+  716:         except Exception:
+  717:             print("[RFS2 INFERENCE] CUDA placement failed; releasing partial state.")
+  718: 
+  719:             self.training_mode = False
+  720:             self.training_device = torch.device("cpu")
+  721:             self.training_layers = nn.ModuleList()
+  722: 
+  723:             try:
+  724:                 self.runtime.clear_training_layers()
+  725:             except Exception:
+  726:                 pass
+  727: 
+  728:             for component in (self.final_norm, self.lm_head):
+  729:                 if component is not None:
+  730:                     try:
+  731:                         component.to(device="cpu", dtype=self.cpu_dtype)
+  732:                     except Exception:
+  733:                         pass
+  734: 
+  735:             gc.collect()
+  736:             torch.cuda.empty_cache()
+  737:             raise
+  738: 
+  739:         return {
+  740:             "device": str(target_device),
+  741:             "layers": self.num_layers,
+  742:             "lora_tensors": moved_lora,
+  743:             "vram_allocated_mb": allocated_mb,
+  744:             "vram_free_mb": free_after_mb,
+  745:         }
+  746: 
+  747:     def _adapter_inference_forward(
+  748:         self,
+  749:         input_ids: torch.Tensor,
+-----
+  784:         hidden_states = hidden_states.to(
+  785:             device=self.training_device,
+  786:             dtype=self.dtype,
+  787:             non_blocking=False,
+  788:         )
+  789: 
+  790:         for layer in self.training_layers:
+  791:             hidden_states = layer(
+  792:                 hidden_states,
+  793:                 position_ids=position_ids,
+  794:                 kv_cache=cache,
+  795:             )
+  796: 
+  797:         hidden_states = self.final_norm(hidden_states)
+  798:         logits = self.lm_head(hidden_states)
+  799: 
+  800:         if use_cache:
+  801:             self._tokens_seen = max(
+  802:                 self._tokens_seen,
+  803:                 int(position_ids[-1].item()) + 1,
+  804:             )
+  805:         return logits.to(output_device)
+  806: 
+  807:     # -------------------------------------------------
+  808:     # BASE MODEL INFERENCE
+  809:     # -------------------------------------------------
+  810: 
+  811:     def _inference_forward(
+  812:         self,
+  813:         input_ids: torch.Tensor,
+  814:         position_ids: Optional[torch.Tensor] = None,
+  815:         use_cache: bool = True,
+  816:     ) -> torch.Tensor:
+  817: 
+  818:         if input_ids.ndim != 2 or input_ids.shape[0] != 1:
+  819:             raise ValueError(
+-----
+  880: 
+  881:                 del layer_input
+  882:                 del layer_output
+  883:                 del layer_positions
+  884: 
+  885:             finally:
+  886:                 self.runtime.release_layer(layer)
+  887: 
+  888:             print(
+  889:                 f"[RFS2 MODEL] Completed layer "
+  890:                 f"{index + 1}/{self.num_layers}"
+  891:             )
+  892: 
+  893:         hidden_states = self.final_norm(hidden_states)
+  894:         logits = self.lm_head(hidden_states)
+  895: 
+  896:         if use_cache:
+  897:             self._tokens_seen = max(
+  898:                 self._tokens_seen,
+  899:                 int(position_ids[-1].item()) + 1,
+  900:             )
+  901: 
+  902:         return logits.to(output_device)
+  903: 
+  904:     # -------------------------------------------------
+  905:     # PUBLIC FORWARD / MODE ROUTING
+  906:     # -------------------------------------------------
+  907: 
+  908:     def forward(
+  909:         self,
+  910:         input_ids: torch.Tensor,
+  911:         position_ids: Optional[torch.Tensor] = None,
+  912:         use_cache: bool = True,
+  913:     ) -> torch.Tensor:
+  914: 
+  915:         if not self.loaded:
+-----
+ 1048:         self.runtime.print_report()
+ 1049: 
+ 1050:     # -------------------------------------------------
+ 1051:     # SHUTDOWN
+ 1052:     # -------------------------------------------------
+ 1053: 
+ 1054:     def shutdown(self):
+ 1055:         self.reset_cache()
+ 1056: 
+ 1057:         self.training_mode = False
+ 1058:         self.training_layers = nn.ModuleList()
+ 1059: 
+ 1060:         self.embed_tokens = None
+ 1061:         self.final_norm = None
+ 1062:         self.lm_head = None
+ 1063: 
+ 1064:         self.runtime.cleanup()
+ 1065: 
+ 1066:         self.loaded = False
+ 1067: 
+ 1068:         gc.collect()
+ 1069: 
+ 1070:         print("[RFS2 MODEL] Model resources released")
+-----
+
+####################################################################################################
+FILE: hel_runtime_sources\backups\before_int4_integration_20261216_164134\core\mistral\mistral_model.py
+####################################################################################################
+   92: 
+   93:         if (
+   94:             self.requested_device.type == "cuda"
+   95:             and dtype == torch.bfloat16
+   96:         ):
+   97:             compute_dtype = torch.float16
+   98:         else:
+   99:             compute_dtype = dtype
+  100: 
+  101:         self.dtype = compute_dtype
+  102:         self.cpu_dtype = dtype
+  103: 
+  104:         self.embed_tokens: Optional[RFS2Embedding] = None
+  105:         self.final_norm: Optional[RFS2FinalNorm] = None
+  106:         self.lm_head: Optional[RFS2LMHead] = None
+  107: 
+  108:         self.training_layers = nn.ModuleList()
+  109: 
+  110:         self.runtime = RFS2MistralRuntime(
+  111:             loader=self.loader,
+  112:             num_layers=self.num_layers,
+  113:             layer_config=self._layer_config(),
+  114:             device=self.device_name,
+  115:             compute_dtype=self.dtype,
+  116:             cpu_dtype=self.cpu_dtype,
+  117:             sliding_window=config.sliding_window or 4096,
+  118:             gpu_layer_reserve_mb=gpu_layer_reserve_mb,
+  119:             max_cache_mb=max_cache_mb,
+  120:             ram_reserve_mb=ram_reserve_mb,
+  121:         )
+  122: 
+  123:         self.kv_cache = self.runtime.kv_cache
+  124:         self.memory_manager = self.runtime.memory
+  125: 
+  126:         self._tokens_seen = 0
+  127:         self.loaded = False
+-----
+  190: 
+  191:         self.final_norm = RFS2FinalNorm(
+  192:             norm,
+  193:             self.config.rms_norm_eps,
+  194:         ).to(
+  195:             device="cpu",
+  196:             dtype=self.cpu_dtype,
+  197:         )
+  198: 
+  199:         del norm
+  200:         gc.collect()
+  201: 
+  202:         print("[RFS2 MODEL] Loading language head")
+  203: 
+  204:         head = self._load_global_tensor("lm_head.weight")
+  205: 
+  206:         self.lm_head = RFS2LMHead(head).to(
+  207:             device="cpu",
+  208:             dtype=self.cpu_dtype,
+  209:         )
+  210: 
+  211:         del head
+  212:         gc.collect()
+  213: 
+  214:         print("[RFS2 MODEL] Global components ready on CPU")
+  215: 
+  216:     # -------------------------------------------------
+  217:     # INITIALIZATION
+  218:     # -------------------------------------------------
+  219: 
+  220:     def load(self):
+  221:         if self.loaded:
+  222:             return
+  223: 
+  224:         print("[RFS2 MODEL] Initializing Ministral")
+  225: 
+-----
+  226:         self.runtime.initialize()
+  227:         self.load_global_components()
+-----
+  305:             f"{self.lora_config.alpha}"
+  306:         )
+  307:         print(
+  308:             f"[RFS2 TRAINING] Sequence length: "
+  309:             f"{self.training_sequence_length}"
+  310:         )
+  311:         print(
+  312:             f"[RFS2 TRAINING] Gradient checkpointing: "
+  313:             f"{self.gradient_checkpointing}"
+  314:         )
+  315: 
+  316:         for component in (
+  317:             self.embed_tokens,
+  318:             self.final_norm,
+  319:             self.lm_head,
+  320:         ):
+  321:             for parameter in component.parameters():
+  322:                 parameter.requires_grad_(False)
+  323: 
+  324:         # Runtime проверяет память до загрузки первого слоя.
+  325:         layers = self.runtime.load_all_training_layers(
+  326:             self.lora_config,
+  327:             sequence_length=self.training_sequence_length,
+  328:             gradient_checkpointing=self.gradient_checkpointing,
+  329:         )
+  330: 
+  331:         self.training_layers.extend(layers)
+  332: 
+  333:         mark_only_lora_trainable(self)
+  334: 
+  335:         self.training_mode = True
+  336:         self.train(True)
+  337:         self.reset_cache()
+  338: 
+  339:         report = get_lora_report(self)
+  340: 
+-----
+  439:                     custom_forward,
+  440:                     hidden_states,
+  441:                     use_reentrant=False,
+  442:                 )
+  443: 
+  444:             else:
+  445:                 hidden_states = layer(
+  446:                     hidden_states,
+  447:                     position_ids=position_ids,
+  448:                     kv_cache=None,
+  449:                 )
+  450: 
+  451:         hidden_states = self.final_norm(hidden_states)
+  452: 
+  453:         return self.lm_head(hidden_states)
+  454: 
+  455:     # -------------------------------------------------
+  456:     # LORA ADAPTER INFERENCE
+  457:     # -------------------------------------------------
+  458: 
+  459:     def _adapter_inference_forward(
+  460:         self,
+  461:         input_ids: torch.Tensor,
+  462:         position_ids: Optional[torch.Tensor] = None,
+  463:         use_cache: bool = True,
+  464:     ) -> torch.Tensor:
+  465: 
+  466:         if len(self.training_layers) != self.num_layers:
+  467:             raise RuntimeError(
+  468:                 "LoRA adapters are enabled, but resident adapter "
+  469:                 "layers are incomplete."
+  470:             )
+  471: 
+  472:         if input_ids.ndim != 2 or input_ids.shape[0] != 1:
+  473:             raise ValueError(
+  474:                 "LoRA inference currently supports batch size 1."
+-----
+  507:             )
+  508: 
+  509:         cache = self.kv_cache if use_cache else None
+  510: 
+  511:         hidden_states = self.embed_tokens(input_ids)
+  512: 
+  513:         for layer in self.training_layers:
+  514:             hidden_states = layer(
+  515:                 hidden_states,
+  516:                 position_ids=position_ids,
+  517:                 kv_cache=cache,
+  518:             )
+  519: 
+  520:         hidden_states = self.final_norm(hidden_states)
+  521:         logits = self.lm_head(hidden_states)
+  522: 
+  523:         if use_cache:
+  524:             self._tokens_seen = max(
+  525:                 self._tokens_seen,
+  526:                 int(position_ids[-1].item()) + 1,
+  527:             )
+  528: 
+  529:         return logits.to(output_device)
+  530: 
+  531:     # -------------------------------------------------
+  532:     # BASE MODEL INFERENCE
+  533:     # -------------------------------------------------
+  534: 
+  535:     def _inference_forward(
+  536:         self,
+  537:         input_ids: torch.Tensor,
+  538:         position_ids: Optional[torch.Tensor] = None,
+  539:         use_cache: bool = True,
+  540:     ) -> torch.Tensor:
+  541: 
+  542:         if input_ids.ndim != 2 or input_ids.shape[0] != 1:
+-----
+  604: 
+  605:                 del layer_input
+  606:                 del layer_output
+  607:                 del layer_positions
+  608: 
+  609:             finally:
+  610:                 self.runtime.release_layer(layer)
+  611: 
+  612:             print(
+  613:                 f"[RFS2 MODEL] Completed layer "
+  614:                 f"{index + 1}/{self.num_layers}"
+  615:             )
+  616: 
+  617:         hidden_states = self.final_norm(hidden_states)
+  618:         logits = self.lm_head(hidden_states)
+  619: 
+  620:         if use_cache:
+  621:             self._tokens_seen = max(
+  622:                 self._tokens_seen,
+  623:                 int(position_ids[-1].item()) + 1,
+  624:             )
+  625: 
+  626:         return logits.to(output_device)
+  627: 
+  628:     # -------------------------------------------------
+  629:     # PUBLIC FORWARD / MODE ROUTING
+  630:     # -------------------------------------------------
+  631: 
+  632:     def forward(
+  633:         self,
+  634:         input_ids: torch.Tensor,
+  635:         position_ids: Optional[torch.Tensor] = None,
+  636:         use_cache: bool = True,
+  637:     ) -> torch.Tensor:
+  638: 
+  639:         if not self.loaded:
+-----
+  772:         self.runtime.print_report()
+  773: 
+  774:     # -------------------------------------------------
+  775:     # SHUTDOWN
+  776:     # -------------------------------------------------
+  777: 
+  778:     def shutdown(self):
+  779:         self.reset_cache()
+  780: 
+  781:         self.training_mode = False
+  782:         self.training_layers = nn.ModuleList()
+  783: 
+  784:         self.embed_tokens = None
+  785:         self.final_norm = None
+  786:         self.lm_head = None
+  787: 
+  788:         self.runtime.cleanup()
+  789: 
+  790:         self.loaded = False
+  791: 
+  792:         gc.collect()
+  793: 
+  794:         print("[RFS2 MODEL] Model resources released")
+-----
+
+####################################################################################################
+FILE: hel_runtime_sources\backups\before_cuda_qlora_20261216_175436\core\mistral\mistral_model.py
+####################################################################################################
+   92: 
+   93:         if (
+   94:             self.requested_device.type == "cuda"
+   95:             and dtype == torch.bfloat16
+   96:         ):
+   97:             compute_dtype = torch.float16
+   98:         else:
+   99:             compute_dtype = dtype
+  100: 
+  101:         self.dtype = compute_dtype
+  102:         self.cpu_dtype = dtype
+  103: 
+  104:         self.embed_tokens: Optional[RFS2Embedding] = None
+  105:         self.final_norm: Optional[RFS2FinalNorm] = None
+  106:         self.lm_head: Optional[RFS2LMHead] = None
+  107: 
+  108:         self.training_layers = nn.ModuleList()
+  109: 
+  110:         self.runtime = RFS2MistralRuntime(
+  111:             loader=self.loader,
+  112:             num_layers=self.num_layers,
+  113:             layer_config=self._layer_config(),
+  114:             device=self.device_name,
+  115:             compute_dtype=self.dtype,
+  116:             cpu_dtype=self.cpu_dtype,
+  117:             sliding_window=config.sliding_window or 4096,
+  118:             gpu_layer_reserve_mb=gpu_layer_reserve_mb,
+  119:             max_cache_mb=max_cache_mb,
+  120:             ram_reserve_mb=ram_reserve_mb,
+  121:         )
+  122: 
+  123:         self.kv_cache = self.runtime.kv_cache
+  124:         self.memory_manager = self.runtime.memory
+  125: 
+  126:         self._tokens_seen = 0
+  127:         self.loaded = False
+-----
+  193: 
+  194:         self.final_norm = RFS2FinalNorm(
+  195:             norm,
+  196:             self.config.rms_norm_eps,
+  197:         ).to(
+  198:             device="cpu",
+  199:             dtype=self.cpu_dtype,
+  200:         )
+  201: 
+  202:         del norm
+  203:         gc.collect()
+  204: 
+  205:         print("[RFS2 MODEL] Loading language head")
+  206: 
+  207:         head = self._load_global_tensor("lm_head.weight")
+  208: 
+  209:         self.lm_head = RFS2LMHead(head).to(
+  210:             device="cpu",
+  211:             dtype=self.cpu_dtype,
+  212:         )
+  213: 
+  214:         del head
+  215:         gc.collect()
+  216: 
+  217:         print("[RFS2 MODEL] Global components ready on CPU")
+  218: 
+  219:     # -------------------------------------------------
+  220:     # INITIALIZATION
+  221:     # -------------------------------------------------
+  222: 
+  223:     def load(self):
+  224:         if self.loaded:
+  225:             return
+  226: 
+  227:         print("[RFS2 MODEL] Initializing Ministral")
+  228: 
+-----
+  229:         self.runtime.initialize()
+  230:         self.load_global_components()
+-----
+  308:             f"{self.lora_config.alpha}"
+  309:         )
+  310:         print(
+  311:             f"[RFS2 TRAINING] Sequence length: "
+  312:             f"{self.training_sequence_length}"
+  313:         )
+  314:         print(
+  315:             f"[RFS2 TRAINING] Gradient checkpointing: "
+  316:             f"{self.gradient_checkpointing}"
+  317:         )
+  318: 
+  319:         for component in (
+  320:             self.embed_tokens,
+  321:             self.final_norm,
+  322:             self.lm_head,
+  323:         ):
+  324:             for parameter in component.parameters():
+  325:                 parameter.requires_grad_(False)
+  326: 
+  327:         # Runtime проверяет память до загрузки первого слоя.
+  328:         layers = self.runtime.load_all_training_layers(
+  329:             self.lora_config,
+  330:             sequence_length=self.training_sequence_length,
+  331:             gradient_checkpointing=self.gradient_checkpointing,
+  332:         )
+  333: 
+  334:         self.training_layers.extend(layers)
+  335: 
+  336:         mark_only_lora_trainable(self)
+  337: 
+  338:         self.training_mode = True
+  339:         self.train(True)
+  340:         self.reset_cache()
+  341: 
+  342:         report = get_lora_report(self)
+  343: 
+-----
+  442:                     custom_forward,
+  443:                     hidden_states,
+  444:                     use_reentrant=False,
+  445:                 )
+  446: 
+  447:             else:
+  448:                 hidden_states = layer(
+  449:                     hidden_states,
+  450:                     position_ids=position_ids,
+  451:                     kv_cache=None,
+  452:                 )
+  453: 
+  454:         hidden_states = self.final_norm(hidden_states)
+  455: 
+  456:         return self.lm_head(hidden_states)
+  457: 
+  458:     # -------------------------------------------------
+  459:     # LORA ADAPTER INFERENCE
+  460:     # -------------------------------------------------
+  461: 
+  462:     def _adapter_inference_forward(
+  463:         self,
+  464:         input_ids: torch.Tensor,
+  465:         position_ids: Optional[torch.Tensor] = None,
+  466:         use_cache: bool = True,
+  467:     ) -> torch.Tensor:
+  468: 
+  469:         if len(self.training_layers) != self.num_layers:
+  470:             raise RuntimeError(
+  471:                 "LoRA adapters are enabled, but resident adapter "
+  472:                 "layers are incomplete."
+  473:             )
+  474: 
+  475:         if input_ids.ndim != 2 or input_ids.shape[0] != 1:
+  476:             raise ValueError(
+  477:                 "LoRA inference currently supports batch size 1."
+-----
+  510:             )
+  511: 
+  512:         cache = self.kv_cache if use_cache else None
+  513: 
+  514:         hidden_states = self.embed_tokens(input_ids)
+  515: 
+  516:         for layer in self.training_layers:
+  517:             hidden_states = layer(
+  518:                 hidden_states,
+  519:                 position_ids=position_ids,
+  520:                 kv_cache=cache,
+  521:             )
+  522: 
+  523:         hidden_states = self.final_norm(hidden_states)
+  524:         logits = self.lm_head(hidden_states)
+  525: 
+  526:         if use_cache:
+  527:             self._tokens_seen = max(
+  528:                 self._tokens_seen,
+  529:                 int(position_ids[-1].item()) + 1,
+  530:             )
+  531: 
+  532:         return logits.to(output_device)
+  533: 
+  534:     # -------------------------------------------------
+  535:     # BASE MODEL INFERENCE
+  536:     # -------------------------------------------------
+  537: 
+  538:     def _inference_forward(
+  539:         self,
+  540:         input_ids: torch.Tensor,
+  541:         position_ids: Optional[torch.Tensor] = None,
+  542:         use_cache: bool = True,
+  543:     ) -> torch.Tensor:
+  544: 
+  545:         if input_ids.ndim != 2 or input_ids.shape[0] != 1:
+-----
+  607: 
+  608:                 del layer_input
+  609:                 del layer_output
+  610:                 del layer_positions
+  611: 
+  612:             finally:
+  613:                 self.runtime.release_layer(layer)
+  614: 
+  615:             print(
+  616:                 f"[RFS2 MODEL] Completed layer "
+  617:                 f"{index + 1}/{self.num_layers}"
+  618:             )
+  619: 
+  620:         hidden_states = self.final_norm(hidden_states)
+  621:         logits = self.lm_head(hidden_states)
+  622: 
+  623:         if use_cache:
+  624:             self._tokens_seen = max(
+  625:                 self._tokens_seen,
+  626:                 int(position_ids[-1].item()) + 1,
+  627:             )
+  628: 
+  629:         return logits.to(output_device)
+  630: 
+  631:     # -------------------------------------------------
+  632:     # PUBLIC FORWARD / MODE ROUTING
+  633:     # -------------------------------------------------
+  634: 
+  635:     def forward(
+  636:         self,
+  637:         input_ids: torch.Tensor,
+  638:         position_ids: Optional[torch.Tensor] = None,
+  639:         use_cache: bool = True,
+  640:     ) -> torch.Tensor:
+  641: 
+  642:         if not self.loaded:
+-----
+  775:         self.runtime.print_report()
+  776: 
+  777:     # -------------------------------------------------
+  778:     # SHUTDOWN
+  779:     # -------------------------------------------------
+  780: 
+  781:     def shutdown(self):
+  782:         self.reset_cache()
+  783: 
+  784:         self.training_mode = False
+  785:         self.training_layers = nn.ModuleList()
+  786: 
+  787:         self.embed_tokens = None
+  788:         self.final_norm = None
+  789:         self.lm_head = None
+  790: 
+  791:         self.runtime.cleanup()
+  792: 
+  793:         self.loaded = False
+  794: 
+  795:         gc.collect()
+  796: 
+  797:         print("[RFS2 MODEL] Model resources released")
+-----
+
+####################################################################################################
+FILE: hel_runtime_sources\backups\before_cuda_lora_placement_fix_20261216_180007\core\mistral\mistral_model.py
+####################################################################################################
+   95: 
+   96:         if (
+   97:             self.requested_device.type == "cuda"
+   98:             and dtype == torch.bfloat16
+   99:         ):
+  100:             compute_dtype = torch.float16
+  101:         else:
+  102:             compute_dtype = dtype
+  103: 
+  104:         self.dtype = compute_dtype
+  105:         self.cpu_dtype = dtype
+  106: 
+  107:         self.embed_tokens: Optional[RFS2Embedding] = None
+  108:         self.final_norm: Optional[RFS2FinalNorm] = None
+  109:         self.lm_head: Optional[RFS2LMHead] = None
+  110: 
+  111:         self.training_layers = nn.ModuleList()
+  112: 
+  113:         self.runtime = RFS2MistralRuntime(
+  114:             loader=self.loader,
+  115:             num_layers=self.num_layers,
+  116:             layer_config=self._layer_config(),
+  117:             device=self.device_name,
+  118:             compute_dtype=self.dtype,
+  119:             cpu_dtype=self.cpu_dtype,
+  120:             sliding_window=config.sliding_window or 4096,
+  121:             gpu_layer_reserve_mb=gpu_layer_reserve_mb,
+  122:             max_cache_mb=max_cache_mb,
+  123:             ram_reserve_mb=ram_reserve_mb,
+  124:         )
+  125: 
+  126:         self.kv_cache = self.runtime.kv_cache
+  127:         self.memory_manager = self.runtime.memory
+  128: 
+  129:         self._tokens_seen = 0
+  130:         self.loaded = False
+-----
+  196: 
+  197:         self.final_norm = RFS2FinalNorm(
+  198:             norm,
+  199:             self.config.rms_norm_eps,
+  200:         ).to(
+  201:             device="cpu",
+  202:             dtype=self.cpu_dtype,
+  203:         )
+  204: 
+  205:         del norm
+  206:         gc.collect()
+  207: 
+  208:         print("[RFS2 MODEL] Loading language head")
+  209: 
+  210:         head = self._load_global_tensor("lm_head.weight")
+  211: 
+  212:         self.lm_head = RFS2LMHead(head).to(
+  213:             device="cpu",
+  214:             dtype=self.cpu_dtype,
+  215:         )
+  216: 
+  217:         del head
+  218:         gc.collect()
+  219: 
+  220:         print("[RFS2 MODEL] Global components ready on CPU")
+  221: 
+  222:     # -------------------------------------------------
+  223:     # INITIALIZATION
+  224:     # -------------------------------------------------
+  225: 
+  226:     def load(self):
+  227:         if self.loaded:
+  228:             return
+  229: 
+  230:         print("[RFS2 MODEL] Initializing Ministral")
+  231: 
+-----
+  232:         self.runtime.initialize()
+  233:         self.load_global_components()
+-----
+  278:                 raise RuntimeError("CUDA was requested for QLoRA, but CUDA is unavailable.")
+  279:             if self.dtype != torch.float16:
+  280:                 raise RuntimeError(
+  281:                     "GTX 1650 QLoRA requires FP16 compute. Initialize the model with BF16 source weights "
+  282:                     "and device='cuda' so compute dtype is converted to FP16."
+  283:                 )
+  284:             gpu_report = estimate_cuda_training_memory(
+  285:                 loader=self.loader,
+  286:                 layer_config=self._layer_config(),
+  287:                 num_layers=self.num_layers,
+  288:                 compute_dtype=self.dtype,
+  289:                 lora_config=self.lora_config,
+  290:                 sequence_length=self.training_sequence_length,
+  291:                 gradient_checkpointing=self.gradient_checkpointing,
+  292:                 lm_head_elements=self.lm_head.weight.numel(),
+  293:                 final_norm_elements=self.final_norm.weight.numel(),
+  294:                 reserve_mb=512,
+  295:                 safety_factor=1.10,
+  296:             )
+  297:             print_cuda_training_preflight(gpu_report)
+  298:             if not gpu_report["safe"]:
+  299:                 raise MemoryError(
+  300:                     "Insufficient free VRAM for GPU QLoRA. "
+  301:                     f"Available: {gpu_report['free_mb']:.1f} MB; "
+  302:                     f"estimated requirement including reserve: {gpu_report['required_mb']:.1f} MB. "
+  303:                     "No training layers have been loaded."
+  304:                 )
+  305: 
+  306:         for component in (self.embed_tokens, self.final_norm, self.lm_head):
+  307:             for parameter in component.parameters():
+  308:                 parameter.requires_grad_(False)
+  309: 
+  310:         print("[RFS2 TRAINING] Preparing LoRA training")
+  311:         print(f"[RFS2 TRAINING] Rank: {self.lora_config.rank}")
+  312:         print(f"[RFS2 TRAINING] Alpha: {self.lora_config.alpha}")
+  313:         print(f"[RFS2 TRAINING] Sequence length: {self.training_sequence_length}")
+-----
+  314:         print(f"[RFS2 TRAINING] Gradient checkpointing: {self.gradient_checkpointing}")
+  315: 
+  316:         layers = self.runtime.load_all_training_layers(
+  317:             self.lora_config,
+  318:             sequence_length=self.training_sequence_length,
+  319:             gradient_checkpointing=self.gradient_checkpointing,
+  320:         )
+  321:         self.training_layers.extend(layers)
+  322:         del layers
+  323: 
+  324:         if target_device.type == "cuda":
+  325:             try:
+  326:                 print(f"[RFS2 TRAINING] Moving packed INT4 layers to {target_device}")
+  327:                 # Move only by device: INT4 buffers remain uint8 and scales remain FP32.
+-----
+  328:                 self.training_layers.to(device=target_device)
+  329: 
+  330:                 # Base norms are FP16 for GTX 1650. Keep LoRA A/B in FP32.
+  331:                 for layer in self.training_layers:
+  332:                     for name, parameter in layer.named_parameters():
+  333:                         if "lora_A" in name or "lora_B" in name:
+  334:                             continue
+  335:                         if parameter.is_floating_point():
+  336:                             parameter.data = parameter.data.to(dtype=self.dtype)
+  337: 
+  338:                 # Keep the large embedding table on CPU. Move the final norm
+  339:                 # and language head to CUDA so the output projection is accelerated.
+  340:                 self.final_norm.to(device=target_device, dtype=self.dtype)
+  341:                 self.lm_head.to(device=target_device, dtype=self.dtype)
+  342:                 torch.cuda.synchronize(target_device)
+  343:                 self.training_device = target_device
+  344:                 print(
+  345:                     "[RFS2 TRAINING] GPU placement complete; "
+  346:                     f"allocated={torch.cuda.memory_allocated(target_device) / 1024**2:.0f} MB, "
+  347:                     f"reserved={torch.cuda.memory_reserved(target_device) / 1024**2:.0f} MB"
+  348:                 )
+  349:             except Exception:
+  350:                 print("[RFS2 TRAINING] GPU placement failed; releasing partially moved layers.")
+  351:                 self.training_layers = nn.ModuleList()
+  352:                 self.runtime.clear_training_layers()
+  353:                 try:
+  354:                     self.final_norm.to(device="cpu", dtype=self.cpu_dtype)
+  355:                     self.lm_head.to(device="cpu", dtype=self.cpu_dtype)
+  356:                 except Exception:
+  357:                     pass
+  358:                 self.training_device = torch.device("cpu")
+  359:                 gc.collect()
+  360:                 torch.cuda.empty_cache()
+  361:                 raise
+  362:         else:
+-----
+  363:             self.training_device = torch.device("cpu")
+  364: 
+  365:         mark_only_lora_trainable(self)
+  366:         self.training_mode = True
+  367:         self.train(True)
+  368:         self.reset_cache()
+  369: 
+  370:         report = get_lora_report(self)
+  371:         print("[RFS2 TRAINING] LoRA preparation complete")
+  372:         print(f"[RFS2 TRAINING] Total model parameters: {report['total_model_parameters']:,}")
+  373:         print(f"[RFS2 TRAINING] Trainable parameters: {report['trainable_parameters']:,}")
+  374:         print(f"[RFS2 TRAINING] Trainable percentage: {report['trainable_percentage']:.4f}%")
+  375:         print(f"[RFS2 TRAINING] Compute device: {self.training_device}")
+  376:         return report
+-----
+  431:                     )
+  432:                 hidden_states = checkpoint(
+  433:                     custom_forward,
+  434:                     hidden_states,
+  435:                     use_reentrant=False,
+  436:                 )
+  437:             else:
+  438:                 hidden_states = layer(
+  439:                     hidden_states,
+  440:                     position_ids=position_ids,
+  441:                     kv_cache=None,
+  442:                 )
+  443: 
+  444:         hidden_states = self.final_norm(hidden_states)
+  445:         logits = self.lm_head(hidden_states)
+  446:         # SFT labels are CPU tensors. This differentiable copy keeps the
+  447:         # trainer API unchanged while all transformer layers compute on CUDA.
+  448:         return logits.to(output_device)
+  449: 
+  450:     # -------------------------------------------------
+  451:     # LORA ADAPTER INFERENCE
+  452:     # -------------------------------------------------
+  453: 
+  454:     def _adapter_inference_forward(
+  455:         self,
+  456:         input_ids: torch.Tensor,
+  457:         position_ids: Optional[torch.Tensor] = None,
+  458:         use_cache: bool = True,
+  459:     ) -> torch.Tensor:
+  460:         if len(self.training_layers) != self.num_layers:
+  461:             raise RuntimeError(
+  462:                 "LoRA adapters are enabled, but resident adapter layers are incomplete."
+  463:             )
+  464:         if input_ids.ndim != 2 or input_ids.shape[0] != 1:
+  465:             raise ValueError("LoRA inference currently supports batch size 1.")
+  466: 
+-----
+  491:         hidden_states = hidden_states.to(
+  492:             device=self.training_device,
+  493:             dtype=self.dtype,
+  494:             non_blocking=False,
+  495:         )
+  496: 
+  497:         for layer in self.training_layers:
+  498:             hidden_states = layer(
+  499:                 hidden_states,
+  500:                 position_ids=position_ids,
+  501:                 kv_cache=cache,
+  502:             )
+  503: 
+  504:         hidden_states = self.final_norm(hidden_states)
+  505:         logits = self.lm_head(hidden_states)
+  506: 
+  507:         if use_cache:
+  508:             self._tokens_seen = max(
+  509:                 self._tokens_seen,
+  510:                 int(position_ids[-1].item()) + 1,
+  511:             )
+  512:         return logits.to(output_device)
+  513: 
+  514:     # -------------------------------------------------
+  515:     # BASE MODEL INFERENCE
+  516:     # -------------------------------------------------
+  517: 
+  518:     def _inference_forward(
+  519:         self,
+  520:         input_ids: torch.Tensor,
+  521:         position_ids: Optional[torch.Tensor] = None,
+  522:         use_cache: bool = True,
+  523:     ) -> torch.Tensor:
+  524: 
+  525:         if input_ids.ndim != 2 or input_ids.shape[0] != 1:
+  526:             raise ValueError(
+-----
+  587: 
+  588:                 del layer_input
+  589:                 del layer_output
+  590:                 del layer_positions
+  591: 
+  592:             finally:
+  593:                 self.runtime.release_layer(layer)
+  594: 
+  595:             print(
+  596:                 f"[RFS2 MODEL] Completed layer "
+  597:                 f"{index + 1}/{self.num_layers}"
+  598:             )
+  599: 
+  600:         hidden_states = self.final_norm(hidden_states)
+  601:         logits = self.lm_head(hidden_states)
+  602: 
+  603:         if use_cache:
+  604:             self._tokens_seen = max(
+  605:                 self._tokens_seen,
+  606:                 int(position_ids[-1].item()) + 1,
+  607:             )
+  608: 
+  609:         return logits.to(output_device)
+  610: 
+  611:     # -------------------------------------------------
+  612:     # PUBLIC FORWARD / MODE ROUTING
+  613:     # -------------------------------------------------
+  614: 
+  615:     def forward(
+  616:         self,
+  617:         input_ids: torch.Tensor,
+  618:         position_ids: Optional[torch.Tensor] = None,
+  619:         use_cache: bool = True,
+  620:     ) -> torch.Tensor:
+  621: 
+  622:         if not self.loaded:
+-----
+  755:         self.runtime.print_report()
+  756: 
+  757:     # -------------------------------------------------
+  758:     # SHUTDOWN
+  759:     # -------------------------------------------------
+  760: 
+  761:     def shutdown(self):
+  762:         self.reset_cache()
+  763: 
+  764:         self.training_mode = False
+  765:         self.training_layers = nn.ModuleList()
+  766: 
+  767:         self.embed_tokens = None
+  768:         self.final_norm = None
+  769:         self.lm_head = None
+  770: 
+  771:         self.runtime.cleanup()
+  772: 
+  773:         self.loaded = False
+  774: 
+  775:         gc.collect()
+  776: 
+  777:         print("[RFS2 MODEL] Model resources released")
+-----
+
+####################################################################################################
+FILE: backups\before_gpu_resident_base_patch_20261217_085318\chat.py
+####################################################################################################
+  296:                 print("\n[HEL] До встречи.")
+  297:                 break
+  298: 
+  299:             if command == "/base":
+  300:                 history.clear()
+  301:                 model.reset_cache()
+  302: 
+  303:                 # Return global output components from CUDA to CPU.
+  304:                 if model.final_norm is not None:
+  305:                     model.final_norm.to(
+  306:                         device="cpu",
+  307:                         dtype=model.cpu_dtype,
+  308:                     )
+  309: 
+  310:                 if model.lm_head is not None:
+  311:                     model.lm_head.to(
+  312:                         device="cpu",
+  313:                         dtype=model.cpu_dtype,
+  314:                     )
+  315: 
+  316:                 # Disable and release LoRA inference layers.
+  317:                 model.training_mode = False
+  318:                 model.training_layers = torch.nn.ModuleList()
+  319:                 model.runtime.clear_training_layers()
+  320:                 model.training_device = torch.device("cpu")
+  321: 
+  322:                 gc.collect()
+  323: 
+  324:                 if torch.cuda.is_available():
+  325:                     torch.cuda.empty_cache()
+  326: 
+  327:                 model.eval()
+  328: 
+  329:                 print("[HEL] LoRA ?????????.")
+  330:                 print("[HEL] ????????? ?????????? ?????????? ?? CPU.")
+  331:                 print("[HEL] ??????? ??????? INT4-??????.")
+-----
+  332:                 continue
+-----
+
+####################################################################################################
+FILE: backups\before_int4_integration_20261216_164134\core\mistral\mistral_model.py
+####################################################################################################
+   92: 
+   93:         if (
+   94:             self.requested_device.type == "cuda"
+   95:             and dtype == torch.bfloat16
+   96:         ):
+   97:             compute_dtype = torch.float16
+   98:         else:
+   99:             compute_dtype = dtype
+  100: 
+  101:         self.dtype = compute_dtype
+  102:         self.cpu_dtype = dtype
+  103: 
+  104:         self.embed_tokens: Optional[RFS2Embedding] = None
+  105:         self.final_norm: Optional[RFS2FinalNorm] = None
+  106:         self.lm_head: Optional[RFS2LMHead] = None
+  107: 
+  108:         self.training_layers = nn.ModuleList()
+  109: 
+  110:         self.runtime = RFS2MistralRuntime(
+  111:             loader=self.loader,
+  112:             num_layers=self.num_layers,
+  113:             layer_config=self._layer_config(),
+  114:             device=self.device_name,
+  115:             compute_dtype=self.dtype,
+  116:             cpu_dtype=self.cpu_dtype,
+  117:             sliding_window=config.sliding_window or 4096,
+  118:             gpu_layer_reserve_mb=gpu_layer_reserve_mb,
+  119:             max_cache_mb=max_cache_mb,
+  120:             ram_reserve_mb=ram_reserve_mb,
+  121:         )
+  122: 
+  123:         self.kv_cache = self.runtime.kv_cache
+  124:         self.memory_manager = self.runtime.memory
+  125: 
+  126:         self._tokens_seen = 0
+  127:         self.loaded = False
+-----
+  190: 
+  191:         self.final_norm = RFS2FinalNorm(
+  192:             norm,
+  193:             self.config.rms_norm_eps,
+  194:         ).to(
+  195:             device="cpu",
+  196:             dtype=self.cpu_dtype,
+  197:         )
+  198: 
+  199:         del norm
+  200:         gc.collect()
+  201: 
+  202:         print("[RFS2 MODEL] Loading language head")
+  203: 
+  204:         head = self._load_global_tensor("lm_head.weight")
+  205: 
+  206:         self.lm_head = RFS2LMHead(head).to(
+  207:             device="cpu",
+  208:             dtype=self.cpu_dtype,
+  209:         )
+  210: 
+  211:         del head
+  212:         gc.collect()
+  213: 
+  214:         print("[RFS2 MODEL] Global components ready on CPU")
+  215: 
+  216:     # -------------------------------------------------
+  217:     # INITIALIZATION
+  218:     # -------------------------------------------------
+  219: 
+  220:     def load(self):
+  221:         if self.loaded:
+  222:             return
+  223: 
+  224:         print("[RFS2 MODEL] Initializing Ministral")
+  225: 
+-----
+  226:         self.runtime.initialize()
+  227:         self.load_global_components()
+-----
+  305:             f"{self.lora_config.alpha}"
+  306:         )
+  307:         print(
+  308:             f"[RFS2 TRAINING] Sequence length: "
+  309:             f"{self.training_sequence_length}"
+  310:         )
+  311:         print(
+  312:             f"[RFS2 TRAINING] Gradient checkpointing: "
+  313:             f"{self.gradient_checkpointing}"
+  314:         )
+  315: 
+  316:         for component in (
+  317:             self.embed_tokens,
+  318:             self.final_norm,
+  319:             self.lm_head,
+  320:         ):
+  321:             for parameter in component.parameters():
+  322:                 parameter.requires_grad_(False)
+  323: 
+  324:         # Runtime проверяет память до загрузки первого слоя.
+  325:         layers = self.runtime.load_all_training_layers(
+  326:             self.lora_config,
+  327:             sequence_length=self.training_sequence_length,
+  328:             gradient_checkpointing=self.gradient_checkpointing,
+  329:         )
+  330: 
+  331:         self.training_layers.extend(layers)
+  332: 
+  333:         mark_only_lora_trainable(self)
+  334: 
+  335:         self.training_mode = True
+  336:         self.train(True)
+  337:         self.reset_cache()
+  338: 
+  339:         report = get_lora_report(self)
+  340: 
+-----
+  439:                     custom_forward,
+  440:                     hidden_states,
+  441:                     use_reentrant=False,
+  442:                 )
+  443: 
+  444:             else:
+  445:                 hidden_states = layer(
+  446:                     hidden_states,
+  447:                     position_ids=position_ids,
+  448:                     kv_cache=None,
+  449:                 )
+  450: 
+  451:         hidden_states = self.final_norm(hidden_states)
+  452: 
+  453:         return self.lm_head(hidden_states)
+  454: 
+  455:     # -------------------------------------------------
+  456:     # LORA ADAPTER INFERENCE
+  457:     # -------------------------------------------------
+  458: 
+  459:     def _adapter_inference_forward(
+  460:         self,
+  461:         input_ids: torch.Tensor,
+  462:         position_ids: Optional[torch.Tensor] = None,
+  463:         use_cache: bool = True,
+  464:     ) -> torch.Tensor:
+  465: 
+  466:         if len(self.training_layers) != self.num_layers:
+  467:             raise RuntimeError(
+  468:                 "LoRA adapters are enabled, but resident adapter "
+  469:                 "layers are incomplete."
+  470:             )
+  471: 
+  472:         if input_ids.ndim != 2 or input_ids.shape[0] != 1:
+  473:             raise ValueError(
+  474:                 "LoRA inference currently supports batch size 1."
+-----
+  507:             )
+  508: 
+  509:         cache = self.kv_cache if use_cache else None
+  510: 
+  511:         hidden_states = self.embed_tokens(input_ids)
+  512: 
+  513:         for layer in self.training_layers:
+  514:             hidden_states = layer(
+  515:                 hidden_states,
+  516:                 position_ids=position_ids,
+  517:                 kv_cache=cache,
+  518:             )
+  519: 
+  520:         hidden_states = self.final_norm(hidden_states)
+  521:         logits = self.lm_head(hidden_states)
+  522: 
+  523:         if use_cache:
+  524:             self._tokens_seen = max(
+  525:                 self._tokens_seen,
+  526:                 int(position_ids[-1].item()) + 1,
+  527:             )
+  528: 
+  529:         return logits.to(output_device)
+  530: 
+  531:     # -------------------------------------------------
+  532:     # BASE MODEL INFERENCE
+  533:     # -------------------------------------------------
+  534: 
+  535:     def _inference_forward(
+  536:         self,
+  537:         input_ids: torch.Tensor,
+  538:         position_ids: Optional[torch.Tensor] = None,
+  539:         use_cache: bool = True,
+  540:     ) -> torch.Tensor:
+  541: 
+  542:         if input_ids.ndim != 2 or input_ids.shape[0] != 1:
+-----
+  604: 
+  605:                 del layer_input
+  606:                 del layer_output
+  607:                 del layer_positions
+  608: 
+  609:             finally:
+  610:                 self.runtime.release_layer(layer)
+  611: 
+  612:             print(
+  613:                 f"[RFS2 MODEL] Completed layer "
+  614:                 f"{index + 1}/{self.num_layers}"
+  615:             )
+  616: 
+  617:         hidden_states = self.final_norm(hidden_states)
+  618:         logits = self.lm_head(hidden_states)
+  619: 
+  620:         if use_cache:
+  621:             self._tokens_seen = max(
+  622:                 self._tokens_seen,
+  623:                 int(position_ids[-1].item()) + 1,
+  624:             )
+  625: 
+  626:         return logits.to(output_device)
+  627: 
+  628:     # -------------------------------------------------
+  629:     # PUBLIC FORWARD / MODE ROUTING
+  630:     # -------------------------------------------------
+  631: 
+  632:     def forward(
+  633:         self,
+  634:         input_ids: torch.Tensor,
+  635:         position_ids: Optional[torch.Tensor] = None,
+  636:         use_cache: bool = True,
+  637:     ) -> torch.Tensor:
+  638: 
+  639:         if not self.loaded:
+-----
+  772:         self.runtime.print_report()
+  773: 
+  774:     # -------------------------------------------------
+  775:     # SHUTDOWN
+  776:     # -------------------------------------------------
+  777: 
+  778:     def shutdown(self):
+  779:         self.reset_cache()
+  780: 
+  781:         self.training_mode = False
+  782:         self.training_layers = nn.ModuleList()
+  783: 
+  784:         self.embed_tokens = None
+  785:         self.final_norm = None
+  786:         self.lm_head = None
+  787: 
+  788:         self.runtime.cleanup()
+  789: 
+  790:         self.loaded = False
+  791: 
+  792:         gc.collect()
+  793: 
+  794:         print("[RFS2 MODEL] Model resources released")
+-----
+
+####################################################################################################
+FILE: backups\before_gpu_resident_base_patch_20261217_085318\core\mistral\mistral_model.py
+####################################################################################################
+   95: 
+   96:         if (
+   97:             self.requested_device.type == "cuda"
+   98:             and dtype == torch.bfloat16
+   99:         ):
+  100:             compute_dtype = torch.float16
+  101:         else:
+  102:             compute_dtype = dtype
+  103: 
+  104:         self.dtype = compute_dtype
+  105:         self.cpu_dtype = dtype
+  106: 
+  107:         self.embed_tokens: Optional[RFS2Embedding] = None
+  108:         self.final_norm: Optional[RFS2FinalNorm] = None
+  109:         self.lm_head: Optional[RFS2LMHead] = None
+  110: 
+  111:         self.training_layers = nn.ModuleList()
+  112: 
+  113:         self.runtime = RFS2MistralRuntime(
+  114:             loader=self.loader,
+  115:             num_layers=self.num_layers,
+  116:             layer_config=self._layer_config(),
+  117:             device=self.device_name,
+  118:             compute_dtype=self.dtype,
+  119:             cpu_dtype=self.cpu_dtype,
+  120:             sliding_window=config.sliding_window or 4096,
+  121:             gpu_layer_reserve_mb=gpu_layer_reserve_mb,
+  122:             max_cache_mb=max_cache_mb,
+  123:             ram_reserve_mb=ram_reserve_mb,
+  124:         )
+  125: 
+  126:         self.kv_cache = self.runtime.kv_cache
+  127:         self.memory_manager = self.runtime.memory
+  128: 
+  129:         self._tokens_seen = 0
+  130:         self.loaded = False
+-----
+  196: 
+  197:         self.final_norm = RFS2FinalNorm(
+  198:             norm,
+  199:             self.config.rms_norm_eps,
+  200:         ).to(
+  201:             device="cpu",
+  202:             dtype=self.cpu_dtype,
+  203:         )
+  204: 
+  205:         del norm
+  206:         gc.collect()
+  207: 
+  208:         print("[RFS2 MODEL] Loading language head")
+  209: 
+  210:         head = self._load_global_tensor("lm_head.weight")
+  211: 
+  212:         self.lm_head = RFS2LMHead(head).to(
+  213:             device="cpu",
+  214:             dtype=self.cpu_dtype,
+  215:         )
+  216: 
+  217:         del head
+  218:         gc.collect()
+  219: 
+  220:         print("[RFS2 MODEL] Global components ready on CPU")
+  221: 
+  222:     # -------------------------------------------------
+  223:     # INITIALIZATION
+  224:     # -------------------------------------------------
+  225: 
+  226:     def load(self):
+  227:         if self.loaded:
+  228:             return
+  229: 
+  230:         print("[RFS2 MODEL] Initializing Ministral")
+  231: 
+-----
+  232:         self.runtime.initialize()
+  233:         self.load_global_components()
+-----
+  283:                 raise RuntimeError("CUDA was requested for QLoRA, but CUDA is unavailable.")
+  284:             if self.dtype != torch.float16:
+  285:                 raise RuntimeError(
+  286:                     "GTX 1650 QLoRA requires FP16 compute. Initialize the model with BF16 source weights "
+  287:                     "and device='cuda' so compute dtype is converted to FP16."
+  288:                 )
+  289:             gpu_report = estimate_cuda_training_memory(
+  290:                 loader=self.loader,
+  291:                 layer_config=self._layer_config(),
+  292:                 num_layers=self.num_layers,
+  293:                 compute_dtype=self.dtype,
+  294:                 lora_config=self.lora_config,
+  295:                 sequence_length=self.training_sequence_length,
+  296:                 gradient_checkpointing=self.gradient_checkpointing,
+  297:                 lm_head_elements=self.lm_head.weight.numel(),
+  298:                 final_norm_elements=self.final_norm.weight.numel(),
+  299:                 reserve_mb=512,
+  300:                 safety_factor=1.10,
+  301:             )
+  302:             print_cuda_training_preflight(gpu_report)
+  303:             if not gpu_report["safe"]:
+  304:                 raise MemoryError(
+  305:                     "Insufficient free VRAM for GPU QLoRA. "
+  306:                     f"Available: {gpu_report['free_mb']:.1f} MB; "
+  307:                     f"estimated requirement including reserve: {gpu_report['required_mb']:.1f} MB. "
+  308:                     "No training layers have been loaded."
+  309:                 )
+  310: 
+  311:         for component in (self.embed_tokens, self.final_norm, self.lm_head):
+  312:             for parameter in component.parameters():
+  313:                 parameter.requires_grad_(False)
+  314: 
+  315:         print("[RFS2 TRAINING] Preparing LoRA training")
+  316:         print(f"[RFS2 TRAINING] Rank: {self.lora_config.rank}")
+  317:         print(f"[RFS2 TRAINING] Alpha: {self.lora_config.alpha}")
+  318:         print(f"[RFS2 TRAINING] Sequence length: {self.training_sequence_length}")
+-----
+  319:         print(f"[RFS2 TRAINING] Gradient checkpointing: {self.gradient_checkpointing}")
+  320: 
+  321:         layers = self.runtime.load_all_training_layers(
+  322:             self.lora_config,
+  323:             sequence_length=self.training_sequence_length,
+  324:             gradient_checkpointing=self.gradient_checkpointing,
+  325:         )
+  326:         self.training_layers.extend(layers)
+  327:         del layers
+  328: 
+  329:         if target_device.type == "cuda":
+  330:             try:
+  331:                 print(f"[RFS2 TRAINING] Moving packed INT4 layers to {target_device}")
+  332:                 # Move only by device: INT4 buffers remain uint8 and scales remain FP32.
+-----
+  368:                     f"{moved_lora_parameters}/{expected_lora_parameters}"
+  369:                 )
+  370: 
+  371:                 # Base norms are FP16 for GTX 1650. Keep LoRA A/B in FP32.
+  372:                 for layer in self.training_layers:
+  373:                     for name, parameter in layer.named_parameters():
+  374:                         if "lora_A" in name or "lora_B" in name:
+  375:                             continue
+  376:                         if parameter.is_floating_point():
+  377:                             parameter.data = parameter.data.to(dtype=self.dtype)
+  378: 
+  379:                 # Keep the large embedding table on CPU. Move the final norm
+  380:                 # and language head to CUDA so the output projection is accelerated.
+  381:                 self.final_norm.to(device=target_device, dtype=self.dtype)
+  382:                 self.lm_head.to(device=target_device, dtype=self.dtype)
+  383:                 torch.cuda.synchronize(target_device)
+  384:                 self.training_device = target_device
+  385:                 print(
+  386:                     "[RFS2 TRAINING] GPU placement complete; "
+  387:                     f"allocated={torch.cuda.memory_allocated(target_device) / 1024**2:.0f} MB, "
+  388:                     f"reserved={torch.cuda.memory_reserved(target_device) / 1024**2:.0f} MB"
+  389:                 )
+  390:             except Exception:
+  391:                 print("[RFS2 TRAINING] GPU placement failed; releasing partially moved layers.")
+  392:                 self.training_layers = nn.ModuleList()
+  393:                 self.runtime.clear_training_layers()
+  394:                 try:
+  395:                     self.final_norm.to(device="cpu", dtype=self.cpu_dtype)
+  396:                     self.lm_head.to(device="cpu", dtype=self.cpu_dtype)
+  397:                 except Exception:
+  398:                     pass
+  399:                 self.training_device = torch.device("cpu")
+  400:                 gc.collect()
+  401:                 torch.cuda.empty_cache()
+  402:                 raise
+  403:         else:
+-----
+  404:             self.training_device = torch.device("cpu")
+  405: 
+  406:         mark_only_lora_trainable(self)
+  407:         self.training_mode = True
+  408:         self.train(True)
+  409:         self.reset_cache()
+  410: 
+  411:         report = get_lora_report(self)
+  412:         print("[RFS2 TRAINING] LoRA preparation complete")
+  413:         print(f"[RFS2 TRAINING] Total model parameters: {report['total_model_parameters']:,}")
+  414:         print(f"[RFS2 TRAINING] Trainable parameters: {report['trainable_parameters']:,}")
+  415:         print(f"[RFS2 TRAINING] Trainable percentage: {report['trainable_percentage']:.4f}%")
+  416:         print(f"[RFS2 TRAINING] Compute device: {self.training_device}")
+  417:         return report
+-----
+  472:                     )
+  473:                 hidden_states = checkpoint(
+  474:                     custom_forward,
+  475:                     hidden_states,
+  476:                     use_reentrant=False,
+  477:                 )
+  478:             else:
+  479:                 hidden_states = layer(
+  480:                     hidden_states,
+  481:                     position_ids=position_ids,
+  482:                     kv_cache=None,
+  483:                 )
+  484: 
+  485:         hidden_states = self.final_norm(hidden_states)
+  486:         logits = self.lm_head(hidden_states)
+  487:         # SFT labels are CPU tensors. This differentiable copy keeps the
+  488:         # trainer API unchanged while all transformer layers compute on CUDA.
+  489:         return logits.to(output_device)
+  490: 
+  491:     # -------------------------------------------------
+  492:     # LORA ADAPTER INFERENCE
+  493:     # -------------------------------------------------
+  494: 
+  495: 
+  496:     def enable_lora_inference(
+  497:         self,
+  498:         config: Optional[LoRAConfig] = None,
+  499:         reserve_mb: int = 512,
+  500:     ):
+  501:         """
+  502:         Prepare frozen INT4 + LoRA adapter layers for CUDA inference.
+  503: 
+  504:         Unlike enable_lora_training(), this method does not reserve
+  505:         memory for gradients, optimizer states or backward activations.
+  506:         Embeddings and KV cache remain on CPU.
+  507:         """
+-----
+  525:             raise RuntimeError("No groupwise INT4 projection matrices were found.")
+  526: 
+  527:         target_device = self.requested_device
+  528:         if target_device.type != "cuda":
+  529:             raise RuntimeError(
+  530:                 "CUDA inference requested, but model device is not CUDA."
+  531:             )
+  532:         if target_device.index is None:
+  533:             target_device = torch.device("cuda:0")
+  534: 
+  535:         torch.cuda.set_device(target_device)
+  536: 
+  537:         self.lora_config = config or LoRAConfig()
+  538: 
+  539:         if self.final_norm is None or self.lm_head is None:
+  540:             raise RuntimeError("Global model components are not loaded.")
+  541: 
+  542:         mib = 1024 ** 2
+  543:         free_bytes, total_bytes = torch.cuda.mem_get_info(target_device)
+  544:         free_mb = free_bytes / mib
+  545: 
+  546:         layer_bytes = sum(self.runtime.layer_sizes.values())
+  547:         layer_mb = layer_bytes / mib
+  548: 
+  549:         item_size = torch.empty((), dtype=self.dtype).element_size()
+  550:         global_bytes = (
+  551:             self.lm_head.weight.numel()
+  552:             + self.final_norm.weight.numel()
+  553:         ) * item_size
+  554:         global_mb = global_bytes / mib
+  555: 
+  556:         largest_projection_elements = max(
+  557:             int(entry["original_shape"][0])
+  558:             * int(entry["original_shape"][1])
+  559:             for entry in quantized_entries
+  560:         )
+-----
+  561:         dequant_workspace_mb = (
+  562:             largest_projection_elements * item_size * 1.5 / mib
+  563:         )
+  564: 
+  565:         # Conservative inference allowance. KV cache remains on CPU.
+  566:         lora_allowance_mb = 64.0
+  567:         activation_allowance_mb = 128.0
+  568:         reserve_mb = max(512, int(reserve_mb))
+  569: 
+  570:         required_mb = (
+  571:             layer_mb
+  572:             + global_mb
+-----
+  669:                             dtype=self.dtype,
+  670:                             non_blocking=False,
+  671:                         )
+  672: 
+  673:             if moved_lora != expected_lora:
+  674:                 raise RuntimeError(
+  675:                     f"LoRA parameter count mismatch: "
+  676:                     f"{moved_lora}/{expected_lora}."
+  677:                 )
+  678: 
+  679:             self.final_norm.to(
+  680:                 device=target_device,
+  681:                 dtype=self.dtype,
+  682:             )
+  683:             self.lm_head.to(
+  684:                 device=target_device,
+  685:                 dtype=self.dtype,
+  686:             )
+  687: 
+  688:             for parameter in self.parameters():
+  689:                 parameter.requires_grad_(False)
+  690: 
+  691:             torch.cuda.synchronize(target_device)
+  692: 
+  693:             self.training_device = target_device
+  694:             self.training_mode = True
+  695:             self.train(False)
+  696:             self.reset_cache()
+  697: 
+  698:             allocated_mb = (
+  699:                 torch.cuda.memory_allocated(target_device) / mib
+  700:             )
+  701:             reserved_vram_mb = (
+  702:                 torch.cuda.memory_reserved(target_device) / mib
+  703:             )
+  704:             free_after_mb = (
+-----
+  714:             print("[RFS2 INFERENCE] Gradients and optimizer are disabled.")
+  715: 
+  716:         except Exception:
+  717:             print("[RFS2 INFERENCE] CUDA placement failed; releasing partial state.")
+  718: 
+  719:             self.training_mode = False
+  720:             self.training_device = torch.device("cpu")
+  721:             self.training_layers = nn.ModuleList()
+  722: 
+  723:             try:
+  724:                 self.runtime.clear_training_layers()
+  725:             except Exception:
+  726:                 pass
+  727: 
+  728:             for component in (self.final_norm, self.lm_head):
+  729:                 if component is not None:
+  730:                     try:
+  731:                         component.to(device="cpu", dtype=self.cpu_dtype)
+  732:                     except Exception:
+  733:                         pass
+  734: 
+  735:             gc.collect()
+  736:             torch.cuda.empty_cache()
+  737:             raise
+  738: 
+  739:         return {
+  740:             "device": str(target_device),
+  741:             "layers": self.num_layers,
+  742:             "lora_tensors": moved_lora,
+  743:             "vram_allocated_mb": allocated_mb,
+  744:             "vram_free_mb": free_after_mb,
+  745:         }
+  746: 
+  747:     def _adapter_inference_forward(
+  748:         self,
+  749:         input_ids: torch.Tensor,
+-----
+  784:         hidden_states = hidden_states.to(
+  785:             device=self.training_device,
+  786:             dtype=self.dtype,
+  787:             non_blocking=False,
+  788:         )
+  789: 
+  790:         for layer in self.training_layers:
+  791:             hidden_states = layer(
+  792:                 hidden_states,
+  793:                 position_ids=position_ids,
+  794:                 kv_cache=cache,
+  795:             )
+  796: 
+  797:         hidden_states = self.final_norm(hidden_states)
+  798:         logits = self.lm_head(hidden_states)
+  799: 
+  800:         if use_cache:
+  801:             self._tokens_seen = max(
+  802:                 self._tokens_seen,
+  803:                 int(position_ids[-1].item()) + 1,
+  804:             )
+  805:         return logits.to(output_device)
+  806: 
+  807:     # -------------------------------------------------
+  808:     # BASE MODEL INFERENCE
+  809:     # -------------------------------------------------
+  810: 
+  811:     def _inference_forward(
+  812:         self,
+  813:         input_ids: torch.Tensor,
+  814:         position_ids: Optional[torch.Tensor] = None,
+  815:         use_cache: bool = True,
+  816:     ) -> torch.Tensor:
+  817: 
+  818:         if input_ids.ndim != 2 or input_ids.shape[0] != 1:
+  819:             raise ValueError(
+-----
+  880: 
+  881:                 del layer_input
+  882:                 del layer_output
+  883:                 del layer_positions
+  884: 
+  885:             finally:
+  886:                 self.runtime.release_layer(layer)
+  887: 
+  888:             print(
+  889:                 f"[RFS2 MODEL] Completed layer "
+  890:                 f"{index + 1}/{self.num_layers}"
+  891:             )
+  892: 
+  893:         hidden_states = self.final_norm(hidden_states)
+  894:         logits = self.lm_head(hidden_states)
+  895: 
+  896:         if use_cache:
+  897:             self._tokens_seen = max(
+  898:                 self._tokens_seen,
+  899:                 int(position_ids[-1].item()) + 1,
+  900:             )
+  901: 
+  902:         return logits.to(output_device)
+  903: 
+  904:     # -------------------------------------------------
+  905:     # PUBLIC FORWARD / MODE ROUTING
+  906:     # -------------------------------------------------
+  907: 
+  908:     def forward(
+  909:         self,
+  910:         input_ids: torch.Tensor,
+  911:         position_ids: Optional[torch.Tensor] = None,
+  912:         use_cache: bool = True,
+  913:     ) -> torch.Tensor:
+  914: 
+  915:         if not self.loaded:
+-----
+ 1048:         self.runtime.print_report()
+ 1049: 
+ 1050:     # -------------------------------------------------
+ 1051:     # SHUTDOWN
+ 1052:     # -------------------------------------------------
+ 1053: 
+ 1054:     def shutdown(self):
+ 1055:         self.reset_cache()
+ 1056: 
+ 1057:         self.training_mode = False
+ 1058:         self.training_layers = nn.ModuleList()
+ 1059: 
+ 1060:         self.embed_tokens = None
+ 1061:         self.final_norm = None
+ 1062:         self.lm_head = None
+ 1063: 
+ 1064:         self.runtime.cleanup()
+ 1065: 
+ 1066:         self.loaded = False
+ 1067: 
+ 1068:         gc.collect()
+ 1069: 
+ 1070:         print("[RFS2 MODEL] Model resources released")
+-----
+
+####################################################################################################
+FILE: backups\before_cuda_qlora_20261216_175436\core\mistral\mistral_model.py
+####################################################################################################
+   92: 
+   93:         if (
+   94:             self.requested_device.type == "cuda"
+   95:             and dtype == torch.bfloat16
+   96:         ):
+   97:             compute_dtype = torch.float16
+   98:         else:
+   99:             compute_dtype = dtype
+  100: 
+  101:         self.dtype = compute_dtype
+  102:         self.cpu_dtype = dtype
+  103: 
+  104:         self.embed_tokens: Optional[RFS2Embedding] = None
+  105:         self.final_norm: Optional[RFS2FinalNorm] = None
+  106:         self.lm_head: Optional[RFS2LMHead] = None
+  107: 
+  108:         self.training_layers = nn.ModuleList()
+  109: 
+  110:         self.runtime = RFS2MistralRuntime(
+  111:             loader=self.loader,
+  112:             num_layers=self.num_layers,
+  113:             layer_config=self._layer_config(),
+  114:             device=self.device_name,
+  115:             compute_dtype=self.dtype,
+  116:             cpu_dtype=self.cpu_dtype,
+  117:             sliding_window=config.sliding_window or 4096,
+  118:             gpu_layer_reserve_mb=gpu_layer_reserve_mb,
+  119:             max_cache_mb=max_cache_mb,
+  120:             ram_reserve_mb=ram_reserve_mb,
+  121:         )
+  122: 
+  123:         self.kv_cache = self.runtime.kv_cache
+  124:         self.memory_manager = self.runtime.memory
+  125: 
+  126:         self._tokens_seen = 0
+  127:         self.loaded = False
+-----
+  193: 
+  194:         self.final_norm = RFS2FinalNorm(
+  195:             norm,
+  196:             self.config.rms_norm_eps,
+  197:         ).to(
+  198:             device="cpu",
+  199:             dtype=self.cpu_dtype,
+  200:         )
+  201: 
+  202:         del norm
+  203:         gc.collect()
+  204: 
+  205:         print("[RFS2 MODEL] Loading language head")
+  206: 
+  207:         head = self._load_global_tensor("lm_head.weight")
+  208: 
+  209:         self.lm_head = RFS2LMHead(head).to(
+  210:             device="cpu",
+  211:             dtype=self.cpu_dtype,
+  212:         )
+  213: 
+  214:         del head
+  215:         gc.collect()
+  216: 
+  217:         print("[RFS2 MODEL] Global components ready on CPU")
+  218: 
+  219:     # -------------------------------------------------
+  220:     # INITIALIZATION
+  221:     # -------------------------------------------------
+  222: 
+  223:     def load(self):
+  224:         if self.loaded:
+  225:             return
+  226: 
+  227:         print("[RFS2 MODEL] Initializing Ministral")
+  228: 
+-----
+  229:         self.runtime.initialize()
+  230:         self.load_global_components()
+-----
+  308:             f"{self.lora_config.alpha}"
+  309:         )
+  310:         print(
+  311:             f"[RFS2 TRAINING] Sequence length: "
+  312:             f"{self.training_sequence_length}"
+  313:         )
+  314:         print(
+  315:             f"[RFS2 TRAINING] Gradient checkpointing: "
+  316:             f"{self.gradient_checkpointing}"
+  317:         )
+  318: 
+  319:         for component in (
+  320:             self.embed_tokens,
+  321:             self.final_norm,
+  322:             self.lm_head,
+  323:         ):
+  324:             for parameter in component.parameters():
+  325:                 parameter.requires_grad_(False)
+  326: 
+  327:         # Runtime проверяет память до загрузки первого слоя.
+  328:         layers = self.runtime.load_all_training_layers(
+  329:             self.lora_config,
+  330:             sequence_length=self.training_sequence_length,
+  331:             gradient_checkpointing=self.gradient_checkpointing,
+  332:         )
+  333: 
+  334:         self.training_layers.extend(layers)
+  335: 
+  336:         mark_only_lora_trainable(self)
+  337: 
+  338:         self.training_mode = True
+  339:         self.train(True)
+  340:         self.reset_cache()
+  341: 
+  342:         report = get_lora_report(self)
+  343: 
+-----
+  442:                     custom_forward,
+  443:                     hidden_states,
+  444:                     use_reentrant=False,
+  445:                 )
+  446: 
+  447:             else:
+  448:                 hidden_states = layer(
+  449:                     hidden_states,
+  450:                     position_ids=position_ids,
+  451:                     kv_cache=None,
+  452:                 )
+  453: 
+  454:         hidden_states = self.final_norm(hidden_states)
+  455: 
+  456:         return self.lm_head(hidden_states)
+  457: 
+  458:     # -------------------------------------------------
+  459:     # LORA ADAPTER INFERENCE
+  460:     # -------------------------------------------------
+  461: 
+  462:     def _adapter_inference_forward(
+  463:         self,
+  464:         input_ids: torch.Tensor,
+  465:         position_ids: Optional[torch.Tensor] = None,
+  466:         use_cache: bool = True,
+  467:     ) -> torch.Tensor:
+  468: 
+  469:         if len(self.training_layers) != self.num_layers:
+  470:             raise RuntimeError(
+  471:                 "LoRA adapters are enabled, but resident adapter "
+  472:                 "layers are incomplete."
+  473:             )
+  474: 
+  475:         if input_ids.ndim != 2 or input_ids.shape[0] != 1:
+  476:             raise ValueError(
+  477:                 "LoRA inference currently supports batch size 1."
+-----
+  510:             )
+  511: 
+  512:         cache = self.kv_cache if use_cache else None
+  513: 
+  514:         hidden_states = self.embed_tokens(input_ids)
+  515: 
+  516:         for layer in self.training_layers:
+  517:             hidden_states = layer(
+  518:                 hidden_states,
+  519:                 position_ids=position_ids,
+  520:                 kv_cache=cache,
+  521:             )
+  522: 
+  523:         hidden_states = self.final_norm(hidden_states)
+  524:         logits = self.lm_head(hidden_states)
+  525: 
+  526:         if use_cache:
+  527:             self._tokens_seen = max(
+  528:                 self._tokens_seen,
+  529:                 int(position_ids[-1].item()) + 1,
+  530:             )
+  531: 
+  532:         return logits.to(output_device)
+  533: 
+  534:     # -------------------------------------------------
+  535:     # BASE MODEL INFERENCE
+  536:     # -------------------------------------------------
+  537: 
+  538:     def _inference_forward(
+  539:         self,
+  540:         input_ids: torch.Tensor,
+  541:         position_ids: Optional[torch.Tensor] = None,
+  542:         use_cache: bool = True,
+  543:     ) -> torch.Tensor:
+  544: 
+  545:         if input_ids.ndim != 2 or input_ids.shape[0] != 1:
+-----
+  607: 
+  608:                 del layer_input
+  609:                 del layer_output
+  610:                 del layer_positions
+  611: 
+  612:             finally:
+  613:                 self.runtime.release_layer(layer)
+  614: 
+  615:             print(
+  616:                 f"[RFS2 MODEL] Completed layer "
+  617:                 f"{index + 1}/{self.num_layers}"
+  618:             )
+  619: 
+  620:         hidden_states = self.final_norm(hidden_states)
+  621:         logits = self.lm_head(hidden_states)
+  622: 
+  623:         if use_cache:
+  624:             self._tokens_seen = max(
+  625:                 self._tokens_seen,
+  626:                 int(position_ids[-1].item()) + 1,
+  627:             )
+  628: 
+  629:         return logits.to(output_device)
+  630: 
+  631:     # -------------------------------------------------
+  632:     # PUBLIC FORWARD / MODE ROUTING
+  633:     # -------------------------------------------------
+  634: 
+  635:     def forward(
+  636:         self,
+  637:         input_ids: torch.Tensor,
+  638:         position_ids: Optional[torch.Tensor] = None,
+  639:         use_cache: bool = True,
+  640:     ) -> torch.Tensor:
+  641: 
+  642:         if not self.loaded:
+-----
+  775:         self.runtime.print_report()
+  776: 
+  777:     # -------------------------------------------------
+  778:     # SHUTDOWN
+  779:     # -------------------------------------------------
+  780: 
+  781:     def shutdown(self):
+  782:         self.reset_cache()
+  783: 
+  784:         self.training_mode = False
+  785:         self.training_layers = nn.ModuleList()
+  786: 
+  787:         self.embed_tokens = None
+  788:         self.final_norm = None
+  789:         self.lm_head = None
+  790: 
+  791:         self.runtime.cleanup()
+  792: 
+  793:         self.loaded = False
+  794: 
+  795:         gc.collect()
+  796: 
+  797:         print("[RFS2 MODEL] Model resources released")
+-----
+
+####################################################################################################
+FILE: backups\before_cuda_lora_placement_fix_20261216_180007\core\mistral\mistral_model.py
+####################################################################################################
+   95: 
+   96:         if (
+   97:             self.requested_device.type == "cuda"
+   98:             and dtype == torch.bfloat16
+   99:         ):
+  100:             compute_dtype = torch.float16
+  101:         else:
+  102:             compute_dtype = dtype
+  103: 
+  104:         self.dtype = compute_dtype
+  105:         self.cpu_dtype = dtype
+  106: 
+  107:         self.embed_tokens: Optional[RFS2Embedding] = None
+  108:         self.final_norm: Optional[RFS2FinalNorm] = None
+  109:         self.lm_head: Optional[RFS2LMHead] = None
+  110: 
+  111:         self.training_layers = nn.ModuleList()
+  112: 
+  113:         self.runtime = RFS2MistralRuntime(
+  114:             loader=self.loader,
+  115:             num_layers=self.num_layers,
+  116:             layer_config=self._layer_config(),
+  117:             device=self.device_name,
+  118:             compute_dtype=self.dtype,
+  119:             cpu_dtype=self.cpu_dtype,
+  120:             sliding_window=config.sliding_window or 4096,
+  121:             gpu_layer_reserve_mb=gpu_layer_reserve_mb,
+  122:             max_cache_mb=max_cache_mb,
+  123:             ram_reserve_mb=ram_reserve_mb,
+  124:         )
+  125: 
+  126:         self.kv_cache = self.runtime.kv_cache
+  127:         self.memory_manager = self.runtime.memory
+  128: 
+  129:         self._tokens_seen = 0
+  130:         self.loaded = False
+-----
+  196: 
+  197:         self.final_norm = RFS2FinalNorm(
+  198:             norm,
+  199:             self.config.rms_norm_eps,
+  200:         ).to(
+  201:             device="cpu",
+  202:             dtype=self.cpu_dtype,
+  203:         )
+  204: 
+  205:         del norm
+  206:         gc.collect()
+  207: 
+  208:         print("[RFS2 MODEL] Loading language head")
+  209: 
+  210:         head = self._load_global_tensor("lm_head.weight")
+  211: 
+  212:         self.lm_head = RFS2LMHead(head).to(
+  213:             device="cpu",
+  214:             dtype=self.cpu_dtype,
+  215:         )
+  216: 
+  217:         del head
+  218:         gc.collect()
+  219: 
+  220:         print("[RFS2 MODEL] Global components ready on CPU")
+  221: 
+  222:     # -------------------------------------------------
+  223:     # INITIALIZATION
+  224:     # -------------------------------------------------
+  225: 
+  226:     def load(self):
+  227:         if self.loaded:
+  228:             return
+  229: 
+  230:         print("[RFS2 MODEL] Initializing Ministral")
+  231: 
+-----
+  232:         self.runtime.initialize()
+  233:         self.load_global_components()
+-----
+  278:                 raise RuntimeError("CUDA was requested for QLoRA, but CUDA is unavailable.")
+  279:             if self.dtype != torch.float16:
+  280:                 raise RuntimeError(
+  281:                     "GTX 1650 QLoRA requires FP16 compute. Initialize the model with BF16 source weights "
+  282:                     "and device='cuda' so compute dtype is converted to FP16."
+  283:                 )
+  284:             gpu_report = estimate_cuda_training_memory(
+  285:                 loader=self.loader,
+  286:                 layer_config=self._layer_config(),
+  287:                 num_layers=self.num_layers,
+  288:                 compute_dtype=self.dtype,
+  289:                 lora_config=self.lora_config,
+  290:                 sequence_length=self.training_sequence_length,
+  291:                 gradient_checkpointing=self.gradient_checkpointing,
+  292:                 lm_head_elements=self.lm_head.weight.numel(),
+  293:                 final_norm_elements=self.final_norm.weight.numel(),
+  294:                 reserve_mb=512,
+  295:                 safety_factor=1.10,
+  296:             )
+  297:             print_cuda_training_preflight(gpu_report)
+  298:             if not gpu_report["safe"]:
+  299:                 raise MemoryError(
+  300:                     "Insufficient free VRAM for GPU QLoRA. "
+  301:                     f"Available: {gpu_report['free_mb']:.1f} MB; "
+  302:                     f"estimated requirement including reserve: {gpu_report['required_mb']:.1f} MB. "
+  303:                     "No training layers have been loaded."
+  304:                 )
+  305: 
+  306:         for component in (self.embed_tokens, self.final_norm, self.lm_head):
+  307:             for parameter in component.parameters():
+  308:                 parameter.requires_grad_(False)
+  309: 
+  310:         print("[RFS2 TRAINING] Preparing LoRA training")
+  311:         print(f"[RFS2 TRAINING] Rank: {self.lora_config.rank}")
+  312:         print(f"[RFS2 TRAINING] Alpha: {self.lora_config.alpha}")
+  313:         print(f"[RFS2 TRAINING] Sequence length: {self.training_sequence_length}")
+-----
+  314:         print(f"[RFS2 TRAINING] Gradient checkpointing: {self.gradient_checkpointing}")
+  315: 
+  316:         layers = self.runtime.load_all_training_layers(
+  317:             self.lora_config,
+  318:             sequence_length=self.training_sequence_length,
+  319:             gradient_checkpointing=self.gradient_checkpointing,
+  320:         )
+  321:         self.training_layers.extend(layers)
+  322:         del layers
+  323: 
+  324:         if target_device.type == "cuda":
+  325:             try:
+  326:                 print(f"[RFS2 TRAINING] Moving packed INT4 layers to {target_device}")
+  327:                 # Move only by device: INT4 buffers remain uint8 and scales remain FP32.
+-----
+  328:                 self.training_layers.to(device=target_device)
+  329: 
+  330:                 # Base norms are FP16 for GTX 1650. Keep LoRA A/B in FP32.
+  331:                 for layer in self.training_layers:
+  332:                     for name, parameter in layer.named_parameters():
+  333:                         if "lora_A" in name or "lora_B" in name:
+  334:                             continue
+  335:                         if parameter.is_floating_point():
+  336:                             parameter.data = parameter.data.to(dtype=self.dtype)
+  337: 
+  338:                 # Keep the large embedding table on CPU. Move the final norm
+  339:                 # and language head to CUDA so the output projection is accelerated.
+  340:                 self.final_norm.to(device=target_device, dtype=self.dtype)
+  341:                 self.lm_head.to(device=target_device, dtype=self.dtype)
+  342:                 torch.cuda.synchronize(target_device)
+  343:                 self.training_device = target_device
+  344:                 print(
+  345:                     "[RFS2 TRAINING] GPU placement complete; "
+  346:                     f"allocated={torch.cuda.memory_allocated(target_device) / 1024**2:.0f} MB, "
+  347:                     f"reserved={torch.cuda.memory_reserved(target_device) / 1024**2:.0f} MB"
+  348:                 )
+  349:             except Exception:
+  350:                 print("[RFS2 TRAINING] GPU placement failed; releasing partially moved layers.")
+  351:                 self.training_layers = nn.ModuleList()
+  352:                 self.runtime.clear_training_layers()
+  353:                 try:
+  354:                     self.final_norm.to(device="cpu", dtype=self.cpu_dtype)
+  355:                     self.lm_head.to(device="cpu", dtype=self.cpu_dtype)
+  356:                 except Exception:
+  357:                     pass
+  358:                 self.training_device = torch.device("cpu")
+  359:                 gc.collect()
+  360:                 torch.cuda.empty_cache()
+  361:                 raise
+  362:         else:
+-----
+  363:             self.training_device = torch.device("cpu")
+  364: 
+  365:         mark_only_lora_trainable(self)
+  366:         self.training_mode = True
+  367:         self.train(True)
+  368:         self.reset_cache()
+  369: 
+  370:         report = get_lora_report(self)
+  371:         print("[RFS2 TRAINING] LoRA preparation complete")
+  372:         print(f"[RFS2 TRAINING] Total model parameters: {report['total_model_parameters']:,}")
+  373:         print(f"[RFS2 TRAINING] Trainable parameters: {report['trainable_parameters']:,}")
+  374:         print(f"[RFS2 TRAINING] Trainable percentage: {report['trainable_percentage']:.4f}%")
+  375:         print(f"[RFS2 TRAINING] Compute device: {self.training_device}")
+  376:         return report
+-----
+  431:                     )
+  432:                 hidden_states = checkpoint(
+  433:                     custom_forward,
+  434:                     hidden_states,
+  435:                     use_reentrant=False,
+  436:                 )
+  437:             else:
+  438:                 hidden_states = layer(
+  439:                     hidden_states,
+  440:                     position_ids=position_ids,
+  441:                     kv_cache=None,
+  442:                 )
+  443: 
+  444:         hidden_states = self.final_norm(hidden_states)
+  445:         logits = self.lm_head(hidden_states)
+  446:         # SFT labels are CPU tensors. This differentiable copy keeps the
+  447:         # trainer API unchanged while all transformer layers compute on CUDA.
+  448:         return logits.to(output_device)
+  449: 
+  450:     # -------------------------------------------------
+  451:     # LORA ADAPTER INFERENCE
+  452:     # -------------------------------------------------
+  453: 
+  454:     def _adapter_inference_forward(
+  455:         self,
+  456:         input_ids: torch.Tensor,
+  457:         position_ids: Optional[torch.Tensor] = None,
+  458:         use_cache: bool = True,
+  459:     ) -> torch.Tensor:
+  460:         if len(self.training_layers) != self.num_layers:
+  461:             raise RuntimeError(
+  462:                 "LoRA adapters are enabled, but resident adapter layers are incomplete."
+  463:             )
+  464:         if input_ids.ndim != 2 or input_ids.shape[0] != 1:
+  465:             raise ValueError("LoRA inference currently supports batch size 1.")
+  466: 
+-----
+  491:         hidden_states = hidden_states.to(
+  492:             device=self.training_device,
+  493:             dtype=self.dtype,
+  494:             non_blocking=False,
+  495:         )
+  496: 
+  497:         for layer in self.training_layers:
+  498:             hidden_states = layer(
+  499:                 hidden_states,
+  500:                 position_ids=position_ids,
+  501:                 kv_cache=cache,
+  502:             )
+  503: 
+  504:         hidden_states = self.final_norm(hidden_states)
+  505:         logits = self.lm_head(hidden_states)
+  506: 
+  507:         if use_cache:
+  508:             self._tokens_seen = max(
+  509:                 self._tokens_seen,
+  510:                 int(position_ids[-1].item()) + 1,
+  511:             )
+  512:         return logits.to(output_device)
+  513: 
+  514:     # -------------------------------------------------
+  515:     # BASE MODEL INFERENCE
+  516:     # -------------------------------------------------
+  517: 
+  518:     def _inference_forward(
+  519:         self,
+  520:         input_ids: torch.Tensor,
+  521:         position_ids: Optional[torch.Tensor] = None,
+  522:         use_cache: bool = True,
+  523:     ) -> torch.Tensor:
+  524: 
+  525:         if input_ids.ndim != 2 or input_ids.shape[0] != 1:
+  526:             raise ValueError(
+-----
+  587: 
+  588:                 del layer_input
+  589:                 del layer_output
+  590:                 del layer_positions
+  591: 
+  592:             finally:
+  593:                 self.runtime.release_layer(layer)
+  594: 
+  595:             print(
+  596:                 f"[RFS2 MODEL] Completed layer "
+  597:                 f"{index + 1}/{self.num_layers}"
+  598:             )
+  599: 
+  600:         hidden_states = self.final_norm(hidden_states)
+  601:         logits = self.lm_head(hidden_states)
+  602: 
+  603:         if use_cache:
+  604:             self._tokens_seen = max(
+  605:                 self._tokens_seen,
+  606:                 int(position_ids[-1].item()) + 1,
+  607:             )
+  608: 
+  609:         return logits.to(output_device)
+  610: 
+  611:     # -------------------------------------------------
+  612:     # PUBLIC FORWARD / MODE ROUTING
+  613:     # -------------------------------------------------
+  614: 
+  615:     def forward(
+  616:         self,
+  617:         input_ids: torch.Tensor,
+  618:         position_ids: Optional[torch.Tensor] = None,
+  619:         use_cache: bool = True,
+  620:     ) -> torch.Tensor:
+  621: 
+  622:         if not self.loaded:
+-----
+  755:         self.runtime.print_report()
+  756: 
+  757:     # -------------------------------------------------
+  758:     # SHUTDOWN
+  759:     # -------------------------------------------------
+  760: 
+  761:     def shutdown(self):
+  762:         self.reset_cache()
+  763: 
+  764:         self.training_mode = False
+  765:         self.training_layers = nn.ModuleList()
+  766: 
+  767:         self.embed_tokens = None
+  768:         self.final_norm = None
+  769:         self.lm_head = None
+  770: 
+  771:         self.runtime.cleanup()
+  772: 
+  773:         self.loaded = False
+  774: 
+  775:         gc.collect()
+  776: 
+  777:         print("[RFS2 MODEL] Model resources released")
+-----
