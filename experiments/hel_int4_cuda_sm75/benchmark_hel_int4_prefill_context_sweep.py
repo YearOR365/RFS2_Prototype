@@ -325,6 +325,8 @@ def main() -> int:
     print("Mode: prefill only; no token generation and no dialogue-quality test.")
     print("Adaptive candidate:", args.dispatch)
     print("The model, RFS2 archive and LoRA adapter are loaded once and shared by A/B.")
+    if args.dispatch == "auto":
+        os.environ["RFS2_INT4_DISPATCH_LOG"] = "1"
 
     call_counter = {"fused_calls": 0, "baseline_calls": 0}
     original_fused = int4_runtime.try_fused_int4_linear
@@ -484,6 +486,7 @@ def main() -> int:
         raise
     finally:
         os.environ["RFS2_USE_FUSED_INT4"] = "0"
+        os.environ["RFS2_INT4_DISPATCH"] = "fused"
         generator = None
         gc.collect()
         try:
