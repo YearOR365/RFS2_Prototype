@@ -191,15 +191,12 @@ These are measured full-model values, not sums of projection microbenchmarks.
 The RFS2_USE_FUSED_INT4 default remains disabled; the candidate is opt-in.
 
 
-1. `test_hel_int4_cuda.py` — rebuild and synthetic parity.
-2. `benchmark_hel_int4_all_projections.py` — all 98 real projection matrices,
-   including decode and prefill parity.
-3. `benchmark_hel_int4_end_to_end.py --tokens 32 --repeats 2` — same-process
-   full-model A/B with fused-call accounting.
-
-Do not enable fused mode for normal chat until all three pass. Keep the prior
-source backup and compare end-to-end prefill time; per-matrix ratios must not
-be presented as whole-model speedup.
+The validation sequence above has passed for the current kernel/runtime
+revision. After changing CUDA source, dispatch conditions or runtime
+integration, rebuild and rerun all three checks before accepting the change.
+The feature remains opt-in and the runtime default remains disabled. Keep the
+source backup; report full-model timings separately from projection-only
+ratios.
 
 ## Prefill-only context scaling sweep
 
