@@ -248,6 +248,8 @@ def benchmark_one(loader, extension, name, device, token_counts, warmup, repeats
                 "baseline_ms": "",
                 "fused_ms": "",
                 "baseline_over_fused": "",
+                "baseline_peak_delta_mb": "",
+                "fused_peak_delta_mb": "",
                 "max_abs": "",
                 "rmse": "",
                 "relative_rmse": "",
