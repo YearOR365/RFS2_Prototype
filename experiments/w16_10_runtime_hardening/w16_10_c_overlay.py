@@ -185,42 +185,53 @@ def _profile_builder_initializers(torch_mod: Any, mode: str):
         wrapped._w16_10_c_wrapped = True
         return wrapped
 
-    module_cls = torch_mod.nn.Module
-    original_register_parameter = module_cls.register_parameter
+    def rollback_installed_hooks() -> None:
+        for owner, name, original in reversed(restores):
+            setattr(owner, name, original)
+        restores.clear()
 
-    def register_parameter_wrapped(module: Any, name: str, parameter: Any):
-        result = original_register_parameter(module, name, parameter)
-        if parameter is not None:
-            ptr = _storage_ptr(parameter)
-            if ptr is not None:
-                registered_parameter_storages.add(ptr)
-                unique_parameter_storages[ptr] = (
-                    int(parameter.numel()) * int(parameter.element_size())
-                )
-        return result
+    try:
+        module_cls = torch_mod.nn.Module
+        original_register_parameter = module_cls.register_parameter
 
-    module_cls.register_parameter = register_parameter_wrapped
-    restores.append((module_cls, "register_parameter", original_register_parameter))
+        def register_parameter_wrapped(module: Any, name: str, parameter: Any):
+            result = original_register_parameter(module, name, parameter)
+            if parameter is not None:
+                ptr = _storage_ptr(parameter)
+                if ptr is not None:
+                    registered_parameter_storages.add(ptr)
+                    unique_parameter_storages[ptr] = (
+                        int(parameter.numel()) * int(parameter.element_size())
+                    )
+            return result
 
-    init_module = torch_mod.nn.init
-    for name in _INIT_API_NAMES:
-        original = getattr(init_module, name, None)
-        if not callable(original):
-            continue
-        wrapper = make_init_wrapper(stats["torch_nn_init_functions"], name, original)
-        setattr(init_module, name, wrapper)
-        restores.append((init_module, name, original))
-        stats["patched_nn_init_functions"].append(name)
+        module_cls.register_parameter = register_parameter_wrapped
+        restores.append((module_cls, "register_parameter", original_register_parameter))
 
-    tensor_cls = torch_mod.Tensor
-    for name in _TENSOR_INIT_METHODS:
-        original = getattr(tensor_cls, name, None)
-        if not callable(original):
-            continue
-        wrapper = make_init_wrapper(stats["tensor_inplace_methods"], name, original)
-        setattr(tensor_cls, name, wrapper)
-        restores.append((tensor_cls, name, original))
-        stats["patched_tensor_methods"].append(name)
+        init_module = torch_mod.nn.init
+        for name in _INIT_API_NAMES:
+            original = getattr(init_module, name, None)
+            if not callable(original):
+                continue
+            wrapper = make_init_wrapper(stats["torch_nn_init_functions"], name, original)
+            setattr(init_module, name, wrapper)
+            restores.append((init_module, name, original))
+            stats["patched_nn_init_functions"].append(name)
+
+        tensor_cls = torch_mod.Tensor
+        for name in _TENSOR_INIT_METHODS:
+            original = getattr(tensor_cls, name, None)
+            if not callable(original):
+                continue
+            wrapper = make_init_wrapper(stats["tensor_inplace_methods"], name, original)
+            setattr(tensor_cls, name, wrapper)
+            restores.append((tensor_cls, name, original))
+            stats["patched_tensor_methods"].append(name)
+    except Exception as exc:
+        rollback_installed_hooks()
+        raise RuntimeError(
+            f"Could not install all W16.10-C initializer hooks safely: {type(exc).__name__}: {exc}"
+        ) from exc
 
     def restore() -> dict[str, Any]:
         for owner, name, original in reversed(restores):
