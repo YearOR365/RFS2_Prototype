@@ -28,44 +28,103 @@ def _median(values: list[float]) -> float | None:
     return statistics.median(values) if values else None
 
 
-def _validate_report(report: dict[str, Any], atol: float) -> list[str]:
+def _validate_report(report: dict[str, Any], atol: float, requested_backend: str) -> list[str]:
     problems: list[str] = []
     if report.get("ok") is not True:
         problems.append("runtime report ok is not true")
+
     phase = report.get("w16_10_b_phase_timing")
     if not isinstance(phase, dict):
         problems.append("W16.10-B overlay timing block is missing")
         return problems
     if phase.get("instrumentation") != "W16.10-B-python-overlay-v1":
         problems.append("unexpected W16.10-B instrumentation version")
+
+    selection = report.get("w16_9_backend_selection", {})
+    selected_backend = selection.get("selected")
+    if selection.get("requested") != requested_backend:
+        problems.append(
+            f"requested integrity backend mismatch: expected {requested_backend}, "
+            f"got {selection.get('requested')}"
+        )
+
     events = phase.get("reader_open_events")
-    if not isinstance(events, list) or len(events) < 2:
-        problems.append("expected sidecar and runtime reader open events")
-    else:
-        if not any(item.get("verify_footer_requested") is False for item in events):
-            problems.append("sidecar reader without footer scan was not observed")
-        if not any(item.get("verify_footer_requested") is True and item.get("footer_sha256_wall_seconds", 0) > 0 for item in events):
-            problems.append("runtime footer SHA-256 pass was not timed")
+    if not isinstance(events, list):
+        events = []
+    runtime_footer_events = [
+        item for item in events
+        if item.get("verify_footer_requested") is True
+        and float(item.get("footer_sha256_wall_seconds", 0.0) or 0.0) > 0.0
+    ]
+    if not runtime_footer_events:
+        problems.append("runtime reader footer SHA-256 pass was not timed")
+
     helpers = phase.get("helper_calls", {})
     if not helpers.get("_load_model_from_recursive_graph", {}).get("calls"):
         problems.append("Base/Target graph tensor loader timing is missing")
+
     versions = report.get("versions", [])
     target = next((item for item in versions if item.get("version") == "step143000"), {})
     apply = target.get("resident_delta_apply", {})
     integrity = report.get("gpu_integrity_verification", {})
     comparison = target.get("comparison", {})
-    if integrity.get("all_model_parameter_integrity_verified") is not True:
-        problems.append("all-parameter integrity verification failed")
-    if apply.get("target_data_d2h_bytes", integrity.get("target_data_d2h_bytes")) != 0:
-        problems.append("target tensor D2H is not zero")
+
+    # The two backends intentionally have different readback contracts.
+    # GPU chunk SHA compares device-computed chunk hashes with a graph-bound
+    # source sidecar and must not read Target tensor bytes back to the host.
+    # strict_readback is the direct W16.7 full-tensor SHA control and must
+    # perform a non-zero D2H readback.
+    if selected_backend == "custom_cuda_sha256_chunks":
+        if integrity.get("all_model_parameter_integrity_verified") is not True:
+            problems.append("GPU chunk-SHA did not verify all model parameters")
+        gpu_count = int(integrity.get("gpu_chunk_sha256_verified_parameter_tensors", 0) or 0)
+        cpu_count = int(integrity.get("cpu_fallback_full_sha256_verified_parameter_tensors", 0) or 0)
+        if gpu_count + cpu_count != 292:
+            problems.append(f"GPU/CPU integrity coverage is {gpu_count + cpu_count}/292, expected 292")
+        chunk_count = int(integrity.get("gpu_chunk_sha256_verified_chunks", 0) or 0)
+        if chunk_count <= 0:
+            problems.append("GPU chunk-SHA count is missing or zero")
+        target_d2h = apply.get(
+            "target_data_d2h_bytes",
+            integrity.get("target_data_d2h_bytes"),
+        )
+        if target_d2h != 0:
+            problems.append(f"GPU chunk-SHA unexpectedly read back {target_d2h} Target bytes")
+        if not any(item.get("verify_footer_requested") is False for item in events):
+            problems.append("GPU chunk-SHA sidecar reader (footer scan disabled) was not observed")
+    elif selected_backend == "w16_7_strict_readback_sha256":
+        if apply.get("per_tensor_target_sha256_verified") is not True:
+            problems.append("strict-readback per-tensor SHA-256 verification is not confirmed")
+        tensor_reports = apply.get("tensor_reports", [])
+        if isinstance(tensor_reports, list) and tensor_reports:
+            verified = sum(
+                1 for item in tensor_reports
+                if item.get("target_sha256_verified_after_gpu_xor") is True
+                or item.get("target_sha256_verified_before_commit") is True
+            )
+            if verified != 292:
+                problems.append(f"strict-readback directly verified {verified}/292 parameter tensors")
+        elif int(apply.get("loaded_parameter_tensors", 0) or 0) != 292:
+            problems.append("strict-readback report does not confirm 292 loaded parameter tensors")
+        target_d2h = integrity.get("target_data_d2h_bytes")
+        if target_d2h is None:
+            target_d2h = apply.get("device_to_host_bytes")
+        if target_d2h is None:
+            target_d2h = report.get("version_switch_metrics", {}).get("device_to_host_bytes")
+        if not isinstance(target_d2h, (int, float)) or target_d2h <= 0:
+            problems.append("strict-readback control did not report non-zero Target D2H bytes")
+    else:
+        problems.append(f"unexpected selected integrity backend: {selected_backend!r}")
+
     if comparison.get("generated_token_ids_match") is not True:
         problems.append("generated token IDs do not match")
-    for label, obj in (("prefill", comparison.get("prefill_logits", {})), ("decode", comparison.get("kv_decode_logits", {}))):
+    for label, obj in (
+        ("prefill", comparison.get("prefill_logits", {})),
+        ("decode", comparison.get("kv_decode_logits", {})),
+    ):
         value = obj.get("max_absolute_error") if isinstance(obj, dict) else None
         if not isinstance(value, (int, float)) or value > atol:
             problems.append(f"{label} logits error is missing or exceeds atol={atol}")
-    if apply.get("target_integrity_verified_parameter_count") not in (None, 292):
-        problems.append("verified parameter count is not 292")
     return problems
 
 
@@ -127,7 +186,7 @@ def run_trial(label: str, output_dir: Path, args: argparse.Namespace) -> dict[st
         raise RuntimeError(f"Profile child failed ({completed.returncode}); see preserved reports in {output_dir}")
     with report_path.open("r", encoding="utf-8") as handle:
         report = json.load(handle)
-    problems = _validate_report(report, args.atol)
+    problems = _validate_report(report, args.atol, args.integrity_backend)
     if problems:
         raise RuntimeError("W16.10-B report validation failed: " + "; ".join(problems))
 
@@ -181,6 +240,19 @@ def run_trial(label: str, output_dir: Path, args: argparse.Namespace) -> dict[st
         "source_schema_scan_wall_seconds": (helpers.get("_validate_source_schema", {}).get("wall_seconds", 0.0) + helpers.get("_safetensors_schema", {}).get("wall_seconds", 0.0)),
         "helper_timing_json": json.dumps(helpers, ensure_ascii=False, sort_keys=True),
         "reader_events_json": json.dumps(events, ensure_ascii=False, sort_keys=True),
+        "integrity_backend_requested": args.integrity_backend,
+        "integrity_backend_selected": report.get("w16_9_backend_selection", {}).get("selected"),
+        "integrity_mode": report.get("integrity_mode"),
+        "target_data_d2h_bytes": report.get("gpu_integrity_verification", {}).get(
+            "target_data_d2h_bytes",
+            report.get("versions", [{}])[-1].get("resident_delta_apply", {}).get("device_to_host_bytes")
+            if report.get("versions") else None
+        ),
+        "host_to_device_bytes": apply.get("host_to_device_bytes"),
+        "gpu_peak_allocated_bytes": report.get("max_cuda_peak_allocated_bytes"),
+        "target_full_tensor_sha256_readback_direct": (
+            report.get("w16_9_backend_selection", {}).get("selected") == "w16_7_strict_readback_sha256"
+        ),
         "timing_validation": "PASS",
         "report_path": str(report_path),
     })
