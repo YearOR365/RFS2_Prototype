@@ -289,3 +289,78 @@ and \`hel_int4_kernel.cu\`. First run a short preflight (for example,
 keep Tile8 unchanged. Tile16 is only a candidate; a full-model context sweep
 is warranted only if Tile16 reliably beats Tile8 across the real matrices and
 contexts without unacceptable resource use.
+
+## Calibrated adaptive dispatch: fused INT4 vs dequantize + GEMM
+
+The runtime now has an opt-in shape-aware decision layer. It uses the existing
+safe fallback boundary: returning \`None\` from
+\`try_fused_int4_linear\` leaves the original dequantize + \`F.linear\` path
+untouched. No model code, CUDA kernel, KV cache or backward implementation is
+changed by this selector.
+
+The offline calibration tool,
+\`benchmark_hel_int4_dispatch_calibration.py\`, compares the exact two
+alternatives on all 98 real RFS2 matrices:
+
+- baseline: RFS2 packed INT4 -> existing \`_dequantize_packed\` -> PyTorch
+  \`F.linear\`, using a model-like \`[1, M, K]\` input;
+- fused: the current integrated Vec8 INT4 operator on the same input.
+
+It tests M=128, 256, 512, 1024, 2048, 4096 and 8192 by default, measures
+wall-clock latency and temporary allocation peaks, checks numerical parity,
+and writes a raw CSV plus
+\`reports/hel_int4_dispatch_profile_sm75.json\`. OOM at a larger M is recorded;
+that point and larger points for the affected matrix are omitted from a
+complete profile bucket. A diagnostic \`--limit\` run never writes a usable
+profile.
+
+The runtime only enables profile-based selection when explicitly requested:
+
+\`\`\`powershell
+$env:RFS2_USE_FUSED_INT4 = "1"
+$env:RFS2_INT4_DISPATCH = "auto"
+$env:RFS2_INT4_DISPATCH_LOG = "1"
+\`\`\`
+
+Decision rules:
+
+1. Calibration is grouped by exact \`(K, N, group_size)\` and aggregates all
+   matrices with that shape, so the runtime does not need layer-name metadata.
+2. Between measured M points, timings are linearly interpolated. Baseline GEMM
+   is selected only when its aggregate latency is at least 3% lower than fused.
+3. A baseline selection must also pass a live VRAM guard: available memory must
+   exceed 1.25 x the measured baseline temporary allocation plus a 256 MB
+   reserve. If not, the runtime uses fused INT4.
+4. Decode (M=1), unsupported dtype/shape, missing profile, incompatible GPU /
+   PyTorch / CUDA build, uncalibrated matrix shapes, and M outside the measured
+   interval all retain the existing fused path when enabled. There is no
+   extrapolation to 16K or 128K from short-context data.
+
+Other modes are available for controlled testing:
+\`RFS2_INT4_DISPATCH=fused\` preserves the previous behavior;
+\`RFS2_INT4_DISPATCH=baseline\` forces the old fallback (debug/testing only).
+The global fused feature remains disabled by default through
+\`RFS2_USE_FUSED_INT4=0\`.
+
+### Calibrate on the target GTX 1650
+
+The current extension already contains the validated fused operator, so this
+calibration does not need to rebuild CUDA. Copy the new backend into
+\`core/mistral/hel_int4_cuda_backend.py\` and the benchmark into the local
+project-root \`hel_int4_cuda_sm75\` folder. Run from the project root with the
+same Python environment used for chat:
+
+\`\`\`cmd
+.venv\Scripts\python.exe .\hel_int4_cuda_sm75\benchmark_hel_int4_dispatch_calibration.py --limit 8 --tokens 128 512 1024 2048 --warmup 1 --repeats 2
+.venv\Scripts\python.exe .\hel_int4_cuda_sm75\benchmark_hel_int4_dispatch_calibration.py --tokens 128 256 512 1024 2048 4096 8192 --warmup 1 --repeats 2
+\`\`\`
+
+The first command is a smoke test and does not create a profile. The second
+must test all 98 matrices and writes the profile. Inspect the CSV and JSON
+before enabling auto mode. Restart the chat process after creating/updating
+the profile; the backend loads it once per process.
+
+This is an initial static calibration, not an online autotuner. It uses
+full-model-safe fallback semantics but does not claim that projection-only
+timings equal end-to-end prefill speed. Validate a generated profile with a
+full-model A/B context sweep before making auto mode the normal default.
