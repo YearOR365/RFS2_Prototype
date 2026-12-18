@@ -240,6 +240,7 @@ class ServingGenerationRuntime:
                  verifier: Callable[[ServingArtifact], bool]) -> int:
         with self._cv:
             build = self._builds.get(build_id)
+            build_base_id = None if build is None else build.base_id
             if build is None or not build.active:
                 stale = True
             else:
@@ -290,7 +291,8 @@ class ServingGenerationRuntime:
                 self._release_builder_locked(build)
                 self._cv.notify_all()
         if stale or alias:
-            self._try_retire(build.base_id)
+            if build_base_id is not None:
+                self._try_retire(build_base_id)
             self._dispose_staging(build_id, candidate)
             if alias:
                 raise ServingError("Target must use a private model and Executor instance")
