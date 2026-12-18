@@ -1,6 +1,6 @@
 # W16.10-D — Serving Generation Isolation prototype
 
-**Статус:** isolated stdlib prototype; 21 unit probes included.  
+**Статус:** isolated stdlib prototype; 23 unit probes included.  
 **Ветка:** rfs2/w16-10-d-fault-hardening.
 
 ## Назначение
@@ -12,7 +12,7 @@
 1. Request атомарно захватывает активное Generation и получает собственный KV-cache.
 2. Lease удерживает поколение до завершения синхронного запроса/стрима и закрытия cache.
 3. BuildTicket фиксирует Base generation и удерживает build pin во время построения и проверки Target.
-4. Builder создаёт отдельные model и Executor. Проверка выполняется до публикации.
+4. Builder создаёт отдельные model и Executor внутри ticket.work(); этот worker scope удерживает Base pin, а checkpoint позволяет заметить отмену. Проверка выполняется после выхода всех builder workers.
 5. Публикация сравнивает текущий Base generation с тем, от которого стартовала сборка (CAS), затем меняет active generation под одним lock.
 6. Старое поколение освобождается только когда request leases и build pins равны нулю.
 7. Ошибки cleanup не скрывают публикацию: запись остаётся pending и может быть повторена через retry_retirement.
