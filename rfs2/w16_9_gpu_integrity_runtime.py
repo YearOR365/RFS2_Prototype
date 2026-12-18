@@ -277,6 +277,22 @@ def _build_or_load_sidecar(
             if index % 64 == 0 or index == len(expected_hashes):
                 print(f"[W16.9] prepared target chunk hashes {index}/{len(expected_hashes)} tensors", flush=True)
 
+    # Refuse to persist an index if its source file or the bound graph changed
+    # while tensors were being read and hashed.
+    source_stat_after = target_source.stat()
+    source_identity_before = (
+        source_stat.st_size, source_stat.st_mtime_ns, source_stat.st_ctime_ns,
+        getattr(source_stat, "st_ino", 0),
+    )
+    source_identity_after = (
+        source_stat_after.st_size, source_stat_after.st_mtime_ns,
+        source_stat_after.st_ctime_ns, getattr(source_stat_after, "st_ino", 0),
+    )
+    if source_identity_after != source_identity_before:
+        raise RuntimeError("Target Safetensors source changed while building the W16.9 sidecar")
+    if _graph_footer_hex(graph_path) != graph_footer:
+        raise RuntimeError("RFS graph footer changed while building the W16.9 sidecar")
+
     manifest = {
         "format": "RFS-TARGET-CHUNK-SHA256",
         "version": 1,
