@@ -1,6 +1,6 @@
 # W16.10-D — Serving Generation Isolation prototype
 
-**Статус:** isolated stdlib prototype; 23 unit probes included.  
+**Статус:** isolated stdlib prototype; 24 unit probes included.  
 **Ветка:** rfs2/w16-10-d-fault-hardening.
 
 ## Назначение
@@ -26,25 +26,29 @@
         )
 
     ticket = runtime.begin_build("target-v2")
-    candidate = build_private_model(ticket.base)
+    with ticket.work() as base:
+        candidate = build_private_model(base)
     new_generation = ticket.publish(candidate, verify_all_tensors)
 
 Factory KV-cache обязана возвращать новый объект на каждый запрос. Runtime fail-closed отклоняет повторно выданную идентичность cache. Target не может переиспользовать model или Executor, пока соответствующее поколение ещё живо.
 
 ## Локальные проверки
 
-Выполнены в изолированном Python stdlib harness в контейнерной среде:
+В комплект включены 24 stdlib unit probes. Их результат будет определён при запуске runner; PASS пока не заявлен.
+Проверки покрывают:
 - atomic publication / Base request lease;
 - request-local KV-cache and singleton-cache rejection;
 - verifier fail-closed;
-- Base build pin and stale CAS, including immediate retirement after stale-CAS pin release;
+- Base build pin and stale CAS;
+- Base pin drain при отмене builder worker и runtime close;
+- cancel-vs-Target-verifier race;
 - private model/Executor identity;
-- cancelled/stale build cleanup;
+- alias rejection без dispose потенциально общего live-объекта;
 - retryable model/staging cleanup and cache-cleanup pin retention;
 - close while request remains active;
 - concurrent request/publication consistency.
 
-Важно: этот документ описывает прототип; запуск на Windows пользователя ещё не выполнен. Runner сохраняет JSON-отчёт в experiments/w16_10_runtime_hardening/reports.
+Важно: запуск на Windows пользователя ещё не выполнен. Runner сохраняет текстовый вывод тестов и итоговый код возврата в experiments/w16_10_runtime_hardening/reports.
 
 ## Границы и запреты на выводы
 
