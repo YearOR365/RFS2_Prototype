@@ -5,11 +5,11 @@
     "sha256": "ea31b83d7199e3ec9f5495dfd2ae217dabef1b4e444c9378af59c9507b2318ec"
   },
   "notes": [
-    "Four runtime files match the previously validated E2 source pins.",
-    "CUDA translation-unit hashes are now recorded for the first time in E3.",
-    "Bundle presence does not prove CUDA extension compilation or W16.9 strict execution.",
-    "W16.9 hardening pins include overflow-safe chunk sizing, exact sidecar digest-table coverage, and CUDA launch grid-stride bounds.",
-    "W16.9 runtime and CUDA kernel pins updated after overflow, launch-grid, and sidecar-coverage hardening."
+    "W16.6-W16.8 runtime files match the historical E2 source pins exactly.",
+    "W16.9 runtime includes E3 hardening and is separately SHA-256-pinned here; the historical E2 pin manifest is intentionally unchanged.",
+    "The E2 compatibility gate accepts the W16.9 replacement only when it matches this exact E3 pin; unpinned changes still fail closed.",
+    "CUDA translation-unit hashes are recorded in E3; bundle presence alone does not prove CUDA extension compilation or strict execution.",
+    "W16.9 hardening pins cover overflow-safe chunk sizing, exact sidecar digest-table coverage, and CUDA launch grid-stride bounds."
   ],
   "sha256": {
     "rfs2/cuda/sha256_chunks.cpp": "59670715337255a93dc7dfccdd1bb79741cd125a52004538ce1a599d9fe7e6ad",
