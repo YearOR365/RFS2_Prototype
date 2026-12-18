@@ -28,6 +28,18 @@ if defined VSINSTALL (
     )
 )
 
+rem PyTorch 2.5.1+cu121 needs a matching CUDA 12.x Toolkit for extension builds.
+rem Prefer CUDA Toolkit 12.1 when installed, even if CUDA_PATH currently points to 13.x.
+set "CUDA_V121=%ProgramFiles%\NVIDIA GPU Computing Toolkit\CUDA\v12.1"
+if exist "%CUDA_V121%\bin\nvcc.exe" (
+    echo [INFO] Selecting CUDA Toolkit 12.1 to match PyTorch cu121...
+    set "CUDA_HOME=%CUDA_V121%"
+    set "CUDA_PATH=%CUDA_V121%"
+    set "PATH=%CUDA_V121%\bin;%PATH%"
+) else (
+    echo [WARN] CUDA Toolkit 12.1 not found. The runner will check the detected Toolkit version.
+)
+
 rem Target the user's GTX 1650 (compute capability 7.5) and limit compile parallelism.
 set "TORCH_CUDA_ARCH_LIST=7.5"
 set "MAX_JOBS=2"
