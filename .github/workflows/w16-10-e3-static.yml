@@ -10,6 +10,7 @@ on:
       - rfs2/**
       - RUN_W16_10_E3_CUDA_VALIDATION.bat
       - RUN_W16_10_E3_CUDA_VALIDATION.ps1
+      - RUN_W16_10_E3_CUDA_BENCHMARK.bat
 
 permissions:
   contents: read
@@ -35,4 +36,5 @@ jobs:
             "$ROOT/experiments/w16_10_runtime_hardening/test_w16_10_e3_cuda_sha256.py"
           test -s "$ROOT/rfs2/cuda/sha256_chunks.cpp"
           test -s "$ROOT/rfs2/cuda/sha256_chunks.cu"
+          test -s "$ROOT/RUN_W16_10_E3_CUDA_BENCHMARK.bat"
           echo "E3_SOURCE_STATIC=PASS"
