@@ -33,9 +33,10 @@ jobs:
           python - <<'PY'
           from pathlib import Path
           import hashlib
+          import os
           import shutil
 
-          root = Path("$RUNNER_TEMP/rfs2-e2-source")
+          root = Path(os.environ["RUNNER_TEMP"]) / "rfs2-e2-source"
           repo = Path(".").resolve()
           expected = {
               "rfs2/w16_6_pinned_transfer_runtime.py": "e1e3c735ce57159d0aded8066a70d8e45300a577539c7c542c97dad6d91e9d44",
