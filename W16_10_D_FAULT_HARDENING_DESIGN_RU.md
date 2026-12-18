@@ -498,3 +498,23 @@ Overall: \`PASS_GPU_D_B01_TRANSACTION_INTEGRATION\`, exit code 0.
 **Proof boundary:** этот результат подтверждает production Writer → реальный временный `.rfsrf` → production Reader/footer/manifest → on-disk leaf decode → W16.7 GPU XOR → injected fault → W16.6 reverse recovery → Reader.verify_all. Tensor payloads остаются синтетическими. Не проверены W16.9 CUDA chunk-hash overlay, concurrent inference visibility, concurrent updater requests, cancellation и вся D01–D14 matrix.
 
 **Итог D-B-01:** synthetic CPU regressions 4/4, прежние W16.7 regressions 10/10, GPU in-memory integration PASS и on-disk RFSRF/GPU integration PASS. Следующий этап — оставшаяся fault matrix W16.10-D, начиная с безопасных on-disk reader corruption/I/O/decode cases. Не заявлять полную W16.10-D acceptance.
+
+### W16.10-D-B01 — on-disk RFSRF + GPU transaction integration PASS
+
+Пользовательский отчёт: `PASS_ON_DISK_RFSRF_GPU_TRANSACTION_INTEGRATION`, exit code 0, UTC 2026-12-18T04:42:15.626671+00:00.
+
+Проверенная среда: Python 3.11.9; NumPy 1.26.4; PyTorch 2.5.1+cu121; CUDA 12.1; NVIDIA GeForce GTX 1650; SM75; 4,294,508,544 bytes VRAM.
+
+**Source identity gate:** все семь ожидаемых локальных SHA совпали для W16.5, W16.6, patched W16.7, W16.8, W16.9, W16.7 tests и D-B-01 tests. Patched W16.7 SHA: `1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061`.
+
+**Фактический on-disk archive:** штатный `RFSRecursiveFamilyWriter` создал временный `.rfsrf`, `archive_sha256 = 488ae92eeb50c9a50b84b05cf8b0c4cac4dfb467d9a0b4b804b41fce0d95b150`; размер 4,238,171 bytes; payload 4,233,369 bytes; 2 tensors; 4 XOR nodes; 4 SPLIT nodes; 4 Base regions; 4 Target XOR leaves; 0 Target FULL leaves. Файл был во временном каталоге и удалён после run.
+
+**Production Reader:** открыл настоящий файл с `verify_footer=True`; footer и manifest валидированы; две версии `base`/`target`, два tensor entries; node_count 16; `cache_limit_bytes = 0`. В Target apply с диска прочитано 39,065 encoded Delta bytes и декодировано 4 leaves. W16.7 выполнил 2 GPU XOR tensors, 4 CUDA kernels, tile 1 MiB, всего 4 MiB GPU XOR, CPU fallback 0. Оба Target SHA-256 совпали с expected.
+
+**Fault/rollback:** injected exception после двух успешных GPU Target commits. W16.6 reverse host-staged recovery выполнил `second → first`. Оба Base SHA-256 совпали с эталонами, точные Base bytes подтверждены, восстановлено 2 trust tokens, model state `RESTORED_BASE`, exception status `RESTORED_BASE`. Во время fault apply Reader декодировал с диска 8 leaves.
+
+**Reader.verify_all():** PASS для обеих версий; Base — 2 tensors / 4,194,304 logical bytes; Target — 2 tensors / 4,194,304 logical bytes. Footer verified; total leaf decode count 20; cache hits 0; decoded raw bytes 20,971,520.
+
+**Proof boundary:** этот результат подтверждает production Writer → реальный временный `.rfsrf` → production Reader/footer/manifest → on-disk leaf decode → W16.7 GPU XOR → injected fault → W16.6 reverse recovery → Reader.verify_all. Tensor payloads остаются синтетическими. Не проверены W16.9 CUDA chunk-hash overlay, concurrent inference visibility, concurrent updater requests, cancellation и вся D01–D14 matrix.
+
+**Итог D-B-01:** synthetic CPU regressions 4/4, прежние W16.7 regressions 10/10, GPU in-memory integration PASS и on-disk RFSRF/GPU integration PASS. Следующий этап — оставшаяся fault matrix W16.10-D, начиная с безопасных on-disk reader corruption/I/O/decode cases. Не заявлять полную W16.10-D acceptance.
