@@ -90,6 +90,61 @@ class W16E3RuntimeGuardTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "empty tensors"):
             w169._chunk_sha256_list(memoryview(b""), 64)
 
+    def test_graph_hash_lookup_reuses_a_verified_reader_without_reopening(self):
+        graph_path = Path(self.temp.name) / "shared-reader.rfsrf"
+        graph_path.write_bytes(b"graph fixture" + (b"f" * 32))
+
+        class ExistingReader:
+            def __init__(self):
+                self.path = graph_path
+                self._file = graph_path.open("rb")
+                self._footer_verified = True
+                self.versions = {"target": {}}
+                self.tensors = {
+                    "weight": {
+                        "sha256": {"target": "c" * 64},
+                        "shape": [2, 4],
+                        "dtype": "F32",
+                    }
+                }
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+                self._file.close()
+
+        reader = ExistingReader()
+        try:
+            with patch.object(
+                w169.recursive_family,
+                "RFSRecursiveFamilyReader",
+                side_effect=AssertionError("sidecar must not open another graph Reader"),
+            ):
+                hashes, schemas, footer = w169._graph_expected_tensor_hashes(
+                    graph_path, "target", reader=reader
+                )
+            self.assertEqual(hashes, {"weight": "c" * 64})
+            self.assertEqual(schemas["weight"], {"shape": [2, 4], "dtype": "F32"})
+            self.assertEqual(footer, (b"f" * 32).hex())
+            self.assertFalse(reader.closed, "the caller owns and must close the shared Reader")
+        finally:
+            reader.close()
+
+    def test_shared_graph_reader_must_have_verified_footer(self):
+        graph_path = Path(self.temp.name) / "unverified-reader.rfsrf"
+        graph_path.write_bytes(b"graph fixture" + (b"f" * 32))
+
+        class UnverifiedReader:
+            path = graph_path
+            _footer_verified = False
+            versions = {"target": {}}
+            tensors = {}
+
+        with self.assertRaisesRegex(ValueError, "must have verified the archive footer"):
+            w169._graph_expected_tensor_hashes(
+                graph_path, "target", reader=UnverifiedReader()
+            )
+
     def test_exact_packed_sidecar_is_accepted(self):
         accepted = self._validate()
         self.assertIsNotNone(accepted)

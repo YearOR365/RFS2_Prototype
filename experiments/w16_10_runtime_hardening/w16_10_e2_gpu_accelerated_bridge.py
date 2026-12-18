@@ -277,7 +277,7 @@ def _apply_w16_9(
     chunk_bytes = int(w169.DEFAULT_CHUNK_BYTES)
     manifest, digest_blob, cache_hit, sidecar_seconds = w169._build_or_load_sidecar(
         archive, target_source, sidecar,
-        target_version=target_version, chunk_bytes=chunk_bytes,
+        target_version=target_version, chunk_bytes=chunk_bytes, reader=reader,
     )
     old_w168_apply = w168._apply_gpu_delta_provenance
     old_w168_tiled = w168._apply_tiled_xor_ring
@@ -321,6 +321,8 @@ def _apply_w16_9(
         "sidecar_cache_hit": bool(cache_hit),
         "sidecar_prepare_seconds": float(sidecar_seconds),
         "sidecar_tensor_count": int(manifest["tensor_count"]),
+        "sidecar_graph_reader_reused": True,
+        "sidecar_graph_footer_verified": bool(getattr(reader, "_footer_verified", False)),
         "chunk_bytes": chunk_bytes,
         "gpu_chunk_verified_parameter_count": len(chunk_verified),
         "cpu_full_sha_verified_parameter_count": len(cpu_verified),

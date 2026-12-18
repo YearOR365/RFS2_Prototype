@@ -48,10 +48,22 @@ def _canonical_json(value: dict[str, Any]) -> bytes:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
-def _graph_footer_hex(path: Path) -> str:
-    with path.open("rb") as f:
-        f.seek(-SIDECAR_FOOTER_BYTES, os.SEEK_END)
-        raw = f.read(SIDECAR_FOOTER_BYTES)
+def _graph_footer_hex(path: Path, *, reader: Any | None = None) -> str:
+    if reader is None:
+        with path.open("rb") as f:
+            f.seek(-SIDECAR_FOOTER_BYTES, os.SEEK_END)
+            raw = f.read(SIDECAR_FOOTER_BYTES)
+    else:
+        reader_path = Path(reader.path).resolve()
+        if reader_path != path.resolve():
+            raise ValueError("Shared W16.9 Reader points to a different RFS graph")
+        file_obj = reader._file
+        previous_position = file_obj.tell()
+        try:
+            file_obj.seek(-SIDECAR_FOOTER_BYTES, os.SEEK_END)
+            raw = file_obj.read(SIDECAR_FOOTER_BYTES)
+        finally:
+            file_obj.seek(previous_position, os.SEEK_SET)
     if len(raw) != SIDECAR_FOOTER_BYTES:
         raise ValueError("RFS graph footer is truncated")
     return raw.hex()
@@ -131,16 +143,23 @@ def _chunk_sha256_list(raw: memoryview, chunk_bytes: int) -> list[bytes]:
             for start in range(0, len(raw), chunk)]
 
 
-def _graph_expected_tensor_hashes(graph_path: Path, target_version: str) -> tuple[dict[str, str], dict[str, Any], str]:
-    reader = recursive_family.RFSRecursiveFamilyReader(
+def _graph_expected_tensor_hashes(
+    graph_path: Path, target_version: str, *, reader: Any | None = None,
+) -> tuple[dict[str, str], dict[str, Any], str]:
+    owns_reader = reader is None
+    active_reader = reader or recursive_family.RFSRecursiveFamilyReader(
         graph_path, verify_footer=False, cache_bytes=0
     )
     try:
-        if target_version not in reader.versions:
+        if Path(active_reader.path).resolve() != graph_path.resolve():
+            raise ValueError("W16.9 sidecar Reader path differs from the requested RFS graph")
+        if reader is not None and not bool(getattr(active_reader, "_footer_verified", False)):
+            raise ValueError("A shared W16.9 graph Reader must have verified the archive footer")
+        if target_version not in active_reader.versions:
             raise ValueError(f"Target version {target_version!r} is not present in the RFS graph")
         expected: dict[str, str] = {}
         schemas: dict[str, Any] = {}
-        for name, tensor in reader.tensors.items():
+        for name, tensor in active_reader.tensors.items():
             try:
                 expected[name] = str(tensor["sha256"][target_version])
             except Exception as exc:
@@ -149,9 +168,10 @@ def _graph_expected_tensor_hashes(graph_path: Path, target_version: str) -> tupl
                 "shape": [int(x) for x in tensor["shape"]],
                 "dtype": str(tensor["dtype"]).upper(),
             }
-        return expected, schemas, _graph_footer_hex(graph_path)
+        return expected, schemas, _graph_footer_hex(graph_path, reader=active_reader)
     finally:
-        reader.close()
+        if owns_reader:
+            active_reader.close()
 
 
 def _validate_cached_sidecar(
@@ -213,16 +233,20 @@ def _validate_cached_sidecar(
 
 def _build_or_load_sidecar(
     graph_path: Path, target_source: Path, sidecar_path: Path, *,
-    target_version: str, chunk_bytes: int,
+    target_version: str, chunk_bytes: int, reader: Any | None = None,
 ) -> tuple[dict[str, Any], bytes, bool, float]:
     started = time.perf_counter()
     chunk_bytes = _validate_chunk_bytes(chunk_bytes)
-    expected_hashes, schemas, graph_footer = _graph_expected_tensor_hashes(graph_path, target_version)
+    expected_hashes, schemas, graph_footer = _graph_expected_tensor_hashes(
+        graph_path, target_version, reader=reader
+    )
     cached = _validate_cached_sidecar(
         sidecar_path, graph_footer=graph_footer, target_version=target_version,
         chunk_bytes=chunk_bytes, expected_hashes=expected_hashes,
     )
     if cached is not None:
+        if _graph_footer_hex(graph_path) != graph_footer:
+            raise RuntimeError("RFS graph path changed while validating the cached W16.9 sidecar")
         manifest, digest_blob = cached
         return manifest, digest_blob, True, time.perf_counter() - started
 

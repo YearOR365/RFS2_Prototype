@@ -217,6 +217,8 @@ class W16E3StrictSHA256IntegrationTests(unittest.TestCase):
             self.assertEqual(verification["gpu_chunk_verified_parameter_count"], 1)
             self.assertEqual(verification["cpu_full_sha_verified_parameter_count"], 0)
             self.assertGreater(verification["sidecar_tensor_count"], 0)
+            self.assertTrue(verification["sidecar_graph_reader_reused"])
+            self.assertTrue(verification["sidecar_graph_footer_verified"])
             self.assertEqual(verification["target_tensor_data_d2h_bytes"], 0)
 
             tensor_reports = result.apply_report.get("tensor_reports", [])

@@ -262,3 +262,14 @@ DEFAULT_CHUNK_BYTES и CLI --hash-chunk-kib default обновлены с 16 KiB
 - Новый 4-KiB default ещё должен пройти полный Windows CUDA correctness runner 40/40. Не считать настройку аппаратно подтверждённой до этого повтора.
 
 JSON report пользователя: RFS2_W16_10_E3_CUDA_SHA256_BENCHMARK_*.json (12 rows, все PASS).
+
+
+## E3 runtime follow-up — reuse the verified graph Reader
+
+**Development change on the E3 branch:** the W16.10-E2/E3 production bridge already owns an RFSRecursiveFamilyReader opened with verify_footer=True. W16.9 sidecar preparation previously opened another Reader for the same archive with verify_footer=False, reparsing the manifest and validating the graph DAG before the production Reader repeated that work.
+
+The sidecar builder now accepts the caller's Reader. The E2/E3 bridge passes its existing Reader, and W16.9 requires that a shared Reader has a verified footer and references the same archive path. The footer value used to bind the sidecar is read from that Reader's already-open file handle; the path's footer is compared again before a cached sidecar is accepted or a new sidecar is persisted. The file cursor is restored after reading the footer.
+
+This removes the duplicate Reader construction/manifest/DAG validation in the bridge path. It does not disable or weaken whole-archive footer verification, change the .rfsrf format, alter chunk-hash semantics, or claim a measured speedup before the next full run.
+
+**Next major validation gate:** run the complete E3 Windows/CUDA integration once, including strict W16.9 sidecar cache-miss and cache-hit paths, all parameter integrity checks, Target D2H accounting, private Target publication, unchanged Base, and exact W16.5 oracle parity. Do not spend separate user runs validating individual patches.
