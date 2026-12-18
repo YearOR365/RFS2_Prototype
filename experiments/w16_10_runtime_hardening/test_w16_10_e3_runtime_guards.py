@@ -62,7 +62,8 @@ class W16E3RuntimeGuardTests(unittest.TestCase):
             )
 
     def test_supported_chunk_sizes_and_invalid_values(self):
-        for value in (64, 128, 16 * 1024, 1024 * 1024):
+        self.assertEqual(w169.DEFAULT_CHUNK_BYTES, 4 * 1024)
+        for value in (64, 128, 4 * 1024, 16 * 1024, 1024 * 1024):
             with self.subTest(value=value):
                 self.assertEqual(w169._validate_chunk_bytes(value), value)
         too_large_aligned = ((w169.MAX_SHA256_CHUNK_BYTES // 64) + 1) * 64
