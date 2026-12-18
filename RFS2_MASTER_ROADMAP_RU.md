@@ -336,7 +336,7 @@ User-run D09/D10/D11 coordinator report timestamp 2026-12-18T07:44:26.280963+00:
 D12/D14 extension is now added:
 - D12 lease-aware post-commit generation retirement; cleanup failure remains pending with attempt/error metadata and explicit retry, without rolling back the active Target.
 - D14 process-local idempotent commit replay; same transaction ID with a different Base/Target/request fingerprint is rejected.
-- Combined probe reruns D09/D10/D11 and adds D12 cleanup/deferred lease/retry tests and D14 replay/concurrent replay/collision tests. Expected 18 test methods.
+- Combined probe reruns D09/D10/D11 and adds D12 cleanup/deferred lease/retry tests and D14 replay/concurrent replay/collision tests. Expected 19 test methods, including the fail-closed requirement for an explicit transaction ID to carry a request/content fingerprint.
 - Runner: RUN_W16_10_D_D09_D10_D11_D12_D14_COORDINATOR_PROTOTYPE.bat.
 
 D12/D14 remain USER RUN REQUIRED / NOT ACCEPTED. The extension does not make idempotency durable across restarts; Executor snapshot integration, immutable tensor storage, and concurrent Reader I/O remain open. Do not change main.
