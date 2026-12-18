@@ -108,7 +108,7 @@ On-disk test archive: 2 tensor entries, 2 versions, 4 Target XOR leaves, 0 Targe
 
 **Что это доказывает:** D-B-01 теперь подтверждён на synthetic CPU regressions, реальной CUDA-памяти и полном on-disk Writer → Reader → leaf decoder → GPU apply → rollback → verify_all пути.
 
-**Что не доказывает:** полная D01–D14 fault matrix, W16.9 chunk-hash overlay внутри on-disk transaction test, concurrent inference visibility, concurrent updater serialization, cancellation и serving-level atomic publication. D09/D10/D11/D12/D14 требуют отдельных transaction/cancellation/lock/cleanup seams. W16.10-D остаётся экспериментально незавершённым до прохождения применимых fault cases и явной классификации N/A.
+**Что не доказывает:** полная D01–D14 fault matrix, W16.9 chunk-hash overlay внутри on-disk transaction test, concurrent inference visibility, concurrent updater serialization, cancellation и serving-level atomic publication. D09/D10/D11/D12/D14 требуют отдельных transaction/cancellation/lock/cleanup seams. По user-run report от 2026-12-18 D01/D02/D03/D07/D08 теперь PASS; D04/D05/D06 подготовлены как следующая локальная волна, но ещё не запускались. W16.10-D остаётся незавершённым.
 
 Локальный W16.7 patch SHA-256: `1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061`; pristine `.w16_10_db01.bak` сохранён у пользователя. Патч не влит в `main`.
 
@@ -266,7 +266,7 @@ Tile8 и LM Head Last Token остаются backend оптимизациями 
 
 Работаем в таком порядке:
 
-1. **Завершить применимую часть W16.10-D fault matrix:** следующий конкретный прогон — D01/D02/D03/D07/D08 через `RUN_W16_10_D_READER_WORKER_FAULT_PROBES.bat`; затем отдельно D04/D05/D06. D13 уже имеет guarded patch + CPU/GPU evidence; D-B-01 имеет CPU, GPU и on-disk Writer/Reader/rollback evidence.
+1. **Завершить применимую часть W16.10-D fault matrix:** D01/D02/D03/D07/D08 подтверждены user-run JSON report (PASS); следующий конкретный прогон — D04/D05/D06 через `RUN_W16_10_D_D04_D05_D06_FAULT_PROBES.bat`. D13 имеет guarded patch + CPU/GPU evidence; D-B-01 имеет CPU, GPU и on-disk Writer/Reader/rollback evidence.
 2. **Спроектировать недостающие transaction seams для D09–D12 и D14:** cancellation, commit arbitration, concurrent switch serialization, cleanup-after-commit и idempotent commit. До появления API не ставить PASS; явно документировать NOT APPLICABLE / NOT TESTED.
 3. **Повторить W16.9 baseline и закрыть instrumentation gaps:** cold archive open, Base load, first materialization, Base→Target switch, warm switch, provenance/strict readback и inference parity на одинаковом hardware/checkpoint.
 4. **После fault acceptance и performance measurements выбрать одно узкое место** и исправлять только его, повторяя полный integrity/parity regression.
@@ -299,3 +299,10 @@ RFS2 можно считать доказавшей свою основную и
 6. воспроизводимую интеграцию хотя бы с одним полноценным model executor.
 
 **Финальная формула проекта: RFS2 хранит не просто модели — RFS2 управляет семействами их представлений и обновлений и подаёт нужную версию в исполняющую систему.**
+
+
+### W16.10-D user-run update — 2026-12-18
+
+D01 footer, D02 payload, D03 manifest leaf SHA descriptor, D07 Reader short read and D08 CUDA decoder-worker exception all PASS in the user's on-device report. D08 confirms first-parameter GPU commit followed by worker failure, reverse rollback \`second → first\`, both Base SHA exact, 2 trust tokens restored, worker pool drained and Reader \`verify_all()\` successful. Environment: GTX 1650 SM75 / PyTorch 2.5.1+cu121 / CUDA 12.1.
+
+Next: execute the separately prepared D04 CUDA SHA backend failure, D05 CUDA allocation OOM fallback and D06 host MemoryError after partial GPU commit. D09–D12/D14 remain not tested/not applicable until the required public APIs and transaction seams exist.
