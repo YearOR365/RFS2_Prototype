@@ -423,3 +423,10 @@ This is not a production integration: payload immutability is a caller contract;
 The user ran the isolated D09/D10 coordinator on the target Windows/Python 3.11.9 setup: PASS_D09_D10_COORDINATOR_PROTOTYPE, 6/6, zero failures/errors, exit code 0. Evidence covers cancel checkpoints, drain-before-staging-cleanup, cleanup failure fail-closed, cancel/commit winners, and barrier contention. This is prototype validation, not production serving-runtime acceptance.
 
 An isolated D11 increment adds expected-generation CAS and generation leases with retired-generation tracking. Four new tests and a commit-pinned BAT runner are prepared; D11 has not yet been run by the user. It does not deep-freeze payloads, integrate the real executor, or protect concurrent Reader file cursor/LRU operations. D09/D10 production integration and D11 acceptance remain open. No W16.5–W16.9 source module was modified.
+
+
+## D09/D10/D11 user Windows prototype result — 2026-12-18
+
+User JSON timestamp: 2026-12-18T07:44:26.280963+00:00: \`PASS_D09_D10_D11_COORDINATOR_PROTOTYPE\`, 11 tests, zero failures/errors, exit code 0. All D09 cancellation/drain/cleanup, D10 arbitration and D11 CAS/generation lease tests passed. In particular, the two-switch same-generation test produced exactly one commit; leased readers retained the prior generation; repeated concurrent close decremented the lease count once.
+
+This is isolated stdlib prototype evidence, not production W16.5–W16.9 integration. Published payload immutability remains caller-enforced; Executor snapshot use and concurrent Reader seek/read/cache safety remain untested. No production modules were modified. D12 cleanup manager and D14 idempotent commit remain open.
