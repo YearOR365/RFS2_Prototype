@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local environments
+.venv/
+venv/
+env/
+
+# Build outputs
+build/
+dist/
+*.egg-info/
+
+# Temporary/editor files
+*.tmp
+*.part
+*.swp
+*.bak
+*~
+
+# Local profiling output (do not ignore named, reviewed evidence files)
+*.prof
+*.pstats
