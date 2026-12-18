@@ -313,3 +313,10 @@ D05 CUDA tile-allocation OOM fallback PASS: GPU path disabled after injected all
 
 D04 did not execute because the CUDA extension build environment could not find `cl.exe` in PATH (`C++ host compiler was not found in PATH`). This is BLOCKED, not a runtime failure and not PASS. A separate runner `RUN_W16_10_D04_RETRY_WITH_MSVC_ENV.bat` now activates Visual Studio's x64 Developer Environment via `VsDevCmd.bat`, verifies `cl.exe`, and reruns the pinned D04-D06 harness. Retry prepared, not yet executed.
 
+
+
+### W16.10-D D04-D06 retry user-run update — 2026-12-18 07:23 UTC
+
+**D04/D05/D06 all PASS** in user-run JSON report (`PASS_D04_D05_D06`, exit code 0). D04's real compiled CUDA SHA extension loaded and passed KAT; one injected failure at `sha256_chunks` dispatch boundary after self-test caused fail-closed trust-token invalidation, while tiled XOR recovery restored exact Base SHA and Reader `verify_all()` passed. D05 deterministic CUDA tile allocation OOM correctly disabled GPU XOR and used W16.6 for both tensors with exact Target SHA. D06 injected host MemoryError after a real first CUDA Target commit triggered rollback `second → first`, exact Base hashes, two restored trust tokens, `RESTORED_BASE` and successful Reader verification. D05 is not a physical all-VRAM exhaustion test; D04 does not simulate illegal native-kernel access/context damage.
+
+Together with the earlier user-run D01/D02/D03/D07/D08 report, the applicable D01–D08 fault probes now have PASS evidence. **Next roadmap task:** design and implement the missing cancellation/transaction/concurrency/cleanup/idempotence seams needed to test D09–D12 and D14. Keep them NOT TESTED until those seams exist and their fault probes pass. D13 and D-B-01 remain separately scoped evidence, not proof of full W16.10-D acceptance. Do not modify `main` or merge branches as part of this work.
