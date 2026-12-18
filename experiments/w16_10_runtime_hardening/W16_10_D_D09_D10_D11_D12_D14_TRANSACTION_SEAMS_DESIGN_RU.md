@@ -270,3 +270,15 @@ Runner: \`RUN_W16_10_D_D09_D10_D11_GENERATION_LEASE_PROTOTYPE.bat\`. Expected su
 
 
 D11 implementation detail: GenerationLease now protects its one-time close transition with a per-lease lock. The D11 suite includes two concurrent close callers and requires only one generation lease decrement. Runner pin updated to the same commit containing both the coordinator and tests.
+
+
+## 13. User Windows run result — D09/D10/D11: PASS
+
+User JSON timestamp: 2026-12-18T07:44:26.280963+00:00. The D09/D10/D11 generation-lease prototype completed 11/11 tests with zero failures/errors and exit code 0.
+
+Validated:
+- D09 cancellation checkpoints, worker drain before staging cleanup, and fail-closed cleanup error;
+- D10 cancel/commit linearization in both explicit winner paths and a barrier contention run;
+- D11 expected-generation CAS (one of two same-base requests wins), old-generation lease retention, stable reader snapshot across pointer publication, stale request rebase, and thread-safe idempotent lease close.
+
+This closes only the isolated stdlib prototype test layer. The report explicitly says no production source change, no W16.5–W16.9 integration, no inference atomicity claim, and no concurrent Reader file cursor/cache test. Published payload immutability remains a caller contract. D12 cleanup/retirement and D14 idempotency are the next prototype increments; serving/executor integration is still required for production acceptance.
