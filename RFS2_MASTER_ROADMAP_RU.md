@@ -108,7 +108,7 @@ On-disk test archive: 2 tensor entries, 2 versions, 4 Target XOR leaves, 0 Targe
 
 **Что это доказывает:** D-B-01 теперь подтверждён на synthetic CPU regressions, реальной CUDA-памяти и полном on-disk Writer → Reader → leaf decoder → GPU apply → rollback → verify_all пути.
 
-**Что не доказывает:** полная D01–D14 fault matrix, W16.9 chunk-hash overlay внутри on-disk transaction test, concurrent inference visibility, production serving-level atomic publication и concurrent Reader file I/O. По user-run reports D01–D08 имеют PASS evidence; D09/D10/D11 изолированный stdlib coordinator прошёл Windows/Python 3.11.9: 11/11. Это prototype PASS, не production acceptance. D12 retirement cleanup/retry и D14 process-local idempotency prototype добавлены; их combined 19-test run ожидает пользователя. D14 не обещает exactly-once после process restart. Executor generation lease integration, immutable payload enforcement и Reader concurrency остаются непроверенными.
+**Что не доказывает:** полная D01–D14 fault matrix, W16.9 chunk-hash overlay внутри on-disk transaction test, concurrent inference visibility, production serving-level atomic publication и concurrent Reader file I/O. По user-run reports D01–D08 имеют PASS evidence; D09/D10/D11 изолированный stdlib coordinator прошёл Windows/Python 3.11.9: 11/11. Это prototype PASS, не production acceptance. D12 retirement cleanup/retry и D14 process-local idempotency prototype добавлены; их combined Windows/Python 3.11.9 run завершился 19/19 PASS (2026-12-18T07:53:49.072075+00:00). D14 не обещает exactly-once после process restart. Executor generation lease integration, immutable payload enforcement и Reader concurrency остаются непроверенными.
 
 Локальный W16.7 patch SHA-256: `1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061`; pristine `.w16_10_db01.bak` сохранён у пользователя. Патч не влит в `main`.
 
@@ -266,8 +266,8 @@ Tile8 и LM Head Last Token остаются backend оптимизациями 
 
 Работаем в таком порядке:
 
-1. **Продолжить W16.10-D fault hardening:** D01–D08 имеют user-run JSON PASS evidence; D09/D10/D11 isolated coordinator прошёл Windows/Python 3.11.9 run (11/11). D12 retirement/cleanup-retry и D14 transaction-ID idempotency prototype добавлены; caller-supplied transaction ID требует request/content fingerprint; следующий шаг — прогнать RUN_W16_10_D_D09_D10_D11_D12_D14_COORDINATOR_PROTOTYPE.bat (19 tests). Всё пока prototype-level: production Executor integration, immutable payload enforcement и concurrent Reader I/O не доказаны.
-2. **После D12/D14 prototype run перейти к serving-boundary integration:** подключить immutable ModelGeneration и GenerationLease к конкретному Executor API; доказать, что весь inference request использует одно поколение; отдельно сериализовать Reader seek/read/cache/stats или открыть независимый Reader на transaction. Только затем готовить production D09–D12/D14 acceptance. Durable idempotency across restart требует отдельного persistent transaction journal.
+1. **Продолжить W16.10-D fault hardening:** D01–D08 имеют user-run JSON PASS evidence; D09/D10/D11 isolated coordinator прошёл Windows/Python 3.11.9 run (11/11). D12 retirement/cleanup-retry и D14 transaction-ID idempotency prototype добавлены; caller-supplied transaction ID требует request/content fingerprint; все 19 изолированных CPU tests прошли на Windows/Python 3.11.9; следующий шаг — prototype request-scoped Executor adapter с одним GenerationLease на весь inference request. Всё пока prototype-level: production Executor integration, immutable payload enforcement и concurrent Reader I/O не доказаны.
+2. **После D12/D14 prototype PASS перейти к serving-boundary integration:** подключить immutable ModelGeneration и GenerationLease к конкретному Executor API; доказать, что весь inference request использует одно поколение; отдельно сериализовать Reader seek/read/cache/stats или открыть независимый Reader на transaction. Только затем готовить production D09–D12/D14 acceptance. Durable idempotency across restart требует отдельного persistent transaction journal.
 3. **Повторить W16.9 baseline и закрыть instrumentation gaps:** cold archive open, Base load, first materialization, Base→Target switch, warm switch, provenance/strict readback и inference parity на одинаковом hardware/checkpoint.
 4. **После fault acceptance и performance measurements выбрать одно узкое место** и исправлять только его, повторяя полный integrity/parity regression.
 5. **Затем перейти к Этапу 2 — N-version Recursive Family Graph:** builder для 3+ checkpoint, branching, multi-hop restore и совместимость schema; не подключать HEL к Family до надёжной двухверсионной базы.
@@ -340,3 +340,10 @@ D12/D14 extension is now added:
 - Runner: RUN_W16_10_D_D09_D10_D11_D12_D14_COORDINATOR_PROTOTYPE.bat.
 
 D12/D14 remain USER RUN REQUIRED / NOT ACCEPTED. The extension does not make idempotency durable across restarts; Executor snapshot integration, immutable tensor storage, and concurrent Reader I/O remain open. Do not change main.
+
+
+### W16.10-D transaction prototypes — D09/D10/D11/D12/D14 Windows PASS — 2026-12-18
+
+User-run report timestamp 2026-12-18T07:53:49.072075+00:00: PASS_D09_D10_D11_D12_D14_COORDINATOR_PROTOTYPE, 19 tests, 0 failures, 0 errors, exit code 0. D09 cancellation/drain/cleanup, D10 linearizable cancel/commit, D11 CAS/generation leases, D12 lease-aware post-commit cleanup/retry, and D14 process-local idempotent commit/fingerprint collision rejection all passed.
+
+This remains isolated stdlib CPU prototype evidence: no W16.5–W16.9 integration; no real CUDA/archive/Executor inference; no concurrent Reader I/O; no durable exactly-once across restart; payload immutability remains a caller contract. Production acceptance stays open. Next step: prototype a request-scoped Executor adapter which acquires exactly one GenerationLease and retains it until synchronous inference (or an explicitly awaited completion) is finished. The existing sequential mutable Parameter.copy_() transition cannot be advertised as atomic inference publication. Keep main unchanged.
