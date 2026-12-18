@@ -292,6 +292,6 @@ Added:
 - experiments/w16_10_runtime_hardening/RUN_W16_10_D_D09_D10_D11_D12_D14_COORDINATOR_PROTOTYPE.bat
 - experiments/w16_10_runtime_hardening/W16_10_D_D12_D14_RETIREMENT_IDEMPOTENCY_PROTOTYPE_RU.md
 
-The combined runner re-executes D09/D10/D11 and adds D12 lease-aware retirement cleanup/retry plus D14 process-local idempotent commit and ID collision rejection. Expected total is 18 CPU test methods. The BAT downloads four source/test files from a fixed commit and writes JSON into the existing reports directory.
+The combined runner re-executes D09/D10/D11 and adds D12 lease-aware retirement cleanup/retry plus D14 process-local idempotent commit and ID collision rejection. Expected total is 19 CPU test methods. The BAT downloads four source/test files from a fixed commit and writes JSON into the existing reports directory.
 
 D12/D14 status: IMPLEMENTED IN ISOLATED PROTOTYPE / USER RUN REQUIRED / NOT ACCEPTED. No local or target-Windows PASS is claimed yet. No production modules or main were changed.
