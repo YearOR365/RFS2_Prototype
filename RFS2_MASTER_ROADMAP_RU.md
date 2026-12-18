@@ -266,7 +266,7 @@ Tile8 и LM Head Last Token остаются backend оптимизациями 
 
 Работаем в таком порядке:
 
-1. **Завершить применимую часть W16.10-D fault matrix:** D01/D02/D03/D07/D08 и D05/D06 подтверждены user-run JSON reports (PASS); следующий прогон — `RUN_W16_10_D04_RETRY_WITH_MSVC_ENV.bat`, чтобы активировать MSVC x64 и закрыть D04. D13 имеет guarded patch + CPU/GPU evidence; D-B-01 имеет CPU, GPU и on-disk Writer/Reader/rollback evidence.
+1. **Продолжить W16.10-D fault hardening:** D01/D02/D03/D04/D05/D06/D07/D08 подтверждены user-run JSON reports (PASS), включая реальный CUDA SHA extension load + KAT в D04. Следующая задача — реализовать transaction/cancellation/concurrency/cleanup/idempotency seams для D09/D10/D11/D12/D14 по проекту `experiments/w16_10_runtime_hardening/W16_10_D_D09_D10_D11_D12_D14_TRANSACTION_SEAMS_DESIGN_RU.md`. До реализации API и fault probes эти случаи остаются NOT TESTED; D13 и D-B-01 сохраняют отдельные scope limits.
 2. **Спроектировать недостающие transaction seams для D09–D12 и D14:** cancellation, commit arbitration, concurrent switch serialization, cleanup-after-commit и idempotent commit. До появления API не ставить PASS; явно документировать NOT APPLICABLE / NOT TESTED.
 3. **Повторить W16.9 baseline и закрыть instrumentation gaps:** cold archive open, Base load, first materialization, Base→Target switch, warm switch, provenance/strict readback и inference parity на одинаковом hardware/checkpoint.
 4. **После fault acceptance и performance measurements выбрать одно узкое место** и исправлять только его, повторяя полный integrity/parity regression.
