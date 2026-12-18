@@ -96,6 +96,22 @@
 
 Режим provenance в W16.8/W16.9 проверяет цепочку происхождения (аутентифицированные метаданные/базу, целостность Delta leaf и детерминированный GPU XOR), но не вычисляет SHA-256 конечного GPU-тензора прямым чтением результата обратно на CPU. Для этого предусмотрен отдельный strict readback контроль. Эти два режима должны оставаться явно различимыми.
 
+### 4.3 W16.10-D Runtime Hardening — актуальные результаты на 2026-12-18
+
+В дополнение к W16.10-A/B/C и D13 evidence, для D-B-01 локально применён guarded W16.7 model transaction patch. Пользователь подтвердил:
+- существующие W16.7 regression tests: 10/10 PASS;
+- D-B-01 model transaction CPU tests: 4/4 PASS;
+- targeted real-CUDA transaction integration на GTX 1650 SM75: PASS; два CUDA-параметра Target-коммитятся tiled XOR, injected fault после второго commit приводит к W16.6 reverse recovery `second → first`, Base SHA и два trust token восстановлены;
+- on-disk `.rfsrf` integration: штатные `RFSRecursiveFamilyWriter` и `RFSRecursiveFamilyReader`, временный архив, footer/manifest validation, отключённый Reader cache, disk leaf decode, W16.7 CUDA XOR, injected fault, W16.6 rollback и `reader.verify_all()` для Base/Target — PASS.
+
+On-disk test archive: 2 tensor entries, 2 versions, 4 Target XOR leaves, 0 Target FULL leaves; 39,065 encoded Delta bytes прочитано с диска; GPU XOR — 2 tensors / 4 kernels / 4 MiB; CPU fallback 0; оба Target SHA и оба восстановленных Base SHA совпали. Временный архив удалён после теста; рабочие checkpoints/archives не менялись.
+
+**Что это доказывает:** D-B-01 теперь подтверждён на synthetic CPU regressions, реальной CUDA-памяти и полном on-disk Writer → Reader → leaf decoder → GPU apply → rollback → verify_all пути.
+
+**Что не доказывает:** полная D01–D14 fault matrix, W16.9 chunk-hash overlay внутри on-disk transaction test, concurrent inference visibility, concurrent updater serialization, cancellation и serving-level atomic publication. D09/D10/D11/D12/D14 требуют отдельных transaction/cancellation/lock/cleanup seams. W16.10-D остаётся экспериментально незавершённым до прохождения применимых fault cases и явной классификации N/A.
+
+Локальный W16.7 patch SHA-256: `1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061`; pristine `.w16_10_db01.bak` сохранён у пользователя. Патч не влит в `main`.
+
 ### 4.3 Отдельная линия HEL 3B / Ministral
 
 HEL 3B — модельный исполнитель и испытательный backend, а не определение всей архитектуры RFS2.
@@ -250,11 +266,11 @@ Tile8 и LM Head Last Token остаются backend оптимизациями 
 
 Работаем в таком порядке:
 
-1. **Собрать W16.9 baseline dossier:** сохранить исходный JSON, точные версии кода/окружения, команды запуска, проверить все поля version switch, отдельно зафиксировать provenance и strict readback.
-2. **Сделать W16.10 instrumentation:** добавить единую временную шкалу этапов и счётчики памяти/передач/декодирования, не меняя алгоритм.
-3. **Повторить baseline и локализовать цену graph load / version switch.**
-4. **После измерений выбрать одно узкое место и исправлять только его**, повторяя полный integrity/parity regression.
-5. **Параллельно формализовать schema N-version graph**, но не интегрировать её до получения надёжной двухверсионной базы.
+1. **Завершить применимую часть W16.10-D fault matrix:** изолированно проверить D01–D08 и зафиксировать результаты каждого теста; D13 уже имеет guarded patch + CPU/GPU evidence; D-B-01 имеет CPU, GPU и on-disk Writer/Reader/rollback evidence.
+2. **Спроектировать недостающие transaction seams для D09–D12 и D14:** cancellation, commit arbitration, concurrent switch serialization, cleanup-after-commit и idempotent commit. До появления API не ставить PASS; явно документировать NOT APPLICABLE / NOT TESTED.
+3. **Повторить W16.9 baseline и закрыть instrumentation gaps:** cold archive open, Base load, first materialization, Base→Target switch, warm switch, provenance/strict readback и inference parity на одинаковом hardware/checkpoint.
+4. **После fault acceptance и performance measurements выбрать одно узкое место** и исправлять только его, повторяя полный integrity/parity regression.
+5. **Затем перейти к Этапу 2 — N-version Recursive Family Graph:** builder для 3+ checkpoint, branching, multi-hop restore и совместимость schema; не подключать HEL к Family до надёжной двухверсионной базы.
 
 HEL 3B текущий рабочий runtime не переписывать в рамках этапа 0/1. Tile8 kernel зафиксировать как текущий выбранный вариант; LM Head Last Token оставить включённым после пройденного A/B. Любые дальнейшие изменения — только отдельными проверяемыми патчами и с backup.
 
