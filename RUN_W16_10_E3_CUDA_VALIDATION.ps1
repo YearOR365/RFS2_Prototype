@@ -111,8 +111,6 @@ try {
         $NvccText = $NvccOutput -join " "
         $ReleaseMarker = "release "
         $ReleaseIndex = $NvccText.IndexOf($ReleaseMarker, [StringComparison]::OrdinalIgnoreCase)
-            throw "Could not parse the CUDA Toolkit version from nvcc output: $NvccText"
-        }
         if ($ReleaseIndex -lt 0) { throw "Could not parse the CUDA Toolkit version from nvcc output: $NvccText" }
         $VersionTail = $NvccText.Substring($ReleaseIndex + $ReleaseMarker.Length).TrimStart()
         $NvccVersion = ($VersionTail -split "[,\s]")[0]
