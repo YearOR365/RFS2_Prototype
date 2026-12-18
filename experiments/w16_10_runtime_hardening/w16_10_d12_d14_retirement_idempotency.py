@@ -69,12 +69,14 @@ class CoordinatorD12D14(Coordinator):
             raise ValueError("target version is required")
         with self._cv:
             expected_id = self._active.generation_id if expected is None else expected
-            txid = transaction_id or f"rfs2-tx-{uuid4().hex}"
+            txid = f"rfs2-tx-{uuid4().hex}" if transaction_id is None else transaction_id
             if not isinstance(txid, str) or not txid.strip():
                 raise ValueError("transaction_id must be a non-empty string")
+            if request_fingerprint is not None and (
+                not isinstance(request_fingerprint, str) or not request_fingerprint
+            ):
+                raise ValueError("request_fingerprint must be a non-empty string when supplied")
             fingerprint = f"generation={expected_id};target={target};request={request_fingerprint or ''}"
-            if not isinstance(fingerprint, str) or not fingerprint:
-                raise ValueError("request_fingerprint must be a non-empty string")
             if txid in self._tx:
                 previous = self._request_fingerprints[txid]
                 if previous != fingerprint:
