@@ -285,14 +285,27 @@ Patcher требует exact original W16.7 SHA и supporting SHA для W16.5/W
 
 **После пользовательского локального прогона:** W16.7 guarded patch APPLIED; patcher source identity gate passed; `10/10` существующих W16.7 tests PASS; `4/4` новых model-transaction tests PASS. Локальный patched W16.7 SHA-256 подтверждён пользователем: `1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061`. Pristine backup сохранён рядом с модулем.
 
-Следующий тест подготовлен, но ещё не выполнен: `experiments/w16_10_runtime_hardening/w16_10_db01_gpu_integration_probe.py` + `RUN_W16_10_D_B01_GPU_INTEGRATION.bat`. Он выполняет настоящий W16.7 tiled CUDA XOR на двух CUDA-параметрах по 2 MiB, внедряет fault после второго Target commit и проверяет reverse W16.6 recovery, точные Base SHA-256 и восстановление двух trust tokens. Граф/Reader синтетические in-memory; настоящий `.rfsrf` не открывается. W16.9 custom CUDA chunk-hash overlay отдельно не запускается.
+GPU integration test выполнен пользователем и завершился `PASS_GPU_D_B01_TRANSACTION_INTEGRATION` на GTX 1650 SM75 (Python 3.11.9, PyTorch 2.5.1+cu121). Проверено: два GPU-параметра по 2 MiB прошли настоящий W16.7 tiled XOR (4 CUDA kernels, 4 MiB обработано, CPU fallback 0); Target SHA-256 совпали; после injected fault после второго Target commit W16.6 восстановил параметры в порядке `second → first`; оба Base SHA-256 совпали и оба trust tokens восстановлены; состояние `RESTORED_BASE`. Source identity gate прошёл для W16.5–W16.9 и обоих test modules.
 
-Итого: patch и CPU regression suite приняты по локальному пользовательскому результату; GPU integration ожидает пользовательский report. Source patch остаётся локальным изменением пользователя; GitHub branch содержит тестовый harness/docs, но не изменённый production W16.7. `main` не менялась. Не утверждать full D01-D14 acceptance. Ограничения failure rollback на границе синхронного apply сохраняются: concurrent inference isolation, updater concurrency и serving-level publication не реализованы.
+Итого: patch и CPU regression suite приняты по локальному пользовательскому результату; GPU integration ожидает пользовательский report. Source patch остаётся локальным изменением пользователя; GitHub branch содержит тестовый harness/docs, но не изменённый production W16.7. `main` не менялась. Не утверждать full D01-D14 acceptance. Доказательство GPU всё ещё использует synthetic in-memory Reader/graph; настоящий `.rfsrf` Reader→Decoder→Runtime путь не проверен. W16.9 CUDA chunk-hash overlay и concurrent inference visibility отдельно не проверялись. Ограничения failure rollback на границе синхронного apply сохраняются: concurrent inference isolation, updater concurrency и serving-level publication не реализованы.
 
 ### GPU integration harness — первая попытка и correction
 
 Первая попытка пользовательского запуска `w16_10_db01_gpu_integration_probe.py` завершилась на построении synthetic fixture: `UnboundLocalError: cannot access local variable 'offset' where it is not associated with a value`. До создания тестовых GPU-параметров и до вызова W16.7 tiled CUDA XOR выполнение не дошло. Результат классифицируется как HARNESS_SETUP_ERROR, не Runtime defect и не integration PASS.
 
-Исправление: добавлен `nonlocal offset` в `GpuModel.__init__`; BAT обновлён на новый commit-pinned probe. Повторный запуск ожидается. Исходники Runtime на локальной машине не изменялись этим исправлением.
+Исправление: добавлен `nonlocal offset` в `GpuModel.__init__`; BAT обновлён на новый commit-pinned probe. После исправления повторный запуск завершился `PASS_GPU_D_B01_TRANSACTION_INTEGRATION` (см. следующий раздел). Исходники Runtime на локальной машине не изменялись этим исправлением.
 
 Исходный W16.6 reverse helper проверен по коду: для CUDA parameter без pinned buffer используется pageable D2H staging, Base SHA verification, host-side Delta/replacement assembly + Target SHA verification, затем H2D `copy_` и CUDA synchronize. Именно этот путь будет задействован в failure rollback probe.
+
+
+### Пользовательский GPU результат после исправления harness
+
+Второй запуск от 2026-12-18 04:30:03 UTC: \`PASS_GPU_D_B01_TRANSACTION_INTEGRATION\`, exit code 0, GTX 1650 SM75, PyTorch 2.5.1+cu121.
+
+Target path: 2 CUDA параметра, 4 CUDA XOR kernels, 1 MiB tile, 4 MiB GPU XOR, CPU fallback 0. Оба Target SHA-256 совпали с ожидаемыми значениями, обе Target trust tokens валидны.
+
+Rollback path: injected fault после второго подтверждённого GPU Target commit; W16.6 reverse apply восстановил параметры в порядке second → first. Оба наблюдаемых Base SHA-256 совпали с ожидаемыми; exact Base bytes = true; trust tokens restored = 2; model state = RESTORED_BASE; исключение помечено RESTORED_BASE.
+
+Scope остаётся ограниченным: synthetic in-memory Recursive Family Reader/graph, real .rfsrf не открывался, W16.9 CUDA chunk-hash overlay не запускался, concurrent inference visibility не тестировалась. Archive/checkpoint/production source не изменялись.
+
+D-B-01 synthetic CPU + real GPU transaction evidence пройдены. Следующий integration boundary — полноценный on-disk .rfsrf Reader/decoder/apply/rollback test. Нельзя объявлять full W16.10-D acceptance или atomic visibility.
