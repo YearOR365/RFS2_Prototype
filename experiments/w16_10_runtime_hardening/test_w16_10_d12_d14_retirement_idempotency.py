@@ -76,7 +76,7 @@ class D12Tests(unittest.TestCase):
 
     def test_cleanup_waits_for_old_generation_lease_then_retires(self):
         cleaned = []
-        c = CoordinatorD12D14("base", "base")
+        c = CoordinatorD12D14("base", "base", initial_retire_cleanup=cleaned.append)
         lease = c.acquire_active_generation()
         self.assertEqual(lease.generation.version_id, "base")
 
@@ -137,6 +137,43 @@ class D14Tests(unittest.TestCase):
         self.assertFalse(first.cleanup_pending)
         self.assertEqual(c.active.version_id, "target")
         self.assertEqual(c.commit_count, 1)
+
+    def test_concurrent_duplicate_commit_returns_one_stored_result(self):
+        c = CoordinatorD12D14("base", "base")
+        tx = c.begin(
+            "target",
+            expected=0,
+            transaction_id="concurrent-duplicate-commit",
+            request_fingerprint="sha256:target",
+        )
+        c.prepare(tx)
+        c.attach(tx, {"weights": "target"}, cleanup=lambda _: None)
+        c.ready(tx)
+
+        gate = __import__("threading").Barrier(3)
+        results = []
+        errors = []
+        def contender():
+            gate.wait(5)
+            try:
+                results.append(c.commit(tx))
+            except BaseException as exc:
+                errors.append(f"{type(exc).__name__}: {exc}")
+
+        a = __import__("threading").Thread(target=contender)
+        b = __import__("threading").Thread(target=contender)
+        a.start()
+        b.start()
+        gate.wait(5)
+        a.join(5)
+        b.join(5)
+        self.assertFalse(a.is_alive())
+        self.assertFalse(b.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 2)
+        self.assertIs(results[0], results[1])
+        self.assertEqual(c.commit_count, 1)
+        self.assertEqual(c.active.generation_id, 1)
 
     def test_same_transaction_id_with_different_request_fingerprint_is_rejected(self):
         c = CoordinatorD12D14("base", "base")
