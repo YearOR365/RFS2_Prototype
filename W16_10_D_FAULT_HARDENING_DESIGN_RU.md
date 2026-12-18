@@ -535,7 +535,7 @@ Overall: `PASS_GPU_D_B01_TRANSACTION_INTEGRATION`, exit code 0.
 
 D01–D03 corruptions применяются только к временным copies. D08 использует real CUDA W16.7/W16.6 и настоящий Reader с cache=0. Исходный archive fixture после тестов проверяется по SHA. Потребительские archives/checkpoints и production source не меняются.
 
-Статус: D01/D02/D03/D07/D08 USER RUN PASS (2026-12-18); D04–D06 HARNESS PREPARED / USER RUN REQUIRED. D09–D12/D14 требуют недостающих API/seams и должны классифицироваться явно, не как PASS.
+Статус: D01/D02/D03/D07/D08 и D05/D06 USER RUN PASS (2026-12-18); D04 BLOCKED по MSVC PATH, retry harness подготовлен. D09–D12/D14 требуют недостающих API/seams и должны классифицироваться явно, не как PASS.
 
 ## User run result — 2026-12-18 04:52 UTC
 
@@ -556,3 +556,15 @@ Temporary production-Writer archive: 4,238,155 bytes; SHA-256 `ba778bbfd39c4da51
 Pinned W16.5–W16.9 and test-source hashes matched. Observed local `rfs2/recursive_family.py` SHA-256: `6d60488d75ad2e535a98f5f26cf54c66a1390c49a2eb039a610a925069e3a500`.
 
 This closes only D01/D02/D03/D07/D08. D04/D05/D06 are the next prepared wave; D09–D12/D14 remain blocked on missing APIs/seams and must not be marked PASS.
+
+## User run result — 2026-12-18 06:02 UTC (D04-D06 wave)
+
+JSON report timestamp: `2026-12-18T06:02:32.821765+00:00`. Pinned source identities all matched. Environment remained Python 3.11.9 / PyTorch 2.5.1+cu121 / CUDA 12.1 / GTX 1650 SM75.
+
+- **D05 PASS:** one-shot CUDA tile allocation OOM was caught and reported; GPU XOR disabled; both tensors took W16.6 fallback; both Target SHA-256 matched; Reader `verify_all()` passed. This demonstrates the designed initial tile-allocation fallback, not physical exhaustion of all VRAM.
+- **D06 PASS:** first tensor committed on CUDA; injected host `MemoryError` during second tensor's W16.6 Delta staging; transaction rollback order `second → first`; both Base SHA-256 exact; two Base trust tokens restored; model state `RESTORED_BASE`; Reader `verify_all()` passed.
+- **D04 BLOCKED:** `_cuda_toolchain_status()` reported `C++ host compiler was not found in PATH`. Native CUDA SHA extension build/self-test and injected SHA-failure rollback were not reached. This is an environment discovery/build prerequisite, not a demonstrated D04 runtime failure.
+
+Overall: `PARTIAL_D04_D05_D06` / exit code 2. D05 and D06 are closed PASS; D04 remains BLOCKED and cannot be counted as PASS.
+
+A dedicated retry launcher `RUN_W16_10_D04_RETRY_WITH_MSVC_ENV.bat` was added. It locates Visual Studio Build Tools with the VC x86/x64 component, activates `VsDevCmd.bat -arch=x64 -host_arch=x64`, verifies `cl.exe`, then reruns the same pinned D04-D06 probe. D05/D06 rerun as regression checks. This retry is PREPARED / NOT RUN.
