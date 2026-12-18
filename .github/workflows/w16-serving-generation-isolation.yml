@@ -1,0 +1,35 @@
+name: W16.10-D Serving Generation Isolation
+
+on:
+  push:
+    branches:
+      - "rfs2/w16-10-d-fault-hardening"
+    paths:
+      - "experiments/w16_10_runtime_hardening/w16_10_serving_generation_isolation.py"
+      - "experiments/w16_10_runtime_hardening/test_w16_10_serving_generation_isolation.py"
+      - ".github/workflows/w16-serving-generation-isolation.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  serving-generation-isolation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout branch commit
+        uses: actions/checkout@v4
+        with:
+          ref: \${{ github.sha }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile prototype and tests
+        run: |
+          python -m py_compile \
+            experiments/w16_10_runtime_hardening/w16_10_serving_generation_isolation.py \
+            experiments/w16_10_runtime_hardening/test_w16_10_serving_generation_isolation.py
+      - name: Run serving generation isolation tests
+        working-directory: experiments/w16_10_runtime_hardening
+        run: python -u test_w16_10_serving_generation_isolation.py
