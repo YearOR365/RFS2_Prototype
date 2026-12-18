@@ -262,5 +262,87 @@ class TorchExecutorIntegrationTests(unittest.TestCase):
             runtime.close()
 
 
+
+    @unittest.skipUnless(
+        torch is not None and torch.cuda.is_available(),
+        "CUDA device unavailable; CPU PyTorch CI covers the shared test suite",
+    )
+    def test_cuda_generation_runs_real_forward_with_cuda_dynamic_cache(self):
+        device = torch.device("cuda:0")
+        seen_caches = []
+        seen_devices = []
+
+        def forward(model, cache, inputs):
+            seen_caches.append(cache)
+            seen_devices.append((inputs.device.type, next(model.parameters()).device.type))
+            return model(inputs, cache)
+
+        base_model = self.make_model().to(device)
+        runtime = ServingGenerationRuntime(
+            self.make_artifact("base", model=base_model, forward_fn=forward)
+        )
+        adapter = TorchRequestExecutor(runtime)
+        try:
+            inputs = torch.tensor([[1.0, 2.0]], device=device)
+            base_logits = adapter.run(inputs)
+            self.assertEqual(base_logits.device.type, "cuda")
+            self.assertEqual(seen_devices[-1], ("cuda", "cuda"))
+            self.assertIsInstance(seen_caches[-1], DynamicCache)
+            self.assertEqual(seen_caches[-1].key_cache[0].device.type, "cuda")
+
+            generation_id = self.build_target(runtime, "target-cuda")
+            self.assertEqual(generation_id, 1)
+            target_logits = adapter.run(inputs)
+            self.assertEqual(target_logits.device.type, "cuda")
+            self.assertEqual(seen_devices[-1], ("cuda", "cuda"))
+            self.assertIsNot(seen_caches[0], seen_caches[1])
+            self.assertFalse(torch.allclose(base_logits, target_logits))
+        finally:
+            runtime.close()
+
+    @unittest.skipUnless(
+        torch is not None and torch.cuda.is_available(),
+        "CUDA device unavailable; CPU PyTorch CI covers the shared test suite",
+    )
+    def test_cuda_stream_keeps_old_generation_live_after_target_publish(self):
+        device = torch.device("cuda:0")
+        disposed = []
+
+        def streaming_forward(model, cache, inputs):
+            yield model(inputs, cache)
+            yield model(inputs, cache)
+
+        base_model = self.make_model().to(device)
+        runtime = ServingGenerationRuntime(
+            self.make_artifact(
+                "base", model=base_model,
+                forward_fn=streaming_forward, disposed=disposed,
+            )
+        )
+        adapter = TorchRequestExecutor(runtime)
+        try:
+            inputs = torch.tensor([[1.0, 2.0]], device=device)
+            old_stream = adapter.run(inputs)
+            first = next(old_stream)
+            self.assertEqual(first.device.type, "cuda")
+            self.assertEqual(runtime.snapshot()["generations"][0].request_leases, 1)
+
+            self.build_target(runtime, "target-cuda")
+            torch.cuda.synchronize(device)
+            self.assertEqual(runtime.active_version, "target-cuda")
+            self.assertEqual(disposed, [])
+
+            second_old = next(old_stream)
+            self.assertEqual(second_old.device.type, "cuda")
+            self.assertEqual(disposed, [])
+
+            target_logits = adapter.run(inputs)
+            self.assertEqual(target_logits.device.type, "cuda")
+            old_stream.close()
+            torch.cuda.synchronize(device)
+            self.assertEqual(len(disposed), 1)
+        finally:
+            runtime.close()
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
