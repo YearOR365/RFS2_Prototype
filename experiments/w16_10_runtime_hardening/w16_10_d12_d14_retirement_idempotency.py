@@ -72,6 +72,8 @@ class CoordinatorD12D14(Coordinator):
             txid = f"rfs2-tx-{uuid4().hex}" if transaction_id is None else transaction_id
             if not isinstance(txid, str) or not txid.strip():
                 raise ValueError("transaction_id must be a non-empty string")
+            if transaction_id is not None and request_fingerprint is None:
+                raise ValueError("explicit transaction_id requires a content/request fingerprint")
             if request_fingerprint is not None and (
                 not isinstance(request_fingerprint, str) or not request_fingerprint
             ):
