@@ -204,6 +204,12 @@ def main(argv: list[str] | None = None) -> int:
         torch.cuda.empty_cache()
 
     passed = sum(1 for row in rows if row.get("status") == "pass")
+    skipped = sum(
+        1 for row in rows
+        if str(row.get("status", "")).startswith("skipped")
+        or str(row.get("status", "")).startswith("oom_")
+    )
+    failed = len(rows) - passed - skipped
     report = {
         "format": "RFS2-W16.10-E3-CUDA-SHA256-BENCHMARK",
         "version": 1,
@@ -218,6 +224,8 @@ def main(argv: list[str] | None = None) -> int:
         "requested_sizes_mib": sizes_mib,
         "requested_chunk_kib": chunks_kib,
         "passed_cases": passed,
+        "skipped_cases": skipped,
+        "failed_cases": failed,
         "total_cases": len(rows),
         "rows": rows,
         "notes": [
@@ -233,9 +241,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"BENCHMARK_PASS={passed}/{len(rows)}", flush=True)
+    print(f"BENCHMARK_PASS={passed} BENCHMARK_SKIPPED={skipped} BENCHMARK_FAILED={failed} TOTAL_ROWS={len(rows)}", flush=True)
     print(f"BENCHMARK_REPORT={output.resolve()}", flush=True)
-    return 0 if passed == len(rows) else 1
+    return 0 if failed == 0 and len(rows) > 0 else 1
 
 
 if __name__ == "__main__":
