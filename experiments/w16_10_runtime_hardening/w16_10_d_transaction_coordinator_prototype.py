@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
-from threading import Condition, RLock
+from threading import Condition, Lock, RLock
 from typing import Any, Callable, Optional
 from uuid import uuid4
 
@@ -51,16 +51,19 @@ class _Tx:
 class GenerationLease:
     """Pins one immutable generation until close(); use as a context manager."""
     def __init__(self, owner: "Coordinator", generation: Generation):
-        self._owner=owner; self._generation=generation; self._closed=False
+        self._owner=owner; self._generation=generation; self._closed=False; self._lock=Lock()
     @property
     def generation(self)->Generation:
-        if self._closed: raise LeaseClosed("generation lease is closed")
-        return self._generation
+        with self._lock:
+            if self._closed: raise LeaseClosed("generation lease is closed")
+            return self._generation
     @property
-    def closed(self)->bool: return self._closed
+    def closed(self)->bool:
+        with self._lock: return self._closed
     def close(self):
-        if self._closed: return
-        self._closed=True
+        with self._lock:
+            if self._closed: return
+            self._closed=True
         self._owner._release_generation_lease(self._generation.generation_id)
     def __enter__(self)->"GenerationLease": return self
     def __exit__(self,exc_type,exc,tb): self.close()
