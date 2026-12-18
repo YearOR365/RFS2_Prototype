@@ -486,3 +486,25 @@ The adapter acquires exactly one GenerationLease for a request. It holds that le
 The historical W16.10-B source snapshot (main branch, \`W16_10_B_SOURCE_SNAPSHOT_20261217_183502.txt\`) includes W16.2 \`_load_model_from_recursive_graph()\`. That function iterates named parameters and calls \`parameter.copy_()\` into one existing model object. This sequential in-place update path cannot provide atomic inference visibility to concurrent readers. A production adapter must publish a separately built and verified per-generation Executor/model instance, or use immutable/COW parameter storage. Wrapping the same mutable model in a GenerationLease is not sufficient.
 
 No production source, checkpoint, archive, or main branch was changed.
+
+
+## Executor GenerationLease adapter — user Windows PASS and next source inventory gate
+
+Пользовательский отчёт от `2026-12-18T08:02:06.866976+00:00` завершился `PASS_EXECUTOR_GENERATION_LEASE_ADAPTER_PROTOTYPE`: **27 тестов, 0 failures, 0 errors, exit code 0**. Все 19 D09/D10/D11/D12/D14 coordinator tests и 8 Executor adapter tests прошли.
+
+Восемь adapter cases подтвердили: synchronous request удерживает один generation через concurrent publication; следующий request видит Target; stream удерживает lease до exhaustion/close; Future удерживает lease до completion; sync/iterator exceptions освобождают lease; неподдерживаемый awaitable отклоняется без утечки lease.
+
+Границы отчёта сохранены: stdlib-only isolated experiment; production runtime не изменён; W16.5–W16.9 не интегрированы; real torch Executor не тестировался; serving inference atomicity не заявляется; payload immutability остаётся caller contract; concurrent Reader file cursor/cache не проверялись; durable exactly-once across restart отсутствует.
+
+### Актуальный blocker: найти реальный локальный Executor
+
+Проверен доступный snapshot `W16_10_B_SOURCE_SNAPSHOT_20261217_183502.txt` на `main`, blob SHA-256 `bad1cbd2052562e02d348735852afa4f066f35234bfb9dd92198030f2f47ae8b`. В нём W16.2 `_load_model_from_recursive_graph()` последовательно вызывает `parameter.copy_()` для одного model object; W16.2 runner создаёт один model instance и использует его для Base load, диагностики и Target transition. W15.12 также содержит per-parameter in-place `copy_` reference loader. Lease вокруг того же mutable module не может исключить mixed-version observation.
+
+AST inventory 56 Python file blocks доступного snapshot не обнаружил явного общего serving Executor class/function или top-level `generate/predict/infer/serve/handle_request` entrypoint. Это ограничено snapshot и не доказывает отсутствия Executor в актуальном локальном source tree.
+
+Подготовлен read-only local inventory:
+- `experiments/w16_10_runtime_hardening/w16_10_executor_source_inventory.py`
+- `experiments/w16_10_runtime_hardening/RUN_W16_10_D_EXECUTOR_SOURCE_INVENTORY.bat`
+- `experiments/w16_10_runtime_hardening/W16_10_D_EXECUTOR_SOURCE_INVENTORY_RU.md`
+
+Следующий шаг — запуск BAT на актуальном локальном проекте и проверка pinned W16.5–W16.9 hashes, candidate Executor/inference entrypoints, model mutation sites и Reader I/O. До этого production patch не писать. Отдельная Target model/executor instance в private staging остаётся обязательной гипотезой публикации; её нужно привязать к фактическому Executor entrypoint и затем проверить real PyTorch/CUDA forward, KV-cache consistency, parity и concurrent request retention.
