@@ -109,7 +109,7 @@ try {
             throw "nvcc --version failed with exit code $NvccExitCode at '$NvccPath'."
         }
         $NvccText = $NvccOutput -join " "
-        $NvccVersionMatch = [regex]::Match($NvccText, "release\\s+([0-9]+\\.[0-9]+)")
+        $NvccVersionMatch = [regex]::Match($NvccText, "release\s+([0-9]+\.[0-9]+)")
         if (-not $NvccVersionMatch.Success) {
             throw "Could not parse the CUDA Toolkit version from nvcc output: $NvccText"
         }
