@@ -9,7 +9,7 @@ shift
 setlocal EnableExtensions
 title RFS2 W16.10-E3 Auto Installer
 
-set "URL=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/72c765700e5565594bc96cca8e9795310041148e8ef8a1ce42bb11f1e148a6fd/RUN_W16_10_E3_CUDA_VALIDATION.bat"
+set "URL=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/f6d1395d4d208d87d65eb13bf7b548b8e67c7f74963a8c07c8fecfe0000d4e37/RUN_W16_10_E3_CUDA_VALIDATION.bat"
 set "TARGET=%USERPROFILE%\Desktop\RUN_W16_10_E3_CUDA_VALIDATION.bat"
 set "TEMPFILE=%TEMP%\RFS2_E3_VALIDATION_%RANDOM%_%RANDOM%.bat"
 set "RC=1"
