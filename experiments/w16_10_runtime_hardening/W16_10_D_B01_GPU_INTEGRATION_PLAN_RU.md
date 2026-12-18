@@ -1,6 +1,6 @@
 # W16.10-D-B01 — план GPU integration test
 
-Статус документа: **ПРОБА ПОДГОТОВЛЕНА — ЛОКАЛЬНОЕ GPU-ВЫПОЛНЕНИЕ ОЖИДАЕТСЯ**.
+Статус документа: **GPU INTEGRATION PASS — GTX 1650 SM75**.
 
 ## Цель
 
@@ -49,3 +49,26 @@ Python-проба создаёт в памяти два CUDA-параметра 
 Подготовленные файлы:
 - w16_10_db01_gpu_integration_probe.py
 - RUN_W16_10_D_B01_GPU_INTEGRATION.bat
+
+
+## Фактический результат пользователя
+
+Отчёт: 2026-12-18T04:30:03.258061+00:00; exit code 0; overall status \`PASS_GPU_D_B01_TRANSACTION_INTEGRATION\`.
+
+Среда: Python 3.11.9, PyTorch 2.5.1+cu121, CUDA 12.1, NVIDIA GeForce GTX 1650, compute capability 7.5, 4 GiB VRAM.
+
+- Source SHA identity gate: все 7 источников совпали с pinned ожиданиями.
+- Target commit: 2 CUDA tensors; 4 CUDA XOR kernels; tile 1 MiB; 4 MiB обработано; CPU fallback 0.
+- Оба наблюдаемых Target SHA-256 совпали с эталонными; оба Target trust tokens валидны; состояние ACTIVE_TARGET.
+- Fault injected после успешных GPU Target commits обоих параметров.
+- Настоящий W16.6 reverse host-staged recovery завершил откат second → first.
+- Оба Base SHA-256 совпали; Base bytes exact; восстановлены 2 trust tokens; состояние RESTORED_BASE.
+- Исходное injected exception помечено rfs2_transaction_status = RESTORED_BASE.
+
+Первый запуск завершился HARNESS_SETUP_ERROR из-за отсутствующего nonlocal offset. В harness внесено исправление; второй запуск завершился PASS. Первая ошибка не была дефектом Runtime.
+
+## Ограничения и следующий рубеж
+
+Этот результат подтверждает CUDA memory + W16.7 tiled XOR + W16.6 reverse recovery, но graph/Reader были synthetic in-memory. Реальный .rfsrf не открывался, W16.9 CUDA chunk-hash overlay и concurrent inference visibility не тестировались.
+
+Следующая проверка должна использовать настоящий файл .rfsrf, созданный штатным RFSRecursiveFamilyWriter, открыть его штатным RFSRecursiveFamilyReader с проверкой footer/manifest, а затем провести Delta decode → GPU Target apply → injected fault → W16.6 reverse recovery. Это будет on-disk Reader/Decoder/Runtime integration, всё ещё без утверждения про concurrent-reader atomic visibility.
