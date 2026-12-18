@@ -99,16 +99,22 @@ try {
             }
         }
 
-        Write-Output "[5/5] Building/loading the real CUDA extension and running SHA-256 vectors..."
+        Write-Output "[5/5] Building/loading the real CUDA extension, checking SHA-256 vectors and strict integration..."
         $CudaTest = "experiments\w16_10_runtime_hardening\test_w16_10_e3_cuda_sha256.py"
         $CudaOutput = @(Invoke-Python -PythonArgs @($CudaTest))
         if ($CudaOutput -match "\bskipped\b") {
             throw "CUDA unit test was skipped; this run cannot be marked PASS."
         }
 
+        $StrictTest = "experiments\w16_10_runtime_hardening\test_w16_10_e3_w16_9_strict_integration.py"
+        $StrictOutput = @(Invoke-Python -PythonArgs @($StrictTest))
+        if ($StrictOutput -match "\bskipped\b") {
+            throw "W16.9 strict integration test was skipped; this run cannot be marked PASS."
+        }
+
         Write-Output "============================================================"
         Write-Output "RFS2_W16_10_E3_CUDA_RESULT=PASS"
-        Write-Output "E=12 tests expected; E1=5; E2=5; E3 source=1; E3 CUDA=8"
+        Write-Output "E=12 tests expected; E1=5; E2=5; E3 source=1; E3 CUDA vectors=8; E3 W16.9 strict integration=1"
         Write-Output "CUDA extension compile/load and real GPU vectors completed."
         Write-Output "LOG=$Log"
         Write-Output "============================================================"
