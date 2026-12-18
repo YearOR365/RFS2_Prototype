@@ -44,7 +44,7 @@ def _make_archive(path: Path, base_model, target_model):
         path,
         base_version="base",
         target_version="target",
-        leaf_bytes=4 * 1024 * 1024,
+        leaf_bytes=1 * 1024 * 1024,
         codec_search="sampled",
     ) as writer:
         base_params = dict(base_model.named_parameters())
@@ -53,7 +53,10 @@ def _make_archive(path: Path, base_model, target_model):
             raise AssertionError("test model schemas differ")
         for name in sorted(base_params):
             writer.add_tensor_pair(name, _np32(base_params[name]), _np32(target_params[name]))
-        return writer.finalize()
+        summary = writer.finalize()
+        if int(summary.get("target_xor_leaf_count", 0)) <= 0:
+            raise AssertionError("CUDA fixture must contain at least one recursive XOR leaf")
+        return summary
 
 
 def _artifact(version, model):
@@ -78,7 +81,8 @@ class RFS2E2AcceleratedBridgeTests(unittest.TestCase):
         self.base_model = TinyProjection().eval()
         self.target_model = copy.deepcopy(self.base_model).eval()
         with torch.no_grad():
-            self.target_model.proj.weight.add_(0.125)
+            flat = self.target_model.proj.weight.reshape(-1)
+            flat[::64].add_(0.125)
         self.archive = self.root / "tiny_family.rfsrf"
         _make_archive(self.archive, self.base_model, self.target_model)
         self.target_safetensors = self.root / "target.safetensors"
