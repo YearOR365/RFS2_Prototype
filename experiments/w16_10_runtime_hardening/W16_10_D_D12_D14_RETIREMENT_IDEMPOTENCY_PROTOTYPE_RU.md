@@ -7,7 +7,7 @@
 
 This increment extends the D09/D10/D11 transaction coordinator prototype with:
 - D12: lease-aware retirement of a previously active generation, post-commit cleanup warning, retained cleanup record, and explicit cleanup retry;
-- D14: process-local idempotent commit replay and transaction-ID collision rejection.
+- D14: process-local idempotent commit replay and transaction-ID collision rejection, including mandatory content fingerprint when the caller supplies an ID.
 
 It does not change the previously tested base coordinator module. The extension is implemented in w16_10_d12_d14_retirement_idempotency.py as CoordinatorD12D14.
 
@@ -40,7 +40,7 @@ begin() accepts an optional caller-supplied transaction_id. A caller-supplied tr
 The stored fingerprint binds:
 - expected Base generation ID;
 - Target version ID;
-- optional caller-provided content/request fingerprint (should include manifest/archive digest and other material request inputs).
+- caller-provided content/request fingerprint (mandatory with an explicit transaction ID; should include manifest/archive digest and other material request inputs).
 
 Rules:
 - Same transaction ID + same fingerprint: return the existing transaction ID.
@@ -66,7 +66,7 @@ D14:
 - same transaction ID with different request fingerprint is rejected;
 - same transaction ID with different Target or expected Base generation is rejected.
 
-Expected combined total: 19 test methods (D09 3 + D10 3 + D11 5 + D12 3 + D14 4).
+Expected combined total: 19 test methods (D09 3 + D10 3 + D11 5 + D12 3 + D14 5).
 
 ## 5. Run
 
