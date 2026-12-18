@@ -1,6 +1,6 @@
 # W16.10-D — Serving Generation Isolation prototype
 
-**Статус:** isolated stdlib prototype; 20 unit probes included.  
+**Статус:** isolated stdlib prototype; 21 unit probes included.  
 **Ветка:** rfs2/w16-10-d-fault-hardening.
 
 ## Назначение
@@ -37,7 +37,7 @@ Factory KV-cache обязана возвращать новый объект н�
 - atomic publication / Base request lease;
 - request-local KV-cache and singleton-cache rejection;
 - verifier fail-closed;
-- Base build pin and stale CAS;
+- Base build pin and stale CAS, including immediate retirement after stale-CAS pin release;
 - private model/Executor identity;
 - cancelled/stale build cleanup;
 - retryable model/cache/staging cleanup;
