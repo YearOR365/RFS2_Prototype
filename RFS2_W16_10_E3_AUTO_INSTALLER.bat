@@ -46,7 +46,7 @@ del /q "%TEMPFILE%" >nul 2>&1
 echo [3/3] Starting RFS2 W16.10-E3 validation...
 echo Installed file: %TARGET%
 echo.
-call "%TARGET%"
+call "%TARGET%" __RFS2_KEEP_OPEN_CHILD__
 set "RC=%ERRORLEVEL%"
 
 echo.
