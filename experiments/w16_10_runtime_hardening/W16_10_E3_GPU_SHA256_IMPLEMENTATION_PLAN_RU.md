@@ -1,6 +1,6 @@
 # W16.10-E3 — воспроизводимая GPU SHA-256 интеграция W16.9
 
-**Статус:** design baseline; реализация GPU extension ещё не начата.  
+**Статус:** source closure PASS; CUDA correctness suite и Windows extension build ожидают локального прогона.  
 **Родительский проверенный baseline:** `ead2e3445d43fd3577d946353aab3aa90cbb2c8988301bb1e7bda160f9aa6561`.  
 **Baseline branch:** `rfs2/w16-10-e2-verified-baseline`.  
 **Рабочая ветка:** `rfs2/w16-10-e3-gpu-sha256`.
@@ -45,6 +45,30 @@ E2 не изменять в рамках E3. Не переносить изме�
 Не восстанавливать отсутствующие источники из старого RAR, W16.10-B snapshot или непроверенной копии. Источник истины — файлы, совпадающие с перечисленными pins и исходным trace `w16_10_executor_source_trace_20261218_084728.json` (SHA-256 самого trace: `7a34f672192d010b52876232bf5e0b654dbb228dcddd0949e13c01683b9efb73`).
 
 E3 pin manifest должен фиксировать каждый C++/CUDA источник, loader, build metadata и module source. Не включать собранный бинарник как источник истины; бинарник должен воспроизводимо собираться либо кешироваться по полному ключу toolchain + GPU architecture + source hashes.
+
+## 2.1 Source closure result — PASS
+
+2026-12-18 пользовательский архив `RFS2_W16_10_E3_SOURCE_BUNDLE_20261218_174439_362.zip` получен, проверен и импортирован в E3.
+
+- Архив SHA-256: `ea31b83d7199e3ec9f5495dfd2ae217dabef1b4e444c9378af59c9507b2318ec`.
+- GitHub blob SHA исходного ZIP в `main`: `44b58fe11bfb7cf61362a0ad6548cd030f84f2f792a3919141087b97bd74307e`.
+- Все 4 Python runtime SHA-256 совпали с ранее утверждёнными W16.6–W16.9 pins.
+- Оба CUDA translation unit проверены и впервые получили закреплённые SHA-256.
+- ZIP CRC, точный состав архива, безопасные пути и inventory прошли проверку.
+- Все 4 Python runtime modules успешно прошли `py_compile`.
+
+Точные pins CUDA:
+- `rfs2/cuda/sha256_chunks.cpp`: `59670715337255a93dc7dfccdd1bb79741cd125a52004538ce1a599d9fe7e6ad`.
+- `rfs2/cuda/sha256_chunks.cu`: `2566b4103b851b225b5d8a02154ab5267da0ac168562e16d1d40b4339a44a0d2`.
+
+Source-intake GitHub Actions run: [50320148231](https://github.com/YearOR365/RFS2_Prototype/actions/runs/50320148231) — PASS.
+
+Source import commit:
+`838bce30a291ad040e074f3ac677315282a672b32d13f5ea4903cd80ff8339fa`.
+
+E3 теперь содержит отслеживаемые W16.6–W16.9 модули, CUDA `.cpp/.cu`, source pin manifest, inventory, README и тест проверки source bundle. Это закрывает зависимость от локальной папки проекта для этих шести исходных файлов.
+
+**Граница доказательства:** архив и исходники проверены, Python синтаксис подтверждён. Это не доказывает сборку CUDA extension, загрузку бинарника или успешное выполнение strict W16.9 на GPU.
 
 ## 3. Целевой контракт W16.9
 
@@ -92,7 +116,7 @@ GPU SHA-256 chunk digests доказывают совпадение провер
 **Gate:** чистая ZIP-распаковка E3 branch содержит все нужные source files; source pins проходят без внешней папки проекта.
 
 ### E3.1 — CUDA extension unit contract
-1. Проверить известные SHA-256 test vectors (пустой вход, короткие строки, данные через границу блока, большие данные).
+1. Проверить известные SHA-256 test vectors для коротких строк, границ padding 55/56/63/64/65 байт, нескольких chunks и частичного последнего chunk. Текущий kernel намеренно отвергает пустой CUDA tensor; тест фиксирует это как fail-fast contract, а не как hash empty string.
 2. Проверить byte order, offsets, length, chunk-tail и non-contiguous tensor handling.
 3. Сравнить GPU digests с независимым CPU `hashlib.sha256`.
 4. Проверить ошибочные аргументы, нулевую длину, длину меньше chunk, точную границу chunk и несколько chunks.
@@ -108,7 +132,7 @@ GPU SHA-256 chunk digests доказывают совпадение провер
 5. Ввести fault injection: изменённый chunk, неправильный sidecar, missing extension, build failure, corrupt target source, archive/source mutation, cancellation перед publish.
 6. Во всех ошибках убедиться, что Base остаётся активным, а приватный Candidate не опубликован и очищается/учитывается cleanup retry.
 
-**Gate:** `w16_9_gpu_sha256` strict проходит без fallback и без skipped tests на пользовательском GPU.
+**Gate:** `w16_9_gpu_sha256` strict проходит без fallback и без skipped tests на пользовательском GPU. До этого момента E3 CUDA strict считается НЕПРОВЕРЕННЫМ.
 
 ### E3.3 — Performance / memory
 Сравнить W16.7, W16.8, W16.9 на одинаковых archive/model/device:
