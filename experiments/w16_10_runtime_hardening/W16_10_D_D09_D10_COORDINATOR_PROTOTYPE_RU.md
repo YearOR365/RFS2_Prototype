@@ -91,3 +91,18 @@ A prototype PASS is not a full W16.10-D acceptance and does not mark serving-run
 - No CUDA device was required.
 - \`main\` was not changed.
 - This increment is confined to the W16.10-D experiment branch.
+
+
+## User Windows run result — 2026-12-18 07:38 UTC
+
+**USER RUN COMPLETE — D09/D10 isolated coordinator prototype: PASS.** JSON timestamp: \`2026-12-18T07:38:32.098588+00:00\`; test_count 6, failure_count 0, error_count 0, exit_code 0.
+
+Environment: user's Windows development environment with Python 3.11.9 (the BAT uses the pinned W16 venv interpreter). All six methods passed:
+- D09 abort waits for active worker lease before staging cleanup;
+- D09 cancellation at decode/apply/integrity checkpoints preserves the Base generation and releases staging;
+- D09 cleanup failure fails closed and retains the staging reference;
+- D10 barrier contention remains linearizable;
+- D10 cancel-wins ordering;
+- D10 commit-wins ordering.
+
+Scope reported by the harness: stdlib-only, isolated experiment; production runtime unchanged; no W16.5–W16.9 integration; no serving inference atomicity claim. This closes **prototype compatibility validation only**. Production D09/D10 remain NOT ACCEPTED pending a real executor/generation boundary and reviewed integration.
