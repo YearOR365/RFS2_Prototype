@@ -1,0 +1,3264 @@
+{
+  "ok": true,
+  "stage": "W16_10_D_EXECUTOR_SOURCE_INVENTORY",
+  "created_utc": "2026-12-18T08:13:19.007789+00:00",
+  "scope": {
+    "read_only": true,
+    "imports_project_modules": false,
+    "executes_model_or_cuda": false,
+    "modifies_source_or_checkpoints": false,
+    "scanned_roots": [
+      "rfs2"
+    ],
+    "excluded_directory_names": [
+      ".git",
+      ".venv",
+      "__pycache__",
+      "artifacts",
+      "build",
+      "checkpoints",
+      "data",
+      "datasets",
+      "dist",
+      "experiments",
+      "model",
+      "models",
+      "node_modules",
+      "reports",
+      "site-packages",
+      "tests",
+      "venv"
+    ],
+    "scope_note": "Scans Python files in selected project source roots and root-level scripts. It does not inspect installed packages, model weights, archives, tests or experiments."
+  },
+  "environment": {
+    "python": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+    "platform": "Windows-10-10.0.19045-SP0"
+  },
+  "summary": {
+    "python_file_count": 33,
+    "ast_parse_failure_count": 0,
+    "class_candidate_count": 4,
+    "entrypoint_candidate_count": 11,
+    "model_pipeline_function_count": 60,
+    "potential_mutation_site_count": 33,
+    "reader_io_call_count": 97,
+    "all_pinned_w16_5_to_w16_9_sources_match": false,
+    "serving_entrypoint_candidates_found": true
+  },
+  "source_identity": {
+    "rfs2/w16_5_recursive_runtime.py": {
+      "expected_sha256": "ed8faed53611b33247999ed9616dafdaf502443ae90955cad723194c93cc8540",
+      "observed_sha256": null,
+      "present": false,
+      "match": false
+    },
+    "rfs2/w16_6_gpu_delta_runtime.py": {
+      "expected_sha256": "e1e3c735ce57159d0aded8066a70d8e45300a577539c7c542c97dad6d91e9d44",
+      "observed_sha256": null,
+      "present": false,
+      "match": false
+    },
+    "rfs2/w16_7_gpu_delta_runtime.py": {
+      "expected_sha256": "1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061",
+      "observed_sha256": "1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061",
+      "present": true,
+      "match": true
+    },
+    "rfs2/w16_8_gpu_resident_runtime.py": {
+      "expected_sha256": "1864d1b7878d398493bd187a15ffe4679392e828ad1d36ed4ac5a5cc6dbde4ea",
+      "observed_sha256": "1864d1b7878d398493bd187a15ffe4679392e828ad1d36ed4ac5a5cc6dbde4ea",
+      "present": true,
+      "match": true
+    },
+    "rfs2/w16_9_gpu_integrity_runtime.py": {
+      "expected_sha256": "fbbfeaa30b11ce7f01f9deebb1259754c6567021ebf726f94c4b674fdc57db6b",
+      "observed_sha256": "fbbfeaa30b11ce7f01f9deebb1259754c6567021ebf726f94c4b674fdc57db6b",
+      "present": true,
+      "match": true
+    },
+    "rfs2/recursive_family.py": {
+      "observed_baseline_sha256": "6d60488d75ad2e535a98f5f26cf54c66a1390c49a2eb039a610a925069e3a500",
+      "observed_sha256": "6d60488d75ad2e535a98f5f26cf54c66a1390c49a2eb039a610a925069e3a500",
+      "present": true,
+      "matches_observed_baseline": true,
+      "note": "Recorded as an observed source identity in the prior user report, not a production pin."
+    }
+  },
+  "class_candidates": [
+    {
+      "file": "rfs2/reader.py",
+      "name": "RFS2Reader",
+      "line": 27,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "name": "RFSRecursiveFamilyReader",
+      "line": 775,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "name": "RFSRecursiveFamilyRuntime",
+      "line": 1234,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "name": "RFSRecursiveReader",
+      "line": 385,
+      "scope": "<module>"
+    }
+  ],
+  "entrypoint_candidates": [
+    {
+      "file": "rfs2/cli.py",
+      "name": "_check_family_stream",
+      "line": 198,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/family.py",
+      "name": "check_family_stream",
+      "line": 596,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "name": "stream_linear",
+      "line": 1263,
+      "scope": "RFSRecursiveFamilyRuntime"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "name": "stream_recursive_family_linear",
+      "line": 1306,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/runtime.py",
+      "name": "stream_linear_from_chunks",
+      "line": 47,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/runtime.py",
+      "name": "stream_family_linear",
+      "line": 168,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_5_gpt_neox_layer.py",
+      "name": "_linear_stream",
+      "line": 59,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_5_gpt_neox_layer.py",
+      "name": "_layer_norm_stream",
+      "line": 76,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_7_layer_cache.py",
+      "name": "forward",
+      "line": 140,
+      "scope": "RFS2GPTNeoXLayerCache"
+    },
+    {
+      "file": "rfs2/w16_5_adaptive_delta_runtime.py",
+      "name": "_chat_summary",
+      "line": 860,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/writer.py",
+      "name": "add_tensor_stream",
+      "line": 150,
+      "scope": "RFS2Writer"
+    }
+  ],
+  "model_pipeline_functions": [
+    {
+      "file": "check_w16_9_cuda_toolchain.py",
+      "name": "run_build_smoke",
+      "line": 221,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/cli.py",
+      "name": "_build_family",
+      "line": 119,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/family.py",
+      "name": "build_family_from_safetensors",
+      "line": 104,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/reader.py",
+      "name": "_load_metadata",
+      "line": 44,
+      "scope": "RFS2Reader"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "name": "_build_pair_region",
+      "line": 347,
+      "scope": "RFSRecursiveFamilyWriter"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "name": "build_recursive_family_from_safetensors",
+      "line": 663,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "name": "_build_cli",
+      "line": 1323,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_10_delta_transition.py",
+      "name": "load_target_from_resident_base",
+      "line": 23,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_10_family_runtime.py",
+      "name": "optimized_loader",
+      "line": 24,
+      "scope": "run"
+    },
+    {
+      "file": "rfs2/w15_11_gpu_layer.py",
+      "name": "_load_family_layer",
+      "line": 137,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_11_gpu_layer.py",
+      "name": "_load_source_layer",
+      "line": 185,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_11_gpu_layer.py",
+      "name": "build_parser",
+      "line": 364,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_12_all_gpu.py",
+      "name": "_get_or_create_shared_kv_cache",
+      "line": 173,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_12_all_gpu.py",
+      "name": "_load_safetensors_into_mixed_model",
+      "line": 368,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_12_all_gpu.py",
+      "name": "_transition_to_target_on_mixed_device",
+      "line": 411,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_12_all_gpu.py",
+      "name": "build_parser",
+      "line": 794,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_5_gpt_neox_layer.py",
+      "name": "_load_pythia_config",
+      "line": 281,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_6_transformers_parity.py",
+      "name": "_build_hf_api",
+      "line": 52,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_6_transformers_parity.py",
+      "name": "_build_hf_config",
+      "line": 71,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_6_transformers_parity.py",
+      "name": "_load_hf_layer",
+      "line": 106,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_8_fp16_model.py",
+      "name": "_copy_raw_parameter_into_model",
+      "line": 196,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_8_fp16_model.py",
+      "name": "_load_model_from_family",
+      "line": 220,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_8_fp16_model.py",
+      "name": "_load_model_from_safetensors",
+      "line": 256,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_8_fp16_model.py",
+      "name": "_extract_model_outputs",
+      "line": 304,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_8_fp16_model.py",
+      "name": "_construct_model_with_default_dtype",
+      "line": 355,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_8_fp16_model.py",
+      "name": "_build_hf_model",
+      "line": 369,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_8_fp16_model.py",
+      "name": "build_parser",
+      "line": 557,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_8_full_model.py",
+      "name": "_copy_raw_parameter_into_model",
+      "line": 161,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_8_full_model.py",
+      "name": "_load_model_from_family",
+      "line": 185,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_8_full_model.py",
+      "name": "_load_model_from_safetensors",
+      "line": 221,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_8_full_model.py",
+      "name": "_extract_model_outputs",
+      "line": 269,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_8_full_model.py",
+      "name": "_build_hf_model",
+      "line": 320,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_8_full_model.py",
+      "name": "build_parser",
+      "line": 501,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_9_persistent_reader.py",
+      "name": "_copy_raw_parameter_into_model",
+      "line": 196,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_9_persistent_reader.py",
+      "name": "_load_model_from_family",
+      "line": 220,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_9_persistent_reader.py",
+      "name": "_load_model_from_safetensors",
+      "line": 268,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_9_persistent_reader.py",
+      "name": "_extract_model_outputs",
+      "line": 316,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_9_persistent_reader.py",
+      "name": "_construct_model_with_default_dtype",
+      "line": 367,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_9_persistent_reader.py",
+      "name": "_build_hf_model",
+      "line": 381,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w15_9_persistent_reader.py",
+      "name": "build_parser",
+      "line": 585,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w16_2_recursive_runtime.py",
+      "name": "_load_model_from_recursive_graph",
+      "line": 48,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w16_2_recursive_runtime.py",
+      "name": "build_parser",
+      "line": 456,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w16_3_resident_delta.py",
+      "name": "read_node_payload",
+      "line": 154,
+      "scope": "_apply_recursive_delta_to_parameter"
+    },
+    {
+      "file": "rfs2/w16_3_resident_delta.py",
+      "name": "_apply_recursive_version_to_model",
+      "line": 257,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w16_3_resident_delta.py",
+      "name": "build_parser",
+      "line": 624,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w16_4_sparse_delta_audit.py",
+      "name": "build_parser",
+      "line": 742,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w16_5_adaptive_delta_runtime.py",
+      "name": "_apply_recursive_version_to_model",
+      "line": 420,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w16_5_adaptive_delta_runtime.py",
+      "name": "_compact_report_payload",
+      "line": 498,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w16_5_adaptive_delta_runtime.py",
+      "name": "build_parser",
+      "line": 834,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w16_6_pinned_transfer_runtime.py",
+      "name": "_apply_recursive_version_to_model",
+      "line": 290,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w16_6_pinned_transfer_runtime.py",
+      "name": "build_parser",
+      "line": 519,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w16_7_gpu_delta_runtime.py",
+      "name": "_tracked_load_safetensors_into_mixed_model",
+      "line": 218,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w16_7_gpu_delta_runtime.py",
+      "name": "_adaptive_apply_version_to_model_nontransactional",
+      "line": 565,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w16_7_gpu_delta_runtime.py",
+      "name": "_adaptive_apply_version_to_model",
+      "line": 791,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w16_7_gpu_delta_runtime.py",
+      "name": "build_parser",
+      "line": 1132,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w16_8_gpu_resident_runtime.py",
+      "name": "build_parser",
+      "line": 505,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w16_9_gpu_integrity_runtime.py",
+      "name": "_build_or_load_sidecar",
+      "line": 159,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w16_9_gpu_integrity_runtime.py",
+      "name": "_load_cuda_sha256_backend",
+      "line": 258,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w16_9_gpu_integrity_runtime.py",
+      "name": "build_parser",
+      "line": 625,
+      "scope": "<module>"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "name": "encode_array_to_payload",
+      "line": 235,
+      "scope": "<module>"
+    }
+  ],
+  "potential_model_mutation_sites": [
+    {
+      "file": "rfs2/w15_10_delta_transition.py",
+      "line": 148,
+      "scope": "load_target_from_resident_base",
+      "call": "parameter.copy_"
+    },
+    {
+      "file": "rfs2/w15_11_gpu_layer.py",
+      "line": 171,
+      "scope": "_load_family_layer",
+      "call": "parameter.copy_"
+    },
+    {
+      "file": "rfs2/w15_11_gpu_layer.py",
+      "line": 205,
+      "scope": "_load_source_layer",
+      "call": "parameter.copy_"
+    },
+    {
+      "file": "rfs2/w15_12_all_gpu.py",
+      "line": 395,
+      "scope": "_load_safetensors_into_mixed_model",
+      "call": "parameter.copy_"
+    },
+    {
+      "file": "rfs2/w15_12_all_gpu.py",
+      "line": 509,
+      "scope": "_transition_to_target_on_mixed_device",
+      "call": "parameter.copy_"
+    },
+    {
+      "file": "rfs2/w15_6_transformers_parity.py",
+      "line": 140,
+      "scope": "_load_hf_layer",
+      "call": "layer.load_state_dict"
+    },
+    {
+      "file": "rfs2/w15_8_fp16_model.py",
+      "line": 216,
+      "scope": "_copy_raw_parameter_into_model",
+      "call": "parameter.copy_"
+    },
+    {
+      "file": "rfs2/w15_8_fp16_model.py",
+      "line": 272,
+      "scope": "_load_model_from_safetensors",
+      "call": "parameter.copy_"
+    },
+    {
+      "file": "rfs2/w15_8_full_model.py",
+      "line": 181,
+      "scope": "_copy_raw_parameter_into_model",
+      "call": "parameter.copy_"
+    },
+    {
+      "file": "rfs2/w15_8_full_model.py",
+      "line": 237,
+      "scope": "_load_model_from_safetensors",
+      "call": "parameter.copy_"
+    },
+    {
+      "file": "rfs2/w15_9_persistent_reader.py",
+      "line": 216,
+      "scope": "_copy_raw_parameter_into_model",
+      "call": "parameter.copy_"
+    },
+    {
+      "file": "rfs2/w15_9_persistent_reader.py",
+      "line": 284,
+      "scope": "_load_model_from_safetensors",
+      "call": "parameter.copy_"
+    },
+    {
+      "file": "rfs2/w16_2_recursive_runtime.py",
+      "line": 100,
+      "scope": "_load_model_from_recursive_graph",
+      "call": "parameter.copy_"
+    },
+    {
+      "file": "rfs2/w16_3_resident_delta.py",
+      "line": 212,
+      "scope": "_apply_recursive_delta_to_parameter.apply_pair",
+      "call": "destination_view.copy_"
+    },
+    {
+      "file": "rfs2/w16_3_resident_delta.py",
+      "line": 219,
+      "scope": "_apply_recursive_delta_to_parameter.apply_pair",
+      "call": "destination_view.copy_"
+    },
+    {
+      "file": "rfs2/w16_3_resident_delta.py",
+      "line": 239,
+      "scope": "_apply_recursive_delta_to_parameter",
+      "call": "parameter.copy_"
+    },
+    {
+      "file": "rfs2/w16_5_adaptive_delta_runtime.py",
+      "line": 376,
+      "scope": "_apply_recursive_delta_to_parameter",
+      "call": "parameter.view.reshape.copy_"
+    },
+    {
+      "file": "rfs2/w16_6_pinned_transfer_runtime.py",
+      "line": 97,
+      "scope": "_apply_recursive_delta_to_parameter",
+      "call": "pin_view.copy_"
+    },
+    {
+      "file": "rfs2/w16_6_pinned_transfer_runtime.py",
+      "line": 224,
+      "scope": "_apply_recursive_delta_to_parameter",
+      "call": "resident_bytes.copy_"
+    },
+    {
+      "file": "rfs2/w16_6_pinned_transfer_runtime.py",
+      "line": 231,
+      "scope": "_apply_recursive_delta_to_parameter",
+      "call": "resident_bytes.copy_"
+    },
+    {
+      "file": "rfs2/w16_7_gpu_delta_runtime.py",
+      "line": 246,
+      "scope": "_tracked_load_safetensors_into_mixed_model",
+      "call": "parameter.copy_"
+    },
+    {
+      "file": "rfs2/w16_7_gpu_delta_runtime.py",
+      "line": 339,
+      "scope": "_xor_tiles_and_hash",
+      "call": "copy_"
+    },
+    {
+      "file": "rfs2/w16_7_gpu_delta_runtime.py",
+      "line": 346,
+      "scope": "_xor_tiles_and_hash",
+      "call": "copy_"
+    },
+    {
+      "file": "rfs2/w16_7_gpu_delta_runtime.py",
+      "line": 351,
+      "scope": "_xor_tiles_and_hash",
+      "call": "copy_"
+    },
+    {
+      "file": "rfs2/w16_7_gpu_delta_runtime.py",
+      "line": 354,
+      "scope": "_xor_tiles_and_hash",
+      "call": "copy_"
+    },
+    {
+      "file": "rfs2/w16_7_gpu_delta_runtime.py",
+      "line": 396,
+      "scope": "_xor_tiles_without_hash",
+      "call": "copy_"
+    },
+    {
+      "file": "rfs2/w16_7_gpu_delta_runtime.py",
+      "line": 400,
+      "scope": "_xor_tiles_without_hash",
+      "call": "copy_"
+    },
+    {
+      "file": "rfs2/w16_7_gpu_delta_runtime.py",
+      "line": 415,
+      "scope": "_hash_resident_in_tiles",
+      "call": "copy_"
+    },
+    {
+      "file": "rfs2/w16_7_gpu_delta_runtime.py",
+      "line": 418,
+      "scope": "_hash_resident_in_tiles",
+      "call": "copy_"
+    },
+    {
+      "file": "rfs2/w16_8_gpu_resident_runtime.py",
+      "line": 136,
+      "scope": "_apply_tiled_xor_ring",
+      "call": "copy_"
+    },
+    {
+      "file": "rfs2/w16_8_gpu_resident_runtime.py",
+      "line": 145,
+      "scope": "_apply_tiled_xor_ring",
+      "call": "copy_"
+    },
+    {
+      "file": "rfs2/w16_8_gpu_resident_runtime.py",
+      "line": 204,
+      "scope": "_rollback_prefix",
+      "call": "copy_"
+    },
+    {
+      "file": "rfs2/w16_8_gpu_resident_runtime.py",
+      "line": 210,
+      "scope": "_rollback_prefix",
+      "call": "copy_"
+    }
+  ],
+  "reader_io_sites": [
+    {
+      "file": "rfs2/cli.py",
+      "line": 180,
+      "scope": "_extract_family_tensor",
+      "call": "temp.open"
+    },
+    {
+      "file": "rfs2/cli.py",
+      "line": 181,
+      "scope": "_extract_family_tensor",
+      "call": "stream.write"
+    },
+    {
+      "file": "rfs2/cli.py",
+      "line": 182,
+      "scope": "_extract_family_tensor",
+      "call": "stream.flush"
+    },
+    {
+      "file": "rfs2/codecs.py",
+      "line": 47,
+      "scope": "_deflate_decode",
+      "call": "decoder.flush"
+    },
+    {
+      "file": "rfs2/reader.py",
+      "line": 36,
+      "scope": "RFS2Reader.__init__",
+      "call": "self.path.open"
+    },
+    {
+      "file": "rfs2/reader.py",
+      "line": 45,
+      "scope": "RFS2Reader._load_metadata",
+      "call": "self._file.seek"
+    },
+    {
+      "file": "rfs2/reader.py",
+      "line": 49,
+      "scope": "RFS2Reader._load_metadata",
+      "call": "self._file.seek"
+    },
+    {
+      "file": "rfs2/reader.py",
+      "line": 50,
+      "scope": "RFS2Reader._load_metadata",
+      "call": "self._file.read"
+    },
+    {
+      "file": "rfs2/reader.py",
+      "line": 79,
+      "scope": "RFS2Reader._load_metadata",
+      "call": "self._file.seek"
+    },
+    {
+      "file": "rfs2/reader.py",
+      "line": 80,
+      "scope": "RFS2Reader._load_metadata",
+      "call": "self._file.read"
+    },
+    {
+      "file": "rfs2/reader.py",
+      "line": 81,
+      "scope": "RFS2Reader._load_metadata",
+      "call": "self._file.seek"
+    },
+    {
+      "file": "rfs2/reader.py",
+      "line": 82,
+      "scope": "RFS2Reader._load_metadata",
+      "call": "self._file.read"
+    },
+    {
+      "file": "rfs2/reader.py",
+      "line": 190,
+      "scope": "RFS2Reader._load_metadata",
+      "call": "self._file.seek"
+    },
+    {
+      "file": "rfs2/reader.py",
+      "line": 191,
+      "scope": "RFS2Reader._load_metadata",
+      "call": "self._file.read"
+    },
+    {
+      "file": "rfs2/reader.py",
+      "line": 207,
+      "scope": "RFS2Reader.read_chunk",
+      "call": "self._file.seek"
+    },
+    {
+      "file": "rfs2/reader.py",
+      "line": 208,
+      "scope": "RFS2Reader.read_chunk",
+      "call": "self._file.read"
+    },
+    {
+      "file": "rfs2/reader.py",
+      "line": 245,
+      "scope": "RFS2Reader.verify_integrity",
+      "call": "self._file.seek"
+    },
+    {
+      "file": "rfs2/reader.py",
+      "line": 249,
+      "scope": "RFS2Reader.verify_integrity",
+      "call": "self._file.read"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 257,
+      "scope": "RFSRecursiveFamilyWriter.__init__",
+      "call": "open"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 305,
+      "scope": "RFSRecursiveFamilyWriter._store_leaf",
+      "call": "self._payload.write"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 546,
+      "scope": "RFSRecursiveFamilyWriter.finalize",
+      "call": "self._payload.flush"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 593,
+      "scope": "RFSRecursiveFamilyWriter.finalize",
+      "call": "self._payload.seek"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 594,
+      "scope": "RFSRecursiveFamilyWriter.finalize",
+      "call": "self._payload.read"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 595,
+      "scope": "RFSRecursiveFamilyWriter.finalize",
+      "call": "self._payload.seek"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 596,
+      "scope": "RFSRecursiveFamilyWriter.finalize",
+      "call": "self._payload.write"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 598,
+      "scope": "RFSRecursiveFamilyWriter.finalize",
+      "call": "self._payload.seek"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 599,
+      "scope": "RFSRecursiveFamilyWriter.finalize",
+      "call": "self._payload.write"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 600,
+      "scope": "RFSRecursiveFamilyWriter.finalize",
+      "call": "self._payload.write"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 601,
+      "scope": "RFSRecursiveFamilyWriter.finalize",
+      "call": "self._payload.flush"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 604,
+      "scope": "RFSRecursiveFamilyWriter.finalize",
+      "call": "self._payload.seek"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 607,
+      "scope": "RFSRecursiveFamilyWriter.finalize",
+      "call": "self._payload.read"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 612,
+      "scope": "RFSRecursiveFamilyWriter.finalize",
+      "call": "self._payload.seek"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 613,
+      "scope": "RFSRecursiveFamilyWriter.finalize",
+      "call": "self._payload.write"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 614,
+      "scope": "RFSRecursiveFamilyWriter.finalize",
+      "call": "self._payload.flush"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 657,
+      "scope": "_file_sha256",
+      "call": "open"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 658,
+      "scope": "_file_sha256",
+      "call": "file.read"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 786,
+      "scope": "RFSRecursiveFamilyReader.__init__",
+      "call": "open"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 796,
+      "scope": "RFSRecursiveFamilyReader.__init__",
+      "call": "self._file.read"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 811,
+      "scope": "RFSRecursiveFamilyReader.__init__",
+      "call": "self._file.seek"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 812,
+      "scope": "RFSRecursiveFamilyReader.__init__",
+      "call": "self._file.read"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 837,
+      "scope": "RFSRecursiveFamilyReader.verify_footer",
+      "call": "self._file.seek"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 841,
+      "scope": "RFSRecursiveFamilyReader.verify_footer",
+      "call": "self._file.read"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 846,
+      "scope": "RFSRecursiveFamilyReader.verify_footer",
+      "call": "self._file.read"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 1005,
+      "scope": "RFSRecursiveFamilyReader._decode_leaf",
+      "call": "self._file.seek"
+    },
+    {
+      "file": "rfs2/recursive_family.py",
+      "line": 1006,
+      "scope": "RFSRecursiveFamilyReader._decode_leaf",
+      "call": "self._file.read"
+    },
+    {
+      "file": "rfs2/safetensors_adapter.py",
+      "line": 190,
+      "scope": "extract_tensor_to_raw",
+      "call": "raw_out.write"
+    },
+    {
+      "file": "rfs2/safetensors_adapter.py",
+      "line": 198,
+      "scope": "extract_tensor_to_raw",
+      "call": "raw_out.flush"
+    },
+    {
+      "file": "rfs2/safetensors_adapter.py",
+      "line": 210,
+      "scope": "extract_tensor_to_raw",
+      "call": "meta_out.write"
+    },
+    {
+      "file": "rfs2/safetensors_adapter.py",
+      "line": 211,
+      "scope": "extract_tensor_to_raw",
+      "call": "meta_out.flush"
+    },
+    {
+      "file": "rfs2/w16_5_adaptive_delta_runtime.py",
+      "line": 228,
+      "scope": "_decode_group_kind",
+      "call": "reader._file.seek"
+    },
+    {
+      "file": "rfs2/w16_5_adaptive_delta_runtime.py",
+      "line": 229,
+      "scope": "_decode_group_kind",
+      "call": "reader._file.read"
+    },
+    {
+      "file": "rfs2/w16_7_gpu_delta_runtime.py",
+      "line": 105,
+      "scope": "SystemCpuSampler._read_counters",
+      "call": "open"
+    },
+    {
+      "file": "rfs2/w16_9_gpu_integrity_runtime.py",
+      "line": 52,
+      "scope": "_graph_footer_hex",
+      "call": "path.open"
+    },
+    {
+      "file": "rfs2/w16_9_gpu_integrity_runtime.py",
+      "line": 53,
+      "scope": "_graph_footer_hex",
+      "call": "f.seek"
+    },
+    {
+      "file": "rfs2/w16_9_gpu_integrity_runtime.py",
+      "line": 54,
+      "scope": "_graph_footer_hex",
+      "call": "f.read"
+    },
+    {
+      "file": "rfs2/w16_9_gpu_integrity_runtime.py",
+      "line": 62,
+      "scope": "_sidecar_file_digest",
+      "call": "path.open"
+    },
+    {
+      "file": "rfs2/w16_9_gpu_integrity_runtime.py",
+      "line": 63,
+      "scope": "_sidecar_file_digest",
+      "call": "f.read"
+    },
+    {
+      "file": "rfs2/w16_9_gpu_integrity_runtime.py",
+      "line": 90,
+      "scope": "_write_sidecar",
+      "call": "tmp.open"
+    },
+    {
+      "file": "rfs2/w16_9_gpu_integrity_runtime.py",
+      "line": 91,
+      "scope": "_write_sidecar",
+      "call": "f.write"
+    },
+    {
+      "file": "rfs2/w16_9_gpu_integrity_runtime.py",
+      "line": 92,
+      "scope": "_write_sidecar",
+      "call": "f.write"
+    },
+    {
+      "file": "rfs2/w16_9_gpu_integrity_runtime.py",
+      "line": 93,
+      "scope": "_write_sidecar",
+      "call": "f.flush"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 139,
+      "scope": "_inflate",
+      "call": "dec.flush"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 225,
+      "scope": "_encode_tree",
+      "call": "payload.write"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 283,
+      "scope": "RFSRecursiveWriter.__init__",
+      "call": "open"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 296,
+      "scope": "RFSRecursiveWriter.add_tensor",
+      "call": "self._payload.seek"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 313,
+      "scope": "RFSRecursiveWriter.finalize",
+      "call": "self._payload.flush"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 334,
+      "scope": "RFSRecursiveWriter.finalize",
+      "call": "open"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 336,
+      "scope": "RFSRecursiveWriter.finalize",
+      "call": "out.write"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 337,
+      "scope": "RFSRecursiveWriter.finalize",
+      "call": "out.write"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 338,
+      "scope": "RFSRecursiveWriter.finalize",
+      "call": "self._payload.seek"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 340,
+      "scope": "RFSRecursiveWriter.finalize",
+      "call": "self._payload.read"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 342,
+      "scope": "RFSRecursiveWriter.finalize",
+      "call": "out.write"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 343,
+      "scope": "RFSRecursiveWriter.finalize",
+      "call": "out.write"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 344,
+      "scope": "RFSRecursiveWriter.finalize",
+      "call": "out.flush"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 379,
+      "scope": "_file_sha256",
+      "call": "open"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 380,
+      "scope": "_file_sha256",
+      "call": "f.read"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 388,
+      "scope": "RFSRecursiveReader.__init__",
+      "call": "open"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 389,
+      "scope": "RFSRecursiveReader.__init__",
+      "call": "self._file.read"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 404,
+      "scope": "RFSRecursiveReader.__init__",
+      "call": "self._file.seek"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 405,
+      "scope": "RFSRecursiveReader.__init__",
+      "call": "self._file.read"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 430,
+      "scope": "RFSRecursiveReader.verify_footer",
+      "call": "self._file.seek"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 434,
+      "scope": "RFSRecursiveReader.verify_footer",
+      "call": "self._file.read"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 438,
+      "scope": "RFSRecursiveReader.verify_footer",
+      "call": "self._file.read"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 492,
+      "scope": "_decode_node_array",
+      "call": "payload_file.seek"
+    },
+    {
+      "file": "rfs2/w16_recursive_codec.py",
+      "line": 493,
+      "scope": "_decode_node_array",
+      "call": "payload_file.read"
+    },
+    {
+      "file": "rfs2/writer.py",
+      "line": 112,
+      "scope": "RFS2Writer._store_piece",
+      "call": "self._spool.write"
+    },
+    {
+      "file": "rfs2/writer.py",
+      "line": 216,
+      "scope": "RFS2Writer.add_tensor_stream",
+      "call": "self._spool.seek"
+    },
+    {
+      "file": "rfs2/writer.py",
+      "line": 293,
+      "scope": "RFS2Writer.finalize",
+      "call": "out.write"
+    },
+    {
+      "file": "rfs2/writer.py",
+      "line": 294,
+      "scope": "RFS2Writer.finalize",
+      "call": "out.write"
+    },
+    {
+      "file": "rfs2/writer.py",
+      "line": 296,
+      "scope": "RFS2Writer.finalize",
+      "call": "self._spool.flush"
+    },
+    {
+      "file": "rfs2/writer.py",
+      "line": 297,
+      "scope": "RFS2Writer.finalize",
+      "call": "self._spool.seek"
+    },
+    {
+      "file": "rfs2/writer.py",
+      "line": 299,
+      "scope": "RFS2Writer.finalize",
+      "call": "self._spool.read"
+    },
+    {
+      "file": "rfs2/writer.py",
+      "line": 302,
+      "scope": "RFS2Writer.finalize",
+      "call": "out.write"
+    },
+    {
+      "file": "rfs2/writer.py",
+      "line": 304,
+      "scope": "RFS2Writer.finalize",
+      "call": "out.write"
+    },
+    {
+      "file": "rfs2/writer.py",
+      "line": 306,
+      "scope": "RFS2Writer.finalize",
+      "call": "out.write"
+    },
+    {
+      "file": "rfs2/writer.py",
+      "line": 307,
+      "scope": "RFS2Writer.finalize",
+      "call": "out.write"
+    },
+    {
+      "file": "rfs2/writer.py",
+      "line": 308,
+      "scope": "RFS2Writer.finalize",
+      "call": "out.flush"
+    }
+  ],
+  "file_inventory": [
+    {
+      "path": "check_w16_9_cuda_toolchain.py",
+      "bytes": 13286,
+      "sha256": "9f4e39bf318fc86b0c36a7499a48d05f6f68de32f30610e0054bd0c2fe2991db",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "run_build_smoke",
+          "line": 221,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [],
+      "model_pipeline_functions": [
+        {
+          "name": "run_build_smoke",
+          "line": 221,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [],
+      "reader_io_sites": [],
+      "mutation_site_count": 0,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/__init__.py",
+      "bytes": 229,
+      "sha256": "56b3c3808d426ccba042e468b0d3a6f8d79be738faa74f3e8044aa67b2cc378e",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [],
+      "entrypoints": [],
+      "model_pipeline_functions": [],
+      "mutation_sites": [],
+      "reader_io_sites": [],
+      "mutation_site_count": 0,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/__main__.py",
+      "bytes": 48,
+      "sha256": "935a1c1166b0c1ea35a82256345000bf2c73ded718d77773bc27a71ecce28f7d",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [],
+      "entrypoints": [],
+      "model_pipeline_functions": [],
+      "mutation_sites": [],
+      "reader_io_sites": [],
+      "mutation_site_count": 0,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/cli.py",
+      "bytes": 13454,
+      "sha256": "c4657f1b42a0fd31712129feff44f929d48fd0f56f2ad49ed287cbf1196bcfa7",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "_build_family",
+          "line": 119,
+          "scope": "<module>"
+        },
+        {
+          "name": "_check_family_stream",
+          "line": 198,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [
+        {
+          "name": "_check_family_stream",
+          "line": 198,
+          "scope": "<module>"
+        }
+      ],
+      "model_pipeline_functions": [
+        {
+          "name": "_build_family",
+          "line": 119,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [],
+      "reader_io_sites": [
+        {
+          "line": 180,
+          "scope": "_extract_family_tensor",
+          "call": "temp.open"
+        },
+        {
+          "line": 181,
+          "scope": "_extract_family_tensor",
+          "call": "stream.write"
+        },
+        {
+          "line": 182,
+          "scope": "_extract_family_tensor",
+          "call": "stream.flush"
+        }
+      ],
+      "mutation_site_count": 0,
+      "reader_io_site_count": 3
+    },
+    {
+      "path": "rfs2/codecs.py",
+      "bytes": 2220,
+      "sha256": "e1e39e5a67fba0b10eb30087e786a571ae0bfaa1bdb3372a3cb15a8c12937eb2",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [],
+      "entrypoints": [],
+      "model_pipeline_functions": [],
+      "mutation_sites": [],
+      "reader_io_sites": [
+        {
+          "line": 47,
+          "scope": "_deflate_decode",
+          "call": "decoder.flush"
+        }
+      ],
+      "mutation_site_count": 0,
+      "reader_io_site_count": 1
+    },
+    {
+      "path": "rfs2/family.py",
+      "bytes": 29502,
+      "sha256": "c7c057d98c64304c108b7e7960fb11258c8e2b0e3116cceb26f0dc6eaac08573",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "build_family_from_safetensors",
+          "line": 104,
+          "scope": "<module>"
+        },
+        {
+          "name": "check_family_stream",
+          "line": 596,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [
+        {
+          "name": "check_family_stream",
+          "line": 596,
+          "scope": "<module>"
+        }
+      ],
+      "model_pipeline_functions": [
+        {
+          "name": "build_family_from_safetensors",
+          "line": 104,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [],
+      "reader_io_sites": [],
+      "mutation_site_count": 0,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/format.py",
+      "bytes": 3494,
+      "sha256": "b59904b784c770d2a84c05019b15d33e83758190f55d6adfb881287a66462fc1",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [],
+      "entrypoints": [],
+      "model_pipeline_functions": [],
+      "mutation_sites": [],
+      "reader_io_sites": [],
+      "mutation_site_count": 0,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/reader.py",
+      "bytes": 13024,
+      "sha256": "91160b3ad606a90063125d5efefb8a1c15c98d26276c7449eac96a524a1212f1",
+      "ast_parse": "PASS",
+      "classes": [
+        {
+          "name": "RFS2Reader",
+          "line": 27,
+          "scope": "<module>"
+        }
+      ],
+      "functions": [
+        {
+          "name": "_load_metadata",
+          "line": 44,
+          "scope": "RFS2Reader"
+        }
+      ],
+      "entrypoints": [],
+      "model_pipeline_functions": [
+        {
+          "name": "_load_metadata",
+          "line": 44,
+          "scope": "RFS2Reader"
+        }
+      ],
+      "mutation_sites": [],
+      "reader_io_sites": [
+        {
+          "line": 36,
+          "scope": "RFS2Reader.__init__",
+          "call": "self.path.open"
+        },
+        {
+          "line": 45,
+          "scope": "RFS2Reader._load_metadata",
+          "call": "self._file.seek"
+        },
+        {
+          "line": 49,
+          "scope": "RFS2Reader._load_metadata",
+          "call": "self._file.seek"
+        },
+        {
+          "line": 50,
+          "scope": "RFS2Reader._load_metadata",
+          "call": "self._file.read"
+        },
+        {
+          "line": 79,
+          "scope": "RFS2Reader._load_metadata",
+          "call": "self._file.seek"
+        },
+        {
+          "line": 80,
+          "scope": "RFS2Reader._load_metadata",
+          "call": "self._file.read"
+        },
+        {
+          "line": 81,
+          "scope": "RFS2Reader._load_metadata",
+          "call": "self._file.seek"
+        },
+        {
+          "line": 82,
+          "scope": "RFS2Reader._load_metadata",
+          "call": "self._file.read"
+        },
+        {
+          "line": 190,
+          "scope": "RFS2Reader._load_metadata",
+          "call": "self._file.seek"
+        },
+        {
+          "line": 191,
+          "scope": "RFS2Reader._load_metadata",
+          "call": "self._file.read"
+        },
+        {
+          "line": 207,
+          "scope": "RFS2Reader.read_chunk",
+          "call": "self._file.seek"
+        },
+        {
+          "line": 208,
+          "scope": "RFS2Reader.read_chunk",
+          "call": "self._file.read"
+        },
+        {
+          "line": 245,
+          "scope": "RFS2Reader.verify_integrity",
+          "call": "self._file.seek"
+        },
+        {
+          "line": 249,
+          "scope": "RFS2Reader.verify_integrity",
+          "call": "self._file.read"
+        }
+      ],
+      "mutation_site_count": 0,
+      "reader_io_site_count": 14
+    },
+    {
+      "path": "rfs2/recursive_family.py",
+      "bytes": 62591,
+      "sha256": "6d60488d75ad2e535a98f5f26cf54c66a1390c49a2eb039a610a925069e3a500",
+      "ast_parse": "PASS",
+      "classes": [
+        {
+          "name": "RFSRecursiveFamilyReader",
+          "line": 775,
+          "scope": "<module>"
+        },
+        {
+          "name": "RFSRecursiveFamilyRuntime",
+          "line": 1234,
+          "scope": "<module>"
+        }
+      ],
+      "functions": [
+        {
+          "name": "_build_pair_region",
+          "line": 347,
+          "scope": "RFSRecursiveFamilyWriter"
+        },
+        {
+          "name": "build_recursive_family_from_safetensors",
+          "line": 663,
+          "scope": "<module>"
+        },
+        {
+          "name": "stream_linear",
+          "line": 1263,
+          "scope": "RFSRecursiveFamilyRuntime"
+        },
+        {
+          "name": "stream_recursive_family_linear",
+          "line": 1306,
+          "scope": "<module>"
+        },
+        {
+          "name": "_build_cli",
+          "line": 1323,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [
+        {
+          "name": "stream_linear",
+          "line": 1263,
+          "scope": "RFSRecursiveFamilyRuntime"
+        },
+        {
+          "name": "stream_recursive_family_linear",
+          "line": 1306,
+          "scope": "<module>"
+        }
+      ],
+      "model_pipeline_functions": [
+        {
+          "name": "_build_pair_region",
+          "line": 347,
+          "scope": "RFSRecursiveFamilyWriter"
+        },
+        {
+          "name": "build_recursive_family_from_safetensors",
+          "line": 663,
+          "scope": "<module>"
+        },
+        {
+          "name": "_build_cli",
+          "line": 1323,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [],
+      "reader_io_sites": [
+        {
+          "line": 257,
+          "scope": "RFSRecursiveFamilyWriter.__init__",
+          "call": "open"
+        },
+        {
+          "line": 305,
+          "scope": "RFSRecursiveFamilyWriter._store_leaf",
+          "call": "self._payload.write"
+        },
+        {
+          "line": 546,
+          "scope": "RFSRecursiveFamilyWriter.finalize",
+          "call": "self._payload.flush"
+        },
+        {
+          "line": 593,
+          "scope": "RFSRecursiveFamilyWriter.finalize",
+          "call": "self._payload.seek"
+        },
+        {
+          "line": 594,
+          "scope": "RFSRecursiveFamilyWriter.finalize",
+          "call": "self._payload.read"
+        },
+        {
+          "line": 595,
+          "scope": "RFSRecursiveFamilyWriter.finalize",
+          "call": "self._payload.seek"
+        },
+        {
+          "line": 596,
+          "scope": "RFSRecursiveFamilyWriter.finalize",
+          "call": "self._payload.write"
+        },
+        {
+          "line": 598,
+          "scope": "RFSRecursiveFamilyWriter.finalize",
+          "call": "self._payload.seek"
+        },
+        {
+          "line": 599,
+          "scope": "RFSRecursiveFamilyWriter.finalize",
+          "call": "self._payload.write"
+        },
+        {
+          "line": 600,
+          "scope": "RFSRecursiveFamilyWriter.finalize",
+          "call": "self._payload.write"
+        },
+        {
+          "line": 601,
+          "scope": "RFSRecursiveFamilyWriter.finalize",
+          "call": "self._payload.flush"
+        },
+        {
+          "line": 604,
+          "scope": "RFSRecursiveFamilyWriter.finalize",
+          "call": "self._payload.seek"
+        },
+        {
+          "line": 607,
+          "scope": "RFSRecursiveFamilyWriter.finalize",
+          "call": "self._payload.read"
+        },
+        {
+          "line": 612,
+          "scope": "RFSRecursiveFamilyWriter.finalize",
+          "call": "self._payload.seek"
+        },
+        {
+          "line": 613,
+          "scope": "RFSRecursiveFamilyWriter.finalize",
+          "call": "self._payload.write"
+        },
+        {
+          "line": 614,
+          "scope": "RFSRecursiveFamilyWriter.finalize",
+          "call": "self._payload.flush"
+        },
+        {
+          "line": 657,
+          "scope": "_file_sha256",
+          "call": "open"
+        },
+        {
+          "line": 658,
+          "scope": "_file_sha256",
+          "call": "file.read"
+        },
+        {
+          "line": 786,
+          "scope": "RFSRecursiveFamilyReader.__init__",
+          "call": "open"
+        },
+        {
+          "line": 796,
+          "scope": "RFSRecursiveFamilyReader.__init__",
+          "call": "self._file.read"
+        },
+        {
+          "line": 811,
+          "scope": "RFSRecursiveFamilyReader.__init__",
+          "call": "self._file.seek"
+        },
+        {
+          "line": 812,
+          "scope": "RFSRecursiveFamilyReader.__init__",
+          "call": "self._file.read"
+        },
+        {
+          "line": 837,
+          "scope": "RFSRecursiveFamilyReader.verify_footer",
+          "call": "self._file.seek"
+        },
+        {
+          "line": 841,
+          "scope": "RFSRecursiveFamilyReader.verify_footer",
+          "call": "self._file.read"
+        },
+        {
+          "line": 846,
+          "scope": "RFSRecursiveFamilyReader.verify_footer",
+          "call": "self._file.read"
+        },
+        {
+          "line": 1005,
+          "scope": "RFSRecursiveFamilyReader._decode_leaf",
+          "call": "self._file.seek"
+        },
+        {
+          "line": 1006,
+          "scope": "RFSRecursiveFamilyReader._decode_leaf",
+          "call": "self._file.read"
+        }
+      ],
+      "mutation_site_count": 0,
+      "reader_io_site_count": 27
+    },
+    {
+      "path": "rfs2/runtime.py",
+      "bytes": 8119,
+      "sha256": "9ee2e85a66973a1c430165859e63b296d6b6c2975a38c04ea3dca5ca1628707e",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "stream_linear_from_chunks",
+          "line": 47,
+          "scope": "<module>"
+        },
+        {
+          "name": "stream_family_linear",
+          "line": 168,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [
+        {
+          "name": "stream_linear_from_chunks",
+          "line": 47,
+          "scope": "<module>"
+        },
+        {
+          "name": "stream_family_linear",
+          "line": 168,
+          "scope": "<module>"
+        }
+      ],
+      "model_pipeline_functions": [],
+      "mutation_sites": [],
+      "reader_io_sites": [],
+      "mutation_site_count": 0,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/safetensors_adapter.py",
+      "bytes": 12063,
+      "sha256": "8d8e238b86d3a3a8546ae9ce6c1a61f5b48e9720742c6455d3ef35176fedb345",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [],
+      "entrypoints": [],
+      "model_pipeline_functions": [],
+      "mutation_sites": [],
+      "reader_io_sites": [
+        {
+          "line": 190,
+          "scope": "extract_tensor_to_raw",
+          "call": "raw_out.write"
+        },
+        {
+          "line": 198,
+          "scope": "extract_tensor_to_raw",
+          "call": "raw_out.flush"
+        },
+        {
+          "line": 210,
+          "scope": "extract_tensor_to_raw",
+          "call": "meta_out.write"
+        },
+        {
+          "line": 211,
+          "scope": "extract_tensor_to_raw",
+          "call": "meta_out.flush"
+        }
+      ],
+      "mutation_site_count": 0,
+      "reader_io_site_count": 4
+    },
+    {
+      "path": "rfs2/w15_10_delta_transition.py",
+      "bytes": 8210,
+      "sha256": "1fb572bd3623d36c7e696ab4b2e87a6dde31ed77df4f43751da23b0e24d8040a",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "load_target_from_resident_base",
+          "line": 23,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [],
+      "model_pipeline_functions": [
+        {
+          "name": "load_target_from_resident_base",
+          "line": 23,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [
+        {
+          "line": 148,
+          "scope": "load_target_from_resident_base",
+          "call": "parameter.copy_"
+        }
+      ],
+      "reader_io_sites": [],
+      "mutation_site_count": 1,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/w15_10_family_runtime.py",
+      "bytes": 3776,
+      "sha256": "a4ffb72142f3442893a40425b68a03559c705ba31c20558427d0e8b3c9be7d0c",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "optimized_loader",
+          "line": 24,
+          "scope": "run"
+        }
+      ],
+      "entrypoints": [],
+      "model_pipeline_functions": [
+        {
+          "name": "optimized_loader",
+          "line": 24,
+          "scope": "run"
+        }
+      ],
+      "mutation_sites": [],
+      "reader_io_sites": [],
+      "mutation_site_count": 0,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/w15_11_gpu_layer.py",
+      "bytes": 19016,
+      "sha256": "1ee6d5b0b17ec07b7e1614ee9e4df420d45847113c10315c1c4f02f05fbfd03a",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "_load_family_layer",
+          "line": 137,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_source_layer",
+          "line": 185,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 364,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [],
+      "model_pipeline_functions": [
+        {
+          "name": "_load_family_layer",
+          "line": 137,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_source_layer",
+          "line": 185,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 364,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [
+        {
+          "line": 171,
+          "scope": "_load_family_layer",
+          "call": "parameter.copy_"
+        },
+        {
+          "line": 205,
+          "scope": "_load_source_layer",
+          "call": "parameter.copy_"
+        }
+      ],
+      "reader_io_sites": [],
+      "mutation_site_count": 2,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/w15_12_all_gpu.py",
+      "bytes": 39984,
+      "sha256": "fbc664e087352f5d2e22cef77bb94ea22b2a12244ea6deb100b06ea3e5e5a160",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "_get_or_create_shared_kv_cache",
+          "line": 173,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_safetensors_into_mixed_model",
+          "line": 368,
+          "scope": "<module>"
+        },
+        {
+          "name": "_transition_to_target_on_mixed_device",
+          "line": 411,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 794,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [],
+      "model_pipeline_functions": [
+        {
+          "name": "_get_or_create_shared_kv_cache",
+          "line": 173,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_safetensors_into_mixed_model",
+          "line": 368,
+          "scope": "<module>"
+        },
+        {
+          "name": "_transition_to_target_on_mixed_device",
+          "line": 411,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 794,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [
+        {
+          "line": 395,
+          "scope": "_load_safetensors_into_mixed_model",
+          "call": "parameter.copy_"
+        },
+        {
+          "line": 509,
+          "scope": "_transition_to_target_on_mixed_device",
+          "call": "parameter.copy_"
+        }
+      ],
+      "reader_io_sites": [],
+      "mutation_site_count": 2,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/w15_4_cpu_runtime.py",
+      "bytes": 7640,
+      "sha256": "f7cbcc71953ee4330ed5d77eab7e2819ce3e5a8ff94d21ee4cddf383b2420549",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [],
+      "entrypoints": [],
+      "model_pipeline_functions": [],
+      "mutation_sites": [],
+      "reader_io_sites": [],
+      "mutation_site_count": 0,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/w15_5_gpt_neox_layer.py",
+      "bytes": 19120,
+      "sha256": "ca8a009280974822abd5eaec11bcbf9a245305637e4f2bd04be11b9260b78c79",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "_linear_stream",
+          "line": 59,
+          "scope": "<module>"
+        },
+        {
+          "name": "_layer_norm_stream",
+          "line": 76,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_pythia_config",
+          "line": 281,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [
+        {
+          "name": "_linear_stream",
+          "line": 59,
+          "scope": "<module>"
+        },
+        {
+          "name": "_layer_norm_stream",
+          "line": 76,
+          "scope": "<module>"
+        }
+      ],
+      "model_pipeline_functions": [
+        {
+          "name": "_load_pythia_config",
+          "line": 281,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [],
+      "reader_io_sites": [],
+      "mutation_site_count": 0,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/w15_6_transformers_parity.py",
+      "bytes": 17448,
+      "sha256": "db45cbbc08d79f6deab438b7d2df7ccf69e72b236aa24aa20f0f9f459cd899a0",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "_build_hf_api",
+          "line": 52,
+          "scope": "<module>"
+        },
+        {
+          "name": "_build_hf_config",
+          "line": 71,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_hf_layer",
+          "line": 106,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [],
+      "model_pipeline_functions": [
+        {
+          "name": "_build_hf_api",
+          "line": 52,
+          "scope": "<module>"
+        },
+        {
+          "name": "_build_hf_config",
+          "line": 71,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_hf_layer",
+          "line": 106,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [
+        {
+          "line": 140,
+          "scope": "_load_hf_layer",
+          "call": "layer.load_state_dict"
+        }
+      ],
+      "reader_io_sites": [],
+      "mutation_site_count": 1,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/w15_7_layer_cache.py",
+      "bytes": 16573,
+      "sha256": "9db1d0be2d9619fbe5ce635969ba9dd98fd2535614f9498aaa315e4c7e9c66d6",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "forward",
+          "line": 140,
+          "scope": "RFS2GPTNeoXLayerCache"
+        }
+      ],
+      "entrypoints": [
+        {
+          "name": "forward",
+          "line": 140,
+          "scope": "RFS2GPTNeoXLayerCache"
+        }
+      ],
+      "model_pipeline_functions": [],
+      "mutation_sites": [],
+      "reader_io_sites": [],
+      "mutation_site_count": 0,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/w15_8_fp16_model.py",
+      "bytes": 27383,
+      "sha256": "882e7cf987e6799784fd2ef6bdd1cce15325dddb68e07d2dbdb7e24336f0796b",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "_copy_raw_parameter_into_model",
+          "line": 196,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_model_from_family",
+          "line": 220,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_model_from_safetensors",
+          "line": 256,
+          "scope": "<module>"
+        },
+        {
+          "name": "_extract_model_outputs",
+          "line": 304,
+          "scope": "<module>"
+        },
+        {
+          "name": "_construct_model_with_default_dtype",
+          "line": 355,
+          "scope": "<module>"
+        },
+        {
+          "name": "_build_hf_model",
+          "line": 369,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 557,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [],
+      "model_pipeline_functions": [
+        {
+          "name": "_copy_raw_parameter_into_model",
+          "line": 196,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_model_from_family",
+          "line": 220,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_model_from_safetensors",
+          "line": 256,
+          "scope": "<module>"
+        },
+        {
+          "name": "_extract_model_outputs",
+          "line": 304,
+          "scope": "<module>"
+        },
+        {
+          "name": "_construct_model_with_default_dtype",
+          "line": 355,
+          "scope": "<module>"
+        },
+        {
+          "name": "_build_hf_model",
+          "line": 369,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 557,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [
+        {
+          "line": 216,
+          "scope": "_copy_raw_parameter_into_model",
+          "call": "parameter.copy_"
+        },
+        {
+          "line": 272,
+          "scope": "_load_model_from_safetensors",
+          "call": "parameter.copy_"
+        }
+      ],
+      "reader_io_sites": [],
+      "mutation_site_count": 2,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/w15_8_full_model.py",
+      "bytes": 24627,
+      "sha256": "ba741f84f7bb857bd85746da2e2f8c7df444e05075e50a8d9794bf696ef7d557",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "_copy_raw_parameter_into_model",
+          "line": 161,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_model_from_family",
+          "line": 185,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_model_from_safetensors",
+          "line": 221,
+          "scope": "<module>"
+        },
+        {
+          "name": "_extract_model_outputs",
+          "line": 269,
+          "scope": "<module>"
+        },
+        {
+          "name": "_build_hf_model",
+          "line": 320,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 501,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [],
+      "model_pipeline_functions": [
+        {
+          "name": "_copy_raw_parameter_into_model",
+          "line": 161,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_model_from_family",
+          "line": 185,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_model_from_safetensors",
+          "line": 221,
+          "scope": "<module>"
+        },
+        {
+          "name": "_extract_model_outputs",
+          "line": 269,
+          "scope": "<module>"
+        },
+        {
+          "name": "_build_hf_model",
+          "line": 320,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 501,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [
+        {
+          "line": 181,
+          "scope": "_copy_raw_parameter_into_model",
+          "call": "parameter.copy_"
+        },
+        {
+          "line": 237,
+          "scope": "_load_model_from_safetensors",
+          "call": "parameter.copy_"
+        }
+      ],
+      "reader_io_sites": [],
+      "mutation_site_count": 2,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/w15_9_persistent_reader.py",
+      "bytes": 29018,
+      "sha256": "6b3a4ab51ea0dfd81efa9de304352a5402f11593db25b5df195d9973a782ec9f",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "_copy_raw_parameter_into_model",
+          "line": 196,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_model_from_family",
+          "line": 220,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_model_from_safetensors",
+          "line": 268,
+          "scope": "<module>"
+        },
+        {
+          "name": "_extract_model_outputs",
+          "line": 316,
+          "scope": "<module>"
+        },
+        {
+          "name": "_construct_model_with_default_dtype",
+          "line": 367,
+          "scope": "<module>"
+        },
+        {
+          "name": "_build_hf_model",
+          "line": 381,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 585,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [],
+      "model_pipeline_functions": [
+        {
+          "name": "_copy_raw_parameter_into_model",
+          "line": 196,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_model_from_family",
+          "line": 220,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_model_from_safetensors",
+          "line": 268,
+          "scope": "<module>"
+        },
+        {
+          "name": "_extract_model_outputs",
+          "line": 316,
+          "scope": "<module>"
+        },
+        {
+          "name": "_construct_model_with_default_dtype",
+          "line": 367,
+          "scope": "<module>"
+        },
+        {
+          "name": "_build_hf_model",
+          "line": 381,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 585,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [
+        {
+          "line": 216,
+          "scope": "_copy_raw_parameter_into_model",
+          "call": "parameter.copy_"
+        },
+        {
+          "line": 284,
+          "scope": "_load_model_from_safetensors",
+          "call": "parameter.copy_"
+        }
+      ],
+      "reader_io_sites": [],
+      "mutation_site_count": 2,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/w16_2_recursive_runtime.py",
+      "bytes": 25150,
+      "sha256": "a21514ce56e004b00811d8514c2c9a7ee22e6aad226772c4eb9e98085f67b816",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "_load_model_from_recursive_graph",
+          "line": 48,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 456,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [],
+      "model_pipeline_functions": [
+        {
+          "name": "_load_model_from_recursive_graph",
+          "line": 48,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 456,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [
+        {
+          "line": 100,
+          "scope": "_load_model_from_recursive_graph",
+          "call": "parameter.copy_"
+        }
+      ],
+      "reader_io_sites": [],
+      "mutation_site_count": 1,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/w16_3_resident_delta.py",
+      "bytes": 33338,
+      "sha256": "acd55eea7818556eb4005eddf6e9e99f257107555710272104c0bd75db8d3bfd",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "read_node_payload",
+          "line": 154,
+          "scope": "_apply_recursive_delta_to_parameter"
+        },
+        {
+          "name": "_apply_recursive_version_to_model",
+          "line": 257,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 624,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [],
+      "model_pipeline_functions": [
+        {
+          "name": "read_node_payload",
+          "line": 154,
+          "scope": "_apply_recursive_delta_to_parameter"
+        },
+        {
+          "name": "_apply_recursive_version_to_model",
+          "line": 257,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 624,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [
+        {
+          "line": 212,
+          "scope": "_apply_recursive_delta_to_parameter.apply_pair",
+          "call": "destination_view.copy_"
+        },
+        {
+          "line": 219,
+          "scope": "_apply_recursive_delta_to_parameter.apply_pair",
+          "call": "destination_view.copy_"
+        },
+        {
+          "line": 239,
+          "scope": "_apply_recursive_delta_to_parameter",
+          "call": "parameter.copy_"
+        }
+      ],
+      "reader_io_sites": [],
+      "mutation_site_count": 3,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/w16_4_sparse_delta_audit.py",
+      "bytes": 38350,
+      "sha256": "0546e7df34fe7abb318b9f7cac0c5bb3bba4c1e9f38979edcc7a86860d20e64e",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "build_parser",
+          "line": 742,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [],
+      "model_pipeline_functions": [
+        {
+          "name": "build_parser",
+          "line": 742,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [],
+      "reader_io_sites": [],
+      "mutation_site_count": 0,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/w16_5_adaptive_delta_runtime.py",
+      "bytes": 49456,
+      "sha256": "ed8faed53611b33247999ed9616dafdaf502443ae90955cad723194c93cc8540",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "_apply_recursive_version_to_model",
+          "line": 420,
+          "scope": "<module>"
+        },
+        {
+          "name": "_compact_report_payload",
+          "line": 498,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 834,
+          "scope": "<module>"
+        },
+        {
+          "name": "_chat_summary",
+          "line": 860,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [
+        {
+          "name": "_chat_summary",
+          "line": 860,
+          "scope": "<module>"
+        }
+      ],
+      "model_pipeline_functions": [
+        {
+          "name": "_apply_recursive_version_to_model",
+          "line": 420,
+          "scope": "<module>"
+        },
+        {
+          "name": "_compact_report_payload",
+          "line": 498,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 834,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [
+        {
+          "line": 376,
+          "scope": "_apply_recursive_delta_to_parameter",
+          "call": "parameter.view.reshape.copy_"
+        }
+      ],
+      "reader_io_sites": [
+        {
+          "line": 228,
+          "scope": "_decode_group_kind",
+          "call": "reader._file.seek"
+        },
+        {
+          "line": 229,
+          "scope": "_decode_group_kind",
+          "call": "reader._file.read"
+        }
+      ],
+      "mutation_site_count": 1,
+      "reader_io_site_count": 2
+    },
+    {
+      "path": "rfs2/w16_6_pinned_transfer_runtime.py",
+      "bytes": 28843,
+      "sha256": "e1e3c735ce57159d0aded8066a70d8e45300a577539c7c542c97dad6d91e9d44",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "_apply_recursive_version_to_model",
+          "line": 290,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 519,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [],
+      "model_pipeline_functions": [
+        {
+          "name": "_apply_recursive_version_to_model",
+          "line": 290,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 519,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [
+        {
+          "line": 97,
+          "scope": "_apply_recursive_delta_to_parameter",
+          "call": "pin_view.copy_"
+        },
+        {
+          "line": 224,
+          "scope": "_apply_recursive_delta_to_parameter",
+          "call": "resident_bytes.copy_"
+        },
+        {
+          "line": 231,
+          "scope": "_apply_recursive_delta_to_parameter",
+          "call": "resident_bytes.copy_"
+        }
+      ],
+      "reader_io_sites": [],
+      "mutation_site_count": 3,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/w16_7_gpu_delta_runtime.py",
+      "bytes": 58352,
+      "sha256": "1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "_tracked_load_safetensors_into_mixed_model",
+          "line": 218,
+          "scope": "<module>"
+        },
+        {
+          "name": "_adaptive_apply_version_to_model_nontransactional",
+          "line": 565,
+          "scope": "<module>"
+        },
+        {
+          "name": "_adaptive_apply_version_to_model",
+          "line": 791,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 1132,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [],
+      "model_pipeline_functions": [
+        {
+          "name": "_tracked_load_safetensors_into_mixed_model",
+          "line": 218,
+          "scope": "<module>"
+        },
+        {
+          "name": "_adaptive_apply_version_to_model_nontransactional",
+          "line": 565,
+          "scope": "<module>"
+        },
+        {
+          "name": "_adaptive_apply_version_to_model",
+          "line": 791,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 1132,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [
+        {
+          "line": 246,
+          "scope": "_tracked_load_safetensors_into_mixed_model",
+          "call": "parameter.copy_"
+        },
+        {
+          "line": 339,
+          "scope": "_xor_tiles_and_hash",
+          "call": "copy_"
+        },
+        {
+          "line": 346,
+          "scope": "_xor_tiles_and_hash",
+          "call": "copy_"
+        },
+        {
+          "line": 351,
+          "scope": "_xor_tiles_and_hash",
+          "call": "copy_"
+        },
+        {
+          "line": 354,
+          "scope": "_xor_tiles_and_hash",
+          "call": "copy_"
+        },
+        {
+          "line": 396,
+          "scope": "_xor_tiles_without_hash",
+          "call": "copy_"
+        },
+        {
+          "line": 400,
+          "scope": "_xor_tiles_without_hash",
+          "call": "copy_"
+        },
+        {
+          "line": 415,
+          "scope": "_hash_resident_in_tiles",
+          "call": "copy_"
+        },
+        {
+          "line": 418,
+          "scope": "_hash_resident_in_tiles",
+          "call": "copy_"
+        }
+      ],
+      "reader_io_sites": [
+        {
+          "line": 105,
+          "scope": "SystemCpuSampler._read_counters",
+          "call": "open"
+        }
+      ],
+      "mutation_site_count": 9,
+      "reader_io_site_count": 1
+    },
+    {
+      "path": "rfs2/w16_8_gpu_resident_runtime.py",
+      "bytes": 26127,
+      "sha256": "1864d1b7878d398493bd187a15ffe4679392e828ad1d36ed4ac5a5cc6dbde4ea",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "build_parser",
+          "line": 505,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [],
+      "model_pipeline_functions": [
+        {
+          "name": "build_parser",
+          "line": 505,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [
+        {
+          "line": 136,
+          "scope": "_apply_tiled_xor_ring",
+          "call": "copy_"
+        },
+        {
+          "line": 145,
+          "scope": "_apply_tiled_xor_ring",
+          "call": "copy_"
+        },
+        {
+          "line": 204,
+          "scope": "_rollback_prefix",
+          "call": "copy_"
+        },
+        {
+          "line": 210,
+          "scope": "_rollback_prefix",
+          "call": "copy_"
+        }
+      ],
+      "reader_io_sites": [],
+      "mutation_site_count": 4,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/w16_9_gpu_integrity_runtime.py",
+      "bytes": 32316,
+      "sha256": "fbbfeaa30b11ce7f01f9deebb1259754c6567021ebf726f94c4b674fdc57db6b",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "_build_or_load_sidecar",
+          "line": 159,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_cuda_sha256_backend",
+          "line": 258,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 625,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [],
+      "model_pipeline_functions": [
+        {
+          "name": "_build_or_load_sidecar",
+          "line": 159,
+          "scope": "<module>"
+        },
+        {
+          "name": "_load_cuda_sha256_backend",
+          "line": 258,
+          "scope": "<module>"
+        },
+        {
+          "name": "build_parser",
+          "line": 625,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [],
+      "reader_io_sites": [
+        {
+          "line": 52,
+          "scope": "_graph_footer_hex",
+          "call": "path.open"
+        },
+        {
+          "line": 53,
+          "scope": "_graph_footer_hex",
+          "call": "f.seek"
+        },
+        {
+          "line": 54,
+          "scope": "_graph_footer_hex",
+          "call": "f.read"
+        },
+        {
+          "line": 62,
+          "scope": "_sidecar_file_digest",
+          "call": "path.open"
+        },
+        {
+          "line": 63,
+          "scope": "_sidecar_file_digest",
+          "call": "f.read"
+        },
+        {
+          "line": 90,
+          "scope": "_write_sidecar",
+          "call": "tmp.open"
+        },
+        {
+          "line": 91,
+          "scope": "_write_sidecar",
+          "call": "f.write"
+        },
+        {
+          "line": 92,
+          "scope": "_write_sidecar",
+          "call": "f.write"
+        },
+        {
+          "line": 93,
+          "scope": "_write_sidecar",
+          "call": "f.flush"
+        }
+      ],
+      "mutation_site_count": 0,
+      "reader_io_site_count": 9
+    },
+    {
+      "path": "rfs2/w16_recursive_codec.py",
+      "bytes": 33006,
+      "sha256": "067e18f9a0b11e43226d9bed74c365baffa665c0d3ab17d50962c7672f7b028a",
+      "ast_parse": "PASS",
+      "classes": [
+        {
+          "name": "RFSRecursiveReader",
+          "line": 385,
+          "scope": "<module>"
+        }
+      ],
+      "functions": [
+        {
+          "name": "encode_array_to_payload",
+          "line": 235,
+          "scope": "<module>"
+        }
+      ],
+      "entrypoints": [],
+      "model_pipeline_functions": [
+        {
+          "name": "encode_array_to_payload",
+          "line": 235,
+          "scope": "<module>"
+        }
+      ],
+      "mutation_sites": [],
+      "reader_io_sites": [
+        {
+          "line": 139,
+          "scope": "_inflate",
+          "call": "dec.flush"
+        },
+        {
+          "line": 225,
+          "scope": "_encode_tree",
+          "call": "payload.write"
+        },
+        {
+          "line": 283,
+          "scope": "RFSRecursiveWriter.__init__",
+          "call": "open"
+        },
+        {
+          "line": 296,
+          "scope": "RFSRecursiveWriter.add_tensor",
+          "call": "self._payload.seek"
+        },
+        {
+          "line": 313,
+          "scope": "RFSRecursiveWriter.finalize",
+          "call": "self._payload.flush"
+        },
+        {
+          "line": 334,
+          "scope": "RFSRecursiveWriter.finalize",
+          "call": "open"
+        },
+        {
+          "line": 336,
+          "scope": "RFSRecursiveWriter.finalize",
+          "call": "out.write"
+        },
+        {
+          "line": 337,
+          "scope": "RFSRecursiveWriter.finalize",
+          "call": "out.write"
+        },
+        {
+          "line": 338,
+          "scope": "RFSRecursiveWriter.finalize",
+          "call": "self._payload.seek"
+        },
+        {
+          "line": 340,
+          "scope": "RFSRecursiveWriter.finalize",
+          "call": "self._payload.read"
+        },
+        {
+          "line": 342,
+          "scope": "RFSRecursiveWriter.finalize",
+          "call": "out.write"
+        },
+        {
+          "line": 343,
+          "scope": "RFSRecursiveWriter.finalize",
+          "call": "out.write"
+        },
+        {
+          "line": 344,
+          "scope": "RFSRecursiveWriter.finalize",
+          "call": "out.flush"
+        },
+        {
+          "line": 379,
+          "scope": "_file_sha256",
+          "call": "open"
+        },
+        {
+          "line": 380,
+          "scope": "_file_sha256",
+          "call": "f.read"
+        },
+        {
+          "line": 388,
+          "scope": "RFSRecursiveReader.__init__",
+          "call": "open"
+        },
+        {
+          "line": 389,
+          "scope": "RFSRecursiveReader.__init__",
+          "call": "self._file.read"
+        },
+        {
+          "line": 404,
+          "scope": "RFSRecursiveReader.__init__",
+          "call": "self._file.seek"
+        },
+        {
+          "line": 405,
+          "scope": "RFSRecursiveReader.__init__",
+          "call": "self._file.read"
+        },
+        {
+          "line": 430,
+          "scope": "RFSRecursiveReader.verify_footer",
+          "call": "self._file.seek"
+        },
+        {
+          "line": 434,
+          "scope": "RFSRecursiveReader.verify_footer",
+          "call": "self._file.read"
+        },
+        {
+          "line": 438,
+          "scope": "RFSRecursiveReader.verify_footer",
+          "call": "self._file.read"
+        },
+        {
+          "line": 492,
+          "scope": "_decode_node_array",
+          "call": "payload_file.seek"
+        },
+        {
+          "line": 493,
+          "scope": "_decode_node_array",
+          "call": "payload_file.read"
+        }
+      ],
+      "mutation_site_count": 0,
+      "reader_io_site_count": 24
+    },
+    {
+      "path": "rfs2/w16_runner.py",
+      "bytes": 6710,
+      "sha256": "997fdbd90982c7ea04d9b2a85a5aa90cfba5224e0607b03807a5b7a11e918b30",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [],
+      "entrypoints": [],
+      "model_pipeline_functions": [],
+      "mutation_sites": [],
+      "reader_io_sites": [],
+      "mutation_site_count": 0,
+      "reader_io_site_count": 0
+    },
+    {
+      "path": "rfs2/writer.py",
+      "bytes": 12426,
+      "sha256": "693d2c97d17d199d6be9c61bd9ad0dbd9c1a501f44f1666e935f3205bb352772",
+      "ast_parse": "PASS",
+      "classes": [],
+      "functions": [
+        {
+          "name": "add_tensor_stream",
+          "line": 150,
+          "scope": "RFS2Writer"
+        }
+      ],
+      "entrypoints": [
+        {
+          "name": "add_tensor_stream",
+          "line": 150,
+          "scope": "RFS2Writer"
+        }
+      ],
+      "model_pipeline_functions": [],
+      "mutation_sites": [],
+      "reader_io_sites": [
+        {
+          "line": 112,
+          "scope": "RFS2Writer._store_piece",
+          "call": "self._spool.write"
+        },
+        {
+          "line": 216,
+          "scope": "RFS2Writer.add_tensor_stream",
+          "call": "self._spool.seek"
+        },
+        {
+          "line": 293,
+          "scope": "RFS2Writer.finalize",
+          "call": "out.write"
+        },
+        {
+          "line": 294,
+          "scope": "RFS2Writer.finalize",
+          "call": "out.write"
+        },
+        {
+          "line": 296,
+          "scope": "RFS2Writer.finalize",
+          "call": "self._spool.flush"
+        },
+        {
+          "line": 297,
+          "scope": "RFS2Writer.finalize",
+          "call": "self._spool.seek"
+        },
+        {
+          "line": 299,
+          "scope": "RFS2Writer.finalize",
+          "call": "self._spool.read"
+        },
+        {
+          "line": 302,
+          "scope": "RFS2Writer.finalize",
+          "call": "out.write"
+        },
+        {
+          "line": 304,
+          "scope": "RFS2Writer.finalize",
+          "call": "out.write"
+        },
+        {
+          "line": 306,
+          "scope": "RFS2Writer.finalize",
+          "call": "out.write"
+        },
+        {
+          "line": 307,
+          "scope": "RFS2Writer.finalize",
+          "call": "out.write"
+        },
+        {
+          "line": 308,
+          "scope": "RFS2Writer.finalize",
+          "call": "out.flush"
+        }
+      ],
+      "mutation_site_count": 0,
+      "reader_io_site_count": 12
+    }
+  ],
+  "parse_failures": [],
+  "limitations": [
+    "Static AST inventory only; it does not prove runtime call reachability or thread safety.",
+    "A candidate name is not proof that a function is a serving Executor entrypoint.",
+    "Absence of a candidate in scanned roots does not prove there is no external Executor.",
+    "No real PyTorch forward, CUDA, KV-cache, archive switch or concurrent inference is executed.",
+    "A matching source hash confirms identity only; it does not establish correctness or safety."
+  ],
+  "overall_status": "SOURCE_INVENTORY_COMPLETE"
+}
