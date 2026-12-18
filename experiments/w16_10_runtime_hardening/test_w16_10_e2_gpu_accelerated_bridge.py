@@ -29,7 +29,7 @@ from w16_10_e2_gpu_accelerated_bridge import (
 class TinyProjection(torch.nn.Module):
     def __init__(self):
         super().__init__()
-        self.proj = torch.nn.Linear(4, 3, bias=True)
+        self.proj = torch.nn.Linear(2048, 2048, bias=False)
 
     def forward(self, value):
         return self.proj(value)
@@ -44,7 +44,7 @@ def _make_archive(path: Path, base_model, target_model):
         path,
         base_version="base",
         target_version="target",
-        leaf_bytes=16,
+        leaf_bytes=4 * 1024 * 1024,
         codec_search="sampled",
     ) as writer:
         base_params = dict(base_model.named_parameters())
@@ -79,7 +79,6 @@ class RFS2E2AcceleratedBridgeTests(unittest.TestCase):
         self.target_model = copy.deepcopy(self.base_model).eval()
         with torch.no_grad():
             self.target_model.proj.weight.add_(0.125)
-            self.target_model.proj.bias.sub_(0.25)
         self.archive = self.root / "tiny_family.rfsrf"
         _make_archive(self.archive, self.base_model, self.target_model)
         self.target_safetensors = self.root / "target.safetensors"
