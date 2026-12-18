@@ -157,18 +157,26 @@ class ServingIsolationTests(unittest.TestCase):
         self.assertEqual(self.runtime.retry_retirement()["retired"], 1)
         self.assertEqual(len(calls), 2)
 
-    def test_cache_cleanup_error_still_releases_request_pin(self):
-        def bad_cleanup(_): raise OSError("cache close")
+    def test_cache_cleanup_error_keeps_request_pin_until_retry(self):
+        fail = [True]
+        def bad_cleanup(_):
+            if fail[0]:
+                fail[0] = False
+                raise OSError("cache close")
         initial = self.runtime._records[0].artifact
         self.runtime._records[0].artifact = ServingArtifact(
             initial.version, initial.model, initial.executor, initial.kv_cache_factory,
-            initial.fingerprint, dispose_cache=bad_cleanup)
+            initial.fingerprint, dispose_model=initial.dispose_model, dispose_cache=bad_cleanup)
         lease = self.runtime.acquire_request()
         publish(self.runtime, "target")
         with self.assertRaisesRegex(OSError, "cache close"):
             lease.close()
-        self.assertEqual(self.runtime.snapshot()["generations"][0].generation_id, 1)
-
+        self.assertFalse(lease.closed)
+        self.assertEqual(self.runtime.snapshot()["generations"][0].request_leases, 1)
+        self.assertEqual(self.disposed, [])
+        lease.close()
+        self.assertTrue(lease.closed)
+        self.assertEqual(len(self.disposed), 1)
     def test_close_rejects_new_requests_and_defers_disposal_until_lease_close(self):
         disposed = []
         lease = self.runtime.acquire_request()
