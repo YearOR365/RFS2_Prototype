@@ -114,17 +114,21 @@ class ServingIsolationTests(unittest.TestCase):
     def test_target_cannot_reuse_base_model(self):
         base = self.runtime.acquire_request()
         ticket = self.runtime.begin_build("target")
-        candidate = artifact("target", model=base.artifact.model)
+        disposed = []
+        candidate = artifact("target", model=base.artifact.model, disposed=disposed)
         with self.assertRaisesRegex(ServingError, "private model"):
             ticket.publish(candidate, lambda _: True)
+        self.assertEqual(disposed, [], "alias rejection must not dispose the live Base model")
         base.close()
 
     def test_target_cannot_reuse_base_executor(self):
         base = self.runtime.acquire_request()
         ticket = self.runtime.begin_build("target")
-        candidate = artifact("target", executor=base.artifact.executor)
+        disposed = []
+        candidate = artifact("target", executor=base.artifact.executor, disposed=disposed)
         with self.assertRaisesRegex(ServingError, "private model"):
             ticket.publish(candidate, lambda _: True)
+        self.assertEqual(disposed, [], "alias rejection must not dispose a live generation")
         base.close()
 
     def test_cancelled_build_rejects_late_candidate_and_cleans_it(self):
