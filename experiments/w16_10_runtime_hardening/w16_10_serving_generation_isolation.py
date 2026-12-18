@@ -122,8 +122,7 @@ class BuildTicket:
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        if exc_type is not None:
-            self.cancel()
+        self.cancel()
 
 
 class ServingGenerationRuntime:
@@ -291,6 +290,7 @@ class ServingGenerationRuntime:
                 self._release_builder_locked(build)
                 self._cv.notify_all()
         if stale or alias:
+            self._try_retire(build.base_id)
             self._dispose_staging(build_id, candidate)
             if alias:
                 raise ServingError("Target must use a private model and Executor instance")
