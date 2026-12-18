@@ -68,12 +68,14 @@ class TorchExecutorIntegrationTests(unittest.TestCase):
             dispose_cache=dispose_cache,
         )
 
-    def build_target(self, runtime, target_version="target", verify=None):
+    def build_target(self, runtime, target_version="target", verify=None, forward_fn=None):
         def builder(base, version):
             target_model = copy.deepcopy(base.model)
             with torch.no_grad():
                 target_model.proj.weight.add_(2.0)
-            return self.make_artifact(version, model=target_model)
+            return self.make_artifact(
+                version, model=target_model, forward_fn=forward_fn
+            )
 
         verifier = verify or (lambda base, candidate, report: report["ok"] is True)
         return build_target_generation(runtime, target_version, builder, verifier)
@@ -290,7 +292,11 @@ class TorchExecutorIntegrationTests(unittest.TestCase):
             self.assertIsInstance(seen_caches[-1], DynamicCache)
             self.assertEqual(seen_caches[-1].key_cache[0].device.type, "cuda")
 
-            generation_id = self.build_target(runtime, "target-cuda")
+            # Keep the observer callback on both generations so this test can
+            # verify request-local DynamicCache identity across publication.
+            generation_id = self.build_target(
+                runtime, "target-cuda", forward_fn=forward
+            )
             self.assertEqual(generation_id, 1)
             target_logits = adapter.run(inputs)
             self.assertEqual(target_logits.device.type, "cuda")

@@ -61,3 +61,8 @@ Windows runner сохраняет лог и JSON report в `experiments/w16_10_r
 5. Base не retire, пока существуют request/build leases.
 6. Storage alias приводит к отказу публикации; identity различие обёрток не считается достаточным.
 7. Ошибка verifier не меняет active Generation.
+
+
+## Windows CUDA probe follow-up
+
+Пользователь запустил расширенный набор на Windows/PyTorch CUDA 12.1. CUDA stream test PASS; CUDA generation test дошёл до Target forward, но тестовый observer callback был подключён только к Base artifact, поэтому Target не добавил cache в тестовый список и возник IndexError при проверке второго cache. Это ошибка test fixture: build_target теперь принимает и передаёт тот же observer callback для Target. CUDA runtime и Target publication не завершились ошибкой. Повторный запуск полного набора обязателен для подтверждения.
