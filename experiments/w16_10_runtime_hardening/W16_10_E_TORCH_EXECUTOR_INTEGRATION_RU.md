@@ -1,6 +1,6 @@
 # W16.10-E — PyTorch Executor / Generation integration seam
 
-**Статус:** CI PASS 10/10 (Python 3.11.18, PyTorch 2.5.1 CPU, Transformers 4.46.3; [GitHub Actions run 50271925711](https://github.com/YearOR365/RFS2_Prototype/actions/runs/50271925711)). Windows user run PASS 10/10 (Python 3.11.9, PyTorch 2.5.1+cu121, Transformers 4.46.3; CUDA detected). The 10 completed tests exercised CPU tensors; optional CUDA forward/stream tests have now been added and still require a local GPU run.  
+**Статус:** CI PASS 10/10 in initial suite (Python 3.11.18, PyTorch 2.5.1 CPU, Transformers 4.46.3; [GitHub Actions run 50271925711](https://github.com/YearOR365/RFS2_Prototype/actions/runs/50271925711)); latest expanded CI PASS 10 + 2 CUDA-only skipped ([run 50273514679](https://github.com/YearOR365/RFS2_Prototype/actions/runs/50273514679)). Windows user run PASS 10/10 (Python 3.11.9, PyTorch 2.5.1+cu121, Transformers 4.46.3; CUDA detected). The 10 completed tests exercised CPU tensors; optional CUDA forward/stream tests have now been added and still require a local GPU run.  
 **Предыдущий этап:** W16.10-D Serving Generation Isolation, 24/24 локальных теста пользователя PASS и отдельный CI PASS.
 
 ## Что добавлено
@@ -39,7 +39,7 @@ Target builder получает `base_artifact` и версию Target. Он о�
 
 Тесты используют настоящий маленький `torch.nn.Module` и `transformers.cache_utils.DynamicCache`, а не fake Torch tensors. CI запускает CPU build PyTorch 2.5.1 и Transformers 4.46.3. Проверяются request-local cache, inference mode, независимость backing storage параметров и буферов, schema mismatch, Base retention во время стрима, failed Target verification, cleanup retry и coroutine rejection. В набор добавлены ещё два CUDA-теста: фактический forward на CUDA с GPU DynamicCache и удержание Base-generation во время CUDA-stream после публикации Target. На CPU CI они должны быть помечены skipped, а на Windows с доступной GTX 1650 должны выполняться.
 
-Windows runner сохраняет лог и JSON report в `experiments/w16_10_runtime_hardening/reports`. Пользователь подтвердил 10/10 CPU-тестов в Windows-среде с CUDA runtime cu121. Отдельная фактическая GPU-проверка добавлена, но ещё не подтверждена пользовательским логом; наличие `torch.cuda.is_available() == True` само по себе её не заменяет. GPU проверка специально не подменяется CPU CI.
+Windows runner сохраняет лог и JSON report в `experiments/w16_10_runtime_hardening/reports`. Пользователь подтвердил 10/10 CPU-тестов в Windows-среде с CUDA runtime cu121. Расширенный Windows runner добавляет два CUDA-теста; ожидается повторный пользовательский прогон для подтверждения фактического GPU forward и CUDA DynamicCache; наличие `torch.cuda.is_available() == True` само по себе её не заменяет. GPU проверка специально не подменяется CPU CI.
 
 ## Что пока НЕ сделано
 
