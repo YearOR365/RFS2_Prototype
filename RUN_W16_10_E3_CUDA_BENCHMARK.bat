@@ -31,11 +31,12 @@ if not exist "%PYTHON%" (
 rem Initialize the same MSVC x64 environment used for the successful E3 build.
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 set "VSINSTALL="
-if not exist "%VSWHERE%" (
-    echo ERROR: Visual Studio Installer vswhere.exe was not found.
-    set "RC=3"
-    goto :finish
-)
+rem Use a simple IF/GOTO: Program Files (x86) must not be expanded inside an IF block.
+if exist "%VSWHERE%" goto :vswhere_found
+echo ERROR: Visual Studio Installer vswhere.exe was not found.
+set "RC=3"
+goto :finish
+:vswhere_found
 for /f "usebackq tokens=*" %%V in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%V"
 if not defined VSINSTALL (
     echo ERROR: Visual Studio C++ Build Tools were not found.
@@ -43,11 +44,12 @@ if not defined VSINSTALL (
     goto :finish
 )
 set "VSDEVCMD=%VSINSTALL%\Common7\Tools\VsDevCmd.bat"
-if not exist "%VSDEVCMD%" (
-    echo ERROR: VsDevCmd.bat was not found: %VSDEVCMD%
-    set "RC=5"
-    goto :finish
-)
+rem The Visual Studio install path may also contain (x86); avoid a parenthesized IF block.
+if exist "%VSDEVCMD%" goto :vsdevcmd_found
+echo ERROR: VsDevCmd.bat was not found: %VSDEVCMD%
+set "RC=5"
+goto :finish
+:vsdevcmd_found
 echo [1/4] Initializing MSVC x64...
 call "%VSDEVCMD%" -arch=x64 -host_arch=x64
 if errorlevel 1 (
