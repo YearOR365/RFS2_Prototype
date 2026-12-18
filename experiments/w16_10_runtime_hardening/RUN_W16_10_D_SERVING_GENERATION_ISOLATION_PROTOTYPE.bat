@@ -12,7 +12,7 @@ if not exist "%ROOT%" set "ROOT=C:\Users\Admin\Desktop\RFS2_Prototype"
 set "WORK=%TEMP%\rfs2_w16_10_serving_isolation"
 set "REPORTS=%ROOT%\experiments\w16_10_runtime_hardening\reports"
 set "LOG=%USERPROFILE%\Desktop\RFS2_SERVING_GENERATION_ISOLATION_STARTUP.log"
-set "BASE=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/3ff647aee137f250bde1b21e6929cf8fc7ecf8e8d9cf14c83fffd950d23eb4cb/experiments/w16_10_runtime_hardening"
+set "BASE=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/1b9a56bf0d7d1d97e9d599f88c866099ee2e849e2bed9d2bedbc9d0e755bf8b2/experiments/w16_10_runtime_hardening"
 set "PY="
 for %%P in ("%ROOT%\.venv\Scripts\python.exe" "%USERPROFILE%\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe" "%LOCALAPPDATA%\Programs\Python\Python311\python.exe") do if not defined PY if exist "%%~P" set "PY=%%~P"
 if not defined PY for /f "delims=" %%P in ('where python.exe 2^>nul') do if not defined PY set "PY=%%P"
@@ -39,7 +39,7 @@ echo {
 echo   "stage": "W16_10_D_SERVING_GENERATION_ISOLATION_PROTOTYPE",
 echo   "test_output": "w16_10_serving_generation_isolation_test_output.txt",
 echo   "exit_code": 0,
-echo   "status": "PASS"
+echo   "status": "PASS",
 echo }
 ) > "%REPORTS%\w16_10_serving_generation_isolation_result.json"
 echo PASS - see %REPORTS%
