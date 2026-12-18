@@ -40,7 +40,7 @@ TRACE_TARGETS = {
     "rfs2/w16_7_gpu_delta_runtime.py": [
         "run", "_adaptive_apply_version_to_model",
         "_adaptive_apply_version_to_model_nontransactional",
-        "_apply_gpu_delta_to_parameter", "_rollback_model_transaction",
+        "_apply_gpu_delta_to_parameter", "_rfs2_transaction_parameter_sha256",
     ],
     "rfs2/w16_8_gpu_resident_runtime.py": [
         "_apply_tiled_xor_ring", "_rollback_prefix",
