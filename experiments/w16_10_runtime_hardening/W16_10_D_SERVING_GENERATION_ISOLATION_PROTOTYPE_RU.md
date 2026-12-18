@@ -14,7 +14,7 @@
 3. BuildTicket фиксирует Base generation и удерживает build pin во время построения и проверки Target.
 4. Builder создаёт отдельные model и Executor внутри ticket.work(); этот worker scope удерживает Base pin, а checkpoint позволяет заметить отмену. Проверка выполняется после выхода всех builder workers.
 5. Публикация сравнивает текущий Base generation с тем, от которого стартовала сборка (CAS), затем меняет active generation под одним lock.
-6. Старое поколение освобождается только когда request leases и build pins равны нулю.
+6. Старое поколение освобождается только когда request leases и build pins равны нулю. Ошибка очистки KV-cache сохраняет request lease до успешного повторного close().
 7. Ошибки cleanup не скрывают публикацию: запись остаётся pending и может быть повторена через retry_retirement.
 
 ## API-пример
@@ -40,7 +40,7 @@ Factory KV-cache обязана возвращать новый объект н�
 - Base build pin and stale CAS, including immediate retirement after stale-CAS pin release;
 - private model/Executor identity;
 - cancelled/stale build cleanup;
-- retryable model/cache/staging cleanup;
+- retryable model/staging cleanup and cache-cleanup pin retention;
 - close while request remains active;
 - concurrent request/publication consistency.
 
