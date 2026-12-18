@@ -162,6 +162,23 @@ class ExecutorAdapterTests(unittest.TestCase):
         self.assertEqual(adapter.stats()["requests_completed"], 1)
         self.assertEqual(adapter.stats()["active_requests"], 0)
 
+    def test_iterator_exception_releases_lease_and_is_counted(self):
+        coordinator = Coordinator("base", {"token": "base"})
+        def broken(generation):
+            yield generation.payload["token"]
+            raise RuntimeError("injected stream failure")
+        adapter = GenerationExecutorAdapter(coordinator, broken)
+        stream = adapter.run()
+        self.assertEqual(next(stream), "base")
+        publish(coordinator, "target", {"token": "target"})
+        self.assertEqual(coordinator.retirement_snapshot()[0]["active_leases"], 1)
+        with self.assertRaisesRegex(RuntimeError, "injected stream failure"):
+            next(stream)
+        self.assertTrue(stream.closed)
+        self.assertTrue(coordinator.retirement_snapshot()[0]["retirement_ready"])
+        self.assertEqual(adapter.stats()["requests_failed"], 1)
+        self.assertEqual(adapter.stats()["active_requests"], 0)
+
     def test_executor_exception_releases_lease_and_is_counted(self):
         coordinator = Coordinator("base", {"weights": "base"})
         def fail(_generation):
