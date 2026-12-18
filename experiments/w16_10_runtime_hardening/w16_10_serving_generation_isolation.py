@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import Condition, Lock, RLock
 from typing import Any, Callable, Optional
+import weakref
 from uuid import uuid4
 
 
@@ -88,7 +89,7 @@ class RequestLease:
             if self.artifact.dispose_cache is not None:
                 self.artifact.dispose_cache(self.kv_cache)
             self._closed = True
-            self._runtime._release_request(self.generation_id)
+            self._runtime._release_request(self.generation_id, self.kv_cache)
 
     def __enter__(self) -> "RequestLease":
         with self._close_lock:
@@ -151,7 +152,8 @@ class ServingGenerationRuntime:
         self._next_generation = 1
         self._builds: dict[str, _Build] = {}
         self._closed = False
-        self._issued_cache_ids: set[int] = set()
+        self._active_cache_objects: dict[int, Any] = {}
+        self._weak_cache_refs: dict[int, Any] = {}
         self._staging_pending: dict[str, ServingArtifact] = {}
 
     @property
@@ -231,24 +233,52 @@ class ServingGenerationRuntime:
             rec = self._records[gid]
             rec.requests += 1
             artifact = rec.artifact
+        cache = None
+        registered = False
         try:
             cache = artifact.kv_cache_factory()
             if cache is None:
                 raise CacheAlias("KV-cache factory returned None")
             with self._cv:
                 cache_id = id(cache)
-                if cache_id in self._issued_cache_ids:
-                    raise CacheAlias("KV-cache object was already issued to another request")
-                # Remember identities for the runtime lifetime. False-positive id reuse
-                # fails closed rather than permitting an accidental shared cache.
-                self._issued_cache_ids.add(cache_id)
+                active_cache = self._active_cache_objects.get(cache_id)
+                if active_cache is cache:
+                    raise CacheAlias("KV-cache object is already active in another request")
+                previous_ref = self._weak_cache_refs.get(cache_id)
+                if previous_ref is not None and previous_ref() is cache:
+                    raise CacheAlias("KV-cache factory reused a live cache object")
+
+                owner_ref = weakref.ref(self)
+                def forget_cache(reference, cache_id=cache_id, owner_ref=owner_ref):
+                    owner = owner_ref()
+                    if owner is not None:
+                        owner._forget_weak_cache(cache_id, reference)
+                try:
+                    cache_ref = weakref.ref(cache, forget_cache)
+                except TypeError:
+                    # Non-weakrefable cache types are guarded for concurrent reuse.
+                    # Their factory must still guarantee a fresh object per request.
+                    cache_ref = None
+                if cache_ref is not None:
+                    self._weak_cache_refs[cache_id] = cache_ref
+                self._active_cache_objects[cache_id] = cache
+                registered = True
             return RequestLease(self, gid, artifact, cache)
         except Exception:
-            self._release_request(gid)
+            self._release_request(gid, cache if registered else None)
             raise
 
-    def _release_request(self, generation_id: int) -> None:
+    def _forget_weak_cache(self, cache_id: int, reference: Any) -> None:
         with self._cv:
+            if self._weak_cache_refs.get(cache_id) is reference:
+                self._weak_cache_refs.pop(cache_id, None)
+
+    def _release_request(self, generation_id: int, cache: Any = None) -> None:
+        with self._cv:
+            if cache is not None:
+                cache_id = id(cache)
+                if self._active_cache_objects.get(cache_id) is cache:
+                    self._active_cache_objects.pop(cache_id, None)
             rec = self._records.get(generation_id)
             if rec is None or rec.requests <= 0:
                 raise ServingError("request lease counter underflow")
