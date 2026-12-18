@@ -144,6 +144,7 @@ class CoordinatorD12D14(Coordinator):
             self._retired[old.generation_id] = old
             self._generation_cleanup[new_id] = new_cleanup
             self._commits += 1
+            commit_number = self._commits
             t.staging = None
             t.cleanup = None
             t.state = State.COMMITTED
@@ -156,7 +157,7 @@ class CoordinatorD12D14(Coordinator):
                 transaction_id=txid,
                 generation_id=new_id,
                 version_id=t.target,
-                commit_count=self.commit_count,
+                commit_count=commit_number,
                 cleanup_pending=retirement["pending"],
                 cleanup_warning=retirement.get("warning"),
             )
@@ -168,7 +169,7 @@ class CoordinatorD12D14(Coordinator):
                 transaction_id=txid,
                 generation_id=new_id,
                 version_id=t.target,
-                commit_count=self.commit_count,
+                commit_count=commit_number,
                 cleanup_pending=True,
                 cleanup_warning=warning,
             )
