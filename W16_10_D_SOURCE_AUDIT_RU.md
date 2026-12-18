@@ -288,3 +288,11 @@ Patcher требует exact original W16.7 SHA и supporting SHA для W16.5/W
 Следующий тест подготовлен, но ещё не выполнен: `experiments/w16_10_runtime_hardening/w16_10_db01_gpu_integration_probe.py` + `RUN_W16_10_D_B01_GPU_INTEGRATION.bat`. Он выполняет настоящий W16.7 tiled CUDA XOR на двух CUDA-параметрах по 2 MiB, внедряет fault после второго Target commit и проверяет reverse W16.6 recovery, точные Base SHA-256 и восстановление двух trust tokens. Граф/Reader синтетические in-memory; настоящий `.rfsrf` не открывается. W16.9 custom CUDA chunk-hash overlay отдельно не запускается.
 
 Итого: patch и CPU regression suite приняты по локальному пользовательскому результату; GPU integration ожидает пользовательский report. Source patch остаётся локальным изменением пользователя; GitHub branch содержит тестовый harness/docs, но не изменённый production W16.7. `main` не менялась. Не утверждать full D01-D14 acceptance. Ограничения failure rollback на границе синхронного apply сохраняются: concurrent inference isolation, updater concurrency и serving-level publication не реализованы.
+
+### GPU integration harness — первая попытка и correction
+
+Первая попытка пользовательского запуска `w16_10_db01_gpu_integration_probe.py` завершилась на построении synthetic fixture: `UnboundLocalError: cannot access local variable 'offset' where it is not associated with a value`. До создания тестовых GPU-параметров и до вызова W16.7 tiled CUDA XOR выполнение не дошло. Результат классифицируется как HARNESS_SETUP_ERROR, не Runtime defect и не integration PASS.
+
+Исправление: добавлен `nonlocal offset` в `GpuModel.__init__`; BAT обновлён на новый commit-pinned probe. Повторный запуск ожидается. Исходники Runtime на локальной машине не изменялись этим исправлением.
+
+Исходный W16.6 reverse helper проверен по коду: для CUDA parameter без pinned buffer используется pageable D2H staging, Base SHA verification, host-side Delta/replacement assembly + Target SHA verification, затем H2D `copy_` и CUDA synchronize. Именно этот путь будет задействован в failure rollback probe.
