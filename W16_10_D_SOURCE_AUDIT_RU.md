@@ -416,3 +416,10 @@ The W16.10-D experiment branch does not contain the \`rfs2/\` runtime source dir
 The prototype introduces a process-local transaction state, cancel checkpoints, in-flight work leases, abort/drain before staging cleanup, one shared lock for cancel/commit arbitration, and a single generation pointer replacement. Host tests passed 6/6 on Python 3.13.5. Coverage includes cleanup-failure fail-closed behavior and a barrier-driven contention test.
 
 This is not a production integration: payload immutability is a caller contract; executor lease/refcount, inference snapshot consistency, storage retirement, process-persistent journal, and Reader concurrency are absent. The user's Windows/Python 3.11.9 run is still required. D09/D10 production acceptance remains OPEN; D11/D12/D14 remain NOT IMPLEMENTED / NOT TESTED. No W16.5–W16.9 source, user archive, checkpoint, or \`main\` was changed.
+
+
+## D09/D10 Windows result and D11 prototype delta — 2026-12-18
+
+The user ran the isolated D09/D10 coordinator on the target Windows/Python 3.11.9 setup: PASS_D09_D10_COORDINATOR_PROTOTYPE, 6/6, zero failures/errors, exit code 0. Evidence covers cancel checkpoints, drain-before-staging-cleanup, cleanup failure fail-closed, cancel/commit winners, and barrier contention. This is prototype validation, not production serving-runtime acceptance.
+
+An isolated D11 increment adds expected-generation CAS and generation leases with retired-generation tracking. Four new tests and a commit-pinned BAT runner are prepared; D11 has not yet been run by the user. It does not deep-freeze payloads, integrate the real executor, or protect concurrent Reader file cursor/LRU operations. D09/D10 production integration and D11 acceptance remain open. No W16.5–W16.9 source module was modified.
