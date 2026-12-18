@@ -97,12 +97,26 @@ set "TORCH_CUDA_ARCH_LIST=7.5"
 set "MAX_JOBS=2"
 set "PYTHONUTF8=1"
 
-where curl.exe >nul 2>&1
-if errorlevel 1 goto :ps_download
+echo [INFO] Downloading the pinned PowerShell runner with PowerShell TLS 1.2...
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $out='%RUNNER_PS1%'; $urls=@('%RUNNER_URL%','https://github.com/YearOR365/RFS2_Prototype/raw/64be2f1072a35fb340369a617c05c177f51249a7d2303635f80adbb566ee4543/RUN_W16_10_E3_CUDA_VALIDATION.ps1'); foreach($u in $urls){ try { Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile $out; if((Get-Item $out).Length -ge 1000){ exit 0 } } catch { Write-Host ('[WARN] GitHub download endpoint failed: '+$_.Exception.Message) }; Start-Sleep -Seconds 2 }; try { $api='https://api.github.com/repos/YearOR365/RFS2_Prototype/contents/RUN_W16_10_E3_CUDA_VALIDATION.ps1?ref=64be2f1072a35fb340369a617c05c177f51249a7d2303635f80adbb566ee4543'; $r=Invoke-RestMethod -Uri $api -Headers @{'User-Agent'='RFS2-E3-CUDA-Validator';'Accept'='application/vnd.github+json'}; $bytes=[Convert]::FromBase64String(($r.content -replace '\s','')); [IO.File]::WriteAllBytes($out,$bytes); if((Get-Item $out).Length -ge 1000){ exit 0 } } catch { Write-Host ('[WARN] GitHub API fallback failed: '+$_.Exception.Message) }; exit 1"
+if errorlevel 1 (
+    echo ERROR: All PowerShell runner download endpoints failed.
+    set "RC=3"
+    goto :finish
+)
 
-echo [INFO] Downloading pinned PowerShell runner: 64be2f1072a...
-curl.exe --fail --location --retry 5 --retry-delay 2 --connect-timeout 20 --max-time 180 --silent --show-error "%RUNNER_URL%" --output "%RUNNER_PS1%"
-if not errorlevel 1 goto :download_check
+if not exist "%RUNNER_PS1%" (
+    echo ERROR: Downloaded PowerShell runner was not created.
+    set "RC=4"
+    goto :finish
+)
+
+for %%F in ("%RUNNER_PS1%") do if %%~zF LSS 1000 (
+    echo ERROR: Downloaded PowerShell runner is unexpectedly small.
+    set "RC=5"
+    goto :finish
+)
+
 
 echo [WARN] curl download failed. Switching to PowerShell TLS 1.2 and alternate GitHub endpoints...
 if exist "%RUNNER_PS1%" del /q "%RUNNER_PS1%" >nul 2>&1
