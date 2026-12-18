@@ -36,7 +36,7 @@ if not exist "%VSWHERE%" (
     set "RC=3"
     goto :finish
 )
-for /f "usebackq tokens=*" %%V in (\`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath\`) do set "VSINSTALL=%%V"
+for /f "usebackq tokens=*" %%V in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%V"
 if not defined VSINSTALL (
     echo ERROR: Visual Studio C++ Build Tools were not found.
     set "RC=4"
