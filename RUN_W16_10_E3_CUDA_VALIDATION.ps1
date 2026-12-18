@@ -109,10 +109,11 @@ try {
             throw "nvcc --version failed with exit code $NvccExitCode at '$NvccPath'."
         }
         $NvccText = $NvccOutput -join " "
-        if ($NvccText -notmatch "release\s+([0-9]+\.[0-9]+)") {
+        $NvccVersionMatch = [regex]::Match($NvccText, "release\\s+([0-9]+\\.[0-9]+)")
+        if (-not $NvccVersionMatch.Success) {
             throw "Could not parse the CUDA Toolkit version from nvcc output: $NvccText"
         }
-        $NvccVersion = $Matches[1]
+        $NvccVersion = $NvccVersionMatch.Groups[1].Value
         $TorchCudaMajor = ($TorchCudaVersion -split "\.")[0]
         $NvccMajor = ($NvccVersion -split "\.")[0]
         Write-Output "NVCC=$NvccPath"
