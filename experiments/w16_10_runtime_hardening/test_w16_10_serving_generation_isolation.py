@@ -233,6 +233,54 @@ class ServingIsolationTests(unittest.TestCase):
         self.assertEqual(failures, [])
         self.assertEqual(published[-1], self.runtime.active_version)
 
+    def test_cancel_does_not_release_base_until_builder_worker_drains(self):
+        ticket = self.runtime.begin_build("target")
+        entered, release = threading.Event(), threading.Event()
+        errors = []
+        def worker():
+            try:
+                with ticket.work() as base:
+                    self.assertEqual(base.version, "base")
+                    entered.set()
+                    self.assertTrue(release.wait(5))
+                    with self.assertRaises(BuildCancelled):
+                        ticket.checkpoint()
+            except BaseException as exc:
+                errors.append(exc)
+        thread = threading.Thread(target=worker)
+        thread.start()
+        self.assertTrue(entered.wait(5))
+        publish(self.runtime, "winner")
+        ticket.cancel()
+        self.assertEqual(self.disposed, [])
+        release.set()
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(len(self.disposed), 1)
+        with self.assertRaises(BuildCancelled):
+            ticket.publish(artifact("target"), lambda _: True)
+
+    def test_runtime_close_drains_builder_worker_before_base_disposal(self):
+        ticket = self.runtime.begin_build("target")
+        entered, release = threading.Event(), threading.Event()
+        thread = threading.Thread(target=lambda: self._hold_build_worker(ticket, entered, release))
+        thread.start()
+        self.assertTrue(entered.wait(5))
+        self.runtime.close()
+        self.assertEqual(self.disposed, [])
+        release.set()
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(self.disposed), 1)
+
+    @staticmethod
+    def _hold_build_worker(ticket, entered, release):
+        with ticket.work():
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("builder drain timed out")
+
     def test_ticket_context_cancels_on_exception(self):
         with self.assertRaisesRegex(RuntimeError, "builder"):
             with self.runtime.begin_build("target"):
