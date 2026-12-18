@@ -241,6 +241,7 @@ class ServingGenerationRuntime:
         with self._cv:
             build = self._builds.get(build_id)
             build_base_id = None if build is None else build.base_id
+            build_target = None if build is None else build.target
             if build is None or not build.active:
                 stale = True
             else:
@@ -251,7 +252,7 @@ class ServingGenerationRuntime:
         if not isinstance(candidate, ServingArtifact):
             self._cancel_build(build_id)
             raise TypeError("candidate must be a ServingArtifact")
-        if not candidate.version or candidate.version != self._builds[build_id].target:
+        if not candidate.version or candidate.version != build_target:
             self._cancel_build(build_id)
             self._dispose_staging(build_id, candidate)
             raise ValueError("candidate version does not match build target")
