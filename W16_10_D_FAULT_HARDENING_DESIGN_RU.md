@@ -425,16 +425,41 @@ Recovery deliberately uses W16.6 host-staged verified path even when forward ten
 - POISONED означает, что caller обязан отбросить/reinitialize model. Данный patch не создаёт serving-level model publication/reader gate.
 - D09 cancellation, D10 concurrency, D12 cleanup и D14 duplicate commit не закрываются этим изменением.
 
-**Актуальный статус после локального прогона:** reverse rollback feasibility PASSED; guarded W16.7 patch локально APPLIED. Пользовательский BAT подтвердил компиляцию, существующие W16.7 regression tests `10/10 PASS` и новые D-B-01 transaction tests `4/4 PASS`. Это подтверждает patch + synthetic CPU regression suite, но ещё не GPU integration и не работу с настоящим `.rfsrf`.
+**Актуальный статус после локального прогона:** reverse rollback feasibility PASSED; guarded W16.7 patch локально APPLIED. Пользовательский BAT подтвердил компиляцию, существующие W16.7 regression tests `10/10 PASS` и новые D-B-01 transaction tests `4/4 PASS`. Это подтверждает patch + synthetic CPU regression suite. Последующий GPU integration probe также завершился PASS на NVIDIA GTX 1650; подробности зафиксированы ниже. Полный путь через настоящий файл `.rfsrf` ещё не проверен.
 
-Подготовлена отдельная GPU integration probe: `experiments/w16_10_runtime_hardening/w16_10_db01_gpu_integration_probe.py`, runner `experiments/w16_10_runtime_hardening/RUN_W16_10_D_B01_GPU_INTEGRATION.bat` и план `experiments/w16_10_runtime_hardening/W16_10_D_B01_GPU_INTEGRATION_PLAN_RU.md`. Она использует реальную CUDA-память, настоящий W16.7 tiled XOR и W16.6 reverse host-staged recovery, но синтетический in-memory graph/Reader. Ожидает user-side GPU report.
+Подготовлена отдельная GPU integration probe: `experiments/w16_10_runtime_hardening/w16_10_db01_gpu_integration_probe.py`, runner `experiments/w16_10_runtime_hardening/RUN_W16_10_D_B01_GPU_INTEGRATION.bat` и план `experiments/w16_10_runtime_hardening/W16_10_D_B01_GPU_INTEGRATION_PLAN_RU.md`. Она использует реальную CUDA-память, настоящий W16.7 tiled XOR и W16.6 reverse host-staged recovery, но синтетический in-memory graph/Reader. Пользовательский отчёт завершился `PASS_GPU_D_B01_TRANSACTION_INTEGRATION`.
 
-Production source patch остаётся локальным изменением пользователя; probe не меняет source/checkpoints/archives. Ветка `main` не менялась. D-B-01 не считается полностью принятым до PASS GPU probe и последующих реальных `.rfsrf`/Reader integration проверок.
+Production source patch остаётся локальным изменением пользователя; probe не меняет source/checkpoints/archives. Ветка `main` не менялась. CPU + GPU синтетические acceptance-сценарии D-B-01 пройдены; полноценная проверка Reader/Decoder/Runtime через настоящий `.rfsrf` остаётся следующим этапом. Не считать этим закрытыми D09/D10/D12/D14 или атомарную видимость для concurrent inference.
 
 ### GPU integration harness — исправление первой ошибки сборки fixture
 
 Первый пользовательский запуск GPU probe завершился до вызова CUDA XOR: `UnboundLocalError` при изменении `offset` во вложенном `GpuModel.__init__`. Это была ошибка Python closure в тестовом harness, не ошибка W16.7/W16.6 и не результат runtime integration.
 
-Harness исправлен добавлением `nonlocal offset` в `GpuModel.__init__`; BAT перепривязан к новому commit-pinned probe. Пользовательский повторный запуск нужен. Первый FAIL не засчитывается как GPU runtime failure и не как PASS.
+Harness исправлен добавлением `nonlocal offset` в `GpuModel.__init__`; BAT перепривязан к новому commit-pinned probe. Пользовательский повторный запуск нужен. Первый FAIL не засчитывается как GPU runtime failure и не как PASS. После исправления пользователь повторил запуск; второй отчёт завершился PASS (см. ниже).
 
 Дополнительно проверен исходный W16.6 helper: при CUDA-параметре и `pinned_buffer=None` он выполняет pageable D2H, проверку Base SHA, сборку/проверку Target на CPU в host staging и синхронизированный H2D commit. Это выбранный аварийный recovery route в D-B-01 probe.
+
+
+### W16.10-D-B01 — реальный CUDA transaction integration PASS
+
+Дата пользовательского отчёта UTC: 2026-12-18T04:30:03.258061+00:00.
+Окружение: Python 3.11.9, PyTorch 2.5.1+cu121, CUDA build 12.1, NVIDIA GeForce GTX 1650, SM75, 4,294,508,544 bytes VRAM.
+
+Source identity gate PASS:
+- W16.5: \`ed8faed53611b33247999ed9616dafdaf502443ae90955cad723194c93cc8540\`
+- W16.6: \`e1e3c735ce57159d0aded8066a70d8e45300a577539c7c542c97dad6d91e9d44\`
+- patched W16.7: \`1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061\`
+- W16.8: \`1864d1b7878d398493bd187a15ffe4679392e828ad1d36ed4ac5a5cc6dbde4ea\`
+- W16.9: \`fbbfeaa30b11ce7f01f9deebb1259754c6567021ebf726f94c4b674fdc57db6b\`
+- W16.7 test: \`9c4e0b7acafd3ad12a475e4ed81b24aa02c60d4a27492dadff3a4949fb510022\`
+- D-B-01 test: \`b9b9015b1d65f2fbb0328f849826809ffa5233a7b12f15c4df80d48232a02379\`
+
+**Target commit subtest:** 2 CUDA parameters, 4 tiled XOR kernels, tile size 1,048,576 bytes, total GPU XOR bytes 4,194,304, CPU fallback 0. Both observed Target SHA-256 values exactly matched expected values; both Target trust tokens valid; model state \`ACTIVE_TARGET\`.
+
+**Injected post-commit fault:** fault fired after both GPU Target commits. W16.6 reverse host-staged recovery ran in order \`second → first\`. Both resident parameters matched their expected Base SHA-256 exactly; both Base trust tokens were restored; final model state \`RESTORED_BASE\`; original injected exception carried \`rfs2_transaction_status = RESTORED_BASE\`.
+
+Overall: \`PASS_GPU_D_B01_TRANSACTION_INTEGRATION\`, exit code 0.
+
+**Proof boundary:** actual CUDA parameter storage, actual W16.7 tiled CUDA XOR, actual W16.6 reverse recovery. The Recursive Family graph/Reader is synthetic and in-memory; no actual .rfsrf was opened. W16.9 custom CUDA chunk-hash overlay was not exercised. Concurrent inference visibility was not tested. No checkpoint/archive or production source was modified by the probe.
+
+**Interpretation:** D-B-01 now has positive synthetic CPU tests (4/4), existing W16.7 regressions (10/10), and a positive real-GPU transaction integration test. Next validation boundary is a genuine on-disk .rfsrf Reader→leaf decoder→W16.7 GPU apply→W16.6 rollback path. This result does not imply full W16.10-D matrix completion.
