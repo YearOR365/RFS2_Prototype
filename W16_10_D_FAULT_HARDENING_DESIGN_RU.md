@@ -430,3 +430,11 @@ Recovery deliberately uses W16.6 host-staged verified path even when forward ten
 Подготовлена отдельная GPU integration probe: `experiments/w16_10_runtime_hardening/w16_10_db01_gpu_integration_probe.py`, runner `experiments/w16_10_runtime_hardening/RUN_W16_10_D_B01_GPU_INTEGRATION.bat` и план `experiments/w16_10_runtime_hardening/W16_10_D_B01_GPU_INTEGRATION_PLAN_RU.md`. Она использует реальную CUDA-память, настоящий W16.7 tiled XOR и W16.6 reverse host-staged recovery, но синтетический in-memory graph/Reader. Ожидает user-side GPU report.
 
 Production source patch остаётся локальным изменением пользователя; probe не меняет source/checkpoints/archives. Ветка `main` не менялась. D-B-01 не считается полностью принятым до PASS GPU probe и последующих реальных `.rfsrf`/Reader integration проверок.
+
+### GPU integration harness — исправление первой ошибки сборки fixture
+
+Первый пользовательский запуск GPU probe завершился до вызова CUDA XOR: `UnboundLocalError` при изменении `offset` во вложенном `GpuModel.__init__`. Это была ошибка Python closure в тестовом harness, не ошибка W16.7/W16.6 и не результат runtime integration.
+
+Harness исправлен добавлением `nonlocal offset` в `GpuModel.__init__`; BAT перепривязан к новому commit-pinned probe. Пользовательский повторный запуск нужен. Первый FAIL не засчитывается как GPU runtime failure и не как PASS.
+
+Дополнительно проверен исходный W16.6 helper: при CUDA-параметре и `pinned_buffer=None` он выполняет pageable D2H, проверку Base SHA, сборку/проверку Target на CPU в host staging и синхронизированный H2D commit. Это выбранный аварийный recovery route в D-B-01 probe.
