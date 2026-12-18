@@ -1,6 +1,6 @@
 # W16.10-D — D09/D10/D11/D12/D14: design transaction seams
 
-**Статус:** DESIGN PROPOSAL; D09/D10 ISOLATED PROTOTYPE WINDOWS PASS; D11 PROTOTYPE IMPLEMENTED / USER RUN REQUIRED; PRODUCTION INTEGRATION NOT ACCEPTED  
+**Статус:** DESIGN PROPOSAL; D09/D10/D11 ISOLATED PROTOTYPE WINDOWS PASS; D12/D14 ISOLATED PROTOTYPE IMPLEMENTED / USER RUN REQUIRED; PRODUCTION INTEGRATION NOT ACCEPTED  
 **Ветка:** `rfs2/w16-10-d-fault-hardening`  
 **Scope:** transaction cancellation, commit arbitration, concurrent switch requests, cleanup-after-commit и duplicate commit.
 
