@@ -303,6 +303,6 @@ RFS2 можно считать доказавшей свою основную и
 
 ### W16.10-D user-run update — 2026-12-18
 
-D01 footer, D02 payload, D03 manifest leaf SHA descriptor, D07 Reader short read and D08 CUDA decoder-worker exception all PASS in the user's on-device report. D08 confirms first-parameter GPU commit followed by worker failure, reverse rollback \`second → first\`, both Base SHA exact, 2 trust tokens restored, worker pool drained and Reader \`verify_all()\` successful. Environment: GTX 1650 SM75 / PyTorch 2.5.1+cu121 / CUDA 12.1.
+D01 footer, D02 payload, D03 manifest leaf SHA descriptor, D07 Reader short read and D08 CUDA decoder-worker exception all PASS in the user's on-device report. D08 confirms first-parameter GPU commit followed by worker failure, reverse rollback `second → first`, both Base SHA exact, 2 trust tokens restored, worker pool drained and Reader `verify_all()` successful. Environment: GTX 1650 SM75 / PyTorch 2.5.1+cu121 / CUDA 12.1.
 
 Next: execute the separately prepared D04 CUDA SHA backend failure, D05 CUDA allocation OOM fallback and D06 host MemoryError after partial GPU commit. D09–D12/D14 remain not tested/not applicable until the required public APIs and transaction seams exist.
