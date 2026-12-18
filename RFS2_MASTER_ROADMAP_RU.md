@@ -365,3 +365,19 @@ Production integration blocker confirmed in W16.2 source snapshot: _load_model_f
 Это только stdlib isolated prototype: real PyTorch Executor не тестировался; W16.5–W16.9 не интегрированы; immutable model payload — caller contract; concurrent Reader file cursor/cache/stats не тестировались; serving inference atomicity и durable exactly-once across restart не заявляются.
 
 Следующий шаг: read-only local Executor source inventory на текущем локальном дереве пользователя. Доступный historical source snapshot показывает W16.2 diagnostic loader с последовательным `parameter.copy_()` в одном mutable model и не содержит явного общего serving Executor. Нельзя делать production patch до определения актуального entrypoint и source hash. 
+
+
+### W16.10-D Executor Source Trace — подготовлен — 2026-12-18
+
+Пользователь загрузил read-only inventory \`w16_10_executor_source_inventory_20261218_081319.json\`. Отчёт охватил 33 Python-файла, 0 AST parse failures, 33 потенциальных model mutation sites и 97 Reader/file-I/O call sites. W16.5–W16.9 local SHA совпали с ожидаемыми значениями; первоначальный false флаг был вызван неверными именами W16.5/W16.6 в inventory pin table. Таблица исправлена в runner.
+
+Source trace по доступному W15.12/W16.2 snapshot подтверждает, что Base/Target переходы меняют один и тот же model object параметр за параметром. W15.12 DynamicCache локален одному prefill/decode прогону; это не подтверждает serving request cache lifecycle. W16.5 выполняет Reader seek/read в вызывающем потоке до отправки уже считанных bytes в decoder worker pool, однако конкурентное использование одного Reader независимо не доказано безопасным.
+
+Добавлены read-only trace runner и документ:
+- \`experiments/w16_10_runtime_hardening/w16_10_executor_source_trace.py\`
+- \`experiments/w16_10_runtime_hardening/RUN_W16_10_D_EXECUTOR_SOURCE_TRACE.bat\`
+- \`experiments/w16_10_runtime_hardening/W16_10_D_EXECUTOR_SOURCE_TRACE_RU.md\`
+
+Runner нужно выполнить на текущем локальном дереве: это подтвердит D-B-01 W16.7 и W16.9 patched source, которые нельзя подменять historical snapshot на main. Загрузить JSON \`w16_10_executor_source_trace_*.json\` в рабочую ветку.
+
+**Production integration остаётся NOT ACCEPTED.** Безопасная целевая схема: отдельный Target model/Executor в private staging → полная integrity/parity verification → атомарная публикация immutable Generation handle → retirement старого объекта после drain всех leases. Main и production source не изменялись.
