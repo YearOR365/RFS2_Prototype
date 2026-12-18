@@ -520,6 +520,7 @@ def main() -> int:
                 "target_full_leaf_count": int(build.get("target_full_leaf_count", 0)),
                 "temporary_only": True,
             }
+            report["scope"]["real_temporary_rfsrf_created"] = True
             source_archive_sha = file_sha(archive)
 
             report["tests"]["D01_footer_corruption"] = run_d01_footer_corruption(
@@ -536,7 +537,6 @@ def main() -> int:
             )
             if file_sha(archive) != source_archive_sha:
                 raise ProbeFailure("The pristine source archive changed during corruption probes")
-            report["scope"]["real_temporary_rfsrf_created"] = True
 
             if not torch.cuda.is_available():
                 report["tests"]["D08_worker_exception"] = {
