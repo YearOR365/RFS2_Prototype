@@ -1,6 +1,6 @@
 # W16.10-E3 — воспроизводимая GPU SHA-256 интеграция W16.9
 
-**Статус:** source closure PASS; первичный пользовательский Windows/CUDA прогон PASS (32/32); дополнительное hardening (overflow, sidecar integrity, fault injection, benchmark) добавлено в E3 и ожидает повторного локального прогона.  
+**Статус:** пользовательский Windows/CUDA validation PASS (40/40, 0 skipped) на предыдущем 16-KiB default; GTX 1650 benchmark PASS (12/12, 0 skipped); выбран новый 4-KiB production default, ожидает повторного 40/40 после настройки.  
 **Родительский проверенный baseline:** `ead2e3445d43fd3577d946353aab3aa90cbb2c8988301bb1e7bda160f9aa6561`.  
 **Baseline branch:** `rfs2/w16-10-e2-verified-baseline`.  
 **Рабочая ветка:** `rfs2/w16-10-e3-gpu-sha256`.
@@ -216,3 +216,49 @@ E3 считается завершённым только когда всё пе
 6. Добавлен benchmark_w16_10_e3_cuda_sha256.py: sweep размеров 1/8/32 MiB и chunks 1/4/16/64 KiB по умолчанию, CUDA event timings, независимый CPU hashlib oracle, throughput и VRAM allocated/reserved peak. Diagnostic digest D2H отражается отдельно от production Target D2H. Для запуска в один клик добавлен RUN_W16_10_E3_CUDA_BENCHMARK.bat: он активирует MSVC, скачивает E3 branch ZIP в отдельную Desktop staging-папку и сохраняет JSON отчёт на Desktop.
 
 После этих добавлений Windows runner ожидает 40 тестов: E 12 + E1 5 + E2 5 + source 1 + runtime guards 6 + CUDA vectors 8 + strict/fault integration 3. Бенчмарк отдельный и не является gate для correctness. До нового локального запуска hardening changes считаются committed/static-checked только после успешного CI; не утверждать их аппаратную проверку заранее.
+
+## 2.5 Результат performance / VRAM benchmark — PASS
+
+Пользовательский benchmark от 2026-12-18 на NVIDIA GeForce GTX 1650 (SM 7.5), PyTorch 2.5.1+cu121 / CUDA 12.1 завершился: **12/12 cases passed, skipped=0, failed=0**.
+
+Измеренные GPU kernel results (CUDA events; input уже находился в GPU memory):
+
+| Input | Chunk | GPU ms/call | Throughput |
+|---:|---:|---:|---:|
+| 1 MiB | 1 KiB | 0.299 | 3.51 GB/s |
+| 1 MiB | 4 KiB | 0.813 | 1.29 GB/s |
+| 1 MiB | 16 KiB | 3.312 | 0.32 GB/s |
+| 1 MiB | 64 KiB | 8.971 | 0.12 GB/s |
+| 8 MiB | 1 KiB | 1.716 | 4.89 GB/s |
+| 8 MiB | 4 KiB | 2.434 | 3.45 GB/s |
+| 8 MiB | 16 KiB | 3.778 | 2.22 GB/s |
+| 8 MiB | 64 KiB | 14.950 | 0.56 GB/s |
+| 32 MiB | 1 KiB | 4.863 | 6.90 GB/s |
+| 32 MiB | 4 KiB | 3.751 | **8.95 GB/s** |
+| 32 MiB | 16 KiB | 5.283 | 6.35 GB/s |
+| 32 MiB | 64 KiB | 10.513 | 3.19 GB/s |
+
+### Production default decision
+
+Выбран **4 KiB** как единый provisional production default для W16.9 на этой GPU:
+
+- На 32-MiB payload это самый быстрый из измеренных вариантов: 8.95 GB/s, на ~41% выше 16 KiB.
+- На 8-MiB payload 4 KiB даёт 3.45 GB/s против 2.22 GB/s у прежнего 16-KiB default.
+- На 1-MiB payload оптимален 1 KiB, но 4 KiB всё равно быстрее прежнего 16 KiB и хранит/передаёт в четыре раза меньше digest bytes, чем 1 KiB.
+- На 32 MiB digest H2D составляет 256 KiB при 4-KiB chunks против 1 MiB при 1-KiB chunks.
+- 64 KiB проиграл на всех трёх размерах.
+- 4 KiB — компромисс для крупных model tensors: лучшая скорость на 32 MiB, при этом меньше digest metadata и ниже peak allocation, чем у 1 KiB в 32-MiB case.
+
+DEFAULT_CHUNK_BYTES и CLI --hash-chunk-kib default обновлены с 16 KiB до 4 KiB. Guard test закрепляет это значение. Исторический E2 source pin manifest не изменён; новый W16.9 SHA-256 записан отдельно в E3 source pin manifest. Sidecar manifest содержит chunk size, поэтому sidecar, созданный с прежним chunk size, не должен приниматься как cache hit и будет построен заново.
+
+### Ограничения измерения
+
+- GPU kernel time измеряется CUDA events вокруг extension call; input tensor уже загружен в GPU.
+- Expected digest H2D показан отдельно; diagnostic digest D2H относится только к benchmark и не является production Target D2H.
+- Production W16.9 Target tensor D2H остаётся 0.
+- CPU reference — независимый hashlib.sha256 по тем же chunks.
+- Extension load/build занял около 44.97 s; это отдельный startup/build cost, а не latency одного хеширования.
+- Измерение: warmup=1, repeats=3, один tensor-like buffer на case. Это достаточно для выбора кандидата default, но не является end-to-end модельным benchmark или статистическим стресс-тестом.
+- Новый 4-KiB default ещё должен пройти полный Windows CUDA correctness runner 40/40. Не считать настройку аппаратно подтверждённой до этого повтора.
+
+JSON report пользователя: RFS2_W16_10_E3_CUDA_SHA256_BENCHMARK_*.json (12 rows, все PASS).
