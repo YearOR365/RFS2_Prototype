@@ -19,8 +19,17 @@ function Invoke-Python {
     }
     $invokeArgs += $PythonArgs
 
-    $output = & $script:PythonExe @invokeArgs 2>&1
-    $exitCode = $LASTEXITCODE
+    # PowerShell 5.1 treats native stderr as ErrorRecords. Python unittest writes
+    # normal progress ("... ok") to stderr, so temporarily use Continue and merge
+    # both streams; otherwise ErrorActionPreference=Stop aborts a passing test.
+    $previousErrorActionPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        $output = & $script:PythonExe @invokeArgs 2>&1
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
     foreach ($line in $output) {
         Write-Host $line
     }
@@ -76,10 +85,45 @@ try {
         if (-not $CudaLine) {
             throw "Could not determine PyTorch CUDA_HOME."
         }
-        $CudaHome = "$CudaLine".Substring("CUDA_HOME=".Length)
-        if (-not $CudaHome -or -not (Test-Path -LiteralPath (Join-Path $CudaHome "bin\nvcc.exe"))) {
+                $CudaHome = "$CudaLine".Substring("CUDA_HOME=".Length)
+        $NvccPath = Join-Path $CudaHome "bin\nvcc.exe"
+        if (-not $CudaHome -or -not (Test-Path -LiteralPath $NvccPath)) {
             throw "CUDA Toolkit nvcc.exe was not found under CUDA_HOME='$CudaHome'. Install/configure the CUDA Toolkit; PyTorch CUDA alone is insufficient."
         }
+
+        # The CUDA extension must use a Toolkit major version matching this PyTorch wheel.
+        $TorchCudaLine = $Probe | Where-Object { "$_" -like "CUDA_BUILD=*" } | Select-Object -Last 1
+        if (-not $TorchCudaLine) {
+            throw "Could not determine the CUDA version used to build PyTorch."
+        }
+        $TorchCudaVersion = "$TorchCudaLine".Substring("CUDA_BUILD=".Length)
+        $previousErrorActionPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = "Continue"
+            $NvccOutput = @(& $NvccPath --version 2>&1)
+            $NvccExitCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $previousErrorActionPreference
+        }
+        if ($NvccExitCode -ne 0) {
+            throw "nvcc --version failed with exit code $NvccExitCode at '$NvccPath'."
+        }
+        $NvccText = $NvccOutput -join " "
+        if ($NvccText -notmatch "release\s+([0-9]+\.[0-9]+)") {
+            throw "Could not parse the CUDA Toolkit version from nvcc output: $NvccText"
+        }
+        $NvccVersion = $Matches[1]
+        $TorchCudaMajor = ($TorchCudaVersion -split "\.")[0]
+        $NvccMajor = ($NvccVersion -split "\.")[0]
+        Write-Output "NVCC=$NvccPath"
+        Write-Output "NVCC_VERSION=$NvccVersion"
+        if ($NvccMajor -ne $TorchCudaMajor) {
+            throw "CUDA Toolkit $NvccVersion does not match PyTorch CUDA $TorchCudaVersion. Install CUDA Toolkit 12.1 side-by-side for this torch cu121 build, then rerun the BAT."
+        }
+        if ($NvccVersion -ne $TorchCudaVersion) {
+            Write-Warning "CUDA Toolkit $NvccVersion and PyTorch CUDA $TorchCudaVersion differ in minor version; major versions match, continuing."
+        }
+
         if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
             throw "MSVC cl.exe is not available in this process. Install Visual Studio Build Tools C++ and rerun from a configured Developer environment."
         }
