@@ -1,6 +1,6 @@
 # W16.10-D — D09/D10/D11 generation lease prototype
 
-**Status:** D09/D10 Windows prototype PASS; D11 harness PREPARED / USER RUN REQUIRED; NOT INTEGRATED  
+**Status:** D09/D10 Windows prototype PASS; D11 prototype IMPLEMENTED / USER RUN REQUIRED; NOT INTEGRATED  
 **Branch:** \`rfs2/w16-10-d-fault-hardening\`
 
 ## 1. User-run D09/D10 evidence
@@ -29,14 +29,15 @@ The old generation is retained in the retired registry even after its active lea
 
 ## 3. D11 tests added
 
-The updated CPU probe adds four D11 cases:
+The updated CPU probe adds five D11 cases:
 
 1. Two simultaneous switch requests with the same expected Base generation: exactly one commits, the other is rejected as stale and its staging is aborted/cleaned.
 2. A lease acquired on Base stays pinned after Target publication; it becomes retirement-ready only after lease release.
 3. A reader thread sees the same Base generation before and after a concurrent Target publication while holding its lease.
 4. A stale request can be explicitly rebuilt against the newly active generation and committed as the next generation.
+5. Two threads closing the same lease cannot decrement the generation lease count twice.
 
-The D09/D10 six tests remain in the same suite. Expected total is 10 methods. The updated Windows runner is:
+The D09/D10 six tests remain in the same suite. A fifth D11 test also verifies that concurrent calls to close one lease are idempotent and decrement the lease count only once. Expected total is 11 methods. The updated Windows runner is:
 
 \`RUN_W16_10_D_D09_D10_D11_GENERATION_LEASE_PROTOTYPE.bat\`
 
