@@ -362,4 +362,24 @@ Probe использует production Writer для временного .rfsrf.
 
 Source identity pin фиксирует точные W16.5–W16.9 и test files; standalone recursive_family.py не является отдельным tracked file в доступном repository snapshot, поэтому его локальный hash будет записан в JSON как observed identity, а не выдуман как expected hash.
 
-Статус: PREPARED / USER RUN REQUIRED. Эта wave не покрывает D04–D06, D09–D12 или D14 и не завершает W16.10-D.
+Статус: D01/D02/D03/D07/D08 USER RUN PASS (2026-12-18). D04–D06 — PREPARED / USER RUN REQUIRED; D09–D12/D14 не закрыты.
+
+## User run result — 2026-12-18 04:52 UTC
+
+**USER RUN COMPLETE — D01/D02/D03/D07/D08: PASS.** JSON report timestamp: \`2026-12-18T04:52:15.185650+00:00\`.
+
+Environment: Python 3.11.9, NumPy 1.26.4, PyTorch 2.5.1+cu121, CUDA 12.1, NVIDIA GeForce GTX 1650, SM75, 4,294,505,544 bytes VRAM.
+
+Temporary production-Writer archive: 4,238,155 bytes; SHA-256 \`ba778bbfd39c4da515497f6ef904d740b443622c5d37d760cf252136f7d84fc2\`; 4 Target XOR leaves, zero Target FULL leaves. User archives/checkpoints and production source were not modified.
+
+| Probe | User-reported result | Evidence |
+|---|---|---|
+| D01 footer corruption | PASS | Reader rejected open with \`ValueError: Recursive Family footer SHA-256 mismatch\`; source archive unchanged. |
+| D02 leaf payload corruption | PASS | Footer was resealed; Reader opened; corrupted encoded leaf was rejected during decompress. |
+| D03 leaf SHA descriptor | PASS | Footer was resealed; manifest opened; leaf decode rejected wrong descriptor with \`Leaf SHA-256 mismatch\`. |
+| D07 short read | PASS | Injected short read was detected as truncated payload; Reader was closed after abort. |
+| D08 worker exception | PASS | First GPU parameter had committed; worker exception propagated; rollback order \`second → first\`; both Base tensors exact; two trust tokens restored; model \`RESTORED_BASE\`; workers drained (\`active=0\`, \`started=finished=5\)); Reader \`verify_all()\` passed. |
+
+Pinned W16.5–W16.9 and test-source hashes matched. Observed local \`rfs2/recursive_family.py\` SHA-256: \`6d60488d75ad2e535a98f5f26cf54c66a1390c49a2eb039a610a925069e3a500\`.
+
+This closes only D01/D02/D03/D07/D08. D04/D05/D06 are the next prepared wave; D09–D12/D14 remain blocked on missing APIs/seams and must not be marked PASS.
