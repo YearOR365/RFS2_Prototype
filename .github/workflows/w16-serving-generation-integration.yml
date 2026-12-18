@@ -26,13 +26,13 @@ jobs:
         run: |
           mkdir -p isolated
           curl --fail --silent --show-error --location \
-            "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/cb1410c7cf3e3ee96aa7dad293426f1da4ad454b1f0fffcd0fcc74ff496a353c/experiments/w16_10_runtime_hardening/w16_10_serving_generation_isolation.py" \
+            "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/d9e9f02fe8be0040d14d0b06adbd95106495f6eee685e6d43d84640e16c54dd0/experiments/w16_10_runtime_hardening/w16_10_serving_generation_isolation.py" \
             --output isolated/w16_10_serving_generation_isolation.py
           curl --fail --silent --show-error --location \
-            "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/cb1410c7cf3e3ee96aa7dad293426f1da4ad454b1f0fffcd0fcc74ff496a353c/experiments/w16_10_runtime_hardening/w16_10_torch_executor_integration.py" \
+            "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/d9e9f02fe8be0040d14d0b06adbd95106495f6eee685e6d43d84640e16c54dd0/experiments/w16_10_runtime_hardening/w16_10_torch_executor_integration.py" \
             --output isolated/w16_10_torch_executor_integration.py
           curl --fail --silent --show-error --location \
-            "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/cb1410c7cf3e3ee96aa7dad293426f1da4ad454b1f0fffcd0fcc74ff496a353c/experiments/w16_10_runtime_hardening/test_w16_10_torch_executor_integration.py" \
+            "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/d9e9f02fe8be0040d14d0b06adbd95106495f6eee685e6d43d84640e16c54dd0/experiments/w16_10_runtime_hardening/test_w16_10_torch_executor_integration.py" \
             --output isolated/test_w16_10_torch_executor_integration.py
       - name: Install CPU PyTorch and Transformers
         run: |
