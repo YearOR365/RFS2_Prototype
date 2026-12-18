@@ -61,6 +61,7 @@ class _Build:
     active: bool = True
     workers: int = 0
     cancel_requested: bool = False
+    publishing: bool = False
 
 
 class RequestLease:
@@ -111,7 +112,10 @@ class BuildTicket:
     @property
     def base_generation_id(self) -> int:
         with self._runtime._cv:
-            return self._runtime._builds[self.build_id].base_id
+            build = self._runtime._builds.get(self.build_id)
+            if build is None or not build.active or build.cancel_requested or build.publishing:
+                raise BuildCancelled("build ticket is no longer available")
+            return build.base_id
 
     def publish(self, candidate: ServingArtifact,
                 verifier: Callable[[ServingArtifact], bool]) -> int:
@@ -183,16 +187,16 @@ class ServingGenerationRuntime:
     def _build_base(self, build_id: str) -> ServingArtifact:
         with self._cv:
             build = self._builds.get(build_id)
-            if build is None or not build.active or build.cancel_requested:
-                raise BuildCancelled("build ticket is no longer active")
+            if build is None or not build.active or build.cancel_requested or build.publishing:
+                raise BuildCancelled("build ticket is no longer available")
             return self._records[build.base_id].artifact
 
     @contextmanager
     def _build_work(self, build_id: str):
         with self._cv:
             build = self._builds.get(build_id)
-            if build is None or not build.active or build.cancel_requested:
-                raise BuildCancelled("build was cancelled before worker start")
+            if build is None or not build.active or build.cancel_requested or build.publishing:
+                raise BuildCancelled("build was cancelled or publication has started")
             build.workers += 1
             base = self._records[build.base_id].artifact
         retire_id = None
@@ -277,6 +281,21 @@ class ServingGenerationRuntime:
             with self._cv:
                 self._staging_pending[build_id] = candidate
 
+    def _finish_publishing_failure(self, build_id: str) -> None:
+        retire_id = None
+        with self._cv:
+            build = self._builds.get(build_id)
+            if build is not None and build.active:
+                build.publishing = False
+                build.cancel_requested = True
+                if build.workers == 0:
+                    retire_id = build.base_id
+                    self._release_builder_locked(build)
+                    self._builds.pop(build_id, None)
+            self._cv.notify_all()
+        if retire_id is not None:
+            self._try_retire(retire_id)
+
     def _publish(self, build_id: str, candidate: ServingArtifact,
                  verifier: Callable[[ServingArtifact], bool]) -> int:
         with self._cv:
@@ -284,13 +303,13 @@ class ServingGenerationRuntime:
             build_base_id = None if build is None else build.base_id
             build_target = None if build is None else build.target
             build_workers = 0 if build is None else build.workers
-            if build is None or not build.active or build.cancel_requested:
-                stale = True
-            else:
-                stale = False
+            cancelled = (
+                build is None or not build.active or
+                build.cancel_requested or self._closed
+            )
         if build_workers:
             raise ServingError("builder workers must exit ticket.work() before publication")
-        if stale:
+        if cancelled:
             self._dispose_staging(build_id, candidate)
             raise BuildCancelled("build ticket was cancelled before publication")
         if not isinstance(candidate, ServingArtifact):
@@ -300,34 +319,80 @@ class ServingGenerationRuntime:
             self._cancel_build(build_id)
             self._dispose_staging(build_id, candidate)
             raise ValueError("candidate version does not match build target")
+
+        alias = False
+        stale = False
+        with self._cv:
+            build = self._builds.get(build_id)
+            if build is None or not build.active or build.cancel_requested or self._closed:
+                stale = True
+                cancelled = True
+            elif self._active != build.base_id:
+                stale = True
+                cancelled = False
+            elif build.workers:
+                raise ServingError("builder workers must exit ticket.work() before publication")
+            elif build.publishing:
+                raise ServingError("another publication attempt is already active")
+            elif self._candidate_aliases_live_generation(candidate):
+                alias = True
+                cancelled = False
+            else:
+                build.publishing = True
+
+            if stale or alias:
+                if build is not None and build.active and not build.publishing and build.workers == 0:
+                    retire_id = build.base_id
+                    self._release_builder_locked(build)
+                    self._builds.pop(build_id, None)
+                else:
+                    retire_id = None
+            else:
+                retire_id = None
+
+        if stale or alias:
+            if retire_id is not None:
+                self._try_retire(retire_id)
+            self._dispose_staging(build_id, candidate)
+            if alias:
+                raise ServingError("Target must use a private model and Executor instance")
+            if cancelled:
+                raise BuildCancelled("build was cancelled or runtime closed before verification")
+            raise StaleBase("Base generation changed before Target verification")
+
         try:
             verified = verifier(candidate)
         except Exception:
-            self._cancel_build(build_id)
+            self._finish_publishing_failure(build_id)
             self._dispose_staging(build_id, candidate)
             raise
         if verified is not True:
-            self._cancel_build(build_id)
+            self._finish_publishing_failure(build_id)
             self._dispose_staging(build_id, candidate)
             raise VerificationFailed("verifier must return literal True")
 
         with self._cv:
             build = self._builds.get(build_id)
-            alias = False
-            if build is None or not build.active or build.cancel_requested or self._closed:
+            if build is not None and build.active:
+                build.publishing = False
+            if (build is None or not build.active or build.cancel_requested or
+                    self._closed or self._active != build_base_id):
                 stale = True
-            elif self._active != build.base_id:
-                stale = True
-            elif self._candidate_aliases_live_generation(candidate):
-                stale = False
-                alias = True
-            else:
-                stale = False
-            if stale or alias:
+                cancelled = (
+                    build is None or not build.active or
+                    (build is not None and build.cancel_requested) or self._closed
+                )
+                alias = False
                 if build is not None and build.active and build.workers == 0:
+                    retire_id = build.base_id
                     self._release_builder_locked(build)
                     self._builds.pop(build_id, None)
+                else:
+                    retire_id = None
             else:
+                stale = False
+                cancelled = False
+                alias = False
                 old_id = self._active
                 new_id = self._next_generation
                 self._next_generation += 1
@@ -337,12 +402,14 @@ class ServingGenerationRuntime:
                 self._release_builder_locked(build)
                 self._builds.pop(build_id, None)
                 self._cv.notify_all()
+                retire_id = old_id
+
         if stale or alias:
-            if build_base_id is not None:
-                self._try_retire(build_base_id)
+            if retire_id is not None:
+                self._try_retire(retire_id)
             self._dispose_staging(build_id, candidate)
-            if alias:
-                raise ServingError("Target must use a private model and Executor instance")
+            if cancelled:
+                raise BuildCancelled("build was cancelled or runtime closed during verification")
             raise StaleBase("Base generation changed before Target publication")
         self._try_retire(old_id)
         return new_id
@@ -354,7 +421,7 @@ class ServingGenerationRuntime:
             if build is None or not build.active:
                 return
             build.cancel_requested = True
-            if build.workers == 0:
+            if build.workers == 0 and not build.publishing:
                 retire_id = build.base_id
                 self._release_builder_locked(build)
                 self._builds.pop(build_id, None)
@@ -433,7 +500,7 @@ class ServingGenerationRuntime:
             for build_id, build in list(self._builds.items()):
                 if build.active:
                     build.cancel_requested = True
-                    if build.workers == 0:
+                    if build.workers == 0 and not build.publishing:
                         self._release_builder_locked(build)
                         self._builds.pop(build_id, None)
             gids = list(self._records)
