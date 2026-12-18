@@ -349,3 +349,17 @@ Synthetic payloads выбраны как random Base + periodic compressible Del
 Итог: synthetic CPU tests 4/4 + W16.7 regressions 10/10 + real CUDA in-memory transaction PASS + on-disk `.rfsrf` Reader/leaf decoder/GPU apply/rollback/verify_all PASS. Tensor contents синтетические, но archive Writer/Reader/footer/manifest/file payload/leaf decode — production code path.
 
 Не покрыты: W16.9 CUDA chunk-hash overlay; D01–D14 fault matrix полностью; concurrent inference visibility; concurrent updater serialization; cancellation; serving-level atomic publication. D-B-01 on-disk integration evidence получено, но W16.10-D в целом остаётся INCOMPLETE.
+### D-C fault probe wave — prepared D01/D02/D03/D07/D08
+
+Подготовлены отдельный Python probe и BAT runner:
+- `experiments/w16_10_runtime_hardening/w16_10_d_reader_worker_faults_probe.py`
+- `experiments/w16_10_runtime_hardening/RUN_W16_10_D_READER_WORKER_FAULT_PROBES.bat`
+- `experiments/w16_10_runtime_hardening/W16_10_D_READER_WORKER_FAULT_PROBES_RU.md`
+
+Probe использует production Writer для временного .rfsrf. D01 повреждает footer; D02 меняет payload byte и пересчитывает footer, чтобы дойти до leaf integrity; D03 меняет leaf raw SHA descriptor и пересчитывает footer; D07 инъецирует short read в Reader file handle и проверяет close; D08 инъецирует exception из реального W16.5 decoder worker при W16.7 GPU switch после Target commit первого параметра. Transaction wrapper должен откатить first через W16.6, оставить second Base, дождаться worker shutdown и подтвердить оба Base SHA/trust tokens.
+
+Все corruption tests работают только на отдельных временных копиях. D08 использует реальный on-disk archive/Reader с cache=0 и реальную CUDA память. Исходный fixture SHA сверяется после тестов. Production source, пользовательские архивы и checkpoints не изменяются.
+
+Source identity pin фиксирует точные W16.5–W16.9 и test files; standalone recursive_family.py не является отдельным tracked file в доступном repository snapshot, поэтому его локальный hash будет записан в JSON как observed identity, а не выдуман как expected hash.
+
+Статус: PREPARED / USER RUN REQUIRED. Эта wave не покрывает D04–D06, D09–D12 или D14 и не завершает W16.10-D.
