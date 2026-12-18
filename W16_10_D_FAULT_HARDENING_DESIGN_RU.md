@@ -463,3 +463,18 @@ Overall: \`PASS_GPU_D_B01_TRANSACTION_INTEGRATION\`, exit code 0.
 **Proof boundary:** actual CUDA parameter storage, actual W16.7 tiled CUDA XOR, actual W16.6 reverse recovery. The Recursive Family graph/Reader is synthetic and in-memory; no actual .rfsrf was opened. W16.9 custom CUDA chunk-hash overlay was not exercised. Concurrent inference visibility was not tested. No checkpoint/archive or production source was modified by the probe.
 
 **Interpretation:** D-B-01 now has positive synthetic CPU tests (4/4), existing W16.7 regressions (10/10), and a positive real-GPU transaction integration test. Next validation boundary is a genuine on-disk .rfsrf Reader→leaf decoder→W16.7 GPU apply→W16.6 rollback path. This result does not imply full W16.10-D matrix completion.
+
+### Следующий acceptance probe — on-disk RFSRF → Reader → GPU → rollback
+
+После PASS synthetic real-GPU integration подготовлен отдельный тест полного on-disk тракта:
+- experiments/w16_10_runtime_hardening/w16_10_db01_on_disk_rfsrf_gpu_probe.py
+- experiments/w16_10_runtime_hardening/RUN_W16_10_D_B01_ON_DISK_RFSRF_GPU_INTEGRATION.bat
+- experiments/w16_10_runtime_hardening/W16_10_D_B01_ON_DISK_RFSRF_GPU_INTEGRATION_RU.md
+
+Проба создаёт временный .rfsrf штатным RFSRecursiveFamilyWriter из двух синтетических пар Base/Target. Контент построен как псевдослучайный Base и сжимаемый периодический Delta, чтобы Writer выбрал XOR; до продолжения проверяется наличие минимум четырёх Target XOR leaf и отсутствие FULL leaf в fixture.
+
+Затем штатный RFSRecursiveFamilyReader(verify_footer=True) открывает файл и валидирует footer/manifest/graph. cache_bytes=0 отключает Reader cache, чтобы W16.7 forward decode и W16.6 reverse recovery физически читали payload leaves с диска. Проверяются ненулевые encoded payload bytes и leaf decode counters. После Target apply и fault rollback вызывается reader.verify_all() для обеих версий.
+
+Скрипт/runner закреплены commit-pinned. Пользовательское выполнение ещё ожидается. Архив помещён в Python TemporaryDirectory и удаляется после пробы; пользовательские checkpoints/archives и production source не изменяются.
+
+Этот тест закрывает on-disk Reader/Decoder integration только при пользовательском PASS. Он всё ещё не проверяет W16.9 CUDA chunk-hash overlay, concurrent inference visibility, отмену операций, updater concurrency или всю D01–D14 matrix.
