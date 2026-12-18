@@ -647,3 +647,22 @@ User report timestamp: 2026-12-18T07:53:49.072075+00:00. Overall status: \`PASS_
 Scope is explicitly standard-library CPU prototype only. Production source was not modified; W16.5–W16.9 are not integrated; no CUDA/archive/real inference path or serving-level atomicity was tested; concurrent Reader file-cursor/cache access was not tested; idempotency is process-local and not durable across restart. Published generation payloads remain caller-required to be immutable.
 
 **Status:** D09/D10/D11/D12/D14 are USER-WINDOWS-PASS at isolated prototype level. Production acceptance remains OPEN pending an Executor integration that pins one immutable generation for the full inference request, plus real Runtime/Reader concurrency, GPU/on-disk and inference-parity validation.
+
+
+## Request-scoped Executor GenerationLease adapter — prototype prepared (2026-12-18)
+
+After D09/D10/D11/D12/D14 passed 19/19 on the user's Windows/Python 3.11.9 environment, an isolated Executor adapter prototype was added:
+- \`w16_10_executor_generation_adapter.py\`
+- \`test_w16_10_executor_generation_adapter.py\`
+- \`RUN_W16_10_D_EXECUTOR_GENERATION_LEASE_ADAPTER_PROTOTYPE.bat\`
+- \`W16_10_D_EXECUTOR_GENERATION_LEASE_ADAPTER_PROTOTYPE_RU.md\`
+
+The adapter acquires exactly one GenerationLease for a request. It holds that lease until a synchronous callback completes, until a Future resolves, or until a streaming iterator is exhausted/closed/raises. It rejects native awaitables rather than allowing the lease to be released before async completion. Eight adapter tests are added to the 19 existing transaction prototype tests; expected total 27.
+
+**USER RUN REQUIRED / NOT ACCEPTED.** The adapter tests use synthetic Python payloads/callbacks, not the real PyTorch Executor. The prototype does not enforce payload immutability or establish Reader file cursor/cache concurrency.
+
+### Source audit finding relevant to production integration
+
+The historical W16.10-B source snapshot (main branch, \`W16_10_B_SOURCE_SNAPSHOT_20261217_183502.txt\`) includes W16.2 \`_load_model_from_recursive_graph()\`. That function iterates named parameters and calls \`parameter.copy_()\` into one existing model object. This sequential in-place update path cannot provide atomic inference visibility to concurrent readers. A production adapter must publish a separately built and verified per-generation Executor/model instance, or use immutable/COW parameter storage. Wrapping the same mutable model in a GenerationLease is not sufficient.
+
+No production source, checkpoint, archive, or main branch was changed.
