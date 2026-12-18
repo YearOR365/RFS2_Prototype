@@ -1,41 +1,41 @@
-# RFS2 Prototype
+# RFS2 — Recursive Fractal Storage 2
 
 **RFS2 — Recursive Fractal Storage 2** — второе поколение архитектуры рекурсивного фрактального хранения данных.
 
-Этот репозиторий содержит исходные пакеты, исторические снимки и доказательные материалы экспериментальных этапов W15/W16. Он не означает, что все направления RFS2 уже реализованы: текущее практическое ядро относится главным образом к весам моделей, Archive/Family/Reader/Runtime и HEL Executor.
+Репозиторий объединяет архитектуру RFS2, реализацию и эксперименты W15/W16, HEL Executor, CUDA/INT4 прототипы, тесты, отчёты и первичные evidence-данные. Наличие эксперимента в репозитории не означает, что он прошёл production acceptance: статус каждого направления фиксируется в отчётах и roadmap.
 
-## Канонические документы
+## Единая точка проекта
 
-Основная документация находится в ветке [`rfs2/master-roadmap`](https://github.com/YearOR365/RFS2_Prototype/tree/rfs2/master-roadmap):
+**`main` — каноническая интегрированная ветка и единственная основная точка продолжения разработки.**
 
-- [RFS2 Research Vision and Roadmap](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2/master-roadmap/RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md) — сквозная архитектурная идея и этапы P0–P12.
-- [Architecture Memory](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2/master-roadmap/RFS2_ARCHITECTURE_MEMORY_RU.md) — канонические определения, границы компонентов и накопленный архитектурный контекст.
-- [Master Roadmap](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2/master-roadmap/RFS2_MASTER_ROADMAP_RU.md) — текущее состояние и технические ограничения.
-- [Development Plan](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2/master-roadmap/RFS2_DEVELOPMENT_PLAN_RU.md) — последовательность практической реализации.
-- [Repository Hygiene](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2/master-roadmap/RFS2_REPOSITORY_HYGIENE_RU.md) — правила веток, доказательных материалов и очистки.
+Ветка `rfs2/unified-project` отмечает исходный интеграционный snapshot. Исторические ветки сохранены для происхождения и анализа этапов, но новые изменения следует вносить в `main`, если отдельный экспериментальный branch не нужен специально.
 
-## Структура веток
+## Главные документы
 
-- `main` — архивная базовая линия и исторические пакеты/измерения.
-- `rfs2/master-roadmap` — актуальная документационная линия.
-- `rfs2/w16-10-*` — исходники, отчёты и проверочные эксперименты W16.10.
-- `hel/*` — экспериментальные CUDA/INT4 интеграции HEL.
+Все основные документы находятся в `main`:
 
-Не считать `main` единственной актуальной документацией. При изменении архитектуры сначала обновлять канонические документы в `rfs2/master-roadmap`, затем связывать с ними отчёты этапов.
+- [Research Vision and Roadmap](RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md) — сквозная концепция RFS2 и этапы P0–P12.
+- [Architecture Memory](RFS2_ARCHITECTURE_MEMORY_RU.md) — канонические определения и архитектурные решения.
+- [Master Roadmap](RFS2_MASTER_ROADMAP_RU.md) — текущие возможности, ограничения и состояние этапов.
+- [Development Plan](RFS2_DEVELOPMENT_PLAN_RU.md) — единая последовательность дальнейшей реализации.
+- [Repository Hygiene](RFS2_REPOSITORY_HYGIENE_RU.md) — правила веток, доказательных материалов и очистки.
 
-## Архивы и экспериментальные данные
+## Структура проекта
 
-- `RFS2_Prototype.rar`, `RFS_AUDIT_PACKAGE_*.zip`, `hel_runtime_sources.zip`, `w16_10_*_source_bundle.zip` и source snapshots — архивные пакеты/исходники; перед удалением нужно проверить, что их содержимое полностью сохранено в другой ветке.
-- `integrity_comparison_*`, `model_init_*`, `phase_timing_*` и `repeat_*` — первичные W16.10 наборы измерений, на которые ссылаются отчёты. Не удалять их как «тестовый мусор» без миграции ссылок и сохранения воспроизводимой доказательной базы.
-- Файл `RFS2_W16_10_E3_CUDA_VALIDATION_20261218_191417_322.log` оставлен как последний доступный диагностический лог E3. В нём зафиксирован сбой сборки/самопроверки CUDA SHA-256 extension; это не подтверждение успешной CUDA-валидации.
+- `rfs2/` — ядро хранения, Family Graph, Reader/Runtime, codecs и CUDA integrity components.
+- `experiments/w16_10_runtime_hardening/` — W16.10-D/E/F прототипы, runners, tests и документы.
+- `experiments/hel_int4_cuda_sm75/` — HEL CUDA/INT4 kernels, runtime integration, benchmarks и тесты.
+- `integrity_comparison_*`, `model_init_*`, `phase_timing_*`, `repeat_*` — исходные наборы измерений, на которые ссылаются отчёты.
+- Корневые ZIP/RAR и source snapshots — архивные пакеты и исторические исходники.
 
-## Правила новых коммитов
+## Исследовательский статус
 
-Не добавлять в корень:
-- повторные логи одинакового прогона;
-- временные build/cache директории;
-- локальные виртуальные окружения;
-- промежуточные трассы, если они не являются единственным источником измерения;
-- распакованные копии архивов, которые уже хранятся в репозитории.
+Полная архитектурная гипотеза RFS2 охватывает веса моделей, входящие данные и токены, иерархический контекст, KV-cache/вычислительные состояния и операции над компактным представлением. Текущие проверенные реализации сосредоточены прежде всего на модельных весах, Archive/Family/Reader/Runtime и HEL. Токены, контекст, KV-cache как общий storage domain и native operations on compressed representations остаются последующими исследовательскими этапами.
 
-В отчёты включать компактные итоговые таблицы и ссылки на канонический набор данных. Уникальные исходники, тесты, конфигурации, итоговые результаты и отрицательные результаты сохранять.
+Lossless exact restoration и semantic/controlled-loss compression — разные контракты. Не заявлять обратимость там, где исходная информация была отброшена.
+
+## Тестирование и evidence
+
+Не удалять первичные наборы измерений без сверки со ссылками из отчётов. Неудачные прогоны тоже сохраняются, если они фиксируют важное ограничение или блокер. Последний доступный CUDA validation log E3 указывает на сбой сборки/самопроверки CUDA SHA-256 extension; успешная strict CUDA validation этим логом не подтверждается.
+
+Перед изменением runtime/kernel проверять связанные tests, source pins, exactness/integrity contracts, memory bounds и поведение fail-closed. Использовать [Repository Hygiene](RFS2_REPOSITORY_HYGIENE_RU.md) для правил коммитов.
