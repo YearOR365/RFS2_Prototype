@@ -1,6 +1,6 @@
 # W16.10-D — D09/D10 isolated transaction coordinator prototype
 
-**Status:** PROTOTYPE IMPLEMENTED / HOST CPU TESTS PASS / USER WINDOWS RUN REQUIRED / NOT INTEGRATED  
+**Status:** PROTOTYPE IMPLEMENTED / HOST CPU TESTS PASS / USER WINDOWS PROTOTYPE PASS / NOT INTEGRATED  
 **Branch:** \`rfs2/w16-10-d-fault-hardening\`  
 **Production scope:** no W16.5–W16.9 production source was changed.
 
@@ -50,7 +50,7 @@ The isolated probe was run in the authoring environment with Python **3.13.5**:
 
 Result: \`PASS_D09_D10_COORDINATOR_PROTOTYPE\`, 6/6 test methods, zero failures/errors, exit code 0.
 
-This is host-side prototype evidence only. It has **not** been run in the user's Windows/Python 3.11.9 environment yet. The BAT performs that compatibility run and writes a JSON report into the existing W16.10 reports directory.
+This was initial authoring-host prototype evidence. The user subsequently ran the BAT in the target Windows/Python 3.11.9 environment; the successful run is recorded below. This remains prototype-only evidence, not production runtime integration.
 
 ## 6. Explicit limitations
 
@@ -106,3 +106,10 @@ Environment: user's Windows development environment with Python 3.11.9 (the BAT 
 - D10 commit-wins ordering.
 
 Scope reported by the harness: stdlib-only, isolated experiment; production runtime unchanged; no W16.5–W16.9 integration; no serving inference atomicity claim. This closes **prototype compatibility validation only**. Production D09/D10 remain NOT ACCEPTED pending a real executor/generation boundary and reviewed integration.
+
+
+## User Windows validation — PASS
+
+User report timestamp: 2026-12-18T07:38:32.098588+00:00. Result: PASS_D09_D10_COORDINATOR_PROTOTYPE; 6 tests, zero failures, zero errors, exit code 0.
+
+The report confirms stdlib-only isolated execution, no production source changes, no W16.5–W16.9 integration, and no serving inference atomicity claim. This resolves the Windows/Python 3.11.9 compatibility prerequisite for the isolated D09/D10 prototype only.
