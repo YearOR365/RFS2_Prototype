@@ -395,3 +395,15 @@ JSON report timestamp: `2026-12-18T06:02:32.821765+00:00`. Pinned source identit
 Overall: `PARTIAL_D04_D05_D06` / exit code 2. D05 and D06 are closed PASS; D04 remains BLOCKED and cannot be counted as PASS.
 
 A dedicated retry launcher `RUN_W16_10_D04_RETRY_WITH_MSVC_ENV.bat` was added. It locates Visual Studio Build Tools with the VC x86/x64 component, activates `VsDevCmd.bat -arch=x64 -host_arch=x64`, verifies `cl.exe`, then reruns the same pinned D04-D06 probe. D05/D06 rerun as regression checks. This retry is PREPARED / NOT RUN.
+
+## User retry result — 2026-12-18 07:23 UTC (D04-D06)
+
+**USER RUN COMPLETE — D04/D05/D06: PASS.** JSON timestamp: `2026-12-18T07:23:00.793263+00:00`. Pinned source identities matched; production source and user archives/checkpoints unchanged. Environment: Python 3.11.9, NumPy 1.26.4, PyTorch 2.5.1+cu121, CUDA build 12.1, GTX 1650 SM75.
+
+- **D04:** compiled CUDA SHA backend loaded and passed native-extension KAT. One injected fault at `sha256_chunks` dispatch boundary after self-test. Hash evidence: expected Target then exact Base; `final_base_exact=true`. Trust token invalidated fail-closed (`no_trusted_source_hash`); Reader `verify_all()` passed. This does not test illegal native kernel access or context corruption.
+- **D05:** deterministic `torch.empty` CUDA tile allocation OOM; GPU XOR disabled; two tensors used W16.6 fallback; both Target SHA values exact; Reader verified all. Does not model physical VRAM exhaustion.
+- **D06:** real first-parameter CUDA Target commit followed by injected host `MemoryError` at W16.6 Delta staging; reverse rollback `second → first`; both Base SHA exact; 2 trust tokens restored; `RESTORED_BASE`; Reader verified all.
+
+Overall `PASS_D04_D05_D06`, exit code 0. This supersedes the earlier report in which D04 was BLOCKED by compiler discovery. The successful run demonstrates that the compiled CUDA extension was available and KAT-tested.
+
+The currently demonstrated user-run cases are D01/D02/D03/D04/D05/D06/D07/D08. W16.10-D as a whole remains INCOMPLETE: D09–D12/D14 have missing APIs/seams; D13 and D-B-01 have limited, separately scoped evidence. Do not represent those remaining cases as PASS.
