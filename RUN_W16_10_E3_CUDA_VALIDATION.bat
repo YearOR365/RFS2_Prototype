@@ -11,7 +11,7 @@ echo The source project folder is never modified.
 echo ============================================================
 echo.
 
-rem Always download the current PS1 from the E3 branch to TEMP.
+rem Always download the commit-pinned PS1 from the E3 branch to TEMP.
 rem Never execute a potentially stale PS1 next to this BAT file.
 set "RUNNER_URL=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/ae26a0a828b4c583379f8c03bf91704bf81d1633678c71a0c272850700d2a631/RUN_W16_10_E3_CUDA_VALIDATION.ps1"
 set "RUNNER_PS1=%TEMP%\RFS2_W16_10_E3_CUDA_VALIDATION_%RANDOM%_%RANDOM%.ps1"
@@ -25,7 +25,7 @@ if not exist "%VSWHERE%" (
     set "RC=6"
     goto :finish
 )
-for /f "usebackq tokens=*" %%V in (\`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath\`) do set "VSINSTALL=%%V"
+for /f "usebackq tokens=*" %%V in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%V"
 if not defined VSINSTALL (
     echo ERROR: No Visual Studio instance with VC x86/x64 tools was found.
     set "RC=7"
@@ -92,7 +92,7 @@ set "PYTHONUTF8=1"
 where curl.exe >nul 2>&1
 if errorlevel 1 goto :ps_download
 
-echo [INFO] Downloading pinned PowerShell runner: c66fa00b5e8d...
+echo [INFO] Downloading pinned PowerShell runner: ae26a0a828b4...
 curl.exe --fail --location --retry 5 --retry-delay 2 --connect-timeout 20 --max-time 180 --silent --show-error "%RUNNER_URL%" --output "%RUNNER_PS1%"
 if not errorlevel 1 goto :download_check
 
