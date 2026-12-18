@@ -30,14 +30,14 @@
         candidate = build_private_model(base)
     new_generation = ticket.publish(candidate, verify_all_tensors)
 
-Factory KV-cache обязана возвращать новый объект на каждый запрос. Runtime fail-closed отклоняет повторно выданную идентичность cache. Target не может переиспользовать model или Executor, пока соответствующее поколение ещё живо.
+Factory KV-cache обязана возвращать новый объект на каждый запрос. Runtime отслеживает одновременно активные cache identity и weakrefable cache, пока объект ещё существует, без хранения голых id() после уничтожения объекта. Для non-weakrefable cache factory обязана сама гарантировать отсутствие повторного использования после закрытия запроса; runtime отлавливает одновременный alias. Target не может переиспользовать model или Executor, пока соответствующее поколение ещё живо.
 
 ## Локальные проверки
 
 В комплект включены 24 stdlib unit probes. Их результат будет определён при запуске runner; PASS пока не заявлен.
 Проверки покрывают:
 - atomic publication / Base request lease;
-- request-local KV-cache and singleton-cache rejection;
+- request-local KV-cache, concurrent alias rejection and weakref-based reuse rejection;
 - verifier fail-closed;
 - Base build pin and stale CAS;
 - Base pin drain при отмене builder worker и runtime close;
@@ -57,7 +57,7 @@ Factory KV-cache обязана возвращать новый объект н�
 - Не выполняет real model forward, generation parity или GPU/KV-cache integration.
 - Нельзя публиковать изменяемый PyTorch Module, а затем мутировать его. Внешний код обязан считать model, Executor и backing tensors immutable на всё время жизни Generation.
 - Проверка identity не доказывает отсутствие общих Tensor storage между разными обёртками nn.Module. В production нужна верификация независимого storage либо отдельный model build с проверенным ownership.
-- KV-cache изолируется на уровне factory identity; фактическая структура DynamicCache и семантика её очистки требуют отдельного теста с целевой версией Transformers.
+- KV-cache изолируется через factory contract, активные identity и weakref там, где тип cache его поддерживает; фактическая структура DynamicCache и семантика её очистки требуют отдельного теста с целевой версией Transformers. Для non-weakrefable cache повторное использование между уже завершившимися запросами остаётся обязанностью factory.
 - Reader seek/read/cache/stats concurrency остаётся отдельной задачей.
 - Координатор process-local; это не durability/HA механизм.
 
