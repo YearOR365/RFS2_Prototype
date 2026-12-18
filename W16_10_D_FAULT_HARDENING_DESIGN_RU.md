@@ -446,19 +446,19 @@ Harness исправлен добавлением `nonlocal offset` в `GpuModel
 Окружение: Python 3.11.9, PyTorch 2.5.1+cu121, CUDA build 12.1, NVIDIA GeForce GTX 1650, SM75, 4,294,508,544 bytes VRAM.
 
 Source identity gate PASS:
-- W16.5: \`ed8faed53611b33247999ed9616dafdaf502443ae90955cad723194c93cc8540\`
-- W16.6: \`e1e3c735ce57159d0aded8066a70d8e45300a577539c7c542c97dad6d91e9d44\`
-- patched W16.7: \`1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061\`
-- W16.8: \`1864d1b7878d398493bd187a15ffe4679392e828ad1d36ed4ac5a5cc6dbde4ea\`
-- W16.9: \`fbbfeaa30b11ce7f01f9deebb1259754c6567021ebf726f94c4b674fdc57db6b\`
-- W16.7 test: \`9c4e0b7acafd3ad12a475e4ed81b24aa02c60d4a27492dadff3a4949fb510022\`
-- D-B-01 test: \`b9b9015b1d65f2fbb0328f849826809ffa5233a7b12f15c4df80d48232a02379\`
+- W16.5: `ed8faed53611b33247999ed9616dafdaf502443ae90955cad723194c93cc8540`
+- W16.6: `e1e3c735ce57159d0aded8066a70d8e45300a577539c7c542c97dad6d91e9d44`
+- patched W16.7: `1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061`
+- W16.8: `1864d1b7878d398493bd187a15ffe4679392e828ad1d36ed4ac5a5cc6dbde4ea`
+- W16.9: `fbbfeaa30b11ce7f01f9deebb1259754c6567021ebf726f94c4b674fdc57db6b`
+- W16.7 test: `9c4e0b7acafd3ad12a475e4ed81b24aa02c60d4a27492dadff3a4949fb510022`
+- D-B-01 test: `b9b9015b1d65f2fbb0328f849826809ffa5233a7b12f15c4df80d48232a02379`
 
-**Target commit subtest:** 2 CUDA parameters, 4 tiled XOR kernels, tile size 1,048,576 bytes, total GPU XOR bytes 4,194,304, CPU fallback 0. Both observed Target SHA-256 values exactly matched expected values; both Target trust tokens valid; model state \`ACTIVE_TARGET\`.
+**Target commit subtest:** 2 CUDA parameters, 4 tiled XOR kernels, tile size 1,048,576 bytes, total GPU XOR bytes 4,194,304, CPU fallback 0. Both observed Target SHA-256 values exactly matched expected values; both Target trust tokens valid; model state `ACTIVE_TARGET`.
 
-**Injected post-commit fault:** fault fired after both GPU Target commits. W16.6 reverse host-staged recovery ran in order \`second → first\`. Both resident parameters matched their expected Base SHA-256 exactly; both Base trust tokens were restored; final model state \`RESTORED_BASE\`; original injected exception carried \`rfs2_transaction_status = RESTORED_BASE\`.
+**Injected post-commit fault:** fault fired after both GPU Target commits. W16.6 reverse host-staged recovery ran in order `second → first`. Both resident parameters matched their expected Base SHA-256 exactly; both Base trust tokens were restored; final model state `RESTORED_BASE`; original injected exception carried `rfs2_transaction_status = RESTORED_BASE`.
 
-Overall: \`PASS_GPU_D_B01_TRANSACTION_INTEGRATION\`, exit code 0.
+Overall: `PASS_GPU_D_B01_TRANSACTION_INTEGRATION`, exit code 0.
 
 **Proof boundary:** actual CUDA parameter storage, actual W16.7 tiled CUDA XOR, actual W16.6 reverse recovery. The Recursive Family graph/Reader is synthetic and in-memory; no actual .rfsrf was opened. W16.9 custom CUDA chunk-hash overlay was not exercised. Concurrent inference visibility was not tested. No checkpoint/archive or production source was modified by the probe.
 
@@ -539,20 +539,20 @@ D01–D03 corruptions применяются только к временным 
 
 ## User run result — 2026-12-18 04:52 UTC
 
-**USER RUN COMPLETE — D01/D02/D03/D07/D08: PASS.** JSON report timestamp: \`2026-12-18T04:52:15.185650+00:00\`.
+**USER RUN COMPLETE — D01/D02/D03/D07/D08: PASS.** JSON report timestamp: `2026-12-18T04:52:15.185650+00:00`.
 
 Environment: Python 3.11.9, NumPy 1.26.4, PyTorch 2.5.1+cu121, CUDA 12.1, NVIDIA GeForce GTX 1650, SM75, 4,294,505,544 bytes VRAM.
 
-Temporary production-Writer archive: 4,238,155 bytes; SHA-256 \`ba778bbfd39c4da515497f6ef904d740b443622c5d37d760cf252136f7d84fc2\`; 4 Target XOR leaves, zero Target FULL leaves. User archives/checkpoints and production source were not modified.
+Temporary production-Writer archive: 4,238,155 bytes; SHA-256 `ba778bbfd39c4da515497f6ef904d740b443622c5d37d760cf252136f7d84fc2`; 4 Target XOR leaves, zero Target FULL leaves. User archives/checkpoints and production source were not modified.
 
 | Probe | User-reported result | Evidence |
 |---|---|---|
-| D01 footer corruption | PASS | Reader rejected open with \`ValueError: Recursive Family footer SHA-256 mismatch\`; source archive unchanged. |
+| D01 footer corruption | PASS | Reader rejected open with `ValueError: Recursive Family footer SHA-256 mismatch`; source archive unchanged. |
 | D02 leaf payload corruption | PASS | Footer was resealed; Reader opened; corrupted encoded leaf was rejected during decompress. |
-| D03 leaf SHA descriptor | PASS | Footer was resealed; manifest opened; leaf decode rejected wrong descriptor with \`Leaf SHA-256 mismatch\`. |
+| D03 leaf SHA descriptor | PASS | Footer was resealed; manifest opened; leaf decode rejected wrong descriptor with `Leaf SHA-256 mismatch`. |
 | D07 short read | PASS | Injected short read was detected as truncated payload; Reader was closed after abort. |
-| D08 worker exception | PASS | First GPU parameter had committed; worker exception propagated; rollback order \`second → first\`; both Base tensors exact; two trust tokens restored; model \`RESTORED_BASE\`; workers drained (\`active=0\`, \`started=finished=5\)); Reader \`verify_all()\` passed. |
+| D08 worker exception | PASS | First GPU parameter had committed; worker exception propagated; rollback order `second → first`; both Base tensors exact; two trust tokens restored; model `RESTORED_BASE`; workers drained (`active=0`, `started=finished=5\)); Reader `verify_all()` passed. |
 
-Pinned W16.5–W16.9 and test-source hashes matched. Observed local \`rfs2/recursive_family.py\` SHA-256: \`6d60488d75ad2e535a98f5f26cf54c66a1390c49a2eb039a610a925069e3a500\`.
+Pinned W16.5–W16.9 and test-source hashes matched. Observed local `rfs2/recursive_family.py` SHA-256: `6d60488d75ad2e535a98f5f26cf54c66a1390c49a2eb039a610a925069e3a500`.
 
 This closes only D01/D02/D03/D07/D08. D04/D05/D06 are the next prepared wave; D09–D12/D14 remain blocked on missing APIs/seams and must not be marked PASS.
