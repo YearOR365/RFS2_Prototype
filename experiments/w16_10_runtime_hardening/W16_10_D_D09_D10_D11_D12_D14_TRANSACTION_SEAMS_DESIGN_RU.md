@@ -235,3 +235,14 @@ Fault hooks должны быть opt-in, располагаться тольк�
 - [W16.10-D source audit](../../W16_10_D_SOURCE_AUDIT_RU.md)
 - [D04–D06 fault probe and user results](W16_10_D_D04_D05_D06_FAULT_PROBES_RU.md)
 - [RFS2 Master Roadmap](../../../RFS2_MASTER_ROADMAP_RU.md)
+
+
+## 11. Progress update — D09/D10 prototype added
+
+The first implementation slice for D09/D10 now exists as an isolated standard-library prototype:
+- \`w16_10_d_transaction_coordinator_prototype.py\`
+- \`test_w16_10_d_transaction_coordinator.py\`
+- \`RUN_W16_10_D_D09_D10_COORDINATOR_PROTOTYPE.bat\`
+- \`W16_10_D_D09_D10_COORDINATOR_PROTOTYPE_RU.md\`
+
+Host-side tests on Python 3.13.5 passed 6/6. The prototype covers cancel checkpoints, worker drain before staging cleanup, fail-closed cleanup error, both commit/cancel orderings, and a barrier-driven contention test. It remains isolated from W16.5–W16.9; user's Windows/Python 3.11.9 validation and serving/executor integration are still required. Production D09/D10 remain NOT ACCEPTED. D11/D12/D14 remain NOT IMPLEMENTED / NOT TESTED.
