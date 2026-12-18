@@ -246,3 +246,24 @@ The first implementation slice for D09/D10 now exists as an isolated standard-li
 - \`W16_10_D_D09_D10_COORDINATOR_PROTOTYPE_RU.md\`
 
 Host-side tests on Python 3.13.5 passed 6/6. The prototype covers cancel checkpoints, worker drain before staging cleanup, fail-closed cleanup error, both commit/cancel orderings, and a barrier-driven contention test. It remains isolated from W16.5–W16.9; user's Windows/Python 3.11.9 validation and serving/executor integration are still required. Production D09/D10 remain NOT ACCEPTED. D11/D12/D14 remain NOT IMPLEMENTED / NOT TESTED.
+
+
+## 12. Implementation progress — D09/D10 Windows validation and D11 generation leases
+
+### D09/D10 Windows prototype validation
+
+User-run JSON on 2026-12-18T07:38:32.098588+00:00: \`PASS_D09_D10_COORDINATOR_PROTOTYPE\`, 6/6 methods, zero failures/errors, exit code 0 on the target Windows/Python 3.11.9 environment. This validates only the isolated stdlib prototype; it is not production D09/D10 acceptance.
+
+### D11 prototype increment
+
+The isolated coordinator module now has:
+- process-local generation lease accounting;
+- one expected-generation compare-and-swap guard for competing switch commits;
+- a retired-generation registry which keeps old generation handles reachable until lease count is zero;
+- an explicit retirement snapshot for observability.
+
+Four D11 CPU tests have been added: exactly one winner for two competing requests based on the same generation; old generation retained while a lease is active; a reader lease observes the same generation across concurrent publication; and explicit stale-request rebase onto the newly active generation.
+
+Runner: \`RUN_W16_10_D_D09_D10_D11_GENERATION_LEASE_PROTOTYPE.bat\`. Expected suite size: 10 test methods total (D09/D10 six + D11 four).
+
+**D11 status: IMPLEMENTED IN ISOLATED PROTOTYPE / USER RUN REQUIRED / NOT ACCEPTED.** D11 has not yet been executed on the user's Windows environment. Published payload immutability is a caller contract only; the prototype does not freeze PyTorch tensors, integrate an executor lease, or test concurrent Reader file cursor/cache operations. The retired registry only tracks eligible generations; D12 must implement actual cleanup, retry, and warning semantics. D14 idempotent commit remains unimplemented.
