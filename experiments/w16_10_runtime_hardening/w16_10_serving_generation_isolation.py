@@ -242,10 +242,13 @@ class ServingGenerationRuntime:
             build = self._builds.get(build_id)
             build_base_id = None if build is None else build.base_id
             build_target = None if build is None else build.target
-            if build is None or not build.active:
+            build_workers = 0 if build is None else build.workers
+            if build is None or not build.active or build.cancel_requested:
                 stale = True
             else:
                 stale = False
+        if build_workers:
+            raise ServingError("builder workers must exit ticket.work() before publication")
         if stale:
             self._dispose_staging(build_id, candidate)
             raise BuildCancelled("build ticket was cancelled before publication")
@@ -269,7 +272,7 @@ class ServingGenerationRuntime:
 
         with self._cv:
             build = self._builds.get(build_id)
-            if build is None or not build.active or self._closed:
+            if build is None or not build.active or build.cancel_requested or self._closed:
                 stale = True
             elif self._active != build.base_id:
                 stale = True
@@ -280,8 +283,9 @@ class ServingGenerationRuntime:
                 stale = False
                 alias = False
             if stale or alias:
-                if build is not None and build.active:
+                if build is not None and build.active and build.workers == 0:
                     self._release_builder_locked(build)
+                    self._builds.pop(build_id, None)
             else:
                 old_id = self._active
                 new_id = self._next_generation
@@ -290,6 +294,7 @@ class ServingGenerationRuntime:
                 self._active = new_id
                 self._records[old_id].retired = True
                 self._release_builder_locked(build)
+                self._builds.pop(build_id, None)
                 self._cv.notify_all()
         if stale or alias:
             if build_base_id is not None:
@@ -302,13 +307,19 @@ class ServingGenerationRuntime:
         return new_id
 
     def _cancel_build(self, build_id: str) -> None:
+        retire_id = None
         with self._cv:
             build = self._builds.get(build_id)
             if build is None or not build.active:
                 return
-            self._release_builder_locked(build)
-            self._builds.pop(build_id, None)
-        self._try_retire(build.base_id)
+            build.cancel_requested = True
+            if build.workers == 0:
+                retire_id = build.base_id
+                self._release_builder_locked(build)
+                self._builds.pop(build_id, None)
+            self._cv.notify_all()
+        if retire_id is not None:
+            self._try_retire(retire_id)
 
     def _try_retire(self, generation_id: int) -> bool:
         with self._cv:
