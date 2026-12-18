@@ -72,6 +72,11 @@ class W16E3RuntimeGuardTests(unittest.TestCase):
         for size, chunk, expected in cases:
             with self.subTest(size=size, chunk=chunk):
                 self.assertEqual(w169._expected_chunk_count(size, chunk), expected)
+        max_signed_tensor_bytes = (1 << 63) - 1
+        self.assertEqual(
+            w169._expected_chunk_count(max_signed_tensor_bytes, 64),
+            1 + ((max_signed_tensor_bytes - 1) // 64),
+        )
 
     def test_empty_tensor_is_rejected_before_chunk_hashing(self):
         with self.assertRaisesRegex(ValueError, "empty tensors"):
