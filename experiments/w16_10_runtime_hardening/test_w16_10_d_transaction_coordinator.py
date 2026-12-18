@@ -154,6 +154,23 @@ class D11Tests(unittest.TestCase):
         self.assertEqual(c.active.generation_id,1)
         self.assertEqual(c.retirement_snapshot()[0]["retirement_ready"],True)
 
+    def test_lease_close_is_idempotent_under_concurrent_release(self):
+        c=Coordinator("base","base")
+        lease=c.acquire_active_generation()
+        tx=self.ready_tx(c,"target",0,[])
+        c.commit(tx)
+        gate=threading.Barrier(3); errors=[]
+        def closer():
+            gate.wait(5)
+            try: lease.close()
+            except Exception as e: errors.append(type(e).__name__+":"+str(e))
+        a=threading.Thread(target=closer); b=threading.Thread(target=closer)
+        a.start(); b.start(); gate.wait(5); a.join(5); b.join(5)
+        self.assertFalse(a.is_alive()); self.assertFalse(b.is_alive())
+        self.assertEqual(errors,[])
+        self.assertTrue(lease.closed)
+        self.assertEqual(c.retirement_snapshot(),[{"generation_id":0,"version_id":"base","active_leases":0,"retirement_ready":True}])
+
     def test_new_switch_can_rebase_after_stale_request_rejected(self):
         c=Coordinator("base","base"); old=0; cleaned=[]
         stale=self.ready_tx(c,"target-stale",old,cleaned)
@@ -177,7 +194,7 @@ def run():
     report={"stage":"W16.10-D_D09_D10_D11_GENERATION_LEASE_PROTOTYPE","created_utc":datetime.now(timezone.utc).isoformat(),
       "scope":{"stdlib_only":True,"isolated_experiment":True,"production_runtime_modified":False,
         "w16_5_to_w16_9_integrated":False,"serving_inference_atomicity_claimed":False,
-        "published_payloads_must_be_immutable":True,"reader_file_cursor_concurrency_tested":False,"d12_cleanup_manager_implemented":False},
+        "published_payloads_must_be_immutable":True,"reader_file_cursor_concurrency_tested":False,"lease_close_thread_safe":True,"d12_cleanup_manager_implemented":False},
       "tests":{t.id():{"status":"FAIL" if t.id() in failed else "PASS"} for t in tests},
       "test_count":result.testsRun,"failure_count":len(result.failures),"error_count":len(result.errors),
       "overall_status":"PASS_D09_D10_D11_COORDINATOR_PROTOTYPE" if result.wasSuccessful() else "FAIL_D09_D10_D11_COORDINATOR_PROTOTYPE",
