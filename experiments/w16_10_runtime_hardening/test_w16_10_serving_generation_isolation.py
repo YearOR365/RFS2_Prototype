@@ -36,7 +36,7 @@ class ServingIsolationTests(unittest.TestCase):
         new_id = publish(self.runtime, "target")
         self.assertEqual(new_id, 1)
         self.assertEqual(self.runtime.active_version, "target")
-        self.assertEqual(disposed, [])
+        self.assertEqual(self.disposed, [])
         self.assertEqual(old.artifact.version, "base")
         old.close()
         self.assertEqual(len(self.disposed), 1)
