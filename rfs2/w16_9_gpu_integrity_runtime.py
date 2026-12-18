@@ -95,10 +95,40 @@ def _write_sidecar(path: Path, manifest: dict[str, Any], digest_blob: bytes) -> 
     os.replace(tmp, path)
 
 
+MAX_SHA256_CHUNK_BYTES = ((1 << 64) - 1) // 8
+
+
+def _validate_chunk_bytes(chunk_bytes: int) -> int:
+    """Validate a byte-aligned chunk size representable by SHA-256's length field."""
+    if isinstance(chunk_bytes, bool):
+        raise ValueError("chunk_bytes must be an integer byte count")
+    try:
+        value = int(chunk_bytes)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("chunk_bytes must be an integer byte count") from exc
+    if value < 64 or value % 64:
+        raise ValueError("chunk_bytes must be >=64 and a multiple of 64")
+    if value > MAX_SHA256_CHUNK_BYTES:
+        raise ValueError("chunk_bytes exceeds the SHA-256 64-bit message-length limit")
+    return value
+
+
+def _expected_chunk_count(tensor_bytes: int, chunk_bytes: int) -> int:
+    """Compute ceil(tensor_bytes/chunk_bytes) without overflow-prone addition."""
+    size = int(tensor_bytes)
+    chunk = _validate_chunk_bytes(chunk_bytes)
+    if size <= 0:
+        raise ValueError("W16.9 chunk hashing does not accept empty tensors")
+    return 1 + ((size - 1) // chunk)
+
+
 def _chunk_sha256_list(raw: memoryview, chunk_bytes: int) -> list[bytes]:
     """Return standard SHA-256 digests for consecutive independent byte chunks."""
-    return [hashlib.sha256(raw[start:start + chunk_bytes]).digest()
-            for start in range(0, len(raw), chunk_bytes)]
+    chunk = _validate_chunk_bytes(chunk_bytes)
+    if len(raw) <= 0:
+        raise ValueError("W16.9 chunk hashing does not accept empty tensors")
+    return [hashlib.sha256(raw[start:start + chunk]).digest()
+            for start in range(0, len(raw), chunk)]
 
 
 def _graph_expected_tensor_hashes(graph_path: Path, target_version: str) -> tuple[dict[str, str], dict[str, Any], str]:
@@ -132,25 +162,49 @@ def _validate_cached_sidecar(
         return None
     try:
         manifest, digest_blob = _read_sidecar(path)
+        chunk = _validate_chunk_bytes(chunk_bytes)
+        if not isinstance(manifest, dict):
+            return None
         if manifest.get("format") != "RFS-TARGET-CHUNK-SHA256" or manifest.get("version") != 1:
             return None
         if manifest.get("graph_footer_sha256") != graph_footer:
             return None
         if manifest.get("target_version") != target_version:
             return None
-        if int(manifest.get("chunk_bytes", 0)) != int(chunk_bytes):
+        if int(manifest.get("chunk_bytes", 0)) != chunk:
             return None
         tensors = manifest.get("tensors", {})
-        if set(tensors) != set(expected_hashes):
+        if not isinstance(tensors, dict) or set(tensors) != set(expected_hashes):
             return None
+        if int(manifest.get("tensor_count", -1)) != len(expected_hashes):
+            return None
+        if int(manifest.get("digest_blob_bytes", -1)) != len(digest_blob):
+            return None
+
+        # Require a packed, non-overlapping digest table with exact coverage.
+        cursor = 0
+        total_chunks = 0
         for name, expected in expected_hashes.items():
             record = tensors[name]
-            if record.get("tensor_sha256") != expected:
+            if not isinstance(record, dict) or record.get("tensor_sha256") != expected:
                 return None
-            offset = int(record.get("digest_offset", -1))
+            tensor_bytes = int(record.get("tensor_bytes", -1))
             count = int(record.get("chunk_count", -1))
-            if offset < 0 or count < 0 or offset + count * 32 > len(digest_blob):
+            offset = int(record.get("digest_offset", -1))
+            if tensor_bytes <= 0:
                 return None
+            if count != _expected_chunk_count(tensor_bytes, chunk):
+                return None
+            if offset != cursor:
+                return None
+            cursor += count * 32
+            total_chunks += count
+            if cursor > len(digest_blob):
+                return None
+        if cursor != len(digest_blob):
+            return None
+        if int(manifest.get("total_chunk_count", -1)) != total_chunks:
+            return None
         return manifest, digest_blob
     except Exception:
         return None
