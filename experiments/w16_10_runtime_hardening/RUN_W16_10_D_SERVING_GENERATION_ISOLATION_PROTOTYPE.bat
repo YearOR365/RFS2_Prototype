@@ -39,7 +39,7 @@ echo {
 echo   "stage": "W16_10_D_SERVING_GENERATION_ISOLATION_PROTOTYPE",
 echo   "test_output": "w16_10_serving_generation_isolation_test_output.txt",
 echo   "exit_code": 0,
-echo   "status": "PASS",
+echo   "status": "PASS"
 echo }
 ) > "%REPORTS%\w16_10_serving_generation_isolation_result.json"
 echo PASS - see %REPORTS%
