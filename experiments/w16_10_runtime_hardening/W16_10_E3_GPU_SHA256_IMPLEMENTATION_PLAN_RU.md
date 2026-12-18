@@ -1,6 +1,6 @@
 # W16.10-E3 — воспроизводимая GPU SHA-256 интеграция W16.9
 
-**Статус:** source closure PASS; CUDA correctness suite и Windows extension build ожидают локального прогона.  
+**Статус:** source closure PASS; первичный пользовательский Windows/CUDA прогон PASS (32/32); дополнительное hardening (overflow, sidecar integrity, fault injection, benchmark) добавлено в E3 и ожидает повторного локального прогона.  
 **Родительский проверенный baseline:** `ead2e3445d43fd3577d946353aab3aa90cbb2c8988301bb1e7bda160f9aa6561`.  
 **Baseline branch:** `rfs2/w16-10-e2-verified-baseline`.  
 **Рабочая ветка:** `rfs2/w16-10-e3-gpu-sha256`.
@@ -188,3 +188,31 @@ E3 считается завершённым только когда всё пе
 - Замена W16.5 correctness oracle W16.9 GPU digest.
 - Изменения `main`, D, E, E1 или E2 baseline.
 
+
+## 2.3 Первый подтверждённый Windows/CUDA прогон
+
+Пользовательский запуск от 2026-12-18 20:09 на Windows 10 Pro, Python 3.11.9, PyTorch 2.5.1+cu121, CUDA Toolkit/NVCC 12.1, Visual Studio 2022 Build Tools и GTX 1650 (SM 7.5) завершился:
+
+- E = 12/12, E1 = 5/5, E2 = 5/5;
+- source integrity = 1/1;
+- CUDA SHA-256 vectors = 8/8;
+- strict W16.9 .rfsrf integration = 1/1;
+- всего 32/32, skipped = 0;
+- RFS2_W16_10_E3_CUDA_RESULT=PASS.
+
+Это подтверждает первую реальную сборку CUDA extension, SHA-256('abc') self-test, GPU padding/chunk tests и strict integration с target D2H = 0. Это не является performance benchmark и не закрывает failure/cancellation stress или длительные/крупные workload проверки.
+
+Локальный лог: RFS2_W16_10_E3_CUDA_VALIDATION_20261218_200935_891.log.
+
+## 2.4 Дополнительное hardening после первого CUDA PASS
+
+В E3 добавлены изменения, которые требуют повторного пользовательского Windows/CUDA прогона:
+
+1. CUDA chunk arithmetic теперь рассчитывает ceil(total_bytes/chunk_bytes) без overflow-prone сложения, ограничивает chunk длиной, представимой 64-битным SHA-256 length field, использует device-reported maxGridSize[0] и grid-stride kernel loop вместо потенциального narrowing в int.
+2. W16.9 sidecar cache validation требует правильный chunk count для каждого tensor, канонический packed digest offset без дыр/перекрытий, точное соответствие digest_blob_bytes, tensor_count и total_chunk_count.
+3. GPU verifier повторно проверяет chunk size, digest offset и полноту ожидаемого digest slice непосредственно перед сравнением.
+4. Sidecar build отклоняется, если Target Safetensors или footer RFS graph изменились во время подготовки индекса; пустые tensor bytes для GPU chunk hashing отклоняются явно.
+5. Добавлен test_w16_10_e3_runtime_guards.py (6 tests) и strict integration fault injection: отсутствие CUDA extension должно fail-closed, а заведомое несовпадение GPU chunk digest должно откатить XOR и сохранить Base active.
+6. Добавлен benchmark_w16_10_e3_cuda_sha256.py: sweep размеров 1/8/32 MiB и chunks 1/4/16/64 KiB по умолчанию, CUDA event timings, независимый CPU hashlib oracle, throughput и VRAM allocated/reserved peak. Diagnostic digest D2H отражается отдельно от production Target D2H.
+
+После этих добавлений Windows runner ожидает 40 тестов: E 12 + E1 5 + E2 5 + source 1 + runtime guards 6 + CUDA vectors 8 + strict/fault integration 3. Бенчмарк отдельный и не является gate для correctness. До нового локального запуска hardening changes считаются committed/static-checked только после успешного CI; не утверждать их аппаратную проверку заранее.
