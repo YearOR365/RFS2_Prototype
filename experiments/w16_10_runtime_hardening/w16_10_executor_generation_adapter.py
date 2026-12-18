@@ -76,6 +76,14 @@ class LeasedResultIterator(Iterator):
     def close(self):
         self._finish("cancelled")
 
+    def __del__(self):
+        try:
+            self.close()
+        except BaseException:
+            # Best-effort last-resort release; explicit close/context management
+            # remains the deterministic lifecycle contract.
+            pass
+
     def __enter__(self):
         return self
 
