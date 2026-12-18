@@ -580,3 +580,16 @@ A dedicated retry launcher `RUN_W16_10_D04_RETRY_WITH_MSVC_ENV.bat` was added. I
 Overall `PASS_D04_D05_D06`, exit code 0. This supersedes the earlier 06:02 UTC report where D04 was blocked by compiler discovery. The C1189 conforming-preprocessor build blocker was also cleared in the successful retry.
 
 **Applicable D01/D02/D03/D07/D08 plus D04/D05/D06 now have user-run PASS evidence.** The full W16.10-D matrix remains INCOMPLETE: D09–D12/D14 need public cancellation/commit/concurrency/cleanup/idempotence seams; D13 and D-B-01 have narrower separately documented scope. Do not mark the entire D matrix accepted.
+
+
+## D09/D10 isolated coordinator prototype — host test result (2026-12-18)
+
+A standard-library-only prototype was added under \`experiments/w16_10_runtime_hardening/\` because the runtime package files under \`rfs2/\` are not tracked in this branch tree and could not be safely patched/reviewed here. Files:
+- \`w16_10_d_transaction_coordinator_prototype.py\`
+- \`test_w16_10_d_transaction_coordinator.py\`
+- \`RUN_W16_10_D_D09_D10_COORDINATOR_PROTOTYPE.bat\`
+- \`W16_10_D_D09_D10_COORDINATOR_PROTOTYPE_RU.md\`
+
+Authoring-host test execution: Python 3.13.5; 6/6 test methods passed, exit code 0. D09 tests cover cancellation checkpoints after decode/apply/integrity, work-lease draining before staging release, and fail-closed cleanup failure with staging retained for diagnosis. D10 tests cover cancel-wins, commit-wins, and a barrier-driven cancel/commit contention test over 16 fresh coordinators without sleep-based timing.
+
+**Scope boundary:** this is prototype-only host CPU evidence. It is not yet run in the user's Windows/Python 3.11.9 environment, is not integrated with W16.5–W16.9, does not pin executor/inference generation leases, and does not prove serving-level atomic publication. Production D09/D10 remain NOT ACCEPTED until Windows validation and reviewed serving/runtime integration. D11/D12/D14 remain NOT IMPLEMENTED / NOT TESTED.
