@@ -3,7 +3,7 @@
 The target source is used once to create an authenticated-by-graph chunk-hash
 sidecar: every full source tensor SHA-256 must equal the target SHA-256 in the
 verified RFS Recursive Family manifest. During a GPU XOR transition, a CUDA
-extension computes standard SHA-256 for independent 16-KiB chunks of the
+extension computes standard SHA-256 for independent 4-KiB chunks of the
 resulting resident target tensor. Only the small expected digest table moves to
 GPU; only a scalar match status returns to CPU. This is chunk-hash verification,
 not a claim that the canonical whole-tensor SHA-256 state is recomputed on GPU.
@@ -36,7 +36,7 @@ from . import w16_8_gpu_resident_runtime as w168
 
 SIDECAR_MAGIC = b"RFSIH001"
 SIDECAR_FOOTER_BYTES = 32
-DEFAULT_CHUNK_BYTES = 16 * 1024
+DEFAULT_CHUNK_BYTES = 4 * 1024
 _EXTENSION = None
 _EXTENSION_ERROR: str | None = None
 _ACTIVE_TENSOR_NAME: str | None = None
@@ -720,7 +720,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--integrity-backend", choices=("auto", "gpu_sha256", "strict_readback"), default="auto",
         help="auto tries CUDA SHA-256 and falls back to strict CPU readback; gpu_sha256 requires CUDA Toolkit+MSVC; strict_readback uses W16.7 control",
     )
-    parser.add_argument("--hash-chunk-kib", type=int, default=16, help="Independent SHA-256 chunk size in KiB (>=1)")
+    parser.add_argument("--hash-chunk-kib", type=int, default=4, help="Independent SHA-256 chunk size in KiB (>=1)")
     parser.add_argument("--target-version", default="step143000", help="Target version label in the RFS graph")
     return parser
 
