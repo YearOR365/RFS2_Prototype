@@ -430,3 +430,10 @@ An isolated D11 increment adds expected-generation CAS and generation leases wit
 User JSON timestamp: 2026-12-18T07:44:26.280963+00:00: \`PASS_D09_D10_D11_COORDINATOR_PROTOTYPE\`, 11 tests, zero failures/errors, exit code 0. All D09 cancellation/drain/cleanup, D10 arbitration and D11 CAS/generation lease tests passed. In particular, the two-switch same-generation test produced exactly one commit; leased readers retained the prior generation; repeated concurrent close decremented the lease count once.
 
 This is isolated stdlib prototype evidence, not production W16.5–W16.9 integration. Published payload immutability remains caller-enforced; Executor snapshot use and concurrent Reader seek/read/cache safety remain untested. No production modules were modified. D12 cleanup manager and D14 idempotent commit remain open.
+
+
+## D12/D14 prototype source audit update — 2026-12-18
+
+An isolated extension CoordinatorD12D14 has been added; it inherits the D09/D10/D11 standard-library prototype without modifying W16.5–W16.9. Commit publication and retirement ownership registration occur under one lock; external cleanup callback runs outside that lock. Old-generation cleanup is gated on lease count, retains failure state for explicit retry, and never rolls back active Target after commit. D14 stores and replays a process-local CommitOutcome and rejects transaction-ID reuse when Base/Target/request fingerprint differs.
+
+A combined 18-method probe and BAT runner are prepared. D12/D14 remain USER RUN REQUIRED / NOT ACCEPTED. This code is not serving-runtime integration, the transaction journal is not durable across restart, and concurrent Reader file cursor/cache safety is still not tested.
