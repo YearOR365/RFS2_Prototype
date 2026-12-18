@@ -1,5 +1,6 @@
 # RFS2 — единый план разработки
 
+> Архитектурная память проекта, границы RFS2 / HEL / RFSR2 и сквозной план разработки: [ARCHITECTURE_MEMORY_RFS2_HEL_RFSR2_RU.md](ARCHITECTURE_MEMORY_RFS2_HEL_RFSR2_RU.md).
 **Дата актуализации:** 17 декабря 2026  
 **Репозиторий:** `YearOR365/RFS2_Prototype`  
 **Ветка этого документа:** `rfs2/master-roadmap`  
