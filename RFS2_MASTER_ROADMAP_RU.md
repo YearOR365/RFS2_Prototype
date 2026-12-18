@@ -1,5 +1,6 @@
 # RFS2 — Master Roadmap и Current State
 
+> Архитектурная память проекта, границы RFS2 / HEL / RFSR2 и сквозной план разработки: [ARCHITECTURE_MEMORY_RFS2_HEL_RFSR2_RU.md](ARCHITECTURE_MEMORY_RFS2_HEL_RFSR2_RU.md).
 **Версия документа:** 1.0  
 **Дата фиксации:** 2026-12-17  
 **Статус:** рабочая дорожная карта экспериментального проекта  
