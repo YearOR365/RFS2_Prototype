@@ -75,7 +75,7 @@ class CoordinatorD12D14(Coordinator):
             if transaction_id is not None and request_fingerprint is None:
                 raise ValueError("explicit transaction_id requires a content/request fingerprint")
             if request_fingerprint is not None and (
-                not isinstance(request_fingerprint, str) or not request_fingerprint
+                not isinstance(request_fingerprint, str) or not request_fingerprint.strip()
             ):
                 raise ValueError("request_fingerprint must be a non-empty string when supplied")
             fingerprint = f"generation={expected_id};target={target};request={request_fingerprint or ''}"
