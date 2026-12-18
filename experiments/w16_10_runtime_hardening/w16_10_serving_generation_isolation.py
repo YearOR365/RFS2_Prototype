@@ -4,7 +4,7 @@ Stdlib-only architecture probe. It does not import or modify RFS2/PyTorch.
 """
 from __future__ import annotations
 from dataclasses import dataclass
-from threading import Condition, RLock
+from threading import Condition, Lock, RLock
 from typing import Any, Callable, Optional
 from uuid import uuid4
 
@@ -68,30 +68,29 @@ class RequestLease:
         self.artifact = artifact
         self.kv_cache = cache
         self._closed = False
+        self._close_lock = Lock()
 
     @property
     def closed(self) -> bool:
-        return self._closed
+        with self._close_lock:
+            return self._closed
 
     def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        error = None
-        try:
+        with self._close_lock:
+            if self._closed:
+                return
+            # A cache cleanup failure keeps the Generation pin. The caller may retry
+            # close(); retiring the model while a cache may still reference it is unsafe.
             if self.artifact.dispose_cache is not None:
                 self.artifact.dispose_cache(self.kv_cache)
-        except Exception as exc:
-            error = exc
-        finally:
+            self._closed = True
             self._runtime._release_request(self.generation_id)
-        if error is not None:
-            raise error
 
     def __enter__(self) -> "RequestLease":
-        if self._closed:
-            raise LeaseClosed("request lease is closed")
-        return self
+        with self._close_lock:
+            if self._closed:
+                raise LeaseClosed("request lease is closed")
+            return self
 
     def __exit__(self, *_: Any) -> None:
         self.close()
