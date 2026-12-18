@@ -70,6 +70,21 @@ E3 теперь содержит отслеживаемые W16.6–W16.9 мод
 
 **Граница доказательства:** архив и исходники проверены, Python синтаксис подтверждён. Это не доказывает сборку CUDA extension, загрузку бинарника или успешное выполнение strict W16.9 на GPU.
 
+## 2.2 E3 validation harness committed
+
+В E3 добавлены:
+- `test_w16_10_e3_cuda_sha256.py`: 8 CUDA unit tests; SHA-256('abc'), padding boundaries, several independent chunks, partial tail, multiple chunk sizes, and explicit rejection of empty/non-contiguous/non-uint8/invalid-chunk inputs.
+- `test_w16_10_e3_w16_9_strict_integration.py`: real strict `w16_9_gpu_sha256` integration over a generated `.rfsrf` + Target Safetensors, requiring no fallback, full GPU parameter coverage, zero Target tensor D2H, byte-exact W16.5 oracle match, private Target publication and unchanged Base.
+- `RUN_W16_10_E3_CUDA_VALIDATION.bat` + `RUN_W16_10_E3_CUDA_VALIDATION.ps1`: isolated one-click Windows runner. It downloads the E3 branch ZIP into a separate Desktop staging folder, uses the existing project venv when present, checks CUDA/NVCC/MSVC, runs E/E1/E2 + E3 source + CUDA unit + strict integration suites, and rejects skips.
+
+Expected local acceptance count: 32 tests (E 12 + E1 5 + E2 5 + source 1 + CUDA unit 8 + strict integration 1), zero skipped.
+
+GitHub Actions source-only CI passed on the branch:
+- run [50320882929](https://github.com/YearOR365/RFS2_Prototype/actions/runs/50320882929) — compileall, source pin test, CUDA test syntax and source presence.
+- run [50320148231](https://github.com/YearOR365/RFS2_Prototype/actions/runs/50320148231) — archive intake, six SHA-256 pins and Python module compilation.
+
+Neither CI run has a CUDA device/toolchain. The Windows runner and the actual W16.9 GPU tests are still awaiting the user's local execution; no CUDA runtime PASS is claimed yet.
+
 ## 3. Целевой контракт W16.9
 
 W16.9 — дополнительная проверка integrity после W16.8 provenance apply. Нельзя называть её каноническим whole-tensor GPU SHA-256, пока именно такой контракт не реализован и доказан.
