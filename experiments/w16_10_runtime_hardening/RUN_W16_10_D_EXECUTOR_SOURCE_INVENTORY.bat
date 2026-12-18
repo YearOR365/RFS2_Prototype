@@ -1,5 +1,5 @@
 @echo off
-setlocal EnableExtensions
+setlocal EnableExtensions EnableDelayedExpansion
 title RFS2 W16.10-D Executor Source Inventory
 color 07
 
