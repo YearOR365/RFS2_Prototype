@@ -1,0 +1,200 @@
+name: W16.10-E3 verified source intake
+
+on:
+  push:
+    branches:
+      - rfs2/w16-10-e3-gpu-sha256
+    paths:
+      - .github/workflows/w16-10-e3-source-intake.yml
+
+permissions:
+  contents: write
+
+jobs:
+  source-intake:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Verify source bundle and import exact pinned files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import py_compile
+          import tempfile
+          import urllib.request
+          import zipfile
+
+          OWNER = "YearOR365"
+          REPO = "RFS2_Prototype"
+          BRANCH = "rfs2/w16-10-e3-gpu-sha256"
+          ARCHIVE_URL = "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/main/RFS2_W16_10_E3_SOURCE_BUNDLE_20261218_174439_362.zip"
+          ARCHIVE_SHA256 = "ea31b83d7199e3ec9f5495dfd2ae217dabef1b4e444c9378af59c9507b2318ec"
+          ARCHIVE_GIT_BLOB = "44b58fe11bfb7cf61362a0ad6548cd030f84f2f792a3919141087b97bd74307e"
+          EXPECTED = {
+              "rfs2/w16_6_pinned_transfer_runtime.py": "e1e3c735ce57159d0aded8066a70d8e45300a577539c7c542c97dad6d91e9d44",
+              "rfs2/w16_7_gpu_delta_runtime.py": "1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061",
+              "rfs2/w16_8_gpu_resident_runtime.py": "1864d1b7878d398493bd187a15ffe4679392e828ad1d36ed4ac5a5cc6dbde4ea",
+              "rfs2/w16_9_gpu_integrity_runtime.py": "fbbfeaa30b11ce7f01f9deebb1259754c6567021ebf726f94c4b674fdc57db6b",
+          }
+          EXPECTED_CUDA = {
+              "rfs2/cuda/sha256_chunks.cpp": "59670715337255a93dc7dfccdd1bb79741cd125a52004538ce1a599d9fe7e6ad",
+              "rfs2/cuda/sha256_chunks.cu": "2566b4103b851b225b5d8a02154ab5267da0ac168562e16d1d40b4339a44a0d2",
+          }
+
+          token = os.environ["GH_TOKEN"]
+          api_root = f"https://api.github.com/repos/{OWNER}/{REPO}"
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "Authorization": f"Bearer {token}",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "RFS2-W16-10-E3-source-intake",
+          }
+
+          def api(method, route, payload=None):
+              data = None if payload is None else json.dumps(payload).encode("utf-8")
+              request = urllib.request.Request(
+                  api_root + route, data=data, headers=headers, method=method
+              )
+              with urllib.request.urlopen(request, timeout=60) as response:
+                  raw = response.read()
+                  return json.loads(raw.decode("utf-8")) if raw else {}
+
+          request = urllib.request.Request(ARCHIVE_URL, headers={"User-Agent": "RFS2-W16-10-E3-source-intake"})
+          with urllib.request.urlopen(request, timeout=60) as response:
+              archive_bytes = response.read()
+          archive_sha = hashlib.sha256(archive_bytes).hexdigest()
+          if archive_sha != ARCHIVE_SHA256:
+              raise SystemExit(f"ARCHIVE SHA256 MISMATCH: {archive_sha} != {ARCHIVE_SHA256}")
+          print(f"ARCHIVE SHA256 PASS {archive_sha}")
+
+          with zipfile.ZipFile(__import__("io").BytesIO(archive_bytes)) as bundle:
+              if bundle.testzip() is not None:
+                  raise SystemExit("ZIP CRC verification failed")
+              normalized = {}
+              for info in bundle.infolist():
+                  name = info.filename.replace("\\", "/")
+                  parts = pathlib.PurePosixPath(name).parts
+                  if name.startswith("/") or ".." in parts or info.is_dir():
+                      raise SystemExit(f"Unsafe or unexpected ZIP entry: {info.filename}")
+                  if name in normalized:
+                      raise SystemExit(f"Duplicate normalized ZIP entry: {name}")
+                  normalized[name] = bundle.read(info.filename)
+
+          required = set(EXPECTED) | set(EXPECTED_CUDA) | {"README_RU.txt", "SOURCE_INVENTORY_SHA256.txt"}
+          if set(normalized) != required:
+              raise SystemExit(
+                  f"ZIP entry set mismatch: missing={sorted(required-set(normalized))}, "
+                  f"extra={sorted(set(normalized)-required)}"
+              )
+
+          verified = {}
+          for relative, wanted in {**EXPECTED, **EXPECTED_CUDA}.items():
+              actual = hashlib.sha256(normalized[relative]).hexdigest()
+              if actual != wanted:
+                  raise SystemExit(f"SOURCE SHA256 MISMATCH {relative}: {actual} != {wanted}")
+              verified[relative] = actual
+              print(f"SOURCE PIN PASS {relative} {actual}")
+
+          inventory = normalized["SOURCE_INVENTORY_SHA256.txt"].decode("utf-8")
+          for relative, digest in verified.items():
+              if digest not in inventory or relative not in inventory:
+                  raise SystemExit(f"Inventory does not record verified source: {relative}")
+          print("SOURCE INVENTORY PASS")
+
+          with tempfile.TemporaryDirectory(prefix="rfs2-e3-source-intake-") as temp:
+              root = pathlib.Path(temp)
+              for relative, data in normalized.items():
+                  destination = root.joinpath(*relative.split("/"))
+                  destination.parent.mkdir(parents=True, exist_ok=True)
+                  destination.write_bytes(data)
+              for relative in EXPECTED:
+                  py_compile.compile(str(root.joinpath(*relative.split("/"))), doraise=True)
+              print("PY_COMPILEALL PASS")
+
+              manifest = {
+                  "stage": "W16_10_E3_VERIFIED_SOURCE_BUNDLE",
+                  "archive": {
+                      "path_on_main": "RFS2_W16_10_E3_SOURCE_BUNDLE_20261218_174439_362.zip",
+                      "sha256": ARCHIVE_SHA256,
+                      "github_git_blob_sha": ARCHIVE_GIT_BLOB,
+                  },
+                  "sha256": verified,
+                  "notes": [
+                      "Four runtime files match the previously validated E2 source pins.",
+                      "CUDA translation-unit hashes are now recorded for the first time in E3.",
+                      "Bundle presence does not prove CUDA extension compilation or W16.9 strict execution.",
+                  ],
+              }
+              manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
+              test_code = '''from __future__ import annotations
+          import hashlib
+          import json
+          import unittest
+          from pathlib import Path
+
+          ROOT = Path(__file__).resolve().parents[2]
+          class E3SourceBundleTests(unittest.TestCase):
+              def test_all_six_sources_match_manifest(self):
+                  manifest = json.loads((Path(__file__).with_name("w16_10_e3_source_pins.json")).read_text(encoding="utf-8"))
+                  pins = manifest["sha256"]
+                  self.assertEqual(len(pins), 6)
+                  for relative, expected in pins.items():
+                      with self.subTest(source=relative):
+                          source = ROOT / relative
+                          self.assertTrue(source.is_file(), str(source))
+                          actual = hashlib.sha256(source.read_bytes()).hexdigest()
+                          self.assertEqual(actual, expected)
+          if __name__ == "__main__":
+              unittest.main(verbosity=2)
+          '''
+              # Validate test syntax before committing it.
+              compile(test_code, "test_w16_10_e3_source_bundle.py", "exec")
+
+          files = dict(normalized)
+          files["experiments/w16_10_runtime_hardening/w16_10_e3_source_pins.json"] = manifest_bytes
+          files["experiments/w16_10_runtime_hardening/test_w16_10_e3_source_bundle.py"] = test_code.encode("utf-8")
+          files["experiments/w16_10_runtime_hardening/W16_10_E3_SOURCE_INVENTORY_RU.txt"] = normalized["SOURCE_INVENTORY_SHA256.txt"]
+          files["experiments/w16_10_runtime_hardening/W16_10_E3_SOURCE_README_RU.txt"] = normalized["README_RU.txt"]
+
+          ref_data = api("GET", f"/git/ref/heads/{BRANCH}")
+          parent_sha = ref_data["object"]["sha"]
+          parent_commit = api("GET", f"/git/commits/{parent_sha}")
+          base_tree = parent_commit["tree"]["sha"]
+
+          tree_entries = []
+          for relative, data in sorted(files.items()):
+              blob = api("POST", "/git/blobs", {
+                  "content": base64.b64encode(data).decode("ascii"),
+                  "encoding": "base64",
+              })
+              tree_entries.append({
+                  "path": relative,
+                  "mode": "100644",
+                  "type": "blob",
+                  "sha": blob["sha"],
+              })
+
+          new_tree = api("POST", "/git/trees", {
+              "base_tree": base_tree,
+              "tree": tree_entries,
+          })
+          new_commit = api("POST", "/git/commits", {
+              "message": "Import verified W16.6-W16.9 and CUDA sources for E3",
+              "tree": new_tree["sha"],
+              "parents": [parent_sha],
+          })
+          api("PATCH", f"/git/refs/heads/{BRANCH}", {
+              "sha": new_commit["sha"],
+              "force": False,
+          })
+          print(f"E3_SOURCE_INTAKE=PASS")
+          print(f"E3_SOURCE_COMMIT={new_commit['sha']}")
+          print(f"E3_SOURCE_FILES={len(files)}")
+          PY

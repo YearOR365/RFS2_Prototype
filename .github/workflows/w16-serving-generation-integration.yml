@@ -1,0 +1,51 @@
+name: W16.10-E PyTorch Executor Integration
+
+on:
+  push:
+    branches:
+      - "rfs2/w16-10-e-torch-executor-integration"
+    paths:
+      - "experiments/w16_10_runtime_hardening/w16_10_serving_generation_isolation.py"
+      - "experiments/w16_10_runtime_hardening/w16_10_torch_executor_integration.py"
+      - "experiments/w16_10_runtime_hardening/test_w16_10_torch_executor_integration.py"
+      - ".github/workflows/w16-serving-generation-integration.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  torch-executor-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Fetch exact integration source snapshot
+        run: |
+          mkdir -p isolated
+          curl --fail --silent --show-error --location \
+            "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/951de5946db619ac369c024e891305ea65f7be7ac4a1ec7ea5aadd1caf55e6e9/experiments/w16_10_runtime_hardening/w16_10_serving_generation_isolation.py" \
+            --output isolated/w16_10_serving_generation_isolation.py
+          curl --fail --silent --show-error --location \
+            "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/951de5946db619ac369c024e891305ea65f7be7ac4a1ec7ea5aadd1caf55e6e9/experiments/w16_10_runtime_hardening/w16_10_torch_executor_integration.py" \
+            --output isolated/w16_10_torch_executor_integration.py
+          curl --fail --silent --show-error --location \
+            "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/951de5946db619ac369c024e891305ea65f7be7ac4a1ec7ea5aadd1caf55e6e9/experiments/w16_10_runtime_hardening/test_w16_10_torch_executor_integration.py" \
+            --output isolated/test_w16_10_torch_executor_integration.py
+      - name: Install CPU PyTorch and Transformers
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install transformers==4.46.3
+      - name: Compile integration and tests
+        working-directory: isolated
+        run: |
+          python -m py_compile \
+            w16_10_serving_generation_isolation.py \
+            w16_10_torch_executor_integration.py \
+            test_w16_10_torch_executor_integration.py
+      - name: Run real PyTorch / DynamicCache tests
+        working-directory: isolated
+        run: python -u test_w16_10_torch_executor_integration.py

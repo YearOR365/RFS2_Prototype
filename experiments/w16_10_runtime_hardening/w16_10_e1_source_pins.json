@@ -1,0 +1,22 @@
+{
+  "stage": "W16_10_E1_RFS2_PRODUCTION_SOURCE_PINS",
+  "snapshot": "W16_10_B_SOURCE_SNAPSHOT_20261217_183502.txt",
+  "inventory": "w16_10_executor_source_inventory_20261218_081319.json",
+  "sha256": {
+    "rfs2/__init__.py": "56b3c3808d426ccba042e468b0d3a6f8d79be738faa74f3e8044aa67b2cc378e",
+    "rfs2/codecs.py": "e1e39e5a67fba0b10eb30087e786a571ae0bfaa1bdb3372a3cb15a8c12937eb2",
+    "rfs2/format.py": "b59904b784c770d2a84c05019b15d33e83758190f55d6adfb881287a66462fc1",
+    "rfs2/safetensors_adapter.py": "8d8e238b86d3a3a8546ae9ce6c1a61f5b48e9720742c6455d3ef35176fedb345",
+    "rfs2/w16_recursive_codec.py": "067e18f9a0b11e43226d9bed74c365baffa665c0d3ab17d50962c7672f7b028a",
+    "rfs2/reader.py": "91160b3ad606a90063125d5efefb8a1c15c98d26276c7449eac96a524a1212f1",
+    "rfs2/family.py": "c7c057d98c64304c108b7e7960fb11258c8e2b0e3116cceb26f0dc6eaac08573",
+    "rfs2/runtime.py": "9ee2e85a66973a1c430165859e63b296d6b6c2975a38c04ea3dca5ca1628707e",
+    "rfs2/writer.py": "693d2c97d17d199d6be9c61bd9ad0dbd9c1a501f44f1666e935f3205bb352772",
+    "rfs2/recursive_family.py": "6d60488d75ad2e535a98f5f26cf54c66a1390c49a2eb039a610a925069e3a500",
+    "rfs2/w15_12_all_gpu.py": "fbc664e087352f5d2e22cef77bb94ea22b2a12244ea6deb100b06ea3e5e5a160",
+    "rfs2/w15_5_gpt_neox_layer.py": "ca8a009280974822abd5eaec11bcbf9a245305637e4f2bd04be11b9260b78c79",
+    "rfs2/w15_9_persistent_reader.py": "6b3a4ab51ea0dfd81efa9de304352a5402f11593db25b5df195d9973a782ec9f",
+    "rfs2/w16_2_recursive_runtime.py": "a21514ce56e004b00811d8514c2c9a7ee22e6aad226772c4eb9e98085f67b816",
+    "rfs2/w16_5_adaptive_delta_runtime.py": "ed8faed53611b33247999ed9616dafdaf502443ae90955cad723194c93cc8540"
+  }
+}

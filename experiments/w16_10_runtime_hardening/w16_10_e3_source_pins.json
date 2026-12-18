@@ -1,0 +1,25 @@
+{
+  "archive": {
+    "github_git_blob_sha": "44b58fe11bfb7cf61362a0ad6548cd030f84f2f792a3919141087b97bd74307e",
+    "path_on_main": "RFS2_W16_10_E3_SOURCE_BUNDLE_20261218_174439_362.zip",
+    "sha256": "ea31b83d7199e3ec9f5495dfd2ae217dabef1b4e444c9378af59c9507b2318ec"
+  },
+  "notes": [
+    "W16.6-W16.8 runtime files match the historical E2 source pins exactly.",
+    "W16.9 runtime includes E3 hardening and is separately SHA-256-pinned here; the historical E2 pin manifest is intentionally unchanged.",
+    "The E2 compatibility gate accepts the W16.9 replacement only when it matches this exact E3 pin; unpinned changes still fail closed.",
+    "CUDA translation-unit hashes are recorded in E3; bundle presence alone does not prove CUDA extension compilation or strict execution.",
+    "W16.9 hardening pins cover overflow-safe chunk sizing, exact sidecar digest-table coverage, and CUDA launch grid-stride bounds.",
+    "Benchmark on GTX 1650 selected 4 KiB as the provisional production default; runtime pin updated and requires a fresh 40/40 Windows validation after this default change.",
+    "W16.10-E3 sidecar preparation reuses the already footer-verified RFS Recursive Family Reader supplied by the production bridge; this avoids a duplicate manifest/DAG parse and does not bypass footer verification."
+  ],
+  "sha256": {
+    "rfs2/cuda/sha256_chunks.cpp": "59670715337255a93dc7dfccdd1bb79741cd125a52004538ce1a599d9fe7e6ad",
+    "rfs2/cuda/sha256_chunks.cu": "b13230f6a1b7b300c7f2b9aab6ebaed7534e4de23b06f9b0ceebc611187f4137",
+    "rfs2/w16_6_pinned_transfer_runtime.py": "e1e3c735ce57159d0aded8066a70d8e45300a577539c7c542c97dad6d91e9d44",
+    "rfs2/w16_7_gpu_delta_runtime.py": "1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061",
+    "rfs2/w16_8_gpu_resident_runtime.py": "1864d1b7878d398493bd187a15ffe4679392e828ad1d36ed4ac5a5cc6dbde4ea",
+    "rfs2/w16_9_gpu_integrity_runtime.py": "2413ce1cad5b26aa7b79453bc885dde1ec78a2268182a9f09c6b530b4fd0e4b4"
+  },
+  "stage": "W16_10_E3_VERIFIED_SOURCE_BUNDLE"
+}

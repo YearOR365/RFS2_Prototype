@@ -1,0 +1,1404 @@
+"""RFS Recursive Family Graph (W16.1 prototype).
+
+A lossless family archive that unifies the W15 shared-base/XOR model with the
+W16 recursive tensor tree. The archive is independent of the existing RFS2
+container and .rfsrec files; those formats remain readable and unchanged.
+
+Graph node operations:
+  split: recursively partition a logical tensor region;
+  leaf:  store a bounded raw/DEFLATE+transform tile;
+  xor:   reconstruct a target tile from a base tile XOR a delta tile;
+  ref:   reuse an already stored identical leaf.
+
+The reader supports rectangular region requests and row-block iteration. A
+request only decodes intersecting leaves (each bounded by leaf_bytes), while
+full-tensor iteration verifies the logical tensor SHA-256 at end-of-stream.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import struct
+import sys
+import tempfile
+import zlib
+from collections import OrderedDict
+from pathlib import Path
+from typing import Any, Callable, Iterator, Sequence
+
+import numpy as np
+
+from .format import DTYPE_SIZES
+from .safetensors_adapter import _iter_tensor_blocks, _torch_tensor_to_bytes
+from .w16_recursive_codec import (
+    _best_leaf, _candidate_transforms, _inflate, _inverse_transform, _transform,
+)
+
+MAGIC = b"RFSRF1\r\n"  # 8 bytes
+HEADER = struct.Struct("<8sQ")
+FOOTER_SIZE = 32
+FORMAT_VERSION = 1
+MAX_MANIFEST_BYTES = 128 * 1024 * 1024
+MAX_GRAPH_DEPTH = 128
+
+_UNSIGNED_BY_SIZE = {
+    1: np.dtype("u1"),
+    2: np.dtype("<u2"),
+    4: np.dtype("<u4"),
+    8: np.dtype("<u8"),
+}
+
+_NP_DTYPE_BY_NAME = {
+    "BOOL": np.dtype("?"),
+    "U8": np.dtype("u1"), "I8": np.dtype("i1"),
+    "U16": np.dtype("<u2"), "I16": np.dtype("<i2"), "F16": np.dtype("<f2"), "BF16": np.dtype("<u2"),
+    "U32": np.dtype("<u4"), "I32": np.dtype("<i4"), "F32": np.dtype("<f4"),
+    "U64": np.dtype("<u8"), "I64": np.dtype("<i8"), "F64": np.dtype("<f8"),
+}
+
+
+def _sha256(data: bytes | bytearray | memoryview) -> str:
+    h = hashlib.sha256()
+    h.update(data)
+    return h.hexdigest()
+
+
+def _numpy_dtype_name(dtype: np.dtype) -> str:
+    dt = np.dtype(dtype)
+    if dt.kind == "b":
+        return "BOOL"
+    table = {
+        ("u", 1): "U8", ("i", 1): "I8",
+        ("u", 2): "U16", ("i", 2): "I16", ("f", 2): "F16",
+        ("u", 4): "U32", ("i", 4): "I32", ("f", 4): "F32",
+        ("u", 8): "U64", ("i", 8): "I64", ("f", 8): "F64",
+    }
+    try:
+        return table[(dt.kind, dt.itemsize)]
+    except KeyError as exc:
+        raise TypeError(f"Unsupported NumPy dtype for RFS Recursive Family: {dt}") from exc
+
+
+def _numel(shape: Sequence[int]) -> int:
+    return math.prod(int(x) for x in shape)
+
+
+def _validate_version_label(label: str) -> str:
+    if not isinstance(label, str) or not label or len(label) > 80:
+        raise ValueError("Version labels must be non-empty strings of at most 80 characters")
+    allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+    if any(ch not in allowed for ch in label):
+        raise ValueError("Version labels may contain only letters, digits, dot, underscore and hyphen")
+    return label
+
+
+def _validate_shape(shape: Sequence[int]) -> tuple[int, ...]:
+    result = tuple(int(x) for x in shape)
+    if len(result) > 16 or any(x < 0 for x in result):
+        raise ValueError(f"Invalid tensor shape: {result}")
+    return result
+
+
+def _raw_from_numpy_region(array: np.ndarray, bounds: tuple[tuple[int, int], ...]) -> bytes:
+    if array.ndim == 0:
+        return array.tobytes(order="C")
+    index = tuple(slice(start, stop) for start, stop in bounds)
+    return np.ascontiguousarray(array[index]).tobytes(order="C")
+
+
+def _raw_from_safetensors_region(
+    safe_file: Any,
+    tensor_name: str,
+    tensor_slice: Any,
+    bounds: tuple[tuple[int, int], ...],
+    shape: tuple[int, ...],
+) -> bytes:
+    if not shape:
+        return _torch_tensor_to_bytes(safe_file.get_tensor(tensor_name))
+    index = tuple(slice(start, stop) for start, stop in bounds)
+    return _torch_tensor_to_bytes(tensor_slice[index])
+
+
+def _decode_encoded_leaf(encoded: bytes, descriptor: dict[str, Any], shape: tuple[int, ...], itemsize: int) -> bytes:
+    if descriptor["storage"] == "raw":
+        raw = encoded
+    elif descriptor["storage"] == "deflate":
+        transformed = _inflate(encoded, int(descriptor["raw_size"]))
+        raw = _inverse_transform(transformed, shape, itemsize, str(descriptor["transform"]))
+    else:
+        raise ValueError(f"Unsupported leaf storage: {descriptor.get('storage')!r}")
+    expected_size = _numel(shape) * itemsize
+    if len(raw) != expected_size:
+        raise ValueError(f"Leaf raw size mismatch: {len(raw)} != {expected_size}")
+    if _sha256(raw) != descriptor["raw_sha256"]:
+        raise ValueError("Leaf SHA-256 mismatch")
+    if (zlib.crc32(raw) & 0xFFFFFFFF) != int(descriptor["raw_crc32"]):
+        raise ValueError("Leaf CRC32 mismatch")
+    return raw
+
+
+def _best_leaf_sampled(
+    raw: bytes,
+    shape: tuple[int, ...],
+    itemsize: int,
+    level: int,
+    *,
+    sample_bytes: int = 64 * 1024,
+    shortlist: int = 2,
+) -> tuple[bytes, dict[str, Any]]:
+    """Fast deterministic search: score transforms on a tile sample, then
+    compress only a small shortlisted set on the complete tile.
+
+    This is still fully lossless. The search is heuristic rather than globally
+    exhaustive, so the manifest records which search mode created the archive.
+    """
+    if len(raw) <= max(sample_bytes * 2, 128 * 1024) or len(shape) == 0:
+        return _best_leaf(raw, shape, itemsize, level)
+
+    # Preserve row geometry for 2-D predictors. For other ranks, flat/byte
+    # predictors are shape-independent, so a one-dimensional sample is valid.
+    if len(shape) == 2:
+        row_bytes = int(shape[1]) * itemsize
+        rows = max(1, min(int(shape[0]), sample_bytes // max(1, row_bytes)))
+        sample_shape = (rows, int(shape[1]))
+        sample_len = rows * row_bytes
+    elif len(shape) == 1:
+        count = max(1, min(int(shape[0]), sample_bytes // itemsize))
+        sample_shape = (count,)
+        sample_len = count * itemsize
+    else:
+        count = max(1, min(_numel(shape), sample_bytes // itemsize))
+        sample_shape = (count,)
+        sample_len = count * itemsize
+
+    sample = raw[:sample_len]
+    candidates = _candidate_transforms(sample_shape, itemsize)
+    scored: list[tuple[int, str]] = []
+    for name in candidates:
+        transformed = _transform(sample, sample_shape, itemsize, name)
+        scored.append((len(zlib.compress(transformed, level)), name))
+    scored.sort(key=lambda item: (item[0], item[1]))
+
+    selected = [name for _, name in scored[:max(1, shortlist)]]
+    # Identity remains a full-tile control even when a short sample is
+    # unrepresentative (e.g. unusually compressible leading rows).
+    if "identity" not in selected:
+        selected.append("identity")
+
+    best_data = raw
+    best = {
+        "storage": "raw",
+        "transform": "identity",
+        "raw_size": len(raw),
+        "stored_size": len(raw),
+        "raw_sha256": _sha256(raw),
+        "raw_crc32": zlib.crc32(raw) & 0xFFFFFFFF,
+    }
+    for name in selected:
+        transformed = _transform(raw, shape, itemsize, name)
+        compressed = zlib.compress(transformed, level)
+        if len(compressed) < len(best_data):
+            best_data = compressed
+            best = {
+                "storage": "deflate",
+                "transform": name,
+                "raw_size": len(raw),
+                "stored_size": len(compressed),
+                "raw_sha256": _sha256(raw),
+                "raw_crc32": zlib.crc32(raw) & 0xFFFFFFFF,
+            }
+    return best_data, best
+
+
+class RFSRecursiveFamilyWriter:
+    """Build a two-version recursive family graph from tensor pairs."""
+
+    def __init__(
+        self,
+        output_path: str | os.PathLike[str],
+        *,
+        base_version: str = "base",
+        target_version: str = "target",
+        model_metadata: dict[str, Any] | None = None,
+        leaf_bytes: int = 1024 * 1024,
+        deflate_level: int = 6,
+        overwrite: bool = False,
+        codec_search: str = "sampled",
+        sample_bytes: int = 64 * 1024,
+    ) -> None:
+        self.output_path = Path(output_path)
+        self.base_version = _validate_version_label(base_version)
+        self.target_version = _validate_version_label(target_version)
+        if self.base_version == self.target_version:
+            raise ValueError("Base and target version labels must differ")
+        if leaf_bytes <= 0 or deflate_level not in range(10):
+            raise ValueError("leaf_bytes must be positive and deflate_level must be in [0, 9]")
+        if self.output_path.exists() and not overwrite:
+            raise FileExistsError(f"Refusing to overwrite existing archive: {self.output_path}")
+        self.output_path.parent.mkdir(parents=True, exist_ok=True)
+        self.leaf_bytes = int(leaf_bytes)
+        self.deflate_level = int(deflate_level)
+        if codec_search not in ("sampled", "exhaustive"):
+            raise ValueError("codec_search must be 'sampled' or 'exhaustive'")
+        if sample_bytes < 4096:
+            raise ValueError("sample_bytes must be at least 4096")
+        self.codec_search = codec_search
+        self.sample_bytes = int(sample_bytes)
+        self.model_metadata = model_metadata or {}
+        self._processed_leaf_pairs = 0
+        self._processed_tensor_bytes = 0
+        self._total_tensor_bytes = 0
+        self._current_tensor_name = ""
+        self.overwrite = overwrite
+        self._payload_tmp = self.output_path.with_suffix(self.output_path.suffix + ".payload.tmp")
+        self._payload = open(self._payload_tmp, "w+b")
+        self.nodes: dict[str, dict[str, Any]] = {}
+        self.tensors: list[dict[str, Any]] = []
+        self._next_node = 0
+        self._leaf_dedup: dict[tuple[Any, ...], str] = {}
+        self.stats: dict[str, Any] = {
+            "tensor_count": 0,
+            "raw_base_bytes": 0,
+            "raw_target_bytes": 0,
+            "standalone_recursive_payload_estimate": 0,
+            "family_payload_bytes": 0,
+            "base_region_count": 0,
+            "target_xor_leaf_count": 0,
+            "target_full_leaf_count": 0,
+            "ref_node_count": 0,
+            "split_node_count": 0,
+            "xor_node_count": 0,
+            "candidate_transform_counts": {"base": {}, "delta": {}, "full": {}},
+            "stored_transform_counts": {},
+        }
+        self._finalized = False
+
+    def _new_id(self) -> str:
+        self._next_node += 1
+        return f"n{self._next_node:09d}"
+
+    def _store_leaf(
+        self,
+        raw: bytes,
+        shape: tuple[int, ...],
+        dtype: str,
+        itemsize: int,
+        encoded: bytes,
+        descriptor: dict[str, Any],
+        role: str,
+    ) -> str:
+        key = (dtype, shape, descriptor["raw_sha256"])
+        existing = self._leaf_dedup.get(key)
+        if existing is not None:
+            node_id = self._new_id()
+            self.nodes[node_id] = {"op": "ref", "shape": list(shape), "dtype": dtype, "itemsize": itemsize, "target": existing}
+            self.stats["ref_node_count"] += 1
+            return node_id
+
+        expected = _decode_encoded_leaf(encoded, descriptor, shape, itemsize)
+        if expected != raw:
+            raise ValueError("Internal leaf encode/decode exactness check failed")
+        offset = self._payload.tell()
+        self._payload.write(encoded)
+        node_id = self._new_id()
+        self.nodes[node_id] = {
+            "op": "leaf",
+            "shape": list(shape),
+            "dtype": dtype,
+            "itemsize": itemsize,
+            "offset": offset,
+            "stored_size": len(encoded),
+            "storage": descriptor["storage"],
+            "transform": descriptor["transform"],
+            "raw_size": len(raw),
+            "raw_sha256": descriptor["raw_sha256"],
+            "raw_crc32": int(descriptor["raw_crc32"]),
+        }
+        self._leaf_dedup[key] = node_id
+        self.stats["family_payload_bytes"] += len(encoded)
+        transform_key = f"{role}:{descriptor['storage']}:{descriptor['transform']}"
+        self.stats["stored_transform_counts"][transform_key] = (
+            self.stats["stored_transform_counts"].get(transform_key, 0) + 1
+        )
+        return node_id
+
+    def _encode_leaf(
+        self,
+        raw: bytes,
+        shape: tuple[int, ...],
+        dtype: str,
+        itemsize: int,
+        role: str,
+    ) -> tuple[bytes, dict[str, Any]]:
+        if self.codec_search == "sampled":
+            encoded, descriptor = _best_leaf_sampled(
+                raw, shape, itemsize, self.deflate_level, sample_bytes=self.sample_bytes
+            )
+        else:
+            encoded, descriptor = _best_leaf(raw, shape, itemsize, self.deflate_level)
+        counts = self.stats["candidate_transform_counts"][role]
+        transform = str(descriptor["transform"])
+        counts[transform] = counts.get(transform, 0) + 1
+        return encoded, descriptor
+
+    def _build_pair_region(
+        self,
+        base_getter: Callable[[tuple[tuple[int, int], ...]], bytes],
+        target_getter: Callable[[tuple[tuple[int, int], ...]], bytes],
+        full_shape: tuple[int, ...],
+        bounds: tuple[tuple[int, int], ...],
+        dtype: str,
+        itemsize: int,
+        *,
+        depth: int = 0,
+    ) -> tuple[str, str]:
+        if depth > MAX_GRAPH_DEPTH:
+            raise ValueError("Recursive partition exceeded maximum graph depth")
+        region_shape = tuple(stop - start for start, stop in bounds)
+        raw_size = _numel(region_shape) * itemsize
+
+        if raw_size > self.leaf_bytes and region_shape:
+            axis = max(range(len(region_shape)), key=lambda index: region_shape[index])
+            midpoint = region_shape[axis] // 2
+            if midpoint <= 0 or midpoint >= region_shape[axis]:
+                raise ValueError("Cannot split recursive tensor region further")
+            left_bounds = list(bounds)
+            right_bounds = list(bounds)
+            axis_start, axis_stop = bounds[axis]
+            left_bounds[axis] = (axis_start, axis_start + midpoint)
+            right_bounds[axis] = (axis_start + midpoint, axis_stop)
+            base_left, target_left = self._build_pair_region(
+                base_getter, target_getter, full_shape, tuple(left_bounds), dtype, itemsize, depth=depth + 1
+            )
+            base_right, target_right = self._build_pair_region(
+                base_getter, target_getter, full_shape, tuple(right_bounds), dtype, itemsize, depth=depth + 1
+            )
+            base_node = self._new_id()
+            target_node = self._new_id()
+            shape_list = list(region_shape)
+            left_shape = list(region_shape); left_shape[axis] = midpoint
+            right_shape = list(region_shape); right_shape[axis] -= midpoint
+            self.nodes[base_node] = {
+                "op": "split", "shape": shape_list, "dtype": dtype, "itemsize": itemsize, "axis": axis,
+                "midpoint": midpoint, "left_shape": left_shape, "right_shape": right_shape,
+                "left": base_left, "right": base_right,
+            }
+            self.nodes[target_node] = {
+                "op": "split", "shape": shape_list, "dtype": dtype, "itemsize": itemsize, "axis": axis,
+                "midpoint": midpoint, "left_shape": left_shape, "right_shape": right_shape,
+                "left": target_left, "right": target_right,
+            }
+            self.stats["split_node_count"] += 2
+            return base_node, target_node
+
+        raw_base = base_getter(bounds)
+        raw_target = target_getter(bounds)
+        expected = raw_size
+        if len(raw_base) != expected or len(raw_target) != expected:
+            raise ValueError(
+                f"Tensor region byte-size mismatch for {region_shape}: "
+                f"base={len(raw_base)}, target={len(raw_target)}, expected={expected}"
+            )
+        raw_delta = np.bitwise_xor(
+            np.frombuffer(raw_base, dtype=np.uint8), np.frombuffer(raw_target, dtype=np.uint8)
+        ).tobytes()
+
+        base_encoded, base_desc = self._encode_leaf(raw_base, region_shape, dtype, itemsize, "base")
+        delta_encoded, delta_desc = self._encode_leaf(raw_delta, region_shape, dtype, itemsize, "delta")
+        full_encoded, full_desc = self._encode_leaf(raw_target, region_shape, dtype, itemsize, "full")
+
+        self.stats["standalone_recursive_payload_estimate"] += len(base_encoded) + len(full_encoded)
+        base_node = self._store_leaf(raw_base, region_shape, dtype, itemsize, base_encoded, base_desc, "base")
+        self.stats["base_region_count"] += 1
+
+        # Account for the extra XOR graph node. A full target leaf is preferred
+        # when its representation is no larger than the delta payload plus node overhead.
+        xor_node_overhead_estimate = 96
+        if len(delta_encoded) + xor_node_overhead_estimate < len(full_encoded):
+            delta_node = self._store_leaf(raw_delta, region_shape, dtype, itemsize, delta_encoded, delta_desc, "delta")
+            target_node = self._new_id()
+            self.nodes[target_node] = {
+                "op": "xor", "shape": list(region_shape), "dtype": dtype, "itemsize": itemsize,
+                "base": base_node, "delta": delta_node,
+            }
+            self.stats["target_xor_leaf_count"] += 1
+            self.stats["xor_node_count"] += 1
+        else:
+            target_node = self._store_leaf(raw_target, region_shape, dtype, itemsize, full_encoded, full_desc, "full")
+            self.stats["target_full_leaf_count"] += 1
+
+        self._processed_leaf_pairs += 1
+        self._processed_tensor_bytes += raw_size
+        if self._processed_leaf_pairs % 16 == 0:
+            percent = (100.0 * self._processed_tensor_bytes / self._total_tensor_bytes) if self._total_tensor_bytes else 0.0
+            print(
+                f"[W16.1] tiles={self._processed_leaf_pairs:,} | "
+                f"logical={self._processed_tensor_bytes / (1024**3):.2f}/"
+                f"{self._total_tensor_bytes / (1024**3):.2f} GiB ({percent:.1f}%) | "
+                f"tensor={self._current_tensor_name} | "
+                f"payload={self.stats['family_payload_bytes'] / (1024**3):.2f} GiB",
+                flush=True,
+            )
+        return base_node, target_node
+
+    def add_tensor_pair(self, name: str, base_array: np.ndarray, target_array: np.ndarray) -> None:
+        if self._finalized:
+            raise RuntimeError("Writer already finalized")
+        if any(item["name"] == name for item in self.tensors):
+            raise ValueError(f"Duplicate logical tensor: {name}")
+        base = np.asarray(base_array)
+        target = np.asarray(target_array)
+        if base.dtype.itemsize > 1 and base.dtype.byteorder == ">":
+            base = base.astype(base.dtype.newbyteorder("<"), copy=True)
+        if target.dtype.itemsize > 1 and target.dtype.byteorder == ">":
+            target = target.astype(target.dtype.newbyteorder("<"), copy=True)
+        if not base.flags.c_contiguous:
+            base = np.array(base, order="C", copy=True)
+        if not target.flags.c_contiguous:
+            target = np.array(target, order="C", copy=True)
+        if base.shape != target.shape or base.dtype != target.dtype:
+            raise ValueError(f"Tensor schema mismatch for {name}: base={base.dtype}{base.shape}, target={target.dtype}{target.shape}")
+        dtype = _numpy_dtype_name(base.dtype)
+        shape = _validate_shape(base.shape)
+        itemsize = int(base.dtype.itemsize)
+        if itemsize != DTYPE_SIZES[dtype]:
+            raise ValueError(f"Internal dtype size mismatch for {dtype}")
+        base_bounds = tuple((0, int(dim)) for dim in shape)
+
+        def base_getter(bounds: tuple[tuple[int, int], ...]) -> bytes:
+            return _raw_from_numpy_region(base, bounds)
+
+        def target_getter(bounds: tuple[tuple[int, int], ...]) -> bytes:
+            return _raw_from_numpy_region(target, bounds)
+
+        base_root, target_root = self._build_pair_region(
+            base_getter, target_getter, shape, base_bounds, dtype, itemsize
+        )
+        base_raw = memoryview(base).cast("B")
+        target_raw = memoryview(target).cast("B")
+        self._record_tensor(name, dtype, shape, itemsize, base_root, target_root,
+                            _sha256(base_raw), _sha256(target_raw))
+
+    def _record_tensor(
+        self, name: str, dtype: str, shape: tuple[int, ...], itemsize: int,
+        base_root: str, target_root: str, base_hash: str, target_hash: str,
+    ) -> None:
+        nbytes = _numel(shape) * itemsize
+        self.tensors.append({
+            "name": name,
+            "dtype": dtype,
+            "shape": list(shape),
+            "nbytes": nbytes,
+            "roots": {self.base_version: base_root, self.target_version: target_root},
+            "sha256": {self.base_version: base_hash, self.target_version: target_hash},
+        })
+        self.stats["tensor_count"] += 1
+        self.stats["raw_base_bytes"] += nbytes
+        self.stats["raw_target_bytes"] += nbytes
+
+    def add_safetensors_pair(
+        self,
+        name: str,
+        base_file: Any,
+        target_file: Any,
+        base_schema: tuple[str, tuple[int, ...]],
+        target_schema: tuple[str, tuple[int, ...]],
+    ) -> None:
+        if base_schema != target_schema:
+            raise ValueError(f"Tensor schema mismatch for {name}: {base_schema} != {target_schema}")
+        dtype, shape = base_schema
+        if dtype not in DTYPE_SIZES:
+            raise ValueError(f"Unsupported Safetensors dtype: {dtype}")
+        shape = _validate_shape(shape)
+        itemsize = DTYPE_SIZES[dtype]
+        if dtype not in _NP_DTYPE_BY_NAME:
+            raise ValueError(f"No reader dtype mapping for Safetensors dtype {dtype}")
+        base_slice = base_file.get_slice(name)
+        target_slice = target_file.get_slice(name)
+        self._current_tensor_name = name
+        full_bounds = tuple((0, int(dim)) for dim in shape)
+
+        def base_getter(bounds: tuple[tuple[int, int], ...]) -> bytes:
+            return _raw_from_safetensors_region(base_file, name, base_slice, bounds, shape)
+
+        def target_getter(bounds: tuple[tuple[int, int], ...]) -> bytes:
+            return _raw_from_safetensors_region(target_file, name, target_slice, bounds, shape)
+
+        base_root, target_root = self._build_pair_region(
+            base_getter, target_getter, shape, full_bounds, dtype, itemsize
+        )
+        print(f"[W16.1] hashing source tensor: {name}", flush=True)
+        base_digest = hashlib.sha256()
+        target_digest = hashlib.sha256()
+        for block in _iter_tensor_blocks(base_file, name, base_slice, list(shape), dtype, 4 * 1024 * 1024):
+            base_digest.update(block)
+        for block in _iter_tensor_blocks(target_file, name, target_slice, list(shape), dtype, 4 * 1024 * 1024):
+            target_digest.update(block)
+        self._record_tensor(name, dtype, shape, itemsize, base_root, target_root,
+                            base_digest.hexdigest(), target_digest.hexdigest())
+
+    def finalize(self) -> dict[str, Any]:
+        if self._finalized:
+            raise RuntimeError("Writer already finalized")
+        self._payload.flush()
+        payload_bytes = self._payload.tell()
+        self.stats["family_payload_bytes"] = payload_bytes
+        saving_bytes = self.stats["standalone_recursive_payload_estimate"] - payload_bytes
+        saving_percent = (
+            100.0 * saving_bytes / self.stats["standalone_recursive_payload_estimate"]
+            if self.stats["standalone_recursive_payload_estimate"] else 0.0
+        )
+        manifest = {
+            "format": "RFS-RECURSIVE-FAMILY",
+            "version": FORMAT_VERSION,
+            "model": self.model_metadata,
+            "versions": {
+                self.base_version: {"parent": None, "role": "base"},
+                self.target_version: {"parent": self.base_version, "role": "target"},
+            },
+            "leaf_bytes": self.leaf_bytes,
+            "deflate_level": self.deflate_level,
+            "codec_search": self.codec_search,
+            "codec_sample_bytes": self.sample_bytes if self.codec_search == "sampled" else None,
+            "tensors": self.tensors,
+            "nodes": self.nodes,
+            "payload_bytes": payload_bytes,
+            "build_stats": self.stats,
+        }
+        manifest_bytes = json.dumps(
+            manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        ).encode("utf-8")
+        if len(manifest_bytes) > MAX_MANIFEST_BYTES:
+            self.close()
+            raise ValueError(f"Recursive family manifest exceeds {MAX_MANIFEST_BYTES} bytes")
+
+        try:
+            if self.output_path.exists() and not self.overwrite:
+                raise FileExistsError(f"Refusing to overwrite existing archive: {self.output_path}")
+            # Expand the payload spool in-place and shift its bytes backwards.
+            # This keeps peak disk usage near one archive rather than holding a
+            # second full-size copy during finalization. The user-facing output
+            # path is replaced atomically only after the temporary file is valid.
+            prefix = HEADER.size + len(manifest_bytes)
+            final_size = prefix + payload_bytes + FOOTER_SIZE
+            self._payload.truncate(final_size)
+            cursor = payload_bytes
+            shift = prefix
+            block_size = 4 * 1024 * 1024
+            while cursor > 0:
+                start = max(0, cursor - block_size)
+                self._payload.seek(start)
+                block = self._payload.read(cursor - start)
+                self._payload.seek(start + shift)
+                self._payload.write(block)
+                cursor = start
+            self._payload.seek(0)
+            self._payload.write(HEADER.pack(MAGIC, len(manifest_bytes)))
+            self._payload.write(manifest_bytes)
+            self._payload.flush()
+
+            digest = hashlib.sha256()
+            self._payload.seek(0)
+            remaining = final_size - FOOTER_SIZE
+            while remaining:
+                block = self._payload.read(min(block_size, remaining))
+                if not block:
+                    raise IOError("Unexpected EOF while hashing finalized Recursive Family archive")
+                digest.update(block)
+                remaining -= len(block)
+            self._payload.seek(final_size - FOOTER_SIZE)
+            self._payload.write(digest.digest())
+            self._payload.flush(); os.fsync(self._payload.fileno())
+            self._payload.close()
+            if self.output_path.exists() and not self.overwrite:
+                raise FileExistsError(f"Refusing to overwrite existing archive: {self.output_path}")
+            os.replace(self._payload_tmp, self.output_path)
+        except Exception:
+            self.close()
+            raise
+        finally:
+            if not self._payload.closed:
+                self._payload.close()
+        self._finalized = True
+        file_bytes = self.output_path.stat().st_size
+        return {
+            "ok": True,
+            "output": str(self.output_path),
+            "file_bytes": file_bytes,
+            "manifest_bytes": len(manifest_bytes),
+            "payload_bytes": payload_bytes,
+            "standalone_recursive_payload_estimate": self.stats["standalone_recursive_payload_estimate"],
+            "family_payload_savings_bytes": saving_bytes,
+            "family_payload_savings_percent": saving_percent,
+            **self.stats,
+            "archive_sha256": _file_sha256(self.output_path),
+        }
+
+    def close(self) -> None:
+        try:
+            if not self._payload.closed:
+                self._payload.close()
+        finally:
+            self._payload_tmp.unlink(missing_ok=True)
+
+    def __enter__(self) -> "RFSRecursiveFamilyWriter":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if not self._finalized:
+            self.close()
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as file:
+        for block in iter(lambda: file.read(4 * 1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def build_recursive_family_from_safetensors(
+    base_source_path: str | os.PathLike[str],
+    target_source_path: str | os.PathLike[str],
+    output_path: str | os.PathLike[str],
+    *,
+    base_version: str = "base",
+    target_version: str = "target",
+    leaf_bytes: int = 1024 * 1024,
+    deflate_level: int = 6,
+    overwrite: bool = False,
+    architecture: str = "unknown",
+    codec_search: str = "sampled",
+    sample_bytes: int = 64 * 1024,
+) -> dict[str, Any]:
+    """Build a recursive family graph from two schema-identical Safetensors files.
+
+    Safetensors regions are read tile-by-tile; no whole model is materialized.
+    Tensor schema changes are rejected in this first graph revision, matching
+    the explicit W15.2 family constraint.
+    """
+    try:
+        from safetensors import safe_open
+    except ImportError as exc:  # pragma: no cover - depends on environment
+        raise RuntimeError("Install safetensors to build a Recursive Family archive") from exc
+
+    base_path = Path(base_source_path)
+    target_path = Path(target_source_path)
+    output = Path(output_path)
+    if not base_path.is_file() or not target_path.is_file():
+        raise FileNotFoundError("Both base and target Safetensors files must exist")
+    if base_path.resolve() == target_path.resolve():
+        raise ValueError("Base and target source files must be different")
+    if output.resolve() in (base_path.resolve(), target_path.resolve()):
+        raise ValueError("Output path must not point to either source")
+    if output.exists() and not overwrite:
+        raise FileExistsError(f"Output already exists and will not be overwritten: {output}")
+
+    with safe_open(str(base_path), framework="pt", device="cpu") as base_file, safe_open(
+        str(target_path), framework="pt", device="cpu"
+    ) as target_file:
+        base_names = set(base_file.keys())
+        target_names = set(target_file.keys())
+        if base_names != target_names:
+            raise ValueError(
+                "Tensor-name schema mismatch: "
+                f"missing_in_target={sorted(base_names - target_names)[:10]}, "
+                f"extra_in_target={sorted(target_names - base_names)[:10]}"
+            )
+        schemas: dict[str, tuple[str, tuple[int, ...]]] = {}
+        for name in sorted(base_names):
+            base_slice = base_file.get_slice(name)
+            target_slice = target_file.get_slice(name)
+            base_schema = (str(base_slice.get_dtype()).upper(), tuple(int(x) for x in base_slice.get_shape()))
+            target_schema = (str(target_slice.get_dtype()).upper(), tuple(int(x) for x in target_slice.get_shape()))
+            if base_schema != target_schema:
+                raise ValueError(f"Tensor dtype/shape mismatch for {name}: {base_schema} != {target_schema}")
+            if base_schema[0] not in DTYPE_SIZES:
+                raise ValueError(f"Unsupported Safetensors dtype {base_schema[0]} for {name}")
+            schemas[name] = base_schema
+
+        metadata = {
+            "architecture": architecture,
+            "source_format": "safetensors",
+            "source_files": {
+                "base": {"name": base_path.name, "bytes": base_path.stat().st_size},
+                "target": {"name": target_path.name, "bytes": target_path.stat().st_size},
+            },
+        }
+        writer = RFSRecursiveFamilyWriter(
+            output,
+            base_version=base_version,
+            target_version=target_version,
+            model_metadata=metadata,
+            leaf_bytes=leaf_bytes,
+            deflate_level=deflate_level,
+            overwrite=overwrite,
+            codec_search=codec_search,
+            sample_bytes=sample_bytes,
+        )
+        writer._total_tensor_bytes = sum(_numel(shape) * DTYPE_SIZES[dtype] for dtype, shape in schemas.values())
+        print(
+            f"[W16.1] tensors={len(schemas)} | logical tensor bytes="
+            f"{writer._total_tensor_bytes / (1024**3):.2f} GiB | "
+            f"leaf={leaf_bytes / (1024**2):.2f} MiB | codec-search={codec_search}",
+            flush=True,
+        )
+        try:
+            for index, name in enumerate(sorted(base_names), start=1):
+                dtype, shape = schemas[name]
+                tensor_bytes = _numel(shape) * DTYPE_SIZES[dtype]
+                print(
+                    f"[W16.1] tensor {index}/{len(base_names)}: {name} "
+                    f"({tensor_bytes / (1024**2):.2f} MiB)",
+                    flush=True,
+                )
+                writer.add_safetensors_pair(name, base_file, target_file, schemas[name], schemas[name])
+                print(
+                    f"[W16.1] completed {index}/{len(base_names)}: {name} | "
+                    f"nodes={len(writer.nodes):,} | payload="
+                    f"{writer.stats['family_payload_bytes'] / (1024**2):.1f} MiB",
+                    flush=True,
+                )
+            report = writer.finalize()
+        except Exception:
+            writer.close()
+            raise
+    report["base_source"] = str(base_path)
+    report["target_source"] = str(target_path)
+    report["tensor_names"] = sorted(base_names)
+    return report
+
+
+class RFSRecursiveFamilyReader:
+    """Random-access reader for RFS Recursive Family Graph archives."""
+
+    def __init__(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        verify_footer: bool = True,
+        cache_bytes: int = 64 * 1024 * 1024,
+    ) -> None:
+        self.path = Path(path)
+        self._file = open(self.path, "rb")
+        self.cache_limit = max(0, int(cache_bytes))
+        self._cache: OrderedDict[str, bytes] = OrderedDict()
+        self._cache_size = 0
+        self.stats = {
+            "leaf_decode_count": 0,
+            "leaf_cache_hits": 0,
+            "node_visit_count": 0,
+            "decoded_raw_bytes": 0,
+        }
+        header = self._file.read(HEADER.size)
+        if len(header) != HEADER.size:
+            self.close(); raise ValueError("Truncated Recursive Family header")
+        magic, manifest_size = HEADER.unpack(header)
+        if magic != MAGIC:
+            self.close(); raise ValueError("Not an RFS Recursive Family Graph archive")
+        if manifest_size > MAX_MANIFEST_BYTES:
+            self.close(); raise ValueError("Recursive Family manifest exceeds size limit")
+        self._footer_verified = False
+        if verify_footer:
+            try:
+                self.verify_footer()
+                self._footer_verified = True
+            except Exception:
+                self.close(); raise
+        self._file.seek(HEADER.size)
+        manifest_bytes = self._file.read(manifest_size)
+        if len(manifest_bytes) != manifest_size:
+            self.close(); raise ValueError("Truncated Recursive Family manifest")
+        try:
+            self.manifest = json.loads(manifest_bytes.decode("utf-8"))
+        except Exception as exc:
+            self.close(); raise ValueError("Invalid Recursive Family JSON manifest") from exc
+        if self.manifest.get("format") != "RFS-RECURSIVE-FAMILY" or self.manifest.get("version") != FORMAT_VERSION:
+            self.close(); raise ValueError("Unsupported Recursive Family format/version")
+        self.data_offset = HEADER.size + manifest_size
+        self.nodes: dict[str, dict[str, Any]] = self.manifest.get("nodes", {})
+        self.versions: dict[str, dict[str, Any]] = self.manifest.get("versions", {})
+        self.tensors = {item["name"]: item for item in self.manifest.get("tensors", [])}
+        if len(self.tensors) != len(self.manifest.get("tensors", [])):
+            self.close(); raise ValueError("Duplicate logical tensor names in manifest")
+        try:
+            self._validate_manifest()
+        except Exception:
+            self.close()
+            raise
+
+    def verify_footer(self) -> None:
+        size = self.path.stat().st_size
+        if size < HEADER.size + FOOTER_SIZE:
+            raise ValueError("Archive is too small")
+        self._file.seek(0)
+        digest = hashlib.sha256()
+        remaining = size - FOOTER_SIZE
+        while remaining:
+            block = self._file.read(min(4 * 1024 * 1024, remaining))
+            if not block:
+                raise ValueError("Truncated archive while checking footer SHA-256")
+            digest.update(block)
+            remaining -= len(block)
+        stored = self._file.read(FOOTER_SIZE)
+        if stored != digest.digest():
+            raise ValueError("Recursive Family footer SHA-256 mismatch")
+
+    def _validate_manifest(self) -> None:
+        payload_bytes = int(self.manifest.get("payload_bytes", -1))
+        if payload_bytes < 0 or self.data_offset + payload_bytes + FOOTER_SIZE != self.path.stat().st_size:
+            raise ValueError("Recursive Family size/manifest mismatch")
+        if not self.versions or not self.nodes:
+            if self.tensors:
+                raise ValueError("Recursive Family manifest is missing versions or graph nodes")
+        for version, info in self.versions.items():
+            if not isinstance(info, dict):
+                raise ValueError(f"Invalid version descriptor: {version}")
+            parent = info.get("parent")
+            if parent is not None and parent not in self.versions:
+                raise ValueError(f"Unknown parent version {parent!r} for {version}")
+        self._validate_version_graph()
+
+        for node_id, node in self.nodes.items():
+            if not isinstance(node_id, str) or not isinstance(node, dict):
+                raise ValueError("Invalid graph node entry")
+            op = node.get("op")
+            shape = _validate_shape(node.get("shape", []))
+            dtype = node.get("dtype")
+            if dtype not in DTYPE_SIZES:
+                raise ValueError(f"Unknown dtype in node {node_id}: {dtype!r}")
+            itemsize = int(node.get("itemsize", DTYPE_SIZES[dtype]))
+            if itemsize != DTYPE_SIZES[dtype]:
+                raise ValueError(f"Itemsize mismatch in node {node_id}")
+            if op == "leaf":
+                if int(node.get("raw_size", -1)) != _numel(shape) * itemsize:
+                    raise ValueError(f"Leaf raw_size mismatch in node {node_id}")
+                offset = int(node.get("offset", -1)); stored = int(node.get("stored_size", -1))
+                if offset < 0 or stored < 0 or offset + stored > payload_bytes:
+                    raise ValueError(f"Leaf payload bounds invalid in node {node_id}")
+                if node.get("storage") not in ("raw", "deflate"):
+                    raise ValueError(f"Invalid leaf storage in node {node_id}")
+                if node.get("storage") == "raw" and node.get("transform") != "identity":
+                    raise ValueError(f"Raw leaf must use identity transform in node {node_id}")
+                if len(str(node.get("raw_sha256", ""))) != 64:
+                    raise ValueError(f"Invalid leaf SHA-256 in node {node_id}")
+                if node.get("storage") == "raw" and stored != int(node["raw_size"]):
+                    raise ValueError(f"Raw leaf stored_size mismatch in node {node_id}")
+            elif op == "split":
+                axis = int(node.get("axis", -1)); midpoint = int(node.get("midpoint", -1))
+                if axis < 0 or axis >= len(shape) or midpoint <= 0 or midpoint >= shape[axis]:
+                    raise ValueError(f"Invalid split in node {node_id}")
+                left_shape = list(shape); right_shape = list(shape)
+                left_shape[axis] = midpoint; right_shape[axis] -= midpoint
+                if node.get("left_shape") != left_shape or node.get("right_shape") != right_shape:
+                    raise ValueError(f"Split child shape metadata mismatch in node {node_id}")
+                for key in ("left", "right"):
+                    if node.get(key) not in self.nodes:
+                        raise ValueError(f"Missing split child in node {node_id}")
+                    child = self.nodes[node[key]]
+                    if tuple(child.get("shape", [])) != tuple(left_shape if key == "left" else right_shape):
+                        raise ValueError(f"Split child shape mismatch in node {node_id}")
+                    if child.get("dtype") != dtype:
+                        raise ValueError(f"Split child dtype mismatch in node {node_id}")
+            elif op == "xor":
+                for key in ("base", "delta"):
+                    if node.get(key) not in self.nodes:
+                        raise ValueError(f"Missing XOR dependency in node {node_id}")
+                    child = self.nodes[node[key]]
+                    if tuple(child.get("shape", [])) != shape or child.get("dtype") != dtype:
+                        raise ValueError(f"XOR dependency shape/dtype mismatch in node {node_id}")
+            elif op == "ref":
+                if node.get("target") not in self.nodes:
+                    raise ValueError(f"Missing REF target in node {node_id}")
+                child = self.nodes[node["target"]]
+                if tuple(child.get("shape", [])) != shape or child.get("dtype") != dtype:
+                    raise ValueError(f"REF target shape/dtype mismatch in node {node_id}")
+            else:
+                raise ValueError(f"Unknown graph operation {op!r} in node {node_id}")
+
+        for name, tensor in self.tensors.items():
+            dtype = tensor.get("dtype")
+            if dtype not in DTYPE_SIZES:
+                raise ValueError(f"Unknown dtype for tensor {name}")
+            shape = _validate_shape(tensor.get("shape", []))
+            nbytes = _numel(shape) * DTYPE_SIZES[dtype]
+            if int(tensor.get("nbytes", -1)) != nbytes:
+                raise ValueError(f"Tensor byte-size mismatch in manifest for {name}")
+            roots = tensor.get("roots", {})
+            hashes = tensor.get("sha256", {})
+            for version in self.versions:
+                root = roots.get(version)
+                if root not in self.nodes:
+                    raise ValueError(f"Tensor {name} has no valid root for version {version}")
+                node = self.nodes[root]
+                if tuple(node.get("shape", [])) != shape or node.get("dtype") != dtype:
+                    raise ValueError(f"Tensor root schema mismatch for {name}/{version}")
+                if len(str(hashes.get(version, ""))) != 64:
+                    raise ValueError(f"Tensor {name}/{version} has invalid SHA-256")
+
+        self._validate_node_dag()
+
+    def _validate_version_graph(self) -> None:
+        for version in self.versions:
+            seen: set[str] = set()
+            current: str | None = version
+            while current is not None:
+                if current in seen:
+                    raise ValueError("Cycle detected in version dependency graph")
+                seen.add(current)
+                parent = self.versions[current].get("parent")
+                current = parent
+
+    def _validate_node_dag(self) -> None:
+        state: dict[str, int] = {}
+
+        def visit(node_id: str, depth: int) -> None:
+            if depth > MAX_GRAPH_DEPTH:
+                raise ValueError("Graph exceeds maximum dependency depth")
+            mark = state.get(node_id, 0)
+            if mark == 1:
+                raise ValueError(f"Cycle detected in graph at node {node_id}")
+            if mark == 2:
+                return
+            state[node_id] = 1
+            node = self.nodes[node_id]
+            op = node["op"]
+            children: list[str] = []
+            if op == "split":
+                children = [node["left"], node["right"]]
+            elif op == "xor":
+                children = [node["base"], node["delta"]]
+            elif op == "ref":
+                children = [node["target"]]
+            for child in children:
+                visit(child, depth + 1)
+            state[node_id] = 2
+
+        for root in self.nodes:
+            visit(root, 0)
+
+    def list_tensors(self, version: str | None = None) -> list[dict[str, Any]]:
+        if version is not None and version not in self.versions:
+            raise KeyError(f"Unknown version: {version}")
+        return [
+            {"name": item["name"], "dtype": item["dtype"], "shape": item["shape"],
+             "nbytes": item["nbytes"], "version": version}
+            for item in self.manifest["tensors"]
+        ]
+
+    def get_tensor_descriptor(self, name: str) -> dict[str, Any]:
+        try:
+            item = self.tensors[name]
+        except KeyError as exc:
+            raise KeyError(f"Unknown logical tensor: {name}") from exc
+        return {key: item[key] for key in ("name", "dtype", "shape", "nbytes")}
+
+    def _decode_leaf(self, node_id: str, node: dict[str, Any]) -> bytes:
+        cached = self._cache.get(node_id)
+        if cached is not None:
+            self._cache.move_to_end(node_id)
+            self.stats["leaf_cache_hits"] += 1
+            return cached
+        self._file.seek(self.data_offset + int(node["offset"]))
+        encoded = self._file.read(int(node["stored_size"]))
+        if len(encoded) != int(node["stored_size"]):
+            raise ValueError(f"Truncated payload for graph leaf {node_id}")
+        raw = _decode_encoded_leaf(
+            encoded, node, tuple(int(x) for x in node["shape"]), int(node["itemsize"])
+        )
+        self.stats["leaf_decode_count"] += 1
+        self.stats["decoded_raw_bytes"] += len(raw)
+        if self.cache_limit and len(raw) <= self.cache_limit:
+            self._cache[node_id] = raw
+            self._cache_size += len(raw)
+            while self._cache_size > self.cache_limit and self._cache:
+                _, evicted = self._cache.popitem(last=False)
+                self._cache_size -= len(evicted)
+        return raw
+
+    @staticmethod
+    def _clip_bounds(
+        bounds: tuple[tuple[int, int], ...], shape: tuple[int, ...]
+    ) -> tuple[tuple[int, int], ...] | None:
+        if len(bounds) != len(shape):
+            raise ValueError(f"Region rank {len(bounds)} does not match tensor rank {len(shape)}")
+        clipped = tuple((max(0, start), min(dim, stop)) for (start, stop), dim in zip(bounds, shape))
+        if any(stop <= start for start, stop in clipped):
+            return None
+        return clipped
+
+    def _read_node_bytes(
+        self,
+        node_id: str,
+        bounds: tuple[tuple[int, int], ...],
+    ) -> tuple[bytes, tuple[int, ...]]:
+        self.stats["node_visit_count"] += 1
+        node = self.nodes[node_id]
+        shape = tuple(int(x) for x in node["shape"])
+        clipped = self._clip_bounds(bounds, shape)
+        if clipped is None:
+            return b"", tuple(0 for _ in shape)
+        op = node["op"]
+        if op == "ref":
+            return self._read_node_bytes(node["target"], clipped)
+        if op == "leaf":
+            raw = self._decode_leaf(node_id, node)
+            if not shape:
+                return raw, ()
+            unsigned = _UNSIGNED_BY_SIZE[int(node["itemsize"])]
+            array = np.frombuffer(raw, dtype=unsigned).reshape(shape)
+            local = tuple(slice(start, stop) for start, stop in clipped)
+            selected = np.ascontiguousarray(array[local])
+            return selected.tobytes(order="C"), tuple(stop - start for start, stop in clipped)
+        if op == "xor":
+            base_raw, base_shape = self._read_node_bytes(node["base"], clipped)
+            delta_raw, delta_shape = self._read_node_bytes(node["delta"], clipped)
+            if base_shape != delta_shape or len(base_raw) != len(delta_raw):
+                raise ValueError(f"XOR dependency region mismatch at node {node_id}")
+            result = np.bitwise_xor(np.frombuffer(base_raw, dtype=np.uint8),
+                                    np.frombuffer(delta_raw, dtype=np.uint8)).tobytes()
+            return result, base_shape
+        if op == "split":
+            axis = int(node["axis"])
+            midpoint = int(node["midpoint"])
+            out_shape = tuple(stop - start for start, stop in clipped)
+            unsigned = _UNSIGNED_BY_SIZE[int(node["itemsize"])]
+            out = np.empty(out_shape, dtype=unsigned)
+
+            start_axis, stop_axis = clipped[axis]
+            left_stop = min(stop_axis, midpoint)
+            left_length = max(0, left_stop - start_axis)
+            if left_length:
+                left_bounds = list(clipped)
+                left_bounds[axis] = (start_axis, left_stop)
+                left_raw, left_shape = self._read_node_bytes(node["left"], tuple(left_bounds))
+                left_arr = np.frombuffer(left_raw, dtype=unsigned).reshape(left_shape)
+                dest = [slice(None)] * len(out_shape)
+                dest[axis] = slice(0, left_length)
+                out[tuple(dest)] = left_arr
+
+            right_start = max(start_axis, midpoint)
+            right_length = max(0, stop_axis - right_start)
+            if right_length:
+                right_bounds = list(clipped)
+                right_bounds[axis] = (right_start - midpoint, stop_axis - midpoint)
+                right_raw, right_shape = self._read_node_bytes(node["right"], tuple(right_bounds))
+                right_arr = np.frombuffer(right_raw, dtype=unsigned).reshape(right_shape)
+                dest = [slice(None)] * len(out_shape)
+                dest[axis] = slice(left_length, left_length + right_length)
+                out[tuple(dest)] = right_arr
+            return out.tobytes(order="C"), out_shape
+        raise ValueError(f"Unsupported graph op: {op}")
+
+    def _normalize_region(
+        self, shape: tuple[int, ...], region: Sequence[slice] | None
+    ) -> tuple[tuple[int, int], ...]:
+        if region is None:
+            return tuple((0, dim) for dim in shape)
+        if len(region) != len(shape):
+            raise ValueError(f"Region rank {len(region)} does not match tensor rank {len(shape)}")
+        result: list[tuple[int, int]] = []
+        for dim, part in zip(shape, region):
+            if not isinstance(part, slice):
+                raise TypeError("Region selectors must be slices; integer indexing is not supported")
+            if part.step not in (None, 1):
+                raise ValueError("Region slices must have step=1")
+            start, stop, step = part.indices(dim)
+            if step != 1:
+                raise ValueError("Region slices must have step=1")
+            result.append((start, stop))
+        return tuple(result)
+
+    def read_region_bytes(
+        self,
+        version: str,
+        name: str,
+        region: Sequence[slice] | None = None,
+    ) -> tuple[bytes, tuple[int, ...]]:
+        if version not in self.versions:
+            raise KeyError(f"Unknown version: {version}")
+        try:
+            tensor = self.tensors[name]
+        except KeyError as exc:
+            raise KeyError(f"Unknown logical tensor: {name}") from exc
+        shape = tuple(int(x) for x in tensor["shape"])
+        bounds = self._normalize_region(shape, region)
+        out_shape = tuple(stop - start for start, stop in bounds)
+        if any(dim == 0 for dim in out_shape):
+            return b"", out_shape
+        root = tensor["roots"][version]
+        raw, actual_shape = self._read_node_bytes(root, bounds)
+        if actual_shape != out_shape or len(raw) != _numel(out_shape) * DTYPE_SIZES[tensor["dtype"]]:
+            raise ValueError(f"Decoded region shape/size mismatch for {name}/{version}")
+        return raw, out_shape
+
+    def read_region(
+        self,
+        version: str,
+        name: str,
+        region: Sequence[slice] | None = None,
+    ) -> np.ndarray:
+        raw, out_shape = self.read_region_bytes(version, name, region)
+        dtype_name = self.tensors[name]["dtype"]
+        dtype = _NP_DTYPE_BY_NAME[dtype_name]
+        return np.frombuffer(raw, dtype=dtype).reshape(out_shape).copy()
+
+    def read_tensor(self, version: str, name: str) -> np.ndarray:
+        value = self.read_region(version, name, None)
+        expected_hash = self.tensors[name]["sha256"][version]
+        if _sha256(memoryview(value).cast("B")) != expected_hash:
+            raise ValueError(f"Tensor SHA-256 mismatch for {name}/{version}")
+        return value
+
+    def iter_tensor_blocks(
+        self,
+        version: str,
+        name: str,
+        *,
+        max_block_bytes: int = 4 * 1024 * 1024,
+        verify_tensor_hash: bool = True,
+    ) -> Iterator[bytes]:
+        if max_block_bytes <= 0:
+            raise ValueError("max_block_bytes must be positive")
+        tensor = self.tensors[name]
+        shape = tuple(int(x) for x in tensor["shape"])
+        itemsize = DTYPE_SIZES[tensor["dtype"]]
+        digest = hashlib.sha256()
+        if not shape:
+            blocks = [self.read_region_bytes(version, name, None)[0]]
+        elif len(shape) == 1:
+            items_per_block = max(1, max_block_bytes // itemsize)
+            blocks = (
+                self.read_region_bytes(version, name, (slice(start, min(shape[0], start + items_per_block)),))[0]
+                for start in range(0, shape[0], items_per_block)
+            )
+        else:
+            row_bytes = _numel(shape[1:]) * itemsize
+            rows_per_block = max(1, max_block_bytes // max(1, row_bytes))
+            def row_blocks() -> Iterator[bytes]:
+                for start in range(0, shape[0], rows_per_block):
+                    stop = min(shape[0], start + rows_per_block)
+                    region = (slice(start, stop),) + tuple(slice(None) for _ in shape[1:])
+                    yield self.read_region_bytes(version, name, region)[0]
+            blocks = row_blocks()
+        total = 0
+        for block in blocks:
+            digest.update(block)
+            total += len(block)
+            yield block
+        if total != int(tensor["nbytes"]):
+            raise ValueError(f"Tensor stream size mismatch for {name}/{version}: {total} != {tensor['nbytes']}")
+        if verify_tensor_hash and digest.hexdigest() != tensor["sha256"][version]:
+            raise ValueError(f"Tensor stream SHA-256 mismatch for {name}/{version}")
+
+    def verify_all(self) -> dict[str, Any]:
+        version_reports: list[dict[str, Any]] = []
+        for version in self.versions:
+            checked = 0
+            total_bytes = 0
+            for name in self.tensors:
+                for block in self.iter_tensor_blocks(version, name, verify_tensor_hash=True):
+                    total_bytes += len(block)
+                checked += 1
+            version_reports.append({"version": version, "tensor_count": checked, "logical_bytes": total_bytes})
+        return {
+            "ok": True,
+            "format": self.manifest["format"],
+            "version": self.manifest["version"],
+            "versions": version_reports,
+            "node_count": len(self.nodes),
+            "payload_bytes": self.manifest["payload_bytes"],
+            "footer_sha256_verified_on_open": self._footer_verified,
+            "reader_stats": dict(self.stats),
+        }
+
+    def reset_stats(self) -> None:
+        for key in self.stats:
+            self.stats[key] = 0
+
+    def close(self) -> None:
+        file_obj = getattr(self, "_file", None)
+        if file_obj is not None and not file_obj.closed:
+            file_obj.close()
+
+    def __enter__(self) -> "RFSRecursiveFamilyReader":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+
+class RFSRecursiveFamilyRuntime:
+    """Persistent graph reader used by repeated layer/projection requests.
+
+    The archive footer is checked once at open. Decoded leaves share one bounded
+    LRU cache across weight and bias reads, avoiding repeated manifest parsing
+    and full-file scans for each projection.
+    """
+
+    def __init__(
+        self,
+        archive_path: str | os.PathLike[str],
+        *,
+        verify_footer: bool = True,
+        cache_bytes: int = 64 * 1024 * 1024,
+    ) -> None:
+        self.archive_path = str(archive_path)
+        self.reader = RFSRecursiveFamilyReader(
+            archive_path, verify_footer=verify_footer, cache_bytes=cache_bytes
+        )
+
+    def close(self) -> None:
+        self.reader.close()
+
+    def __enter__(self) -> "RFSRecursiveFamilyRuntime":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    def stream_linear(
+        self,
+        version: str,
+        weight_name: str,
+        inputs: Any,
+        *,
+        bias_name: str | None = None,
+    ) -> tuple[Any, dict[str, Any]]:
+        import torch
+        from .runtime import _torch_dtype_map, stream_linear_from_chunks
+
+        reader = self.reader
+        desc = reader.get_tensor_descriptor(weight_name)
+        if len(desc["shape"]) != 2:
+            raise ValueError(f"Linear weight must be two-dimensional: {weight_name}")
+        bias = None
+        if bias_name is not None:
+            bias_desc = reader.get_tensor_descriptor(bias_name)
+            if bias_desc["shape"] != [desc["shape"][0]]:
+                raise ValueError(f"Bias {bias_name} shape is incompatible with {weight_name}")
+            raw_bias = bytearray()
+            for block in reader.iter_tensor_blocks(version, bias_name):
+                raw_bias.extend(block)
+            dtype_map = _torch_dtype_map(torch)
+            if bias_desc["dtype"] not in dtype_map:
+                raise ValueError(f"Unsupported bias dtype: {bias_desc['dtype']}")
+            bias = torch.frombuffer(raw_bias, dtype=dtype_map[bias_desc["dtype"]]).clone()
+
+        output, stream_stats = stream_linear_from_chunks(
+            reader.iter_tensor_blocks(version, weight_name),
+            shape=desc["shape"], dtype=desc["dtype"], inputs=inputs, bias=bias,
+        )
+        return output, {
+            "ok": True,
+            "archive": self.archive_path,
+            "version": version,
+            "weight": desc,
+            "bias": bias_name,
+            "graph_reader_stats": dict(reader.stats),
+            **stream_stats,
+        }
+
+
+def stream_recursive_family_linear(
+    archive_path: str | os.PathLike[str],
+    version: str,
+    weight_name: str,
+    inputs: Any,
+    *,
+    bias_name: str | None = None,
+    verify_footer: bool = True,
+    cache_bytes: int = 64 * 1024 * 1024,
+) -> tuple[Any, dict[str, Any]]:
+    """One-shot convenience wrapper; use RFSRecursiveFamilyRuntime for reuse."""
+    with RFSRecursiveFamilyRuntime(
+        archive_path, verify_footer=verify_footer, cache_bytes=cache_bytes
+    ) as runtime:
+        return runtime.stream_linear(version, weight_name, inputs, bias_name=bias_name)
+
+
+def _build_cli(args: argparse.Namespace) -> int:
+    report = build_recursive_family_from_safetensors(
+        args.base, args.target, args.output,
+        base_version=args.base_version, target_version=args.target_version,
+        leaf_bytes=args.leaf_mib * 1024 * 1024, deflate_level=args.level,
+        architecture=args.architecture, codec_search=args.codec_search,
+        sample_bytes=args.sample_kib * 1024,
+    )
+    rendered = json.dumps(report, indent=2, ensure_ascii=False)
+    if args.report:
+        report_path = Path(args.report)
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(rendered + "\n", encoding="utf-8")
+    print(rendered)
+    return 0
+
+
+def _verify_cli(args: argparse.Namespace) -> int:
+    with RFSRecursiveFamilyReader(args.archive, verify_footer=not args.skip_footer) as reader:
+        report = reader.verify_all()
+    rendered = json.dumps(report, indent=2, ensure_ascii=False)
+    if args.report:
+        report_path = Path(args.report)
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(rendered + "\n", encoding="utf-8")
+    print(rendered)
+    return 0
+
+
+def _inspect_cli(args: argparse.Namespace) -> int:
+    with RFSRecursiveFamilyReader(args.archive, verify_footer=not args.skip_footer) as reader:
+        report = {
+            "ok": True,
+            "archive": str(args.archive),
+            "file_bytes": Path(args.archive).stat().st_size,
+            "versions": reader.versions,
+            "tensor_count": len(reader.tensors),
+            "node_count": len(reader.nodes),
+            "node_ops": {},
+            "payload_bytes": reader.manifest["payload_bytes"],
+            "build_stats": reader.manifest.get("build_stats", {}),
+        }
+        for node in reader.nodes.values():
+            op = node["op"]
+            report["node_ops"][op] = report["node_ops"].get(op, 0) + 1
+    print(json.dumps(report, indent=2, ensure_ascii=False))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="RFS W16.1 Recursive Family Graph")
+    sub = parser.add_subparsers(dest="command", required=True)
+    build = sub.add_parser("build", help="Build a recursive family from two Safetensors checkpoints")
+    build.add_argument("--base", required=True)
+    build.add_argument("--target", required=True)
+    build.add_argument("--output", required=True)
+    build.add_argument("--base-version", default="base")
+    build.add_argument("--target-version", default="target")
+    build.add_argument("--leaf-mib", type=int, default=1)
+    build.add_argument("--level", type=int, default=6)
+    build.add_argument("--architecture", default="GPT-NeoX/Pythia")
+    build.add_argument("--codec-search", choices=("sampled", "exhaustive"), default="sampled",
+                       help="sampled is faster; exhaustive checks all reversible transforms")
+    build.add_argument("--sample-kib", type=int, default=64,
+                       help="sample size per tile for sampled codec search (default: 64 KiB)")
+    build.add_argument("--report", help="Optional JSON report path")
+    build.set_defaults(func=_build_cli)
+    verify = sub.add_parser("verify", help="Verify all tensors and versions in an archive")
+    verify.add_argument("--archive", required=True)
+    verify.add_argument("--skip-footer", action="store_true", help="Skip the sequential whole-file footer hash")
+    verify.add_argument("--report", help="Optional JSON report path")
+    verify.set_defaults(func=_verify_cli)
+    inspect = sub.add_parser("inspect", help="Inspect graph structure and build statistics")
+    inspect.add_argument("--archive", required=True)
+    inspect.add_argument("--skip-footer", action="store_true")
+    inspect.set_defaults(func=_inspect_cli)
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":  # pragma: no cover - CLI entry point
+    raise SystemExit(main())

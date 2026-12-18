@@ -1,0 +1,27 @@
+RFS2 W16.10-E3 SOURCE BUNDLE
+Created UTC: 2026-12-18T14:44:39.4199611Z
+Source root: C:\Users\Admin\Desktop\RFS2_Prototype
+Purpose: supply the exact W16.6-W16.9 runtime files and W16.9 CUDA source files for E3 source closure.
+Runtime modules: each SHA-256 was checked against the validated E2 pin manifest before copying.
+CUDA translation units: SHA-256 is recorded below; the previous E2 pin manifest did not provide expected CUDA-source hashes.
+This archive is a source bundle only. It does not claim the CUDA extension is compiled, loaded, or validated.
+
+FILE INVENTORY
+[PIN_PASS_AND_COPY_PASS] rfs2/w16_6_pinned_transfer_runtime.py
+  SHA256:   e1e3c735ce57159d0aded8066a70d8e45300a577539c7c542c97dad6d91e9d44
+  Expected: e1e3c735ce57159d0aded8066a70d8e45300a577539c7c542c97dad6d91e9d44
+[PIN_PASS_AND_COPY_PASS] rfs2/w16_7_gpu_delta_runtime.py
+  SHA256:   1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061
+  Expected: 1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061
+[PIN_PASS_AND_COPY_PASS] rfs2/w16_8_gpu_resident_runtime.py
+  SHA256:   1864d1b7878d398493bd187a15ffe4679392e828ad1d36ed4ac5a5cc6dbde4ea
+  Expected: 1864d1b7878d398493bd187a15ffe4679392e828ad1d36ed4ac5a5cc6dbde4ea
+[PIN_PASS_AND_COPY_PASS] rfs2/w16_9_gpu_integrity_runtime.py
+  SHA256:   fbbfeaa30b11ce7f01f9deebb1259754c6567021ebf726f94c4b674fdc57db6b
+  Expected: fbbfeaa30b11ce7f01f9deebb1259754c6567021ebf726f94c4b674fdc57db6b
+[COPY_PASS_HASH_RECORDED] rfs2/cuda/sha256_chunks.cpp
+  SHA256:   59670715337255a93dc7dfccdd1bb79741cd125a52004538ce1a599d9fe7e6ad
+  Expected: Not pre-pinned; recorded for E3 source review
+[COPY_PASS_HASH_RECORDED] rfs2/cuda/sha256_chunks.cu
+  SHA256:   2566b4103b851b225b5d8a02154ab5267da0ac168562e16d1d40b4339a44a0d2
+  Expected: Not pre-pinned; recorded for E3 source review

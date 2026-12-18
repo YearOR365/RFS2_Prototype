@@ -1,0 +1,33 @@
+name: W16.10-E2 static syntax validation
+
+on:
+  push:
+    branches:
+      - rfs2/w16-10-e2-gpu-accelerated-bridge
+    paths:
+      - experiments/w16_10_runtime_hardening/**
+      - .github/workflows/w16-10-e2-static.yml
+
+permissions:
+  contents: read
+
+jobs:
+  syntax:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download E2 source ZIP without Git checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            "https://codeload.github.com/YearOR365/RFS2_Prototype/zip/refs/heads/rfs2/w16-10-e2-gpu-accelerated-bridge" \
+            --output "$RUNNER_TEMP/rfs2-e2.zip"
+          mkdir -p "$RUNNER_TEMP/rfs2-e2"
+          unzip -q "$RUNNER_TEMP/rfs2-e2.zip" -d "$RUNNER_TEMP/rfs2-e2"
+          ROOT="$(find "$RUNNER_TEMP/rfs2-e2" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          test -n "$ROOT"
+          python3 -m compileall -q "$ROOT/experiments/w16_10_runtime_hardening"
+          python3 -m py_compile \
+            "$ROOT/experiments/w16_10_runtime_hardening/w16_10_e2_gpu_accelerated_bridge.py" \
+            "$ROOT/experiments/w16_10_runtime_hardening/test_w16_10_e2_gpu_accelerated_bridge.py"
+          echo "E2_STATIC_SYNTAX=PASS"
