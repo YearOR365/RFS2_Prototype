@@ -86,7 +86,7 @@ Temporary production-Writer archive: 4,238,155 bytes; SHA-256 `ba778bbfd39c4da51
 | D02 leaf payload corruption | PASS | Footer was resealed; Reader opened; corrupted encoded leaf was rejected during decompress. |
 | D03 leaf SHA descriptor | PASS | Footer was resealed; manifest opened; leaf decode rejected wrong descriptor with `Leaf SHA-256 mismatch`. |
 | D07 short read | PASS | Injected short read was detected as truncated payload; Reader was closed after abort. |
-| D08 worker exception | PASS | First GPU parameter had committed; worker exception propagated; rollback order `second → first`; both Base tensors exact; two trust tokens restored; model `RESTORED_BASE`; workers drained (`active=0`, `started=finished=5\)); Reader `verify_all()` passed. |
+| D08 worker exception | PASS | First GPU parameter had committed; worker exception propagated; rollback order `second → first`; both Base tensors exact; two trust tokens restored; model `RESTORED_BASE`; workers drained (`active=0`, `started=finished=5); Reader `verify_all()` passed. |
 
 Pinned W16.5–W16.9 and test-source hashes matched. Observed local `rfs2/recursive_family.py` SHA-256: `6d60488d75ad2e535a98f5f26cf54c66a1390c49a2eb039a610a925069e3a500`.
 
