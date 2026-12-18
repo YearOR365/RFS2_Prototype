@@ -309,3 +309,16 @@ Rollback path: injected fault после второго подтверждённ
 Scope остаётся ограниченным: synthetic in-memory Recursive Family Reader/graph, real .rfsrf не открывался, W16.9 CUDA chunk-hash overlay не запускался, concurrent inference visibility не тестировалась. Archive/checkpoint/production source не изменялись.
 
 D-B-01 synthetic CPU + real GPU transaction evidence пройдены. Следующий integration boundary — полноценный on-disk .rfsrf Reader/decoder/apply/rollback test. Нельзя объявлять full W16.10-D acceptance или atomic visibility.
+
+### Подготовлен on-disk RFSRF GPU integration для D-B-01
+
+Следующий harness добавлен в ветку rfs2/w16-10-d-fault-hardening:
+- experiments/w16_10_runtime_hardening/w16_10_db01_on_disk_rfsrf_gpu_probe.py
+- experiments/w16_10_runtime_hardening/RUN_W16_10_D_B01_ON_DISK_RFSRF_GPU_INTEGRATION.bat
+- experiments/w16_10_runtime_hardening/W16_10_D_B01_ON_DISK_RFSRF_GPU_INTEGRATION_RU.md
+
+В отличие от предыдущей GPU-пробы, этот сценарий создаёт реальный временный .rfsrf штатным Writer, открывает его штатным Reader с footer/manifest validation, использует cache_bytes=0 для доказуемого чтения encoded leaves с диска, затем вызывает W16.7 CUDA XOR, fault after second Target commit, W16.6 reverse recovery и reader.verify_all().
+
+Synthetic payloads выбраны как random Base + periodic compressible Delta; Writer обязан выбрать >=4 XOR leaves и 0 FULL leaves. Иначе harness fail-closed и не засчитывает интеграцию. Временный archive находится в TemporaryDirectory; пользовательские archives/checkpoints не открываются и не меняются.
+
+Статус: PREPARED / USER RUN REQUIRED. Следующий шаг — запуск BAT и проверка JSON report. Только PASS позволит добавить доказательство on-disk Reader/Decoder/Runtime path. Даже такой PASS не закрывает concurrency, cancellation, W16.9 chunk overlay или полную D01–D14 matrix.
