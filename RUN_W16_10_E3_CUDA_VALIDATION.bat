@@ -1,4 +1,10 @@
 @echo off
+rem Keep the console alive even if CMD encounters an early parse/runtime error.
+if /i not "%~1"=="__RFS2_KEEP_OPEN_CHILD__" (
+    cmd.exe /d /k ""%~f0" __RFS2_KEEP_OPEN_CHILD__"
+    exit /b
+)
+shift
 setlocal EnableExtensions
 title RFS2 W16.10-E3 CUDA SHA-256 Validation
 
