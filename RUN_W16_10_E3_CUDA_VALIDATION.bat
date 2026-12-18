@@ -129,7 +129,6 @@ if errorlevel 1 (
     goto :finish
 )
 
-:download_check
 if not exist "%RUNNER_PS1%" (
     echo ERROR: Downloaded PowerShell runner was not created.
     set "RC=4"
