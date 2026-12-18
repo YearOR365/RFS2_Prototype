@@ -9,7 +9,8 @@
     "W16.9 runtime includes E3 hardening and is separately SHA-256-pinned here; the historical E2 pin manifest is intentionally unchanged.",
     "The E2 compatibility gate accepts the W16.9 replacement only when it matches this exact E3 pin; unpinned changes still fail closed.",
     "CUDA translation-unit hashes are recorded in E3; bundle presence alone does not prove CUDA extension compilation or strict execution.",
-    "W16.9 hardening pins cover overflow-safe chunk sizing, exact sidecar digest-table coverage, and CUDA launch grid-stride bounds."
+    "W16.9 hardening pins cover overflow-safe chunk sizing, exact sidecar digest-table coverage, and CUDA launch grid-stride bounds.",
+    "Benchmark on GTX 1650 selected 4 KiB as the provisional production default; runtime pin updated and requires a fresh 40/40 Windows validation after this default change."
   ],
   "sha256": {
     "rfs2/cuda/sha256_chunks.cpp": "59670715337255a93dc7dfccdd1bb79741cd125a52004538ce1a599d9fe7e6ad",
@@ -17,7 +18,7 @@
     "rfs2/w16_6_pinned_transfer_runtime.py": "e1e3c735ce57159d0aded8066a70d8e45300a577539c7c542c97dad6d91e9d44",
     "rfs2/w16_7_gpu_delta_runtime.py": "1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061",
     "rfs2/w16_8_gpu_resident_runtime.py": "1864d1b7878d398493bd187a15ffe4679392e828ad1d36ed4ac5a5cc6dbde4ea",
-    "rfs2/w16_9_gpu_integrity_runtime.py": "d293f96adfb71ed8a61d7162da5e41c844b2e51bb2867c962148ca595d2df7ae"
+    "rfs2/w16_9_gpu_integrity_runtime.py": "1ab9ebba585825c2a7f4857fb8a0b74b8f7ded4d01202d125bc3170ef3490ac2"
   },
   "stage": "W16_10_E3_VERIFIED_SOURCE_BUNDLE"
 }
