@@ -282,3 +282,16 @@ Validated:
 - D11 expected-generation CAS (one of two same-base requests wins), old-generation lease retention, stable reader snapshot across pointer publication, stale request rebase, and thread-safe idempotent lease close.
 
 This closes only the isolated stdlib prototype test layer. The report explicitly says no production source change, no W16.5–W16.9 integration, no inference atomicity claim, and no concurrent Reader file cursor/cache test. Published payload immutability remains a caller contract. D12 cleanup/retirement and D14 idempotency are the next prototype increments; serving/executor integration is still required for production acceptance.
+
+
+## 14. D12/D14 implementation increment — prototype prepared
+
+Added:
+- experiments/w16_10_runtime_hardening/w16_10_d12_d14_retirement_idempotency.py
+- experiments/w16_10_runtime_hardening/test_w16_10_d12_d14_retirement_idempotency.py
+- experiments/w16_10_runtime_hardening/RUN_W16_10_D_D09_D10_D11_D12_D14_COORDINATOR_PROTOTYPE.bat
+- experiments/w16_10_runtime_hardening/W16_10_D_D12_D14_RETIREMENT_IDEMPOTENCY_PROTOTYPE_RU.md
+
+The combined runner re-executes D09/D10/D11 and adds D12 lease-aware retirement cleanup/retry plus D14 process-local idempotent commit and ID collision rejection. Expected total is 18 CPU test methods. The BAT downloads four source/test files from a fixed commit and writes JSON into the existing reports directory.
+
+D12/D14 status: IMPLEMENTED IN ISOLATED PROTOTYPE / USER RUN REQUIRED / NOT ACCEPTED. No local or target-Windows PASS is claimed yet. No production modules or main were changed.
