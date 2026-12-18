@@ -19,6 +19,7 @@ from rfs2.recursive_family import RFSRecursiveFamilyWriter
 from rfs2 import w16_9_gpu_integrity_runtime as w169
 from w16_10_serving_generation_isolation import ServingArtifact, ServingGenerationRuntime
 from w16_10_torch_executor_integration import TorchExecutorKernel
+import w16_10_e2_gpu_accelerated_bridge as e2_bridge
 from w16_10_e2_gpu_accelerated_bridge import (
     RFS2E2BackendUnavailable,
     build_rfs2_e2_target_generation,
@@ -127,6 +128,25 @@ class RFS2E2AcceleratedBridgeTests(unittest.TestCase):
         self.assertTrue(report["ok"])
         self.assertEqual(report["e1"]["source_count"], 15)
         self.assertEqual(report["source_count"], 4)
+
+        # E3's W16.9 hardening is accepted only through its separate exact pin.
+        overlay_name = "rfs2/w16_9_gpu_integrity_runtime.py"
+        overlay = report["e3_compatible_overlays"][overlay_name]
+        self.assertEqual(overlay["e3_hardened_sha256"], report["sha256"][overlay_name])
+        self.assertNotEqual(overlay["e2_baseline_sha256"], overlay["e3_hardened_sha256"])
+
+        # A W16.9 file that matches neither the historical E2 pin nor the E3
+        # pin must still fail closed; this guards against a permissive bypass.
+        original_hash = e2_bridge._sha256_file
+
+        def unpinned_w16_9_hash(path):
+            if Path(path).as_posix().endswith(overlay_name):
+                return "0" * 64
+            return original_hash(path)
+
+        with mock.patch.object(e2_bridge, "_sha256_file", side_effect=unpinned_w16_9_hash):
+            with self.assertRaisesRegex(Exception, "sha256_mismatch"):
+                e2_bridge.verify_pinned_e2_sources()
 
     def test_w16_6_pinned_pipeline_matches_w16_5_oracle_and_publishes_private_target(self):
         base = copy.deepcopy(self.base_model).eval()
