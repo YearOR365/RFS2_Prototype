@@ -60,3 +60,17 @@ Probe проверяет, что штатный Writer действительн�
 Подготовленные файлы:
 - w16_10_db01_on_disk_rfsrf_gpu_probe.py
 - RUN_W16_10_D_B01_ON_DISK_RFSRF_GPU_INTEGRATION.bat
+
+## Пользовательский результат — PASS
+
+Отчёт UTC 2026-12-18T04:42:15.626671+00:00: `PASS_ON_DISK_RFSRF_GPU_TRANSACTION_INTEGRATION`, exit code 0.
+
+- Real temporary `.rfsrf`: SHA-256 `488ae92eeb50c9a50b84b05cf8b0c4cac4dfb467d9a0b4b804b41fce0d95b150`, 4,238,171 bytes.
+- Production Writer: 2 tensors, 4 Target XOR leaves, 0 Target FULL leaves.
+- Production Reader: footer + manifest verified; 2 versions, 16 graph nodes; cache limit 0.
+- Disk Delta decode: 39,065 encoded bytes, 4 leaves before verify_all.
+- GPU Target apply: 2 tensors, 4 kernels, 4 MiB XOR, 1 MiB tile, CPU fallback 0; both Target hashes match.
+- Fault rollback: fault after second Target commit; W16.6 order second → first; both Base SHA exact; 2 Base tokens restored; state RESTORED_BASE.
+- `reader.verify_all()`: PASS for Base and Target, 2 tensors / 4 MiB logical bytes per version; footer verified; total 20 leaf decodes; cache hits 0.
+
+Scope: actual temporary archive/Writer/Reader/footer/manifest/payload read/decode and actual CUDA apply/rollback. Tensor payloads are synthetic. No user archive/checkpoint or production source modified. W16.9 chunk-hash overlay and concurrent inference visibility were not tested.
