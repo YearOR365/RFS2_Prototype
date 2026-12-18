@@ -25,7 +25,7 @@ function Invoke-Python {
         Write-Host $line
     }
     if ($exitCode -ne 0) {
-        throw "Python exited with code $exitCode: $($PythonArgs -join ' ')"
+        throw "Python exited with code ${exitCode}: $($PythonArgs -join ' ')"
     }
     return $output
 }
