@@ -4,6 +4,7 @@ import copy
 import tempfile
 import unittest
 import sys
+from unittest.mock import patch
 from pathlib import Path
 
 import numpy as np
@@ -69,6 +70,94 @@ class W16E3StrictSHA256IntegrationTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def _new_runtime(self, resident):
+        return ServingGenerationRuntime(
+            ServingArtifact(
+                version="base",
+                model=resident,
+                executor=TorchExecutorKernel(
+                    lambda model, cache, inputs: model(inputs),
+                    label="base",
+                ),
+                kv_cache_factory=list,
+                fingerprint="e3-strict-base",
+            )
+        )
+
+    @staticmethod
+    def _executor_factory(module, version):
+        return TorchExecutorKernel(
+            lambda live_model, cache, inputs: live_model(inputs),
+            label=version,
+        )
+
+    def test_strict_missing_extension_fails_closed_without_publishing(self):
+        from rfs2 import w16_9_gpu_integrity_runtime as w169
+
+        resident = copy.deepcopy(self.base_model).cuda().eval()
+        base_before = {
+            name: parameter.detach().cpu().clone()
+            for name, parameter in resident.named_parameters()
+        }
+        runtime = self._new_runtime(resident)
+        try:
+            with patch.object(w169, "_load_cuda_sha256_backend", return_value=None):
+                with self.assertRaisesRegex(RuntimeError, "GPU SHA-256 backend could not be built"):
+                    build_rfs2_e2_target_generation(
+                        runtime,
+                        self.archive,
+                        base_version="base",
+                        target_version="target",
+                        executor_factory=self._executor_factory,
+                        backend="w16_9_gpu_sha256",
+                        decode_workers=2,
+                        verify_all_archive_versions=True,
+                        target_safetensors_path=self.target_safetensors,
+                    )
+            self.assertEqual(runtime.active_version, "base")
+            for name, parameter in resident.named_parameters():
+                torch.testing.assert_close(
+                    parameter.detach().cpu(), base_before[name], rtol=0, atol=0
+                )
+        finally:
+            runtime.close()
+
+    def test_corrupt_gpu_chunk_digest_rolls_back_and_keeps_base_active(self):
+        from rfs2 import w16_9_gpu_integrity_runtime as w169
+
+        resident = copy.deepcopy(self.base_model).cuda().eval()
+        base_before = {
+            name: parameter.detach().cpu().clone()
+            for name, parameter in resident.named_parameters()
+        }
+        runtime = self._new_runtime(resident)
+        try:
+            with patch.object(
+                w169, "_verify_gpu_chunk_hashes", return_value={"matched": False}
+            ):
+                with self.assertRaisesRegex(ValueError, "GPU target chunk SHA-256 mismatch"):
+                    build_rfs2_e2_target_generation(
+                        runtime,
+                        self.archive,
+                        base_version="base",
+                        target_version="target",
+                        executor_factory=self._executor_factory,
+                        backend="w16_9_gpu_sha256",
+                        decode_workers=2,
+                        verify_all_archive_versions=True,
+                        target_safetensors_path=self.target_safetensors,
+                    )
+            self.assertEqual(runtime.active_version, "base")
+            self.assertEqual(len(runtime._records), 1)
+            for name, parameter in resident.named_parameters():
+                torch.testing.assert_close(
+                    parameter.detach().cpu(), base_before[name], rtol=0, atol=0
+                )
+            self.assertNotIn("weight", w169._HASH_METRICS)
+            torch.cuda.synchronize()
+        finally:
+            runtime.close()
 
     def test_w16_9_strict_gpu_sha256_applies_and_publishes_without_target_d2h(self):
         resident = copy.deepcopy(self.base_model).cuda().eval()
