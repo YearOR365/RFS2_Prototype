@@ -1,6 +1,6 @@
 # W16.10-D — D04/D05/D06 CUDA + host allocation fault probes
 
-Статус: **HARNESS PREPARED — USER RUN REQUIRED**.
+Статус: **D05/D06 USER RUN PASS — D04 BLOCKED / MSVC RETRY PREPARED**.
 
 Ветка: `rfs2/w16-10-d-fault-hardening`.
 
@@ -86,3 +86,25 @@ JSON отчёт сохраняется в:
 ## Текущая граница
 
 **HARNESS PREPARED / NOT EXECUTED HERE.** Требуется запуск в локальной Windows/CUDA среде пользователя. Ни один D04/D05/D06 статус заранее не считается PASS.
+
+## User run result — 2026-12-18 06:02 UTC
+
+JSON report timestamp: 2026-12-18T06:02:32.821765+00:00. Environment: Python 3.11.9, NumPy 1.26.4, PyTorch 2.5.1+cu121, CUDA 12.1, NVIDIA GeForce GTX 1650, SM75.
+
+| Probe | User-reported result | Evidence |
+|---|---|---|
+| D04 CUDA SHA failure | **BLOCKED** | CUDA SHA extension did not build because `C++ host compiler was not found in PATH`. Native extension KAT and runtime fault were not reached. This is an environment/toolchain-discovery blocker, not a rollback failure. |
+| D05 CUDA allocation OOM | **PASS** | One-shot CUDA tile `torch.empty` OOM was recorded; GPU XOR disabled; 0 GPU XOR tensors; 2 W16.6 CPU fallbacks; both Target SHA exact; Reader `verify_all()` passed. |
+| D06 host MemoryError | **PASS** | First tensor committed on GPU; injected host `MemoryError` at `np.zeros(2097152)` for second tensor; rollback order `second → first`; both Base SHA exact; 2 trust tokens restored; model `RESTORED_BASE`; Reader `verify_all()` passed. |
+
+The overall result remains `PARTIAL_D04_D05_D06` (exit code 2) because D04 is blocked and must not be counted as PASS.
+
+### D04 retry — activate MSVC x64 environment
+
+The prior project environment inventory records Visual Studio Build Tools 2022 17.14.47. The report says `cl.exe` was not visible in the Python process PATH. A dedicated launcher now locates the Visual Studio instance with the VC x86/x64 component, calls `Common7\Tools\VsDevCmd.bat -arch=x64 -host_arch=x64`, verifies `where cl.exe`, and reruns the same pinned D04–D06 probe.
+
+Run: `RUN_W16_10_D04_RETRY_WITH_MSVC_ENV.bat`
+
+The retry re-executes D05 and D06 as regression checks. It does not alter production source, user checkpoints/archives, or `main`. If the Visual Studio VC component is not installed, the launcher reports that explicitly instead of bypassing source checks.
+
+Status: **D05/D06 USER RUN PASS; D04 BLOCKED / MSVC-ENV RETRY PREPARED; NOT YET RUN.**
