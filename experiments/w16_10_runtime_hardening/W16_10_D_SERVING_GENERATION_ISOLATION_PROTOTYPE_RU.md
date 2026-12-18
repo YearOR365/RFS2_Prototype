@@ -1,0 +1,62 @@
+# W16.10-D — Serving Generation Isolation prototype
+
+**Статус:** isolated stdlib prototype; 20 unit probes included.  
+**Ветка:** rfs2/w16-10-d-fault-hardening.
+
+## Назначение
+
+Отделить безопасность версии модели для инференса от отката мутаций параметров. В этом прототипе опубликованное поколение никогда не меняется на месте: Target строится отдельно, проверяется и становится active одной заменой ссылки Generation.
+
+## Модель жизненного цикла
+
+1. Request атомарно захватывает активное Generation и получает собственный KV-cache.
+2. Lease удерживает поколение до завершения синхронного запроса/стрима и закрытия cache.
+3. BuildTicket фиксирует Base generation и удерживает build pin во время построения и проверки Target.
+4. Builder создаёт отдельные model и Executor. Проверка выполняется до публикации.
+5. Публикация сравнивает текущий Base generation с тем, от которого стартовала сборка (CAS), затем меняет active generation под одним lock.
+6. Старое поколение освобождается только когда request leases и build pins равны нулю.
+7. Ошибки cleanup не скрывают публикацию: запись остаётся pending и может быть повторена через retry_retirement.
+
+## API-пример
+
+    runtime = ServingGenerationRuntime(base_artifact)
+    with runtime.acquire_request() as request:
+        logits = request.artifact.executor(
+            request.artifact.model, request.kv_cache, inputs
+        )
+
+    ticket = runtime.begin_build("target-v2")
+    candidate = build_private_model(ticket.base)
+    new_generation = ticket.publish(candidate, verify_all_tensors)
+
+Factory KV-cache обязана возвращать новый объект на каждый запрос. Runtime fail-closed отклоняет повторно выданную идентичность cache. Target не может переиспользовать model или Executor, пока соответствующее поколение ещё живо.
+
+## Локальные проверки
+
+Выполнены в изолированном Python stdlib harness в контейнерной среде:
+- atomic publication / Base request lease;
+- request-local KV-cache and singleton-cache rejection;
+- verifier fail-closed;
+- Base build pin and stale CAS;
+- private model/Executor identity;
+- cancelled/stale build cleanup;
+- retryable model/cache/staging cleanup;
+- close while request remains active;
+- concurrent request/publication consistency.
+
+Важно: этот документ описывает прототип; запуск на Windows пользователя ещё не выполнен. Runner сохраняет JSON-отчёт в experiments/w16_10_runtime_hardening/reports.
+
+## Границы и запреты на выводы
+
+- Нет импорта PyTorch, Transformers, CUDA или реального RFS2 Runtime.
+- Не интегрирован с W16.5–W16.9 и не изменяет Serving API.
+- Не выполняет real model forward, generation parity или GPU/KV-cache integration.
+- Нельзя публиковать изменяемый PyTorch Module, а затем мутировать его. Внешний код обязан считать model, Executor и backing tensors immutable на всё время жизни Generation.
+- Проверка identity не доказывает отсутствие общих Tensor storage между разными обёртками nn.Module. В production нужна верификация независимого storage либо отдельный model build с проверенным ownership.
+- KV-cache изолируется на уровне factory identity; фактическая структура DynamicCache и семантика её очистки требуют отдельного теста с целевой версией Transformers.
+- Reader seek/read/cache/stats concurrency остаётся отдельной задачей.
+- Координатор process-local; это не durability/HA механизм.
+
+## Следующий production gate
+
+Подключить реальный Executor через Generation handle, построить Target в приватном экземпляре, проверить каждый параметр и backing storage, выполнить реальный prefill/decode с request-local DynamicCache, затем concurrent publish test на настоящем Torch-моделе. Только после этого обсуждать serving atomicity.
