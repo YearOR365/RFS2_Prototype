@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import Any
 
 EXPECTED = {
-    "rfs2/recursive_family.py": "6e7a7c25b8bbd3de8f55b6dc9f5c9a5b1b8b0c5a",
     "rfs2/w16_5_adaptive_delta_runtime.py": "ed8faed53611b33247999ed9616dafdaf502443ae90955cad723194c93cc8540",
     "rfs2/w16_6_pinned_transfer_runtime.py": "e1e3c735ce57159d0aded8066a70d8e45300a577539c7c542c97dad6d91e9d44",
     "rfs2/w16_7_gpu_delta_runtime.py": "1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061",
@@ -69,6 +68,13 @@ def verify_sources(root: Path) -> dict[str, str]:
             raise ProbeFailure(
                 f"Source identity mismatch for {relative}: {got}; expected {expected}. No tests were executed."
             )
+    # recursive_family.py is not a tracked standalone source in the archived
+    # repository snapshot. Record its exact local identity and validate its API,
+    # but do not fabricate an expected hash.
+    reader_source = root / "rfs2/recursive_family.py"
+    if not reader_source.is_file():
+        raise FileNotFoundError(reader_source)
+    actual["rfs2/recursive_family.py"] = sha(reader_source.read_bytes())
     runtime = (root / "rfs2/w16_7_gpu_delta_runtime.py").read_text(encoding="utf-8")
     if PATCH_MARKER not in runtime:
         raise ProbeFailure("W16.7 transaction patch marker is missing")
