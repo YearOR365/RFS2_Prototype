@@ -138,9 +138,9 @@ def create_archive(archive_path: Path, np: Any, writer_cls: Any) -> dict[str, An
             "file_bytes": int(build_report.get("file_bytes", 0)),
             "payload_bytes": int(build_report.get("payload_bytes", 0)),
             "tensor_count": int(build_report.get("tensor_count", 0)),
-            "node_count": int(build_report.get("xor_node_count", 0)) + int(build_report.get("split_node_count", 0))
-                          + int(build_report.get("base_region_count", 0))
-                          + int(build_report.get("target_xor_leaf_count", 0)),
+            "xor_node_count": int(build_report.get("xor_node_count", 0)),
+            "split_node_count": int(build_report.get("split_node_count", 0)),
+            "base_region_count": int(build_report.get("base_region_count", 0)),
             "target_xor_leaf_count": int(build_report.get("target_xor_leaf_count", 0)),
             "target_full_leaf_count": int(build_report.get("target_full_leaf_count", 0)),
             "family_payload_bytes": int(build_report.get("family_payload_bytes", 0)),
@@ -277,6 +277,7 @@ def run_disk_gpu_commit(torch_mod: Any, w167: Any, reader_cls: Any,
                 if not trusted:
                     raise ProbeFailure(f"Target resident token invalid for {name}: {reason}")
 
+            disk_leaf_decode_count_before_verify_all = int(reader.stats.get("leaf_decode_count", 0))
             reader_verification = verify_reader_archive(reader)
             return {
                 "status": "PASS_ON_DISK_GPU_TARGET_COMMIT",
@@ -289,7 +290,7 @@ def run_disk_gpu_commit(torch_mod: Any, w167: Any, reader_cls: Any,
                 "gpu_xor_bytes": int(result.get("gpu_xor_bytes", 0)),
                 "cpu_fallback_tensor_count": int(result.get("cpu_fallback_tensor_count", 0)),
                 "delta_encoded_payload_bytes_read": int(result.get("delta_encoded_payload_bytes_read", 0)),
-                "disk_leaf_decode_count_before_verify_all": int(reader.stats.get("leaf_decode_count", 0)),
+                "disk_leaf_decode_count_before_verify_all": disk_leaf_decode_count_before_verify_all,
                 "observed_target_sha256": observed_target,
                 "expected_target_sha256": {name: sha(memoryview(target[name]).cast("B")) for name in target},
                 "target_tokens_valid": True,
@@ -375,6 +376,7 @@ def run_disk_gpu_fault_rollback(torch_mod: Any, w167: Any, reader_cls: Any,
             if int(reader.stats.get("leaf_decode_count", 0)) <= 0:
                 raise ProbeFailure("Actual Reader did not decode disk leaves during apply/rollback")
 
+            disk_leaf_decode_count_before_verify_all = int(reader.stats.get("leaf_decode_count", 0))
             reader_verification = verify_reader_archive(reader)
             return {
                 "status": "PASS_ON_DISK_GPU_FAULT_ROLLBACK",
@@ -387,7 +389,7 @@ def run_disk_gpu_fault_rollback(torch_mod: Any, w167: Any, reader_cls: Any,
                 "restored_trust_token_count": int(transaction["trust_tokens_restored"]),
                 "exception_transaction_status": getattr(caught, "rfs2_transaction_status", None),
                 "model_state": model._rfs2_transaction_state,
-                "reader_disk_leaf_decode_count_before_verify_all": int(reader.stats.get("leaf_decode_count", 0)),
+                "reader_disk_leaf_decode_count_before_verify_all": disk_leaf_decode_count_before_verify_all,
                 "reader_verify_all": reader_verification,
             }
         finally:
