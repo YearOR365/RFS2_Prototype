@@ -109,13 +109,15 @@ try {
             throw "nvcc --version failed with exit code $NvccExitCode at '$NvccPath'."
         }
         $NvccText = $NvccOutput -join " "
-        $NvccVersionMatch = [regex]::Match($NvccText, "release\s+([0-9]+\.[0-9]+)")
-        if (-not $NvccVersionMatch.Success) {
+        $ReleaseMarker = "release "
+        $ReleaseIndex = $NvccText.IndexOf($ReleaseMarker, [StringComparison]::OrdinalIgnoreCase)
             throw "Could not parse the CUDA Toolkit version from nvcc output: $NvccText"
         }
-        $NvccVersion = $NvccVersionMatch.Groups[1].Value
-        $TorchCudaMajor = ($TorchCudaVersion -split "\.")[0]
-        $NvccMajor = ($NvccVersion -split "\.")[0]
+        if ($ReleaseIndex -lt 0) { throw "Could not parse the CUDA Toolkit version from nvcc output: $NvccText" }
+        $VersionTail = $NvccText.Substring($ReleaseIndex + $ReleaseMarker.Length).TrimStart()
+        $NvccVersion = ($VersionTail -split "[,\s]")[0]
+        $TorchCudaMajor = $TorchCudaVersion.Split('.')[0]
+        $NvccMajor = $NvccVersion.Split('.')[0]
         Write-Output "NVCC=$NvccPath"
         Write-Output "NVCC_VERSION=$NvccVersion"
         if ($NvccMajor -ne $TorchCudaMajor) {
@@ -139,7 +141,7 @@ try {
         foreach ($TestFile in $BaselineTests) {
             Write-Output "RUN $TestFile"
             $TestOutput = @(Invoke-Python -PythonArgs @($TestFile))
-            if ($TestOutput -match "\bskipped\b") {
+            if ($TestOutput -join "`n" -match "(?i)\bskipped\b") {
                 throw "Skipped test detected in $TestFile. E3 validation requires zero skips."
             }
         }
@@ -147,13 +149,13 @@ try {
         Write-Output "[5/5] Building/loading the real CUDA extension, checking SHA-256 vectors and strict integration..."
         $CudaTest = "experiments\w16_10_runtime_hardening\test_w16_10_e3_cuda_sha256.py"
         $CudaOutput = @(Invoke-Python -PythonArgs @($CudaTest))
-        if ($CudaOutput -match "\bskipped\b") {
+        if ($CudaOutput -join "`n" -match "(?i)\bskipped\b") {
             throw "CUDA unit test was skipped; this run cannot be marked PASS."
         }
 
         $StrictTest = "experiments\w16_10_runtime_hardening\test_w16_10_e3_w16_9_strict_integration.py"
         $StrictOutput = @(Invoke-Python -PythonArgs @($StrictTest))
-        if ($StrictOutput -match "\bskipped\b") {
+        if ($StrictOutput -join "`n" -match "(?i)\bskipped\b") {
             throw "W16.9 strict integration test was skipped; this run cannot be marked PASS."
         }
 
