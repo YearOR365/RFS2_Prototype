@@ -18,7 +18,10 @@ if str(REPO_ROOT) not in sys.path:
 from rfs2.recursive_family import RFSRecursiveFamilyWriter
 from w16_10_serving_generation_isolation import ServingArtifact, ServingGenerationRuntime
 from w16_10_torch_executor_integration import TorchExecutorKernel
-from w16_10_e2_gpu_accelerated_bridge import build_rfs2_e2_target_generation
+from w16_10_e2_gpu_accelerated_bridge import (
+    RFS2E2BackendUnavailable,
+    build_rfs2_e2_target_generation,
+)
 
 
 class W16E3StrictSHA256IntegrationTests(unittest.TestCase):
@@ -103,7 +106,7 @@ class W16E3StrictSHA256IntegrationTests(unittest.TestCase):
         runtime = self._new_runtime(resident)
         try:
             with patch.object(w169, "_load_cuda_sha256_backend", return_value=None):
-                with self.assertRaisesRegex(RuntimeError, "GPU SHA-256 backend could not be built"):
+                with self.assertRaises(RFS2E2BackendUnavailable) as raised:
                     build_rfs2_e2_target_generation(
                         runtime,
                         self.archive,
@@ -115,6 +118,7 @@ class W16E3StrictSHA256IntegrationTests(unittest.TestCase):
                         verify_all_archive_versions=True,
                         target_safetensors_path=self.target_safetensors,
                     )
+                self.assertIn("W16.9 CUDA SHA-256 extension", str(raised.exception))
             self.assertEqual(runtime.active_version, "base")
             for name, parameter in resident.named_parameters():
                 torch.testing.assert_close(
