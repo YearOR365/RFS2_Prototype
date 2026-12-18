@@ -215,6 +215,7 @@ def _build_or_load_sidecar(
     target_version: str, chunk_bytes: int,
 ) -> tuple[dict[str, Any], bytes, bool, float]:
     started = time.perf_counter()
+    chunk_bytes = _validate_chunk_bytes(chunk_bytes)
     expected_hashes, schemas, graph_footer = _graph_expected_tensor_hashes(graph_path, target_version)
     cached = _validate_cached_sidecar(
         sidecar_path, graph_footer=graph_footer, target_version=target_version,
@@ -248,6 +249,8 @@ def _build_or_load_sidecar(
                 raise ValueError(f"Target tensor shape mismatch for {name}")
             raw_array = tensor.reshape(-1).view(torch.uint8).numpy().reshape(-1)
             raw = memoryview(raw_array).cast("B")
+            if len(raw) <= 0:
+                raise ValueError(f"W16.9 GPU chunk hashing does not accept empty tensor {name}")
             full_sha = hashlib.sha256(raw).hexdigest()
             expected_sha = expected_hashes[name]
             if full_sha != expected_sha:
@@ -257,7 +260,7 @@ def _build_or_load_sidecar(
                 )
             offset = len(digest_blob)
             chunk_count = 0
-            chunk_digests = _chunk_sha256_list(raw, int(chunk_bytes))
+            chunk_digests = _chunk_sha256_list(raw, chunk_bytes)
             for chunk_digest in chunk_digests:
                 digest_blob.extend(chunk_digest)
             chunk_count = len(chunk_digests)
@@ -278,7 +281,7 @@ def _build_or_load_sidecar(
         "version": 1,
         "graph_footer_sha256": graph_footer,
         "target_version": target_version,
-        "chunk_bytes": int(chunk_bytes),
+        "chunk_bytes": chunk_bytes,
         "source_name": target_source.name,
         "source_bytes": int(source_stat.st_size),
         "source_mtime_ns": int(source_stat.st_mtime_ns),
@@ -358,11 +361,27 @@ def _verify_gpu_chunk_hashes(
     record = _SIDECAR["manifest"]["tensors"].get(tensor_name)
     if record is None:
         raise KeyError(f"No target chunk-hash record for tensor {tensor_name}")
-    if int(record["tensor_bytes"]) != int(resident_bytes.numel()):
+    chunk = _validate_chunk_bytes(chunk_bytes)
+    tensor_bytes = int(record["tensor_bytes"])
+    if tensor_bytes != int(resident_bytes.numel()):
         raise ValueError(f"GPU hash input size differs from target source for {tensor_name}")
     count = int(record["chunk_count"])
+    expected_count = _expected_chunk_count(tensor_bytes, chunk)
+    if count != expected_count:
+        raise ValueError(
+            f"Sidecar chunk count mismatch for {tensor_name}: {count} != {expected_count}"
+        )
+    if int(_SIDECAR["manifest"].get("chunk_bytes", -1)) != chunk:
+        raise ValueError("GPU hash chunk size differs from the validated sidecar")
     start = int(record["digest_offset"])
-    raw_hashes = _SIDECAR["digest_blob"][start:start + count * 32]
+    if start < 0:
+        raise ValueError(f"Negative sidecar digest offset for {tensor_name}")
+    end = start + count * 32
+    if end > len(_SIDECAR["digest_blob"]):
+        raise ValueError(f"Truncated sidecar digest table for {tensor_name}")
+    raw_hashes = _SIDECAR["digest_blob"][start:end]
+    if len(raw_hashes) != count * 32:
+        raise ValueError(f"Incomplete sidecar digest table for {tensor_name}")
     expected_np = np.frombuffer(raw_hashes, dtype=np.uint8).copy().reshape(count, 32)
     expected_gpu = torch_mod.from_numpy(expected_np).to(device=resident_bytes.device, non_blocking=False)
     started = time.perf_counter()
@@ -533,9 +552,10 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     target_source = Path(args.target_source).resolve()
     report_path = Path(args.report).resolve()
     sidecar_path = report_path.with_name("rfs_w16_9_target_chunk_hashes.rfsih")
-    chunk_bytes = int(args.hash_chunk_kib) * 1024
-    if chunk_bytes < 1024 or chunk_bytes % 64:
-        raise ValueError("--hash-chunk-kib must be >=1 and resolve to a 64-byte multiple")
+    hash_chunk_kib = int(args.hash_chunk_kib)
+    if hash_chunk_kib < 1:
+        raise ValueError("--hash-chunk-kib must be >=1")
+    chunk_bytes = _validate_chunk_bytes(hash_chunk_kib * 1024)
 
     toolchain = _cuda_toolchain_status()
     backend = _load_cuda_sha256_backend() if args.integrity_backend in {"auto", "gpu_sha256"} else None
