@@ -156,7 +156,8 @@ try {
             "experiments\w16_10_runtime_hardening\test_w16_10_torch_executor_integration.py",
             "experiments\w16_10_runtime_hardening\test_w16_10_e1_rfs2_production_bridge.py",
             "experiments\w16_10_runtime_hardening\test_w16_10_e2_gpu_accelerated_bridge.py",
-            "experiments\w16_10_runtime_hardening\test_w16_10_e3_source_bundle.py"
+            "experiments\w16_10_runtime_hardening\test_w16_10_e3_source_bundle.py",
+            "experiments\w16_10_runtime_hardening\test_w16_10_e3_runtime_guards.py"
         )
         foreach ($TestFile in $BaselineTests) {
             Write-Output "RUN $TestFile"
@@ -181,8 +182,8 @@ try {
 
         Write-Output "============================================================"
         Write-Output "RFS2_W16_10_E3_CUDA_RESULT=PASS"
-        Write-Output "E=12 tests expected; E1=5; E2=5; E3 source=1; E3 CUDA vectors=8; E3 W16.9 strict integration=1"
-        Write-Output "CUDA extension compile/load and real GPU vectors completed."
+        Write-Output "E=12; E1=5; E2=5; E3 source=1; E3 runtime guards=6; E3 CUDA vectors=8; E3 strict integration=3; TOTAL=40"
+        Write-Output "CUDA extension compile/load, real GPU vectors, strict integration, sidecar guards and overflow checks completed."
         Write-Output "LOG=$Log"
         Write-Output "============================================================"
     } finally {
