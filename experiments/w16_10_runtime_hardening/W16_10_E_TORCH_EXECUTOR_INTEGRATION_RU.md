@@ -1,6 +1,6 @@
 # W16.10-E — PyTorch Executor / Generation integration seam
 
-**Статус:** implementation committed to `rfs2/w16-10-e-torch-executor-integration`; dedicated PyTorch + Transformers CI run pending.  
+**Статус:** CI PASS 10/10 (Python 3.11.18, PyTorch 2.5.1 CPU, Transformers 4.46.3; [GitHub Actions run 50271925711](https://github.com/YearOR365/RFS2_Prototype/actions/runs/50271925711)). Windows user run pending.  
 **Предыдущий этап:** W16.10-D Serving Generation Isolation, 24/24 локальных теста пользователя PASS и отдельный CI PASS.
 
 ## Что добавлено
