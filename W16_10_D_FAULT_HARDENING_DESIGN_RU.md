@@ -600,3 +600,10 @@ Authoring-host test execution: Python 3.13.5; 6/6 test methods passed, exit code
 User-run D09/D10 JSON timestamp 2026-12-18T07:38:32.098588+00:00: **PASS_D09_D10_COORDINATOR_PROTOTYPE**, 6/6, zero failures/errors, exit 0. This verifies the isolated standard-library prototype on the target Windows/Python 3.11.9 environment; it does not constitute production Runtime/serving acceptance.
 
 A subsequent isolated D11 prototype increment adds expected-generation CAS for concurrent switch requests, generation leases, and retired-generation tracking. Four D11 tests were added (same-base concurrent requests have one winner; old generation stays pinned until lease release; leased reader sees one generation across publication; stale request can rebase). The 10-test runner is prepared; D11 remains USER RUN REQUIRED / NOT ACCEPTED. Published payload immutability remains a caller contract; executor lease integration and concurrent Reader operations are not covered. D12 destruction/retry queue and D14 idempotent commit remain open.
+
+
+## D09/D10/D11 user Windows prototype result — 2026-12-18
+
+The user-run JSON report at 2026-12-18T07:44:26.280963+00:00 returned \`PASS_D09_D10_D11_COORDINATOR_PROTOTYPE\`, 11/11 tests, zero failures/errors, exit code 0. This includes D09 cancel/drain/cleanup, D10 cancel/commit arbitration, and D11 expected-generation CAS, old-generation pinning, consistent leased snapshot, stale-request rebase and concurrent idempotent lease close.
+
+Scope remains an isolated standard-library prototype only: no production Runtime changes, no W16.5–W16.9 integration, no Executor snapshot/lease integration, no proof of immutable PyTorch tensor storage, and no concurrent Reader I/O/cache test. D09–D11 are prototype-level PASS; production acceptance remains open pending actual serving/executor integration. D12 retirement cleanup and D14 duplicate-commit idempotency remain next.
