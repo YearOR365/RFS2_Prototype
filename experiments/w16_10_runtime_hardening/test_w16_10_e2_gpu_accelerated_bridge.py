@@ -178,16 +178,20 @@ class RFS2E2AcceleratedBridgeTests(unittest.TestCase):
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA device unavailable")
     def test_w16_9_auto_fallback_is_explicit_and_strict_mode_fails_closed(self):
         base = copy.deepcopy(self.base_model).cuda().eval()
-        runtime, result, resident = self._build(
-            "w16_9_auto",
-            model=base,
-        )
+        previous_error = w169._EXTENSION_ERROR
+        with mock.patch.object(w169, "_load_cuda_sha256_backend", return_value=None):
+            w169._EXTENSION_ERROR = "forced unavailable for deterministic fallback test"
+            runtime, result, resident = self._build(
+                "w16_9_auto",
+                model=base,
+            )
         try:
             self.assertEqual(result.backend_selected, "w16_7_gpu_strict")
             self.assertTrue(result.backend_fallback_reason)
             self.assertTrue(result.oracle_compare_report["ok"])
         finally:
             runtime.close()
+            w169._EXTENSION_ERROR = previous_error
 
         strict_base = copy.deepcopy(self.base_model).cuda().eval()
         strict_runtime = ServingGenerationRuntime(_artifact("base", strict_base))
