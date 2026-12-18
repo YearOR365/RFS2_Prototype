@@ -617,3 +617,18 @@ After the user's D09/D10/D11 Windows prototype PASS (11/11), an isolated D12/D14
 - New combined probe reruns all D09/D10/D11 tests and adds D12 cleanup fail/retry, cleanup deferred by active lease, no-callback retirement, duplicate commit, concurrent duplicate commit, and ID collision cases.
 
 Combined Windows BAT and report harness are prepared. D12/D14 have NOT been run yet. Expected suite: 19 methods. Process-restart exactly-once is not claimed; payload immutability, production Executor integration and concurrent Reader I/O remain outside prototype scope.
+
+
+## User Windows run result — D09/D10/D11/D12/D14: PASS
+
+User JSON timestamp: 2026-12-18T07:53:49.072075+00:00. Result: `PASS_D09_D10_D11_D12_D14_COORDINATOR_PROTOTYPE`; 19 tests, 0 failures, 0 errors, exit code 0.
+
+- **D09:** abort drains active worker leases before staging release; cancel checkpoints preserve Base; cleanup failure fails closed and retains staging reference.
+- **D10:** cancel/commit arbitration passes cancel-wins, commit-wins and barrier-driven contention.
+- **D11:** one of two same-Base switch requests wins CAS; generation lease pins old version through publication; reader lease remains on one generation; stale request can rebase; concurrent lease close is idempotent.
+- **D12:** post-commit cleanup failure leaves Target active and records retryable cleanup state; cleanup waits for old-generation lease release; explicit retry succeeds without a second commit.
+- **D14:** duplicate commit returns one stored result (including concurrent duplicate callers); commit count stays one; transaction-ID reuse with missing fingerprint, changed fingerprint, changed Target or changed Base is rejected.
+
+The report explicitly scopes this to an isolated standard-library CPU prototype: no production source changes, no W16.5–W16.9 integration, no CUDA/archive/inference path, no serving atomicity claim, no concurrent Reader file-cursor/cache test, and no durable exactly-once across process restart. Published payloads remain caller-required to be immutable.
+
+**Prototype matrix status:** D09/D10/D11/D12/D14 are now USER-WINDOWS-PASS at prototype level. Production acceptance remains open pending a reviewed Executor adapter that pins one immutable generation lease for the entire inference request, plus actual runtime/Reader concurrency and GPU/on-disk parity tests.
