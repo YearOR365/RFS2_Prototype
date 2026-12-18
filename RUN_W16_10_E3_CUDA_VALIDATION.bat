@@ -26,11 +26,12 @@ rem Initialize MSVC through VsDevCmd. Calling vcvars64.bat directly can
 rem leave VSINSTALLDIR stale, so NVCC builds an invalid path to vcvars64.bat.
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 set "VSINSTALL="
-if not exist "%VSWHERE%" (
-    echo ERROR: Visual Studio Installer vswhere.exe was not found.
-    set "RC=6"
-    goto :finish
-)
+rem Use a simple IF/GOTO here: Program Files (x86) must not be expanded inside an IF block.
+if exist "%VSWHERE%" goto :vswhere_found
+echo ERROR: Visual Studio Installer vswhere.exe was not found.
+set "RC=6"
+goto :finish
+:vswhere_found
 for /f "usebackq tokens=*" %%V in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%V"
 if not defined VSINSTALL (
     echo ERROR: No Visual Studio instance with VC x86/x64 tools was found.
@@ -38,11 +39,12 @@ if not defined VSINSTALL (
     goto :finish
 )
 set "VSDEVCMD=%VSINSTALL%\Common7\Tools\VsDevCmd.bat"
-if not exist "%VSDEVCMD%" (
-    echo ERROR: VsDevCmd.bat was not found: %VSDEVCMD%
-    set "RC=8"
-    goto :finish
-)
+rem The Visual Studio install path may also contain (x86); avoid a parenthesized IF block.
+if exist "%VSDEVCMD%" goto :vsdevcmd_found
+echo ERROR: VsDevCmd.bat was not found: %VSDEVCMD%
+set "RC=8"
+goto :finish
+:vsdevcmd_found
 echo [INFO] Initializing MSVC x64 environment through VsDevCmd...
 call "%VSDEVCMD%" -arch=x64 -host_arch=x64
 if errorlevel 1 (
