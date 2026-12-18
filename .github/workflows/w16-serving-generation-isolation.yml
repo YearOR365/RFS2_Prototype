@@ -25,10 +25,10 @@ jobs:
         run: |
           mkdir -p isolated
           curl --fail --silent --show-error --location \
-            "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/6962bbececf7e26f969bc3417b2ac8a15022611ccf7650c12b12c0bf346038bc/experiments/w16_10_runtime_hardening/w16_10_serving_generation_isolation.py" \
+            "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/9f077d52570a944ebd9e905f3edbdd5fe0aaeb4fc6f62f7170cae989c5a1d6d1/experiments/w16_10_runtime_hardening/w16_10_serving_generation_isolation.py" \
             --output isolated/w16_10_serving_generation_isolation.py
           curl --fail --silent --show-error --location \
-            "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/6962bbececf7e26f969bc3417b2ac8a15022611ccf7650c12b12c0bf346038bc/experiments/w16_10_runtime_hardening/test_w16_10_serving_generation_isolation.py" \
+            "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/9f077d52570a944ebd9e905f3edbdd5fe0aaeb4fc6f62f7170cae989c5a1d6d1/experiments/w16_10_runtime_hardening/test_w16_10_serving_generation_isolation.py" \
             --output isolated/test_w16_10_serving_generation_isolation.py
       - name: Compile prototype and tests
         working-directory: isolated
