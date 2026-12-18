@@ -184,7 +184,8 @@ def _validate_cached_sidecar(
         # Require a packed, non-overlapping digest table with exact coverage.
         cursor = 0
         total_chunks = 0
-        for name, expected in expected_hashes.items():
+        for name in sorted(expected_hashes):
+            expected = expected_hashes[name]
             record = tensors[name]
             if not isinstance(record, dict) or record.get("tensor_sha256") != expected:
                 return None
