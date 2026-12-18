@@ -613,7 +613,7 @@ Scope remains an isolated standard-library prototype only: no production Runtime
 
 After the user's D09/D10/D11 Windows prototype PASS (11/11), an isolated D12/D14 extension was added:
 - D12 post-commit old-generation cleanup is attempted outside the publication lock and only after lease count reaches zero; failures retain the generation and callback, expose attempt/error metadata, and can be retried without undoing Target commit.
-- D14 stores one process-local CommitOutcome by transaction ID; duplicate commit returns the same result without incrementing commit count; request fingerprint binds expected Base generation, Target version and optional caller-supplied content digest; mismatched reuse raises TransactionIdCollision.
+- D14 stores one process-local CommitOutcome by transaction ID; duplicate commit returns the same result without incrementing commit count; request fingerprint binds expected Base generation, Target version and mandatory caller-supplied request/content fingerprint when a transaction ID is explicit; mismatched reuse raises TransactionIdCollision.
 - New combined probe reruns all D09/D10/D11 tests and adds D12 cleanup fail/retry, cleanup deferred by active lease, no-callback retirement, duplicate commit, concurrent duplicate commit, and ID collision cases.
 
 Combined Windows BAT and report harness are prepared. D12/D14 have NOT been run yet. Expected suite: 19 methods. Process-restart exactly-once is not claimed; payload immutability, production Executor integration and concurrent Reader I/O remain outside prototype scope.
