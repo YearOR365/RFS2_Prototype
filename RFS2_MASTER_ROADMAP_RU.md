@@ -266,7 +266,7 @@ Tile8 и LM Head Last Token остаются backend оптимизациями 
 
 Работаем в таком порядке:
 
-1. **Завершить применимую часть W16.10-D fault matrix:** изолированно проверить D01–D08 и зафиксировать результаты каждого теста; D13 уже имеет guarded patch + CPU/GPU evidence; D-B-01 имеет CPU, GPU и on-disk Writer/Reader/rollback evidence.
+1. **Завершить применимую часть W16.10-D fault matrix:** следующий конкретный прогон — D01/D02/D03/D07/D08 через `RUN_W16_10_D_READER_WORKER_FAULT_PROBES.bat`; затем отдельно D04/D05/D06. D13 уже имеет guarded patch + CPU/GPU evidence; D-B-01 имеет CPU, GPU и on-disk Writer/Reader/rollback evidence.
 2. **Спроектировать недостающие transaction seams для D09–D12 и D14:** cancellation, commit arbitration, concurrent switch serialization, cleanup-after-commit и idempotent commit. До появления API не ставить PASS; явно документировать NOT APPLICABLE / NOT TESTED.
 3. **Повторить W16.9 baseline и закрыть instrumentation gaps:** cold archive open, Base load, first materialization, Base→Target switch, warm switch, provenance/strict readback и inference parity на одинаковом hardware/checkpoint.
 4. **После fault acceptance и performance measurements выбрать одно узкое место** и исправлять только его, повторяя полный integrity/parity regression.
