@@ -508,3 +508,27 @@ AST inventory 56 Python file blocks доступного snapshot не обна�
 - `experiments/w16_10_runtime_hardening/W16_10_D_EXECUTOR_SOURCE_INVENTORY_RU.md`
 
 Следующий шаг — запуск BAT на актуальном локальном проекте и проверка pinned W16.5–W16.9 hashes, candidate Executor/inference entrypoints, model mutation sites и Reader I/O. До этого production patch не писать. Отдельная Target model/executor instance в private staging остаётся обязательной гипотезой публикации; её нужно привязать к фактическому Executor entrypoint и затем проверить real PyTorch/CUDA forward, KV-cache consistency, parity и concurrent request retention.
+
+
+## Addendum — Executor Source Trace preparation (2026-12-18)
+
+Пользователь загрузил локальный read-only inventory:
+\`w16_10_executor_source_inventory_20261218_081319.json\`.
+
+Фактические SHA W16.5–W16.9 совпали с закреплёнными значениями. Первоначальный флаг \`all_pinned_w16_5_to_w16_9_sources_match=false\` вызван неверными именами W16.5/W16.6 в pin table; в source inventory runner пути исправлены на \`w16_5_adaptive_delta_runtime.py\` и \`w16_6_pinned_transfer_runtime.py\`.
+
+Трассировка доступного source snapshot подтверждает:
+- W16.2 загружает Base и Target в один model object: \`_load_model_from_recursive_graph()\` последовательно вызывает \`parameter.copy_()\`; вызовы Base load / inference / Target load / inference расположены в \`run()\`.
+- W15.12 строит одну модель, применяет Target XOR к существующему объекту и запускает Target inference на том же объекте.
+- W15.12 DynamicCache создаётся внутри одного \`_gpu_prefill_and_greedy_decode()\` и повторно используется в decode шагах этого прогона. Это не доказательство request-scoped serving cache lifecycle.
+- W16.5 \`_decode_group_kind()\` выполняет file \`seek/read\` вызывающим потоком до \`executor.submit()\`; worker pool декодирует уже прочитанные bytes. Нельзя называть этот конкретный worker pool причиной конкурентного перемещения file cursor.
+- Независимые concurrent операции на одном Reader всё ещё не доказаны безопасными: Reader владеет общим file object, mutable cache/stats; class-local lock around compound seek/read не обнаружен в inspected snapshot.
+
+Добавлены:
+- \`experiments/w16_10_runtime_hardening/w16_10_executor_source_trace.py\`
+- \`experiments/w16_10_runtime_hardening/RUN_W16_10_D_EXECUTOR_SOURCE_TRACE.bat\`
+- \`experiments/w16_10_runtime_hardening/W16_10_D_EXECUTOR_SOURCE_TRACE_RU.md\`
+
+Trace runner проверяет текущие локальные файлы, включая D-B-01 W16.7 и W16.9, используя фактические имена и expected hashes. Source snapshot на \`main\` датирован 2026-12-17 и не заменяет проверку текущего локального patched W16.7.
+
+**Статус:** trace runner добавлен в working branch; запуск на локальном проекте и JSON report ещё требуются. Production integration остаётся NOT ACCEPTED. \`main\` не менялся.
