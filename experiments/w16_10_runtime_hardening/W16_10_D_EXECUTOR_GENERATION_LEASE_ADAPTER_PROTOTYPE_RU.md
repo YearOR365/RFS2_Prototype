@@ -1,11 +1,11 @@
 # W16.10-D — Request-scoped Executor GenerationLease adapter prototype
 
-**Status:** IMPLEMENTED IN ISOLATED STDLIB PROTOTYPE / USER RUN REQUIRED / NOT PRODUCTION INTEGRATED  
+**Status:** USER-RUN PASS — 27/27 (2026-12-18T08:02:06.866976Z) / ISOLATED STDLIB PROTOTYPE / NOT PRODUCTION INTEGRATED  
 **Branch:** rfs2/w16-10-d-fault-hardening
 
 ## 1. Purpose
 
-D09/D10/D11/D12/D14 transaction-coordinator prototype tests passed on the user's Windows/Python 3.11.9 environment (19/19). The next missing boundary is making an inference request consume one specific model generation from beginning to end.
+D09/D10/D11/D12/D14 transaction-coordinator prototype passed on the user's Windows/Python 3.11.9 environment (19/19). This increment adds the next isolated boundary: one inference request consumes one specific model generation from beginning to end. The combined 27-test suite has now passed on the user's machine.
 
 This increment adds a generic request-scoped adapter around the prototype Coordinator. It does not bind to the real PyTorch Executor or modify W16.5–W16.9.
 
@@ -44,6 +44,8 @@ The combined probe reruns all 19 D09/D10/D11/D12/D14 tests and adds eight Execut
 8. unsupported awaitable is rejected without leaking the lease.
 
 Expected suite size: **27 test methods**.
+
+User-run report: `2026-12-18T08:02:06.866976+00:00`, `PASS_EXECUTOR_GENERATION_LEASE_ADAPTER_PROTOTYPE`, 27 tests, 0 failures, 0 errors, exit code 0. All 19 D09–D14 tests and all 8 adapter tests passed.
 
 Runner:
 \`RUN_W16_10_D_EXECUTOR_GENERATION_LEASE_ADAPTER_PROTOTYPE.bat\`
@@ -84,4 +86,13 @@ The original W16.2 file is available in the repository snapshot:
 
 No production source, local model checkpoint, archive, or \`main\` branch was modified. The current work adds only an isolated experiment module, tests, BAT runner and documentation.
 
-D09/D10/D11/D12/D14 remain PASS at isolated prototype level based on the user's 19/19 Windows report. The Executor adapter prototype is prepared and awaits the user's 27-test Windows run. Production serving-level atomic inference remains NOT ACCEPTED until the actual Executor and Reader are integrated with immutable per-generation storage and validated with real inference/parity tests.
+D09/D10/D11/D12/D14 remain PASS at isolated prototype level based on the user's 19/19 Windows report. The Executor GenerationLease adapter is now PASS at isolated prototype level based on the user's 27/27 Windows report. This does not certify production serving-level atomic inference: no real PyTorch Executor, immutable tensor storage, concurrent Reader I/O, CUDA forward, KV-cache behavior, or model-generation retirement was tested. Production acceptance remains NOT ACCEPTED until the actual Executor and Reader are integrated with immutable per-generation storage and validated with real inference/parity and concurrency tests.
+
+
+## 7. Next boundary — current local Executor inventory
+
+The available main-branch source snapshot is a diagnostic W16.2/W15.12 path, not a general serving Executor. Its loader sequentially mutates one existing model with `parameter.copy_()`. A request lease around that same mutable model cannot prevent mixed-version observations. A read-only local source inventory runner has therefore been prepared:
+
+`RUN_W16_10_D_EXECUTOR_SOURCE_INVENTORY.bat`
+
+It inventories the user's current source tree, checks pinned W16.5–W16.9 hashes, and reports candidate inference/Executor entrypoints, model mutation sites, and Reader I/O calls. It does not import RFS2, execute CUDA/model code, or modify source. Production integration design must use that exact local inventory rather than assuming the historical W16.2 diagnostic runner is the serving entrypoint.
