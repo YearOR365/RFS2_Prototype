@@ -15,7 +15,7 @@ if not exist "%ROOT%\experiments\w16_10_runtime_hardening" set "ROOT=C:\Users\Ad
 set "WORK=%TEMP%\rfs2_w16_10_e_cuda_retest"
 set "REPORTS=%ROOT%\experiments\w16_10_runtime_hardening\reports"
 set "LOG=%USERPROFILE%\Desktop\RFS2_W16_10_E_CUDA_RETEST_STARTUP.log"
-set "BASE=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/PLACEHOLDER_SNAPSHOT/experiments/w16_10_runtime_hardening"
+set "BASE=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/951de5946db619ac369c024e891305ea65f7be7ac4a1ec7ea5aadd1caf55e6e9/experiments/w16_10_runtime_hardening"
 set "PY="
 
 for %%P in ("%ROOT%\.venv\Scripts\python.exe" "%USERPROFILE%\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe" "%LOCALAPPDATA%\Programs\Python\Python311\python.exe") do if not defined PY if exist "%%~P" set "PY=%%~P"
