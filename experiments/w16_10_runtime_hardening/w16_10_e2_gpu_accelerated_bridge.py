@@ -514,9 +514,24 @@ def build_rfs2_e2_target_generation(
                 item for item in apply_report.get("tensor_reports", [])
                 if str(item.get("parameter_device", "")).startswith("cuda")
             ]
-            bad_readbacks = [item.get("tensor") for item in gpu_reports if int(item.get("device_to_host_bytes", -1)) != 0]
-            if bad_readbacks:
-                raise RFS2E2Error("W16.8 provenance path performed unexpected target D2H transfer: " + ", ".join(map(str, bad_readbacks[:8])))
+            bad_items = [item for item in gpu_reports if int(item.get("device_to_host_bytes", -1)) != 0]
+            if bad_items:
+                diagnostic_keys = (
+                    "tensor", "device_to_host_bytes", "host_to_device_bytes",
+                    "transfer_mode", "update_mode", "cuda_xor_kernel_count",
+                    "gpu_xor_kernel_count", "gpu_xor_applied",
+                    "target_integrity_chain_verified",
+                    "target_sha256_verified_before_commit",
+                    "resident_base_sha256_verified",
+                )
+                details = [
+                    {key: item.get(key) for key in diagnostic_keys if key in item}
+                    for item in bad_items[:8]
+                ]
+                raise RFS2E2Error(
+                    "W16.8 provenance path reported non-zero device_to_host_bytes; "
+                    "per-tensor diagnostics=" + json.dumps(details, sort_keys=True)
+                )
 
         _assert_model_guard_unchanged(base_artifact.model, base_guard)
         archive_sha_after = _sha256_file(archive)
