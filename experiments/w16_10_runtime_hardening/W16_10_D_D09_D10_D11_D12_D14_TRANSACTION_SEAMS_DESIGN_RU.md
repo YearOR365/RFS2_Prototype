@@ -1,6 +1,6 @@
 # W16.10-D — D09/D10/D11/D12/D14: design transaction seams
 
-**Статус:** DESIGN PROPOSAL / NOT IMPLEMENTED / NOT TESTED  
+**Статус:** DESIGN PROPOSAL; D09/D10 ISOLATED PROTOTYPE WINDOWS PASS; D11 PROTOTYPE IMPLEMENTED / USER RUN REQUIRED; PRODUCTION INTEGRATION NOT ACCEPTED  
 **Ветка:** `rfs2/w16-10-d-fault-hardening`  
 **Scope:** transaction cancellation, commit arbitration, concurrent switch requests, cleanup-after-commit и duplicate commit.
 
@@ -262,8 +262,11 @@ The isolated coordinator module now has:
 - a retired-generation registry which keeps old generation handles reachable until lease count is zero;
 - an explicit retirement snapshot for observability.
 
-Four D11 CPU tests have been added: exactly one winner for two competing requests based on the same generation; old generation retained while a lease is active; a reader lease observes the same generation across concurrent publication; and explicit stale-request rebase onto the newly active generation.
+Five D11 CPU tests have been added: exactly one winner for two competing requests based on the same generation; old generation retained while a lease is active; a reader lease observes the same generation across concurrent publication; and explicit stale-request rebase onto the newly active generation.
 
-Runner: \`RUN_W16_10_D_D09_D10_D11_GENERATION_LEASE_PROTOTYPE.bat\`. Expected suite size: 10 test methods total (D09/D10 six + D11 four).
+Runner: \`RUN_W16_10_D_D09_D10_D11_GENERATION_LEASE_PROTOTYPE.bat\`. Expected suite size: 11 test methods total (D09/D10 six + D11 five).
 
 **D11 status: IMPLEMENTED IN ISOLATED PROTOTYPE / USER RUN REQUIRED / NOT ACCEPTED.** D11 has not yet been executed on the user's Windows environment. Published payload immutability is a caller contract only; the prototype does not freeze PyTorch tensors, integrate an executor lease, or test concurrent Reader file cursor/cache operations. The retired registry only tracks eligible generations; D12 must implement actual cleanup, retry, and warning semantics. D14 idempotent commit remains unimplemented.
+
+
+D11 implementation detail: GenerationLease now protects its one-time close transition with a per-lease lock. The D11 suite includes two concurrent close callers and requires only one generation lease decrement. Runner pin updated to the same commit containing both the coordinator and tests.
