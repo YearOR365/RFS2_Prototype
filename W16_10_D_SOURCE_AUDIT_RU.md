@@ -407,3 +407,12 @@ A dedicated retry launcher `RUN_W16_10_D04_RETRY_WITH_MSVC_ENV.bat` was added. I
 Overall `PASS_D04_D05_D06`, exit code 0. This supersedes the earlier report in which D04 was BLOCKED by compiler discovery. The successful run demonstrates that the compiled CUDA extension was available and KAT-tested.
 
 The currently demonstrated user-run cases are D01/D02/D03/D04/D05/D06/D07/D08. W16.10-D as a whole remains INCOMPLETE: D09–D12/D14 have missing APIs/seams; D13 and D-B-01 have limited, separately scoped evidence. Do not represent those remaining cases as PASS.
+
+
+## D09/D10 coordinator prototype — source/implementation boundary
+
+The W16.10-D experiment branch does not contain the \`rfs2/\` runtime source directory; the W16.5–W16.9 source identities exist in user-run reports but the corresponding files are not available as tracked source on this branch for a safe integration patch. Therefore the first D09/D10 implementation increment is deliberately isolated under \`experiments/w16_10_runtime_hardening/\`.
+
+The prototype introduces a process-local transaction state, cancel checkpoints, in-flight work leases, abort/drain before staging cleanup, one shared lock for cancel/commit arbitration, and a single generation pointer replacement. Host tests passed 6/6 on Python 3.13.5. Coverage includes cleanup-failure fail-closed behavior and a barrier-driven contention test.
+
+This is not a production integration: payload immutability is a caller contract; executor lease/refcount, inference snapshot consistency, storage retirement, process-persistent journal, and Reader concurrency are absent. The user's Windows/Python 3.11.9 run is still required. D09/D10 production acceptance remains OPEN; D11/D12/D14 remain NOT IMPLEMENTED / NOT TESTED. No W16.5–W16.9 source, user archive, checkpoint, or \`main\` was changed.
