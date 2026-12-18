@@ -70,3 +70,12 @@ User JSON timestamp: 2026-12-18T07:44:26.280963+00:00. Result: \`PASS_D09_D10_D1
 Scope is explicitly stdlib-only and isolated: no W16.5–W16.9 integration, no production runtime modification, no serving inference atomicity claim, no concurrent Reader file cursor test. Published payloads must remain immutable by caller contract. D12 cleanup manager is not yet implemented.
 
 D09/D10/D11 prototype compatibility validation is now complete on the user's Windows/Python 3.11.9 environment. Production/executor acceptance remains open.
+
+
+## User Windows run result — D09/D10/D11: PASS
+
+User JSON timestamp: 2026-12-18T07:44:26.280963+00:00. Result PASS_D09_D10_D11_COORDINATOR_PROTOTYPE; 11 tests, zero failures/errors, exit code 0.
+
+D09 covers cancellation checkpoints, worker drain before staging release, and fail-closed cleanup failure. D10 covers both cancel/commit winners and barrier race. D11 covers one winner among same-Base concurrent switch requests, Base generation pinning while leased, stable reader snapshot across publication, explicit stale request rebase, and thread-safe concurrent idempotent lease close.
+
+This is an isolated stdlib prototype PASS only. It does not establish production Executor integration, immutable tensor enforcement, or concurrent Reader I/O. D12/D14 are now the next isolated prototype increment and remain USER RUN REQUIRED.
