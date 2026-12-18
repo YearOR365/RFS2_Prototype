@@ -353,7 +353,11 @@ class ServingGenerationRuntime:
         if stale or alias:
             if retire_id is not None:
                 self._try_retire(retire_id)
-            self._dispose_staging(build_id, candidate)
+            # The rejected candidate may share its model or Executor object with a
+            # live generation. Never call dispose_model on a potentially shared object.
+            # The caller remains responsible for any private candidate resources.
+            if not alias:
+                self._dispose_staging(build_id, candidate)
             if alias:
                 raise ServingError("Target must use a private model and Executor instance")
             if cancelled:
