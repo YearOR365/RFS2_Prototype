@@ -3,6 +3,7 @@
 Stdlib-only architecture probe. It does not import or modify RFS2/PyTorch.
 """
 from __future__ import annotations
+from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import Condition, Lock, RLock
 from typing import Any, Callable, Optional
@@ -58,6 +59,8 @@ class _Build:
     base_id: int
     target: str
     active: bool = True
+    workers: int = 0
+    cancel_requested: bool = False
 
 
 class RequestLease:
@@ -117,6 +120,13 @@ class BuildTicket:
     def cancel(self) -> None:
         self._runtime._cancel_build(self.build_id)
 
+    def work(self):
+        """Pin the Base while a builder worker reads it; always use as a context manager."""
+        return self._runtime._build_work(self.build_id)
+
+    def checkpoint(self) -> None:
+        self._runtime._build_checkpoint(self.build_id)
+
     def __enter__(self) -> "BuildTicket":
         return self
 
@@ -173,9 +183,41 @@ class ServingGenerationRuntime:
     def _build_base(self, build_id: str) -> ServingArtifact:
         with self._cv:
             build = self._builds.get(build_id)
-            if build is None or not build.active:
+            if build is None or not build.active or build.cancel_requested:
                 raise BuildCancelled("build ticket is no longer active")
             return self._records[build.base_id].artifact
+
+    @contextmanager
+    def _build_work(self, build_id: str):
+        with self._cv:
+            build = self._builds.get(build_id)
+            if build is None or not build.active or build.cancel_requested:
+                raise BuildCancelled("build was cancelled before worker start")
+            build.workers += 1
+            base = self._records[build.base_id].artifact
+        retire_id = None
+        try:
+            yield base
+        finally:
+            with self._cv:
+                build = self._builds.get(build_id)
+                if build is not None:
+                    build.workers -= 1
+                    if build.workers < 0:
+                        raise ServingError("build worker counter underflow")
+                    if build.cancel_requested and build.workers == 0:
+                        retire_id = build.base_id
+                        self._release_builder_locked(build)
+                        self._builds.pop(build_id, None)
+                self._cv.notify_all()
+            if retire_id is not None:
+                self._try_retire(retire_id)
+
+    def _build_checkpoint(self, build_id: str) -> None:
+        with self._cv:
+            build = self._builds.get(build_id)
+            if build is None or not build.active or build.cancel_requested:
+                raise BuildCancelled("build cancellation observed at checkpoint")
 
     def acquire_request(self) -> RequestLease:
         with self._cv:
@@ -271,6 +313,7 @@ class ServingGenerationRuntime:
 
         with self._cv:
             build = self._builds.get(build_id)
+            alias = False
             if build is None or not build.active or build.cancel_requested or self._closed:
                 stale = True
             elif self._active != build.base_id:
@@ -280,7 +323,6 @@ class ServingGenerationRuntime:
                 alias = True
             else:
                 stale = False
-                alias = False
             if stale or alias:
                 if build is not None and build.active and build.workers == 0:
                     self._release_builder_locked(build)
