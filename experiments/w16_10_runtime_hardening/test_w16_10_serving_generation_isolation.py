@@ -289,6 +289,34 @@ class ServingIsolationTests(unittest.TestCase):
             if not release.wait(5):
                 raise AssertionError("builder drain timed out")
 
+    def test_cancel_during_target_verification_retains_base_pin(self):
+        ticket = self.runtime.begin_build("target")
+        candidate = artifact("target")
+        entered, release = threading.Event(), threading.Event()
+        outcomes = []
+        def verifier(_):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return True
+        def publisher():
+            try:
+                ticket.publish(candidate, verifier)
+                outcomes.append("published")
+            except BuildCancelled:
+                outcomes.append("cancelled")
+        thread = threading.Thread(target=publisher)
+        thread.start()
+        self.assertTrue(entered.wait(5))
+        ticket.cancel()
+        publish(self.runtime, "winner")
+        self.assertEqual(self.disposed, [])
+        release.set()
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(outcomes, ["cancelled"])
+        self.assertEqual(self.runtime.active_version, "winner")
+        self.assertEqual(len(self.disposed), 1)
+
     def test_ticket_context_cancels_on_exception(self):
         with self.assertRaisesRegex(RuntimeError, "builder"):
             with self.runtime.begin_build("target"):
