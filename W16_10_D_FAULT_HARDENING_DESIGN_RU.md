@@ -593,3 +593,10 @@ A standard-library-only prototype was added under \`experiments/w16_10_runtime_h
 Authoring-host test execution: Python 3.13.5; 6/6 test methods passed, exit code 0. D09 tests cover cancellation checkpoints after decode/apply/integrity, work-lease draining before staging release, and fail-closed cleanup failure with staging retained for diagnosis. D10 tests cover cancel-wins, commit-wins, and a barrier-driven cancel/commit contention test over 16 fresh coordinators without sleep-based timing.
 
 **Scope boundary:** this is prototype-only host CPU evidence. It is not yet run in the user's Windows/Python 3.11.9 environment, is not integrated with W16.5–W16.9, does not pin executor/inference generation leases, and does not prove serving-level atomic publication. Production D09/D10 remain NOT ACCEPTED until Windows validation and reviewed serving/runtime integration. D11/D12/D14 remain NOT IMPLEMENTED / NOT TESTED.
+
+
+## D09/D10 Windows prototype validation and D11 generation lease prototype — 2026-12-18
+
+User-run D09/D10 JSON timestamp 2026-12-18T07:38:32.098588+00:00: **PASS_D09_D10_COORDINATOR_PROTOTYPE**, 6/6, zero failures/errors, exit 0. This verifies the isolated standard-library prototype on the target Windows/Python 3.11.9 environment; it does not constitute production Runtime/serving acceptance.
+
+A subsequent isolated D11 prototype increment adds expected-generation CAS for concurrent switch requests, generation leases, and retired-generation tracking. Four D11 tests were added (same-base concurrent requests have one winner; old generation stays pinned until lease release; leased reader sees one generation across publication; stale request can rebase). The 10-test runner is prepared; D11 remains USER RUN REQUIRED / NOT ACCEPTED. Published payload immutability remains a caller contract; executor lease integration and concurrent Reader operations are not covered. D12 destruction/retry queue and D14 idempotent commit remain open.
