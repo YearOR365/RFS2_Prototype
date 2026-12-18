@@ -129,6 +129,28 @@ try {
             throw "MSVC cl.exe is not available in this process. Install Visual Studio Build Tools C++ and rerun from a configured Developer environment."
         }
 
+        # NVCC derives the Visual Studio setup path from these environment
+        # variables. Calling vcvars64.bat directly can leave VSINSTALLDIR
+        # unset/stale, causing NVCC to construct a broken .../VC path.
+        if (-not $env:VSINSTALLDIR -or -not $env:VCINSTALLDIR -or -not $env:VCToolsInstallDir) {
+            throw "MSVC environment is incomplete. Run this BAT through Visual Studio VsDevCmd.bat (x64) before starting PowerShell."
+        }
+        $VcInstallRoot = $env:VCINSTALLDIR.TrimEnd([char]92)
+        $VcVars64 = Join-Path $VcInstallRoot "Auxiliary\Build\vcvars64.bat"
+        if (-not (Test-Path -LiteralPath $VcVars64)) {
+            throw "MSVC vcvars64.bat was not found at the path derived from VCINSTALLDIR: $VcVars64"
+        }
+        $ClCommand = Get-Command cl.exe -ErrorAction Stop
+        Write-Output "VSINSTALLDIR=$env:VSINSTALLDIR"
+        Write-Output "VCINSTALLDIR=$env:VCINSTALLDIR"
+        Write-Output "VCToolsInstallDir=$env:VCToolsInstallDir"
+        Write-Output "MSVC_CL=$($ClCommand.Source)"
+
+        # Tell setuptools/distutils to use the already initialized SDK rather
+        # than attempting another Visual Studio environment activation.
+        $env:DISTUTILS_USE_SDK = "1"
+        $env:MSSdk = "1"
+
         Write-Output "[4/5] Running E, E1, E2 and E3 source integrity suites..."
         $BaselineTests = @(
             "experiments\w16_10_runtime_hardening\test_w16_10_torch_executor_integration.py",
