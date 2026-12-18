@@ -22,6 +22,9 @@ from rfs2 import w16_6_pinned_transfer_runtime as w166
 from rfs2 import w16_7_gpu_delta_runtime as w167
 from rfs2 import w16_8_gpu_resident_runtime as w168
 from rfs2 import w16_9_gpu_integrity_runtime as w169
+from rfs2.w16_5_adaptive_delta_runtime import (
+    _apply_recursive_version_to_model as _w16_5_apply_recursive_version_to_model,
+)
 
 from w16_10_e1_rfs2_production_bridge import (
     RFS2ProductionBridgeError,
@@ -508,12 +511,12 @@ def build_rfs2_e2_target_generation(
             ]
             bad_readbacks = [item.get("tensor") for item in gpu_reports if int(item.get("device_to_host_bytes", -1)) != 0]
             if bad_readbacks:
-                raise RFS2Error("W16.8 provenance path performed unexpected target D2H transfer: " + ", ".join(map(str, bad_readbacks[:8])))
+                raise RFS2E2Error("W16.8 provenance path performed unexpected target D2H transfer: " + ", ".join(map(str, bad_readbacks[:8])))
 
         _assert_model_guard_unchanged(base_artifact.model, base_guard)
         archive_sha_after = _sha256_file(archive)
         if archive_sha_after != archive_sha_before:
-            raise RFS2Error("RFS archive changed while accelerated Target was being built")
+            raise RFS2E2Error("RFS archive changed while accelerated Target was being built")
         target_executor = executor_factory(target_model, requested_target)
         if not callable(target_executor):
             raise TypeError("executor_factory must return a callable Executor")
@@ -534,6 +537,7 @@ def build_rfs2_e2_target_generation(
             "sidecar_used": sidecar_used,
             "parameter_count": len(oracle_hashes),
             "isolation": isolation,
+            "oracle_model": oracle_model,
         })
         return ServingArtifact(
             version=requested_target,
@@ -562,7 +566,7 @@ def build_rfs2_e2_target_generation(
         if _sha256_file(archive) != build_state["archive_sha256"]:
             return False
         current = _compare_candidate_to_oracle(
-            torch_mod, candidate.model, oracle_model=build_state["oracle_model"],
+            torch_mod, candidate.model, build_state["oracle_model"],
             chunk_bytes=int(compare_chunk_bytes),
         )
         if current.get("ok") is not True:
