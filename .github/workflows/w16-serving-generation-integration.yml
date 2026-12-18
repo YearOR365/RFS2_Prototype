@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: Checkout branch snapshot
         uses: actions/checkout@v4
+        with:
+          ref: rfs2/w16-10-e-torch-executor-integration
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
