@@ -389,10 +389,12 @@ class ServingGenerationRuntime:
             self._active = None
             for rec in self._records.values():
                 rec.retired = True
-            for build in list(self._builds.values()):
+            for build_id, build in list(self._builds.items()):
                 if build.active:
-                    self._release_builder_locked(build)
-            self._builds.clear()
+                    build.cancel_requested = True
+                    if build.workers == 0:
+                        self._release_builder_locked(build)
+                        self._builds.pop(build_id, None)
             gids = list(self._records)
         for gid in gids:
             self._try_retire(gid)
