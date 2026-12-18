@@ -64,7 +64,9 @@ class ServingIsolationTests(unittest.TestCase):
             first.close(); rt.close()
 
     def test_cache_singleton_reuse_across_generations_is_rejected(self):
-        shared = {}
+        class Cache:
+            pass
+        shared = Cache()
         rt = ServingGenerationRuntime(artifact("base", cache_factory=lambda: shared))
         first = rt.acquire_request(); first.close()
         publish(rt, "target", cache_factory=lambda: shared)
