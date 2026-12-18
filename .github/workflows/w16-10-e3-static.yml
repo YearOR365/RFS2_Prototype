@@ -1,0 +1,38 @@
+name: W16.10-E3 source integrity and syntax
+
+on:
+  push:
+    branches:
+      - rfs2/w16-10-e3-gpu-sha256
+    paths:
+      - .github/workflows/w16-10-e3-static.yml
+      - experiments/w16_10_runtime_hardening/**
+      - rfs2/**
+      - RUN_W16_10_E3_CUDA_VALIDATION.bat
+      - RUN_W16_10_E3_CUDA_VALIDATION.ps1
+
+permissions:
+  contents: read
+
+jobs:
+  source-validation:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download E3 source ZIP without Git checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            "https://codeload.github.com/YearOR365/RFS2_Prototype/zip/refs/heads/rfs2/w16-10-e3-gpu-sha256" \
+            --output "$RUNNER_TEMP/rfs2-e3.zip"
+          mkdir -p "$RUNNER_TEMP/rfs2-e3"
+          unzip -q "$RUNNER_TEMP/rfs2-e3.zip" -d "$RUNNER_TEMP/rfs2-e3"
+          ROOT="$(find "$RUNNER_TEMP/rfs2-e3" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          test -n "$ROOT"
+          python3 -m compileall -q "$ROOT/rfs2" "$ROOT/experiments/w16_10_runtime_hardening"
+          python3 "$ROOT/experiments/w16_10_runtime_hardening/test_w16_10_e3_source_bundle.py"
+          python3 -m py_compile \
+            "$ROOT/experiments/w16_10_runtime_hardening/test_w16_10_e3_cuda_sha256.py"
+          test -s "$ROOT/rfs2/cuda/sha256_chunks.cpp"
+          test -s "$ROOT/rfs2/cuda/sha256_chunks.cu"
+          echo "E3_SOURCE_STATIC=PASS"
