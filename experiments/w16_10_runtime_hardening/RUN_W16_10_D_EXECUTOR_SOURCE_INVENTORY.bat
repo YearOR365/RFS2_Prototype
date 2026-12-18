@@ -43,7 +43,7 @@ if defined PYTHON_EXE (
     "%PYTHON_EXE%" --version
     echo.
     "%PYTHON_EXE%" "%SCRIPT_PATH%" --root "%PROJECT_ROOT%" --output-dir "%REPORT_DIR%" > "%LOG_FILE%" 2>&1
-    set "RC=%ERRORLEVEL%"
+    set "RC=!ERRORLEVEL!"
 ) else (
     where python >nul 2>nul
     if not errorlevel 1 (
@@ -51,7 +51,7 @@ if defined PYTHON_EXE (
         python --version
         echo.
         python "%SCRIPT_PATH%" --root "%PROJECT_ROOT%" --output-dir "%REPORT_DIR%" > "%LOG_FILE%" 2>&1
-        set "RC=%ERRORLEVEL%"
+        set "RC=!ERRORLEVEL!"
     ) else (
         where py >nul 2>nul
         if not errorlevel 1 (
@@ -59,7 +59,7 @@ if defined PYTHON_EXE (
             py -3 --version
             echo.
             py -3 "%SCRIPT_PATH%" --root "%PROJECT_ROOT%" --output-dir "%REPORT_DIR%" > "%LOG_FILE%" 2>&1
-            set "RC=%ERRORLEVEL%"
+            set "RC=!ERRORLEVEL!"
         ) else (
             echo [ERROR] Python was not found.
             echo Check the W16 virtual environment path or install Python 3.
