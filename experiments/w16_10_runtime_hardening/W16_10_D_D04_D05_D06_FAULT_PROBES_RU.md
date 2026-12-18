@@ -108,3 +108,20 @@ Run: `RUN_W16_10_D04_RETRY_WITH_MSVC_ENV.bat`
 The retry re-executes D05 and D06 as regression checks. It does not alter production source, user checkpoints/archives, or `main`. If the Visual Studio VC component is not installed, the launcher reports that explicitly instead of bypassing source checks.
 
 Status: **D05/D06 USER RUN PASS; D04 BLOCKED / MSVC-ENV RETRY PREPARED; NOT YET RUN.**
+
+
+## User retry result — 2026-12-18 07:23 UTC (D04-D06)
+
+JSON report timestamp: `2026-12-18T07:23:00.793263+00:00`. All pinned W16.5–W16.9/test source identities matched. Environment: Python 3.11.9, NumPy 1.26.4, PyTorch 2.5.1+cu121, CUDA build 12.1, NVIDIA GeForce GTX 1650, SM75. Production source and user archives/checkpoints were not modified; archive was temporary only.
+
+| Probe | User-reported result | Evidence and boundary |
+|---|---|---|
+| D04 CUDA SHA failure | **PASS** | Compiled CUDA SHA extension loaded and passed its KAT. A single injected exception occurred after self-test, at the `sha256_chunks` dispatch boundary. Tiled XOR reached expected Target hash, then recovery restored exact Base hash. `final_base_exact=true`; trust token was invalidated fail-closed (`no_trusted_source_hash`); Reader `verify_all()` passed. This tests dispatch-boundary failure after a real native extension self-test; it does not simulate an illegal native kernel access/context crash. |
+| D05 CUDA allocation OOM | **PASS** | Deterministic `torch.empty` CUDA allocation failure disabled GPU XOR and routed both tensors through W16.6. Both Target SHA-256 values matched; Reader `verify_all()` passed. This is not physical exhaustion of all VRAM. |
+| D06 host MemoryError | **PASS** | First tensor had a real CUDA Target commit before injected host `MemoryError` at W16.6 Delta `np.zeros(2097152)` staging for the second. Rollback order `second → first`; both Base SHA-256 exact; two trust tokens restored; model `RESTORED_BASE`; Reader `verify_all()` passed. |
+
+Overall: **`PASS_D04_D05_D06` / exit code 0.** The earlier MSVC PATH and C1189 preprocessor build blockers are resolved for this run; the report proves the CUDA extension was built, loaded, and KAT-tested. D04 specifically verifies fail-closed trust invalidation after the injected SHA dispatch failure.
+
+### W16.10-D status after this wave
+
+D01/D02/D03/D07/D08 and D04/D05/D06 have user-run PASS evidence. D09–D12 and D14 remain NOT TESTED / NOT APPLICABLE until the missing cancellation, commit-boundary, concurrency, cleanup, and idempotence APIs/seams are implemented and separately tested. D13 and D-B-01 retain their previously documented evidence and scope limits. This does not constitute full W16.10-D acceptance.
