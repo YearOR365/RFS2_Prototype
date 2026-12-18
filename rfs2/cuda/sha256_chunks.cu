@@ -6,6 +6,7 @@
 #include <cuda_runtime.h>
 #include <cstdint>
 #include <algorithm>
+#include <limits>
 
 namespace {
 
@@ -115,12 +116,22 @@ __global__ void sha256_chunks_kernel(
     const uint8_t* input, uint64_t total_bytes, uint64_t chunk_bytes,
     uint8_t* output, uint64_t chunk_count
 ) {
-    const uint64_t chunk_index = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (chunk_index >= chunk_count) return;
-    const uint64_t offset = chunk_index * chunk_bytes;
-    const uint64_t remaining = total_bytes - offset;
-    const uint64_t length = (chunk_bytes < remaining) ? chunk_bytes : remaining;
-    sha256_one_chunk(input + offset, length, output + chunk_index * 32ull);
+    const uint64_t first_chunk =
+        static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const uint64_t grid_stride =
+        static_cast<uint64_t>(gridDim.x) * blockDim.x;
+
+    // Grid-stride iteration avoids narrowing the required grid size to int.
+    // It also keeps the launch valid when a tensor contains more chunks than
+    // the device permits in gridDim.x.
+    for (uint64_t chunk_index = first_chunk;
+         chunk_index < chunk_count;
+         chunk_index += grid_stride) {
+        const uint64_t offset = chunk_index * chunk_bytes;
+        const uint64_t remaining = total_bytes - offset;
+        const uint64_t length = (chunk_bytes < remaining) ? chunk_bytes : remaining;
+        sha256_one_chunk(input + offset, length, output + chunk_index * 32ull);
+    }
 }
 
 } // namespace
@@ -131,16 +142,31 @@ torch::Tensor sha256_chunks_cuda(torch::Tensor input, int64_t chunk_bytes) {
     TORCH_CHECK(input.is_contiguous(), "sha256_chunks requires contiguous input");
     TORCH_CHECK(chunk_bytes >= 64 && (chunk_bytes % 64) == 0,
                 "chunk_bytes must be >=64 and a multiple of 64");
+    TORCH_CHECK(
+        static_cast<uint64_t>(chunk_bytes) <=
+            (std::numeric_limits<uint64_t>::max() / 8ull),
+        "chunk_bytes exceeds the SHA-256 64-bit message-length limit"
+    );
     const int64_t total_bytes = input.numel();
     TORCH_CHECK(total_bytes > 0, "sha256_chunks does not accept an empty tensor");
 
-    const int64_t chunk_count = (total_bytes + chunk_bytes - 1) / chunk_bytes;
-    auto output = torch::empty({chunk_count, 32}, input.options());
+    // Avoid total_bytes + chunk_bytes - 1, which can overflow int64_t.
+    const int64_t chunk_count = 1 + ((total_bytes - 1) / chunk_bytes);
     c10::cuda::CUDAGuard guard(input.device());
+    auto output = torch::empty({chunk_count, 32}, input.options());
+
     constexpr int threads = 128;
-    const int blocks = static_cast<int>((chunk_count + threads - 1) / threads);
+    const uint64_t required_blocks =
+        1ull + ((static_cast<uint64_t>(chunk_count) - 1ull) / threads);
+    cudaDeviceProp properties{};
+    C10_CUDA_CHECK(cudaGetDeviceProperties(&properties, input.get_device()));
+    TORCH_CHECK(properties.maxGridSize[0] > 0, "CUDA device reports an invalid gridDim.x limit");
+    const uint64_t max_grid_x = static_cast<uint64_t>(properties.maxGridSize[0]);
+    const uint64_t launch_blocks = std::min(required_blocks, max_grid_x);
+    TORCH_CHECK(launch_blocks > 0, "CUDA SHA-256 launch has no blocks");
+
     auto stream = at::cuda::getCurrentCUDAStream(input.get_device()).stream();
-    sha256_chunks_kernel<<<blocks, threads, 0, stream>>>(
+    sha256_chunks_kernel<<<static_cast<unsigned int>(launch_blocks), threads, 0, stream>>>(
         input.data_ptr<uint8_t>(), static_cast<uint64_t>(total_bytes),
         static_cast<uint64_t>(chunk_bytes), output.data_ptr<uint8_t>(),
         static_cast<uint64_t>(chunk_count)
