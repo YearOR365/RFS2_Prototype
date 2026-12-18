@@ -1,0 +1,76 @@
+name: W16.10-E2 recover current pinned GPU sources
+
+on:
+  push:
+    branches:
+      - rfs2/w16-10-e2-gpu-accelerated-bridge
+    paths:
+      - .github/workflows/w16-10-e2-source-recovery.yml
+
+permissions:
+  contents: write
+
+jobs:
+  recover:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout E2 branch
+        uses: actions/checkout@v4
+        with:
+          ref: rfs2/w16-10-e2-gpu-accelerated-bridge
+          fetch-depth: 0
+
+      - name: Extract archive from main without changing main
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y p7zip-full
+          git fetch origin main --depth=1
+          git show origin/main:RFS2_Prototype.rar > "$RUNNER_TEMP/RFS2_Prototype.rar"
+          mkdir -p "$RUNNER_TEMP/rfs2-e2-source"
+          7z x -y "$RUNNER_TEMP/RFS2_Prototype.rar" "-o$RUNNER_TEMP/rfs2-e2-source" >/dev/null
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib
+          import shutil
+
+          root = Path("$RUNNER_TEMP/rfs2-e2-source")
+          repo = Path(".").resolve()
+          expected = {
+              "rfs2/w16_6_pinned_transfer_runtime.py": "e1e3c735ce57159d0aded8066a70d8e45300a577539c7c542c97dad6d91e9d44",
+              "rfs2/w16_7_gpu_delta_runtime.py": "1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061",
+              "rfs2/w16_8_gpu_resident_runtime.py": "1864d1b7878d398493bd187a15ffe4679392e828ad1d36ed4ac5a5cc6dbde4ea",
+              "rfs2/w16_9_gpu_integrity_runtime.py": "fbbfeaa30b11ce7f01f9deebb1259754c6567021ebf726f94c4b674fdc57db6b",
+          }
+          resolved = {}
+          for relative, wanted in expected.items():
+              matches = [p for p in root.rglob(Path(relative).name) if p.as_posix().endswith(relative)]
+              if len(matches) != 1:
+                  raise SystemExit(f"Expected exactly one archived source for {relative}; found {len(matches)}")
+              source = matches[0]
+              actual = hashlib.sha256(source.read_bytes()).hexdigest()
+              if actual != wanted:
+                  raise SystemExit(f"SHA-256 mismatch for {relative}: {actual} != {wanted}")
+              resolved[relative] = source
+              print(f"PIN PASS {relative} {actual}")
+          for relative, source in resolved.items():
+              destination = repo / relative
+              destination.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(source, destination)
+          print(f"RECOVERED {len(resolved)} current W16.6-W16.9 source modules")
+          PY
+
+      - name: Commit exact pinned source files to E2 only
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add rfs2/w16_6_pinned_transfer_runtime.py rfs2/w16_7_gpu_delta_runtime.py rfs2/w16_8_gpu_resident_runtime.py rfs2/w16_9_gpu_integrity_runtime.py
+          if git diff --cached --quiet; then
+            echo "SOURCE_BUNDLE_ALREADY_EXACT"
+          else
+            git commit -m "W16.10-E2: import exact pinned W16.6-W16.9 sources"
+            git push origin HEAD:rfs2/w16-10-e2-gpu-accelerated-bridge
+          fi
