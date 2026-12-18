@@ -57,3 +57,16 @@ The prototype also does not test concurrent Reader file cursor / LRU / stats ope
 - Generation retirement is only tracked, not destroyed. D12 is still open.
 - Duplicate-commit idempotency D14 is still open.
 - D11 remains NOT ACCEPTED until the user-run 11-test report passes and the executor/Reader integration boundary is designed and tested.
+
+
+## User Windows run result — D09/D10/D11: PASS
+
+User JSON timestamp: 2026-12-18T07:44:26.280963+00:00. Result: \`PASS_D09_D10_D11_COORDINATOR_PROTOTYPE\`; 11 tests, 0 failures, 0 errors, exit code 0.
+
+- D09: abort drains active worker before staging release; cancel checkpoints preserve Base; cleanup failure fails closed and retains staging reference.
+- D10: barrier race linearizable; both cancel-wins and commit-wins paths pass.
+- D11: only one of two same-Base concurrent switch requests commits; old generation remains pinned while leased; reader lease observes one stable generation across publication; stale request rebases explicitly; concurrent lease close is idempotent.
+
+Scope is explicitly stdlib-only and isolated: no W16.5–W16.9 integration, no production runtime modification, no serving inference atomicity claim, no concurrent Reader file cursor test. Published payloads must remain immutable by caller contract. D12 cleanup manager is not yet implemented.
+
+D09/D10/D11 prototype compatibility validation is now complete on the user's Windows/Python 3.11.9 environment. Production/executor acceptance remains open.
