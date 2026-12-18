@@ -8,15 +8,16 @@
     "Four runtime files match the previously validated E2 source pins.",
     "CUDA translation-unit hashes are now recorded for the first time in E3.",
     "Bundle presence does not prove CUDA extension compilation or W16.9 strict execution.",
-    "W16.9 hardening pins include overflow-safe chunk sizing, exact sidecar digest-table coverage, and CUDA launch grid-stride bounds."
+    "W16.9 hardening pins include overflow-safe chunk sizing, exact sidecar digest-table coverage, and CUDA launch grid-stride bounds.",
+    "W16.9 runtime and CUDA kernel pins updated after overflow, launch-grid, and sidecar-coverage hardening."
   ],
   "sha256": {
     "rfs2/cuda/sha256_chunks.cpp": "59670715337255a93dc7dfccdd1bb79741cd125a52004538ce1a599d9fe7e6ad",
-    "rfs2/cuda/sha256_chunks.cu": "2566b4103b851b225b5d8a02154ab5267da0ac168562e16d1d40b4339a44a0d2",
+    "rfs2/cuda/sha256_chunks.cu": "b13230f6a1b7b300c7f2b9aab6ebaed7534e4de23b06f9b0ceebc611187f4137",
     "rfs2/w16_6_pinned_transfer_runtime.py": "e1e3c735ce57159d0aded8066a70d8e45300a577539c7c542c97dad6d91e9d44",
     "rfs2/w16_7_gpu_delta_runtime.py": "1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061",
     "rfs2/w16_8_gpu_resident_runtime.py": "1864d1b7878d398493bd187a15ffe4679392e828ad1d36ed4ac5a5cc6dbde4ea",
-    "rfs2/w16_9_gpu_integrity_runtime.py": "3be360a454dde7828e2611f33744d2e641e784741b5a6cb2036672d9c20b3504"
+    "rfs2/w16_9_gpu_integrity_runtime.py": "e751896f330e72b84e0ce805da80e2d082b76901bef3cf5a60f72799b8abd848"
   },
   "stage": "W16_10_E3_VERIFIED_SOURCE_BUNDLE"
 }
