@@ -607,3 +607,13 @@ A subsequent isolated D11 prototype increment adds expected-generation CAS for c
 The user-run JSON report at 2026-12-18T07:44:26.280963+00:00 returned \`PASS_D09_D10_D11_COORDINATOR_PROTOTYPE\`, 11/11 tests, zero failures/errors, exit code 0. This includes D09 cancel/drain/cleanup, D10 cancel/commit arbitration, and D11 expected-generation CAS, old-generation pinning, consistent leased snapshot, stale-request rebase and concurrent idempotent lease close.
 
 Scope remains an isolated standard-library prototype only: no production Runtime changes, no W16.5–W16.9 integration, no Executor snapshot/lease integration, no proof of immutable PyTorch tensor storage, and no concurrent Reader I/O/cache test. D09–D11 are prototype-level PASS; production acceptance remains open pending actual serving/executor integration. D12 retirement cleanup and D14 duplicate-commit idempotency remain next.
+
+
+## D12/D14 prototype implementation status — 2026-12-18
+
+After the user's D09/D10/D11 Windows prototype PASS (11/11), an isolated D12/D14 extension was added:
+- D12 post-commit old-generation cleanup is attempted outside the publication lock and only after lease count reaches zero; failures retain the generation and callback, expose attempt/error metadata, and can be retried without undoing Target commit.
+- D14 stores one process-local CommitOutcome by transaction ID; duplicate commit returns the same result without incrementing commit count; request fingerprint binds expected Base generation, Target version and optional caller-supplied content digest; mismatched reuse raises TransactionIdCollision.
+- New combined probe reruns all D09/D10/D11 tests and adds D12 cleanup fail/retry, cleanup deferred by active lease, no-callback retirement, duplicate commit, concurrent duplicate commit, and ID collision cases.
+
+Combined Windows BAT and report harness are prepared. D12/D14 have NOT been run yet. Expected suite: 18 methods. Process-restart exactly-once is not claimed; payload immutability, production Executor integration and concurrent Reader I/O remain outside prototype scope.
