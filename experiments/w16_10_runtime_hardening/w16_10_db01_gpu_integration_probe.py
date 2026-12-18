@@ -107,6 +107,7 @@ def build_gpu_fixture(torch_mod: Any, device: Any) -> tuple[Any, Any, dict[str, 
 
     class GpuModel(torch_mod.nn.Module):
         def __init__(self) -> None:
+            nonlocal offset
             super().__init__()
             for tensor_name, (base_l, base_r, delta_l, delta_r) in patterns.items():
                 base_raw = bytes([base_l]) * half + bytes([base_r]) * half
