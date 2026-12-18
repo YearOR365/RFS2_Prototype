@@ -1,6 +1,6 @@
 # RFS2 — Master Roadmap и Current State
 
-> Каноническая архитектурная память: [RFS2_ARCHITECTURE_MEMORY_RU.md](RFS2_ARCHITECTURE_MEMORY_RU.md). Полная vision и сквозной план по весам, токенам, контексту, KV-cache и выполнению: [RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md](RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md).
+> Каноническая архитектурная память: [RFS2_ARCHITECTURE_MEMORY_RU.md](RFS2_ARCHITECTURE_MEMORY_RU.md). Полная vision и сквозной план по весам, токенам, контексту, KV-cache и выполнению: [RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md](RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md). Правила структуры веток и хранения исходников/экспериментальных артефактов: [RFS2_REPOSITORY_HYGIENE_RU.md](RFS2_REPOSITORY_HYGIENE_RU.md).
 **Версия документа:** 1.0  
 **Дата фиксации:** 2026-12-17  
 **Статус:** рабочая дорожная карта экспериментального проекта  
