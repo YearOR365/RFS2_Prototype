@@ -568,3 +568,15 @@ JSON report timestamp: `2026-12-18T06:02:32.821765+00:00`. Pinned source identit
 Overall: `PARTIAL_D04_D05_D06` / exit code 2. D05 and D06 are closed PASS; D04 remains BLOCKED and cannot be counted as PASS.
 
 A dedicated retry launcher `RUN_W16_10_D04_RETRY_WITH_MSVC_ENV.bat` was added. It locates Visual Studio Build Tools with the VC x86/x64 component, activates `VsDevCmd.bat -arch=x64 -host_arch=x64`, verifies `cl.exe`, then reruns the same pinned D04-D06 probe. D05/D06 rerun as regression checks. This retry is PREPARED / NOT RUN.
+
+## User retry result — 2026-12-18 07:23 UTC (D04-D06)
+
+**USER RUN COMPLETE — D04/D05/D06: PASS.** Report timestamp: `2026-12-18T07:23:00.793263+00:00`; all pinned source identities matched. Environment: Python 3.11.9, PyTorch 2.5.1+cu121, CUDA build 12.1, GTX 1650 SM75.
+
+- **D04 PASS:** real compiled CUDA SHA extension loaded and KAT passed. The injected failure occurred once at the `sha256_chunks` dispatch boundary after self-test. Tiled XOR first produced the expected Target hash and then restored exact Base hash. `final_base_exact=true`; trust token invalidated as expected (`no_trusted_source_hash`); Reader `verify_all()` passed. No illegal native memory access was induced.
+- **D05 PASS:** deterministic CUDA tile allocation OOM disabled GPU XOR and both tensors used W16.6 fallback; both Target hashes exact; Reader verification passed. Not a physical full-VRAM exhaustion test.
+- **D06 PASS:** first real CUDA Target commit preceded injected host Delta-buffer `MemoryError`; rollback `second → first`; both Base hashes exact; two trust tokens restored; model `RESTORED_BASE`; Reader verification passed.
+
+Overall `PASS_D04_D05_D06`, exit code 0. This supersedes the earlier 06:02 UTC report where D04 was blocked by compiler discovery. The C1189 conforming-preprocessor build blocker was also cleared in the successful retry.
+
+**Applicable D01/D02/D03/D07/D08 plus D04/D05/D06 now have user-run PASS evidence.** The full W16.10-D matrix remains INCOMPLETE: D09–D12/D14 need public cancellation/commit/concurrency/cleanup/idempotence seams; D13 and D-B-01 have narrower separately documented scope. Do not mark the entire D matrix accepted.
