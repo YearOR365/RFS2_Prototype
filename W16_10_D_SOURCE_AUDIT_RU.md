@@ -336,3 +336,16 @@ Synthetic payloads выбраны как random Base + periodic compressible Del
 Итог: synthetic CPU tests 4/4 + W16.7 regressions 10/10 + real CUDA in-memory transaction PASS + on-disk `.rfsrf` Reader/leaf decoder/GPU apply/rollback/verify_all PASS. Tensor contents синтетические, но archive Writer/Reader/footer/manifest/file payload/leaf decode — production code path.
 
 Не покрыты: W16.9 CUDA chunk-hash overlay; D01–D14 fault matrix полностью; concurrent inference visibility; concurrent updater serialization; cancellation; serving-level atomic publication. D-B-01 on-disk integration evidence получено, но W16.10-D в целом остаётся INCOMPLETE.
+### Пользовательский on-disk RFSRF GPU integration — PASS
+
+Отчёт от 2026-12-18T04:42:15.626671+00:00 завершился `PASS_ON_DISK_RFSRF_GPU_TRANSACTION_INTEGRATION`, exit code 0.
+
+Штатный RFSRecursiveFamilyWriter создал временный файл `.rfsrf` (SHA-256 `488ae92eeb50c9a50b84b05cf8b0c4cac4dfb467d9a0b4b804b41fce0d95b150`, 4,238,171 bytes). Он содержит 2 тестовых тензора, 2 версии, 4 Target XOR leaves, 0 Target FULL leaves.
+
+Штатный RFSRecursiveFamilyReader открыл файл с footer verification; manifest/graph валидированы. Reader cache отключён (`cache_limit_bytes=0`). На Target path фактически прочитано 39,065 encoded Delta bytes и декодировано 4 leaf с диска. W16.7 выполнил 2 GPU XOR tensors, 4 CUDA kernels, 4 MiB XOR, CPU fallback 0; Target SHA-256 совпали.
+
+После injected fault за вторым Target commit W16.6 восстановил параметры в порядке second → first. Оба Base SHA-256 совпали, exact Base bytes подтверждены, оба trust tokens восстановлены, модель `RESTORED_BASE`. Во время fault apply декодировано 8 on-disk leaves. `reader.verify_all()` завершился PASS для Base и Target (по 2 tensors/4 MiB logical bytes); footer verified, cache hits 0.
+
+Итог: synthetic CPU tests 4/4 + W16.7 regressions 10/10 + real CUDA in-memory transaction PASS + on-disk `.rfsrf` Reader/leaf decoder/GPU apply/rollback/verify_all PASS. Tensor contents синтетические, но archive Writer/Reader/footer/manifest/file payload/leaf decode — production code path.
+
+Не покрыты: W16.9 CUDA chunk-hash overlay; D01–D14 fault matrix полностью; concurrent inference visibility; concurrent updater serialization; cancellation; serving-level atomic publication. D-B-01 on-disk integration evidence получено, но W16.10-D в целом остаётся INCOMPLETE.
