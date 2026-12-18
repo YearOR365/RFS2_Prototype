@@ -35,7 +35,7 @@ Cleanup callbacks run outside the publication lock. The active pointer is never 
 
 ## 3. D14 semantics implemented
 
-begin() accepts an optional caller-supplied transaction_id and request_fingerprint.
+begin() accepts an optional caller-supplied transaction_id. A caller-supplied transaction ID requires a non-empty request_fingerprint; the fingerprint binds expected Base generation, Target version, and the content/manifest digest supplied by the caller.
 
 The stored fingerprint binds:
 - expected Base generation ID;
@@ -66,7 +66,7 @@ D14:
 - same transaction ID with different request fingerprint is rejected;
 - same transaction ID with different Target or expected Base generation is rejected.
 
-Expected combined total: 18 test methods (D09 3 + D10 3 + D11 5 + D12 3 + D14 4).
+Expected combined total: 19 test methods (D09 3 + D10 3 + D11 5 + D12 3 + D14 4).
 
 ## 5. Run
 
