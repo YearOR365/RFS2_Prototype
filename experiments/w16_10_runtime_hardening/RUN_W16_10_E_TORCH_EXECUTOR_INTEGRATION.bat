@@ -15,7 +15,7 @@ if not exist "%ROOT%\experiments\w16_10_runtime_hardening" set "ROOT=C:\Users\Ad
 set "WORK=%TEMP%\rfs2_w16_10_e_torch_integration"
 set "REPORTS=%ROOT%\experiments\w16_10_runtime_hardening\reports"
 set "LOG=%USERPROFILE%\Desktop\RFS2_W16_10_E_TORCH_INTEGRATION_STARTUP.log"
-set "BASE=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/cb1410c7cf3e3ee96aa7dad293426f1da4ad454b1f0fffcd0fcc74ff496a353c/experiments/w16_10_runtime_hardening"
+set "BASE=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/d9e9f02fe8be0040d14d0b06adbd95106495f6eee685e6d43d84640e16c54dd0/experiments/w16_10_runtime_hardening"
 set "PY="
 
 for %%P in ("%ROOT%\.venv\Scripts\python.exe" "%USERPROFILE%\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe" "%LOCALAPPDATA%\Programs\Python\Python311\python.exe") do if not defined PY if exist "%%~P" set "PY=%%~P"
@@ -44,6 +44,7 @@ if errorlevel 1 goto :fail_compile
 cd /d "%WORK%" || goto :fail_workdir
 "%PY%" -u "%WORK%\test_w16_10_torch_executor_integration.py" > "%REPORTS%\w16_10_e_torch_executor_test_output.txt" 2>&1
 set "RC=%ERRORLEVEL%"
+echo Tests exit code=%RC%
 type "%REPORTS%\w16_10_e_torch_executor_test_output.txt"
 if not "%RC%"=="0" goto :fail_tests
 
