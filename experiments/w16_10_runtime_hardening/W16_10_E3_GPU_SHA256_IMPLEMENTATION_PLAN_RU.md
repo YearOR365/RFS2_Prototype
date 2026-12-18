@@ -1,0 +1,151 @@
+# W16.10-E3 — воспроизводимая GPU SHA-256 интеграция W16.9
+
+**Статус:** design baseline; реализация GPU extension ещё не начата.  
+**Родительский проверенный baseline:** `ead2e3445d43fd3577d946353aab3aa90cbb2c8988301bb1e7bda160f9aa6561`.  
+**Baseline branch:** `rfs2/w16-10-e2-verified-baseline`.  
+**Рабочая ветка:** `rfs2/w16-10-e3-gpu-sha256`.
+
+## 1. Зафиксированная исходная точка
+
+Пользовательский локальный прогон 2026-12-18 подтвердил:
+
+- W16.10-E: 12/12;
+- W16.10-E1: 5/5;
+- W16.10-E2: 5/5;
+- всего 22/22, skipped = 0;
+- E1 source pins 15/15, E2 W16.6–W16.9 pins 4/4;
+- CUDA доступна, все CUDA-gated тесты выполнялись.
+
+Это свидетельство локального прогона на пользовательской Windows-машине с PyTorch 2.5.1+cu121 и NVIDIA GeForce GTX 1650. Оно не означает, что W16.9 strict GPU SHA-256 уже успешно проверен: текущий E2 тест подтверждает детерминированный auto-fallback и strict fail-closed, а не успешное выполнение `w16_9_gpu_sha256`.
+
+E2 не изменять в рамках E3. Не переносить изменения в `main`, D, E или E1.
+
+## 2. Обязательный шаг ноль — закрытие исходной зависимости
+
+Проверка дерева Git на E2 baseline показала, что в коммите присутствуют W16.5 и W16.6, но W16.7, W16.8, W16.9 и CUDA extension sources не являются tracked-файлами E2 branch. E2 one-click runner получает эти модули из локального проекта пользователя и копирует их после проверки SHA-256.
+
+Для E3 это допустимо только как историческая характеристика E2, но не как конечная схема распространения.
+
+До реализации backend необходимо добавить в E3 branch полный, проверяемый source bundle:
+
+| Файл | Текущий ожидаемый SHA-256 |
+|---|---|
+| `rfs2/w16_6_pinned_transfer_runtime.py` | `e1e3c735ce57159d0aded8066a70d8e45300a577539c7c542c97dad6d91e9d44` |
+| `rfs2/w16_7_gpu_delta_runtime.py` | `1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061` |
+| `rfs2/w16_8_gpu_resident_runtime.py` | `1864d1b7878d398493bd187a15ffe4679392e828ad1d36ed4ac5a5cc6dbde4ea8` |
+| `rfs2/w16_9_gpu_integrity_runtime.py` | `fbbfeaa30b11ce7f01f9deebb1259754c6567021ebf726f94c4b674fdc57db6b` |
+
+Также необходимо версионировать и pin-ить точные байты:
+- `rfs2/cuda/sha256_chunks.cpp`;
+- `rfs2/cuda/sha256_chunks.cu`;
+- extension loader/build configuration;
+- тестовый вектор/manifest для SHA-256;
+- Windows build instructions и минимальные версии CUDA Toolkit, NVCC, MSVC Build Tools и Windows SDK, подтверждённые фактической сборкой.
+
+Не восстанавливать отсутствующие источники из старого RAR, W16.10-B snapshot или непроверенной копии. Источник истины — файлы, совпадающие с перечисленными pins и исходным trace `w16_10_executor_source_trace_20261218_084728.json` (SHA-256 самого trace: `7a34f672192d010b52876232bf5e0b654dbb228dcddd0949e13c01683b9efb73`).
+
+E3 pin manifest должен фиксировать каждый C++/CUDA источник, loader, build metadata и module source. Не включать собранный бинарник как источник истины; бинарник должен воспроизводимо собираться либо кешироваться по полному ключу toolchain + GPU architecture + source hashes.
+
+## 3. Целевой контракт W16.9
+
+W16.9 — дополнительная проверка integrity после W16.8 provenance apply. Нельзя называть её каноническим whole-tensor GPU SHA-256, пока именно такой контракт не реализован и доказан.
+
+### 3.1 Что должно хешироваться
+
+- GPU-resident Candidate Target после XOR apply;
+- те же логические байты и chunk boundaries, что и у ожидаемого sidecar;
+- детерминированный contiguous byte view с явно закреплёнными dtype, shape, byte order и порядком обхода;
+- последний неполный chunk должен обрабатываться без padding ambiguity.
+
+CPU sidecar, построенный из целевого Safetensors, является ожидаемым набором chunk digests. Перед использованием sidecar должны быть подтверждены source archive, target source fingerprint, tensor schema, chunk size, chunk count, offsets/lengths и версия manifest format. Файл Target Safetensors и архив должны быть стабильны на интервале построения/проверки.
+
+### 3.2 Разделить три разных результата
+
+Отчёт обязан отдельно показывать:
+
+1. **Target tensor D2H bytes** — должен быть ровно 0 для GPU chunk-hash path.
+2. **Digest result D2H bytes** — разрешена передача на CPU только коротких digest values/статусов; считать отдельно, не смешивать с копированием весов.
+3. **CPU oracle bytes H2D** — E2 byte-exact comparison с W16.5 остаётся независимой publication gate. Эти байты идут с CPU на Candidate GPU ограниченными чанками; это не Target D2H.
+
+Не использовать одно поле `device_to_host_bytes` для нескольких классов трафика. Отчёт должен называть байты и источник/назначение явно.
+
+### 3.3 Strict / auto поведение
+
+- `w16_9_gpu_sha256`: только реальная загрузка и вызов CUDA extension; отсутствие NVCC/build tools, несовместимый бинарник, загрузочная ошибка, неверный digest или неполный tensor coverage — fail closed. Никакого скрытого W16.7 fallback.
+- `w16_9_auto`: может выбрать W16.7 strict только с явным `backend_selected`, `fallback_reason` и метриками; это не считается успешным W16.9.
+- Публикация Target разрешена только после полного покрытия всех применимых параметров и повторной проверки Candidate против W16.5 oracle внутри Generation CAS verifier.
+- Ошибка в одном chunk запрещает публикацию всего Candidate. Base остаётся активным.
+
+### 3.4 Не смешивать integrity semantics
+
+GPU SHA-256 chunk digests доказывают совпадение проверяемых блоков с ожидаемыми sidecar digests. Это не автоматически эквивалентно каноническому SHA-256 всего tensor как единой byte stream. Если требуется whole-tensor SHA-256 на GPU, это отдельное расширение протокола с определённым streaming SHA-256 state между chunks и известными test vectors.
+
+## 4. План работ
+
+### E3.0 — Source closure / reproducible build
+1. Получить из проверенной пользовательской source tree точные W16.7–W16.9 источники и CUDA .cpp/.cu.
+2. Проверить SHA-256 до помещения в E3 и повторно после commit/download.
+3. Сделать все обязательные runtime sources tracked в Git.
+4. Зафиксировать Windows build prerequisites и extension ABI.
+5. Создать чистый one-click build/test runner, который не копирует скрытые зависимости из пользовательского проекта.
+
+**Gate:** чистая ZIP-распаковка E3 branch содержит все нужные source files; source pins проходят без внешней папки проекта.
+
+### E3.1 — CUDA extension unit contract
+1. Проверить известные SHA-256 test vectors (пустой вход, короткие строки, данные через границу блока, большие данные).
+2. Проверить byte order, offsets, length, chunk-tail и non-contiguous tensor handling.
+3. Сравнить GPU digests с независимым CPU `hashlib.sha256`.
+4. Проверить ошибочные аргументы, нулевую длину, длину меньше chunk, точную границу chunk и несколько chunks.
+5. Проверить ошибки kernel launch/synchronization и не возвращать PASS при частичном исполнении.
+
+**Gate:** все CUDA unit tests выполняют реальный kernel; нет mock успешного GPU path.
+
+### E3.2 — W16.9 integration
+1. Скомпилировать extension на Windows с документированным toolchain и GTX 1650 (compute capability 7.5).
+2. Запустить `w16_9_gpu_sha256` на реальном .rfsrf + соответствующем Target Safetensors.
+3. Проверить, что `backend_selected == w16_9_gpu_sha256`, GPU verified parameter/chunk counts полные, CPU fallback count = 0.
+4. Доказать нулевой Target tensor D2H; отдельно измерить digest transfer.
+5. Ввести fault injection: изменённый chunk, неправильный sidecar, missing extension, build failure, corrupt target source, archive/source mutation, cancellation перед publish.
+6. Во всех ошибках убедиться, что Base остаётся активным, а приватный Candidate не опубликован и очищается/учитывается cleanup retry.
+
+**Gate:** `w16_9_gpu_sha256` strict проходит без fallback и без skipped tests на пользовательском GPU.
+
+### E3.3 — Performance / memory
+Сравнить W16.7, W16.8, W16.9 на одинаковых archive/model/device:
+- холодная сборка extension и тёплая загрузка;
+- CPU sidecar build time;
+- per-tensor and per-chunk hash time;
+- total build/publish time;
+- digest D2H bytes и Target tensor D2H bytes;
+- peak allocated/reserved VRAM, host RAM;
+- chunk size sweep;
+- repeated-run determinism.
+
+Не утверждать ускорение без измерений. Для 4 GB GTX 1650 тестировать небольшие и средние модели, не требовать размещения всей production-модели в VRAM.
+
+## 5. Acceptance checklist
+
+E3 считается завершённым только когда всё перечисленное подтверждено:
+
+- [ ] E2 baseline exact parent SHA сохранён; его ветка не изменена.
+- [ ] все W16.6–W16.9 источники и CUDA sources tracked и pinned.
+- [ ] чистая машина/папка без исходного проекта может скачать, проверить, собрать и запустить E3.
+- [ ] GPU extension действительно загружен и выполняется.
+- [ ] SHA-256 vectors совпадают с CPU reference.
+- [ ] strict W16.9 завершает real apply и выбирается как backend.
+- [ ] все target chunks покрыты и совпали.
+- [ ] Target tensor D2H = 0; digest D2H отчётен отдельно.
+- [ ] corruption/missing toolchain/extension faults завершаются fail-closed.
+- [ ] W16.5 oracle compare и Generation CAS verifier проходят.
+- [ ] Base immutable; rejected Candidate не опубликован.
+- [ ] полный локальный лог: E 12/12 + E1 5/5 + E2 5/5 + E3 suite, skipped = 0.
+- [ ] Windows build/toolchain и performance reports приложены.
+
+## 6. Явно вне scope E3
+
+- Multi-process/multi-host serving publication — отдельная ветка F.
+- Изменение W15.12 in-place transition.
+- Изменение формата .rfsrf без отдельной миграционной спецификации.
+- Замена W16.5 correctness oracle W16.9 GPU digest.
+- Изменения `main`, D, E, E1 или E2 baseline.
+
