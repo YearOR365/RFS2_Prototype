@@ -136,20 +136,24 @@ class D11Tests(unittest.TestCase):
 
     def test_reader_lease_observes_one_generation_across_publication(self):
         c=Coordinator("base",{"p1":"base-1","p2":"base-2"})
-        acquired=threading.Event(); published=threading.Event(); seen=[]
+        acquired=threading.Event(); published=threading.Event(); seen=[]; thread_errors=[]
         def reader():
-            with c.acquire_active_generation() as lease:
-                before=lease.generation
-                acquired.set()
-                self.assertTrue(published.wait(5))
-                after=lease.generation
-                seen.extend([before.generation_id,before.version_id,before.payload,
-                             after.generation_id,after.version_id,after.payload])
+            try:
+                with c.acquire_active_generation() as lease:
+                    before=lease.generation
+                    acquired.set()
+                    if not published.wait(5): raise AssertionError("publication barrier timed out")
+                    after=lease.generation
+                    seen.extend([before.generation_id,before.version_id,before.payload,
+                                 after.generation_id,after.version_id,after.payload])
+            except BaseException as e:
+                thread_errors.append(f"{type(e).__name__}: {e}")
         t=threading.Thread(target=reader); t.start()
         self.assertTrue(acquired.wait(5))
         tx=self.ready_tx(c,"target",0,[])
         c.commit(tx); published.set(); t.join(5)
         self.assertFalse(t.is_alive())
+        self.assertEqual(thread_errors,[])
         self.assertEqual(seen,[0,"base",{"p1":"base-1","p2":"base-2"},0,"base",{"p1":"base-1","p2":"base-2"}])
         self.assertEqual(c.active.generation_id,1)
         self.assertEqual(c.retirement_snapshot()[0]["retirement_ready"],True)
