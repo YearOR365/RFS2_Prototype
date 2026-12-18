@@ -159,10 +159,6 @@ def restore_runtime_globals(w167: Any, saved: dict[str, Any]) -> None:
     w167._apply_gpu_delta_to_parameter = saved["gpu_apply"]
 
 
-def tensor_bytes(parameter: Any) -> bytes:
-    return parameter.detach().contiguous().view(parameter.new_empty((), dtype=parameter.dtype).element_size() and parameter.dtype).to("cpu").numpy().tobytes()
-
-
 def model_hashes(model: Any) -> dict[str, str]:
     result: dict[str, str] = {}
     for name, parameter in model.named_parameters():
@@ -243,9 +239,7 @@ def run_d04(torch_mod: Any, np: Any, w165: Any, w167: Any, w168: Any, w169: Any,
             return result
 
         w168._apply_tiled_xor_ring = record_tiled_phase
-        patched_old_apply, _patched_old_tiled = w169._patch_hashing_apply()
-        w168._apply_gpu_delta_provenance = patched_old_apply
-        w168._apply_tiled_xor_ring = record_tiled_phase
+        w169._patch_hashing_apply()
 
         caught: BaseException | None = None
         with ThreadPoolExecutor(max_workers=2, thread_name_prefix="w16-d04-decode") as executor:
