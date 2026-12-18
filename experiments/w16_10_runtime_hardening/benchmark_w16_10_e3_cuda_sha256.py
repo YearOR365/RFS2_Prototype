@@ -136,6 +136,8 @@ def main(argv: list[str] | None = None) -> int:
             for _ in range(args.warmup):
                 last_output = extension.sha256_chunks(source_gpu, chunk_bytes)
             torch.cuda.synchronize(device)
+            del last_output
+            torch.cuda.empty_cache()
 
             baseline_allocated = torch.cuda.memory_allocated(device)
             baseline_reserved = torch.cuda.memory_reserved(device)
