@@ -19,7 +19,7 @@ echo.
 
 rem Always download the commit-pinned PS1 from the E3 branch to TEMP.
 rem Never execute a potentially stale PS1 next to this BAT file.
-set "RUNNER_URL=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/ae26a0a828b4c583379f8c03bf91704bf81d1633678c71a0c272850700d2a631/RUN_W16_10_E3_CUDA_VALIDATION.ps1"
+set "RUNNER_URL=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/64be2f1072a35fb340369a617c05c177f51249a7d2303635f80adbb566ee4543/RUN_W16_10_E3_CUDA_VALIDATION.ps1"
 set "RUNNER_PS1=%TEMP%\RFS2_W16_10_E3_CUDA_VALIDATION_%RANDOM%_%RANDOM%.ps1"
 
 rem Initialize MSVC through VsDevCmd. Calling vcvars64.bat directly can
@@ -98,7 +98,7 @@ set "PYTHONUTF8=1"
 where curl.exe >nul 2>&1
 if errorlevel 1 goto :ps_download
 
-echo [INFO] Downloading pinned PowerShell runner: ae26a0a828b4...
+echo [INFO] Downloading pinned PowerShell runner: 64be2f1072a...
 curl.exe --fail --location --retry 5 --retry-delay 2 --connect-timeout 20 --max-time 180 --silent --show-error "%RUNNER_URL%" --output "%RUNNER_PS1%"
 if not errorlevel 1 goto :download_check
 
@@ -106,7 +106,7 @@ echo [WARN] curl download failed. Switching to PowerShell TLS 1.2 and alternate 
 if exist "%RUNNER_PS1%" del /q "%RUNNER_PS1%" >nul 2>&1
 
 :ps_download
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $out='%RUNNER_PS1%'; $urls=@('%RUNNER_URL%','https://github.com/YearOR365/RFS2_Prototype/raw/ae26a0a828b4c583379f8c03bf91704bf81d1633678c71a0c272850700d2a631/RUN_W16_10_E3_CUDA_VALIDATION.ps1'); foreach($u in $urls){ try { Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile $out; if((Get-Item $out).Length -ge 1000){ exit 0 } } catch { Write-Host ('[WARN] GitHub download endpoint failed: '+$_.Exception.Message) }; Start-Sleep -Seconds 2 }; try { $api='https://api.github.com/repos/YearOR365/RFS2_Prototype/contents/RUN_W16_10_E3_CUDA_VALIDATION.ps1?ref=ae26a0a828b4c583379f8c03bf91704bf81d1633678c71a0c272850700d2a631'; $r=Invoke-RestMethod -Uri $api -Headers @{'User-Agent'='RFS2-E3-CUDA-Validator';'Accept'='application/vnd.github+json'}; $bytes=[Convert]::FromBase64String(($r.content -replace '\s','')); [IO.File]::WriteAllBytes($out,$bytes); if((Get-Item $out).Length -ge 1000){ exit 0 } } catch { Write-Host ('[WARN] GitHub API fallback failed: '+$_.Exception.Message) }; exit 1"
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $out='%RUNNER_PS1%'; $urls=@('%RUNNER_URL%','https://github.com/YearOR365/RFS2_Prototype/raw/64be2f1072a35fb340369a617c05c177f51249a7d2303635f80adbb566ee4543/RUN_W16_10_E3_CUDA_VALIDATION.ps1'); foreach($u in $urls){ try { Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile $out; if((Get-Item $out).Length -ge 1000){ exit 0 } } catch { Write-Host ('[WARN] GitHub download endpoint failed: '+$_.Exception.Message) }; Start-Sleep -Seconds 2 }; try { $api='https://api.github.com/repos/YearOR365/RFS2_Prototype/contents/RUN_W16_10_E3_CUDA_VALIDATION.ps1?ref=64be2f1072a35fb340369a617c05c177f51249a7d2303635f80adbb566ee4543'; $r=Invoke-RestMethod -Uri $api -Headers @{'User-Agent'='RFS2-E3-CUDA-Validator';'Accept'='application/vnd.github+json'}; $bytes=[Convert]::FromBase64String(($r.content -replace '\s','')); [IO.File]::WriteAllBytes($out,$bytes); if((Get-Item $out).Length -ge 1000){ exit 0 } } catch { Write-Host ('[WARN] GitHub API fallback failed: '+$_.Exception.Message) }; exit 1"
 if errorlevel 1 (
     echo ERROR: All runner download methods failed. Check GitHub/network access and rerun.
     set "RC=3"
