@@ -518,3 +518,21 @@ Overall: \`PASS_GPU_D_B01_TRANSACTION_INTEGRATION\`, exit code 0.
 **Proof boundary:** этот результат подтверждает production Writer → реальный временный `.rfsrf` → production Reader/footer/manifest → on-disk leaf decode → W16.7 GPU XOR → injected fault → W16.6 reverse recovery → Reader.verify_all. Tensor payloads остаются синтетическими. Не проверены W16.9 CUDA chunk-hash overlay, concurrent inference visibility, concurrent updater requests, cancellation и вся D01–D14 matrix.
 
 **Итог D-B-01:** synthetic CPU regressions 4/4, прежние W16.7 regressions 10/10, GPU in-memory integration PASS и on-disk RFSRF/GPU integration PASS. Следующий этап — оставшаяся fault matrix W16.10-D, начиная с безопасных on-disk reader corruption/I/O/decode cases. Не заявлять полную W16.10-D acceptance.
+
+### Следующая волна D-C — on-disk Reader corruption / I/O / decode worker
+
+После on-disk RFSRF/GPU transaction PASS подготовлен отдельный runner:
+- `experiments/w16_10_runtime_hardening/w16_10_d_reader_worker_faults_probe.py`
+- `experiments/w16_10_runtime_hardening/RUN_W16_10_D_READER_WORKER_FAULT_PROBES.bat`
+- `experiments/w16_10_runtime_hardening/W16_10_D_READER_WORKER_FAULT_PROBES_RU.md`
+
+Он проверяет пять применимых случаев на временном архиве production Writer:
+- D01: footer corruption; Reader должен отклонить archive при open.
+- D02: encoded payload corruption в отдельной копии с пересчитанным footer; Reader open проходит, leaf decode обязан отказать.
+- D03: подмена leaf raw SHA descriptor в manifest-копии с пересчитанным footer; Reader open проходит, leaf decode обязан отказать.
+- D07: injected short read через файловый proxy; decode прерывается, Reader закрывается.
+- D08: decoder-worker exception на втором параметре реального on-disk GPU switch после успешного Target commit первого; transaction wrapper обязан восстановить first через W16.6, оставить second в Base, дождаться завершения workers и восстановить Base trust tokens.
+
+D01–D03 corruptions применяются только к временным copies. D08 использует real CUDA W16.7/W16.6 и настоящий Reader с cache=0. Исходный archive fixture после тестов проверяется по SHA. Потребительские archives/checkpoints и production source не меняются.
+
+Статус: HARNESS PREPARED / USER RUN REQUIRED. D04–D06 (CUDA hash/allocation OOM/host MemoryError) остаются отдельной следующей волной. D09–D12/D14 требуют недостающих API/seams и должны классифицироваться явно, не как PASS.
