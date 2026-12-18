@@ -175,6 +175,13 @@ class D14Tests(unittest.TestCase):
         self.assertEqual(c.commit_count, 1)
         self.assertEqual(c.active.generation_id, 1)
 
+    def test_explicit_transaction_id_requires_request_fingerprint(self):
+        c = CoordinatorD12D14("base", "base")
+        with self.assertRaises(ValueError):
+            c.begin("target", expected=0, transaction_id="missing-fingerprint")
+        self.assertEqual(c.active.version_id, "base")
+        self.assertEqual(c.commit_count, 0)
+
     def test_same_transaction_id_with_different_request_fingerprint_is_rejected(self):
         c = CoordinatorD12D14("base", "base")
         txid = "client-request-collision"
