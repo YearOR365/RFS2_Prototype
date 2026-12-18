@@ -13,19 +13,63 @@ echo.
 
 rem Always download the current PS1 from the E3 branch to TEMP.
 rem Never execute a potentially stale PS1 next to this BAT file.
-set "RUNNER_URL=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/c66fa00b5e8d7ea2e4e6728515c6fd38a4a89371940966dc9d2d30793a50fa1f/RUN_W16_10_E3_CUDA_VALIDATION.ps1"
+set "RUNNER_URL=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/ae26a0a828b4c583379f8c03bf91704bf81d1633678c71a0c272850700d2a631/RUN_W16_10_E3_CUDA_VALIDATION.ps1"
 set "RUNNER_PS1=%TEMP%\RFS2_W16_10_E3_CUDA_VALIDATION_%RANDOM%_%RANDOM%.ps1"
 
-rem Configure the Visual C++ compiler environment when Build Tools are installed.
+rem Initialize MSVC through VsDevCmd. Calling vcvars64.bat directly can
+rem leave VSINSTALLDIR stale, so NVCC builds an invalid path to vcvars64.bat.
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
-if exist "%VSWHERE%" (
-    for /f "usebackq tokens=*" %%V in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%V"
+set "VSINSTALL="
+if not exist "%VSWHERE%" (
+    echo ERROR: Visual Studio Installer vswhere.exe was not found.
+    set "RC=6"
+    goto :finish
 )
-if defined VSINSTALL (
-    if exist "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat" (
-        echo [INFO] Loading MSVC x64 build environment...
-        call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat" >nul
-    )
+for /f "usebackq tokens=*" %%V in (\`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath\`) do set "VSINSTALL=%%V"
+if not defined VSINSTALL (
+    echo ERROR: No Visual Studio instance with VC x86/x64 tools was found.
+    set "RC=7"
+    goto :finish
+)
+set "VSDEVCMD=%VSINSTALL%\Common7\Tools\VsDevCmd.bat"
+if not exist "%VSDEVCMD%" (
+    echo ERROR: VsDevCmd.bat was not found: %VSDEVCMD%
+    set "RC=8"
+    goto :finish
+)
+echo [INFO] Initializing MSVC x64 environment through VsDevCmd...
+call "%VSDEVCMD%" -arch=x64 -host_arch=x64
+if errorlevel 1 (
+    echo ERROR: VsDevCmd could not initialize the MSVC x64 environment.
+    set "RC=9"
+    goto :finish
+)
+if not defined VSINSTALLDIR (
+    echo ERROR: VsDevCmd did not export VSINSTALLDIR.
+    set "RC=10"
+    goto :finish
+)
+if not defined VCINSTALLDIR (
+    echo ERROR: VsDevCmd did not export VCINSTALLDIR.
+    set "RC=11"
+    goto :finish
+)
+if not defined VCToolsInstallDir (
+    echo ERROR: VsDevCmd did not export VCToolsInstallDir.
+    set "RC=12"
+    goto :finish
+)
+rem Prevent setuptools/distutils from trying to initialize Visual Studio again.
+set "DISTUTILS_USE_SDK=1"
+set "MSSdk=1"
+echo VSINSTALLDIR=%VSINSTALLDIR%
+echo VCINSTALLDIR=%VCINSTALLDIR%
+echo VCToolsInstallDir=%VCToolsInstallDir%
+where cl.exe
+if errorlevel 1 (
+    echo ERROR: cl.exe is not visible after VsDevCmd initialization.
+    set "RC=13"
+    goto :finish
 )
 
 rem PyTorch 2.5.1+cu121 needs a matching CUDA 12.x Toolkit for extension builds.
@@ -56,7 +100,7 @@ echo [WARN] curl download failed. Switching to PowerShell TLS 1.2 and alternate 
 if exist "%RUNNER_PS1%" del /q "%RUNNER_PS1%" >nul 2>&1
 
 :ps_download
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $out='%RUNNER_PS1%'; $urls=@('%RUNNER_URL%','https://github.com/YearOR365/RFS2_Prototype/raw/c66fa00b5e8d7ea2e4e6728515c6fd38a4a89371940966dc9d2d30793a50fa1f/RUN_W16_10_E3_CUDA_VALIDATION.ps1'); foreach($u in $urls){ try { Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile $out; if((Get-Item $out).Length -ge 1000){ exit 0 } } catch { Write-Host ('[WARN] GitHub download endpoint failed: '+$_.Exception.Message) }; Start-Sleep -Seconds 2 }; try { $api='https://api.github.com/repos/YearOR365/RFS2_Prototype/contents/RUN_W16_10_E3_CUDA_VALIDATION.ps1?ref=c66fa00b5e8d7ea2e4e6728515c6fd38a4a89371940966dc9d2d30793a50fa1f'; $r=Invoke-RestMethod -Uri $api -Headers @{'User-Agent'='RFS2-E3-CUDA-Validator';'Accept'='application/vnd.github+json'}; $bytes=[Convert]::FromBase64String(($r.content -replace '\s','')); [IO.File]::WriteAllBytes($out,$bytes); if((Get-Item $out).Length -ge 1000){ exit 0 } } catch { Write-Host ('[WARN] GitHub API fallback failed: '+$_.Exception.Message) }; exit 1"
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $out='%RUNNER_PS1%'; $urls=@('%RUNNER_URL%','https://github.com/YearOR365/RFS2_Prototype/raw/ae26a0a828b4c583379f8c03bf91704bf81d1633678c71a0c272850700d2a631/RUN_W16_10_E3_CUDA_VALIDATION.ps1'); foreach($u in $urls){ try { Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile $out; if((Get-Item $out).Length -ge 1000){ exit 0 } } catch { Write-Host ('[WARN] GitHub download endpoint failed: '+$_.Exception.Message) }; Start-Sleep -Seconds 2 }; try { $api='https://api.github.com/repos/YearOR365/RFS2_Prototype/contents/RUN_W16_10_E3_CUDA_VALIDATION.ps1?ref=ae26a0a828b4c583379f8c03bf91704bf81d1633678c71a0c272850700d2a631'; $r=Invoke-RestMethod -Uri $api -Headers @{'User-Agent'='RFS2-E3-CUDA-Validator';'Accept'='application/vnd.github+json'}; $bytes=[Convert]::FromBase64String(($r.content -replace '\s','')); [IO.File]::WriteAllBytes($out,$bytes); if((Get-Item $out).Length -ge 1000){ exit 0 } } catch { Write-Host ('[WARN] GitHub API fallback failed: '+$_.Exception.Message) }; exit 1"
 if errorlevel 1 (
     echo ERROR: All runner download methods failed. Check GitHub/network access and rerun.
     set "RC=3"
