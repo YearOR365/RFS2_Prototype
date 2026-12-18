@@ -22,7 +22,7 @@ function Invoke-Python {
     $output = & $script:PythonExe @invokeArgs 2>&1
     $exitCode = $LASTEXITCODE
     foreach ($line in $output) {
-        Write-Output $line
+        Write-Host $line
     }
     if ($exitCode -ne 0) {
         throw "Python exited with code $exitCode: $($PythonArgs -join ' ')"
