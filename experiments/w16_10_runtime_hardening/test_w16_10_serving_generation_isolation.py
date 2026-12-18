@@ -25,22 +25,21 @@ def publish(runtime, version, disposed=None, **kw):
 
 class ServingIsolationTests(unittest.TestCase):
     def setUp(self):
-        self.runtime = ServingGenerationRuntime(artifact("base"))
+        self.disposed = []
+        self.runtime = ServingGenerationRuntime(artifact("base", disposed=self.disposed))
 
     def tearDown(self):
         self.runtime.close()
 
     def test_request_pins_old_generation_across_publish(self):
-        disposed, entered, release, result = [], threading.Event(), threading.Event(), []
         old = self.runtime.acquire_request()
-        entered.set()
-        new_id = publish(self.runtime, "target", disposed)
+        new_id = publish(self.runtime, "target")
         self.assertEqual(new_id, 1)
         self.assertEqual(self.runtime.active_version, "target")
         self.assertEqual(disposed, [])
         self.assertEqual(old.artifact.version, "base")
         old.close()
-        self.assertEqual(len(disposed), 1)
+        self.assertEqual(len(self.disposed), 1)
         self.assertEqual(self.runtime.snapshot()["generations"][0].generation_id, 1)
 
     def test_request_after_publish_gets_target(self):
@@ -89,14 +88,13 @@ class ServingIsolationTests(unittest.TestCase):
         self.assertEqual(self.runtime.active_version, "base")
 
     def test_builder_pin_protects_base_while_another_target_publishes(self):
-        disposed = []
         first = self.runtime.begin_build("target-a")
         second = self.runtime.begin_build("target-b")
-        first.publish(artifact("target-a", disposed=disposed), lambda _: True)
-        self.assertEqual(disposed, [])
+        first.publish(artifact("target-a"), lambda _: True)
+        self.assertEqual(self.disposed, [])
         with self.assertRaises(StaleBase):
             second.publish(artifact("target-b"), lambda _: True)
-        self.assertEqual(len(disposed), 1)
+        self.assertEqual(len(self.disposed), 1)
 
     def test_two_publishers_cas_only_one_wins(self):
         a = self.runtime.begin_build("a"); b = self.runtime.begin_build("b")
