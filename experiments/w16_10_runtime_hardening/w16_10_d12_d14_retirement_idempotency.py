@@ -102,6 +102,12 @@ class CoordinatorD12D14(Coordinator):
         with self._cv:
             self._tx_retire_cleanup[txid] = retire_cleanup
 
+    def abort(self, txid: str, reason: str = "cancelled"):
+        result = super().abort(txid, reason)
+        with self._cv:
+            self._tx_retire_cleanup.pop(txid, None)
+        return result
+
     def commit(self, txid: str) -> CommitOutcome:
         # Duplicate callers for one transaction wait for the first commit's
         # post-publication cleanup attempt and then receive the exact same result.
