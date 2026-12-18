@@ -1,6 +1,6 @@
 # W16.10-D — Serving Generation Isolation prototype
 
-**Статус:** isolated stdlib prototype; 24 unit probes included.  
+**Статус:** CI PASS 24/24 (Python 3.11.18, GitHub Actions run 50267410612); Windows user run pending.  
 **Ветка:** rfs2/w16-10-d-fault-hardening.
 
 ## Назначение
@@ -34,7 +34,7 @@ Factory KV-cache обязана возвращать новый объект н�
 
 ## Локальные проверки
 
-В комплект включены 24 stdlib unit probes. Их результат будет определён при запуске runner; PASS пока не заявлен.
+В комплект включены 24 stdlib unit probes. GitHub Actions run `50267410612` на source snapshot `9f077d52570a944ebd9e905f3edbdd5fe0aaeb4fc6f62f7170cae989c5a1d6d1` завершился PASS: `py_compile` успешен, 24 tests, 0 failures, 0 errors, Python 3.11.18.
 Проверки покрывают:
 - atomic publication / Base request lease;
 - request-local KV-cache, concurrent alias rejection and weakref-based reuse rejection;
@@ -48,7 +48,7 @@ Factory KV-cache обязана возвращать новый объект н�
 - close while request remains active;
 - concurrent request/publication consistency.
 
-Важно: запуск на Windows пользователя ещё не выполнен. Runner сохраняет текстовый вывод тестов и итоговый код возврата в experiments/w16_10_runtime_hardening/reports.
+Важно: CI PASS не заменяет запуск на Windows пользователя; этот запуск ещё не выполнен. BAT runner сохраняет текстовый вывод тестов и итоговый код возврата в experiments/w16_10_runtime_hardening/reports.
 
 ## Границы и запреты на выводы
 
