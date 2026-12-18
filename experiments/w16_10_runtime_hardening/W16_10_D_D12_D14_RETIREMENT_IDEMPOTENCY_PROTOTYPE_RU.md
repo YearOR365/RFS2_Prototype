@@ -113,3 +113,18 @@ User JSON timestamp: 2026-12-18T07:53:49.072075+00:00. Result: `PASS_D09_D10_D11
 The report explicitly scopes this to an isolated standard-library CPU prototype: no production source changes, no W16.5–W16.9 integration, no CUDA/archive/inference path, no serving atomicity claim, no concurrent Reader file-cursor/cache test, and no durable exactly-once across process restart. Published payloads remain caller-required to be immutable.
 
 **Prototype matrix status:** D09/D10/D11/D12/D14 are now USER-WINDOWS-PASS at prototype level. Production acceptance remains open pending a reviewed Executor adapter that pins one immutable generation lease for the entire inference request, plus actual runtime/Reader concurrency and GPU/on-disk parity tests.
+
+
+## User Windows run result — D09/D10/D11/D12/D14: PASS
+
+User report timestamp: 2026-12-18T07:53:49.072075+00:00. Overall status: \`PASS_D09_D10_D11_D12_D14_COORDINATOR_PROTOTYPE\`; **19 tests, zero failures, zero errors, exit code 0** on the target Windows/Python 3.11.9 environment.
+
+- **D09:** abort drains active worker leases before staging release; cancellation checkpoints preserve Base; cleanup failure fails closed and retains staging reference.
+- **D10:** cancel/commit arbitration passes cancel-wins, commit-wins and barrier contention.
+- **D11:** exactly one of two same-Base switch requests commits; old generation stays pinned while leased; a reader lease observes one stable generation across publication; stale request can rebase; concurrent lease close is idempotent.
+- **D12:** post-commit cleanup failure keeps Target active and records retryable cleanup state; cleanup waits for old-generation lease release; retry succeeds without a second commit.
+- **D14:** duplicate commit (including concurrent callers) returns the one stored outcome; commit count remains one; explicit transaction IDs require a fingerprint; reuse with a changed fingerprint, Target or Base is rejected.
+
+Scope is explicitly standard-library CPU prototype only. Production source was not modified; W16.5–W16.9 are not integrated; no CUDA/archive/real inference path or serving-level atomicity was tested; concurrent Reader file-cursor/cache access was not tested; idempotency is process-local and not durable across restart. Published generation payloads remain caller-required to be immutable.
+
+**Status:** D09/D10/D11/D12/D14 are USER-WINDOWS-PASS at isolated prototype level. Production acceptance remains OPEN pending an Executor integration that pins one immutable generation for the full inference request, plus real Runtime/Reader concurrency, GPU/on-disk and inference-parity validation.
