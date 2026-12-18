@@ -13,7 +13,7 @@ echo.
 
 rem Always download the current PS1 from the E3 branch to TEMP.
 rem Never execute a potentially stale PS1 next to this BAT file.
-set "RUNNER_URL=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/rfs2/w16-10-e3-gpu-sha256/RUN_W16_10_E3_CUDA_VALIDATION.ps1"
+set "RUNNER_URL=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/c66fa00b5e8d7ea2e4e6728515c6fd38a4a89371940966dc9d2d30793a50fa1f/RUN_W16_10_E3_CUDA_VALIDATION.ps1"
 set "RUNNER_PS1=%TEMP%\RFS2_W16_10_E3_CUDA_VALIDATION_%RANDOM%_%RANDOM%.ps1"
 
 rem Configure the Visual C++ compiler environment when Build Tools are installed.
@@ -52,7 +52,7 @@ if errorlevel 1 (
     goto :finish
 )
 
-echo [INFO] Downloading the latest PowerShell runner from the E3 branch...
+echo [INFO] Downloading pinned PowerShell runner: c66fa00b5e8d...
 curl.exe --fail --location --retry 3 --silent --show-error "%RUNNER_URL%" --output "%RUNNER_PS1%"
 if errorlevel 1 (
     echo ERROR: Failed to download the current PowerShell runner.
