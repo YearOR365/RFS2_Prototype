@@ -111,7 +111,8 @@ class RFS2ProductionBridgeTests(unittest.TestCase):
         inputs = torch.tensor([[1.0, -2.0, 0.5, 3.0]], dtype=torch.float32)
         expected_target_output = self.target_model(inputs)
 
-        runtime = ServingGenerationRuntime(_artifact("base", self.base_model))
+        base_artifact = _artifact("base", self.base_model)
+        runtime = ServingGenerationRuntime(base_artifact)
         try:
             base_output = TorchRequestExecutor(runtime).run(inputs)
             torch.testing.assert_close(base_output, self.base_model(inputs))
@@ -136,8 +137,7 @@ class RFS2ProductionBridgeTests(unittest.TestCase):
             )
             self.assertIsNot(
                 runtime._records[result.generation_id].artifact.executor,
-                runtime._records[0].artifact.executor
-                if 0 in runtime._records else None,
+                base_artifact.executor,
             )
         finally:
             runtime.close()
