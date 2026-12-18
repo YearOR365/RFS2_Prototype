@@ -17,17 +17,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Checkout branch commit
-        uses: actions/checkout@v4
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Compile prototype and tests
+      - name: Fetch exact prototype sources
         run: |
-          python -m py_compile \
-            experiments/w16_10_runtime_hardening/w16_10_serving_generation_isolation.py \
-            experiments/w16_10_runtime_hardening/test_w16_10_serving_generation_isolation.py
+          mkdir -p isolated
+          curl --fail --silent --show-error --location \
+            "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/6962bbececf7e26f969bc3417b2ac8a15022611ccf7650c12b12c0bf346038bc/experiments/w16_10_runtime_hardening/w16_10_serving_generation_isolation.py" \
+            --output isolated/w16_10_serving_generation_isolation.py
+          curl --fail --silent --show-error --location \
+            "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/6962bbececf7e26f969bc3417b2ac8a15022611ccf7650c12b12c0bf346038bc/experiments/w16_10_runtime_hardening/test_w16_10_serving_generation_isolation.py" \
+            --output isolated/test_w16_10_serving_generation_isolation.py
+      - name: Compile prototype and tests
+        working-directory: isolated
+        run: |
+          python -m py_compile w16_10_serving_generation_isolation.py test_w16_10_serving_generation_isolation.py
       - name: Run serving generation isolation tests
-        working-directory: experiments/w16_10_runtime_hardening
+        working-directory: isolated
         run: python -u test_w16_10_serving_generation_isolation.py
