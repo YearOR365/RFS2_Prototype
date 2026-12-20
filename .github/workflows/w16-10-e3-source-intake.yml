@@ -34,7 +34,7 @@ jobs:
           OWNER = "YearOR365"
           REPO = "RFS2_Prototype"
           BRANCH = "rfs2/w16-10-e3-gpu-sha256"
-          ARCHIVE_URL = "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/main/archives/source-bundles/RFS2_W16_10_E3_SOURCE_BUNDLE_20261218_174439_362.zip"
+          ARCHIVE_PATH = "archives/source-bundles/RFS2_W16_10_E3_SOURCE_BUNDLE_20261218_174439_362.zip"
           ARCHIVE_SHA256 = "ea31b83d7199e3ec9f5495dfd2ae217dabef1b4e444c9378af59c9507b2318ec"
           ARCHIVE_GIT_BLOB = "44b58fe11bfb7cf61362a0ad6548cd030f84f2f792a3919141087b97bd74307e"
           EXPECTED = {
@@ -66,7 +66,12 @@ jobs:
                   raw = response.read()
                   return json.loads(raw.decode("utf-8")) if raw else {}
 
-          request = urllib.request.Request(ARCHIVE_URL, headers={"User-Agent": "RFS2-W16-10-E3-source-intake"})
+          archive_headers = dict(headers)
+          archive_headers["Accept"] = "application/vnd.github.raw"
+          request = urllib.request.Request(
+              f"{api_root}/contents/{ARCHIVE_PATH}?ref=main",
+              headers=archive_headers,
+          )
           with urllib.request.urlopen(request, timeout=60) as response:
               archive_bytes = response.read()
           archive_sha = hashlib.sha256(archive_bytes).hexdigest()

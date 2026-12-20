@@ -50,6 +50,7 @@
 - HEL представлен экспериментальными файлами в `experiments/`; отдельного законченного `hel/` package в дереве пока нет.
 - Тесты находятся внутри experimental workstreams. Единого корневого `tests/` suite сейчас нет.
 - Workflow definitions имеются, но commit без опубликованных workflow runs/status checks нельзя обозначать как CI PASS.
+- Два исторических Windows download launchers и PowerShell runner пока используют анонимные raw/codeload URL; перед переводом репозитория в Private их нужно заменить на загрузку через GitHub API с пользовательским токеном/GitHub CLI. W16.10 source-intake workflow уже использует authenticated Contents API.
 
 ## Охват RFS2 и форматы
 

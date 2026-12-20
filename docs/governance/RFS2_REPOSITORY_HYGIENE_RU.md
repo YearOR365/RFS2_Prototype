@@ -50,6 +50,8 @@
 
 **Видимость репозитория на момент аудита: Public.** Организация папок не делает файлы приватными. Владелец должен переключить Visibility через Settings → Danger Zone → Change visibility → Private и проверить collaborators. Уже созданные публичные клоны/загрузки этим не отзываются.
 
+**Private-readiness:** W16.10 source-intake workflow загружает архив через authenticated GitHub Contents API с `GH_TOKEN`. Два batch launchers и PowerShell runner пока используют анонимные raw/codeload URL; их требуется перевести на token-authenticated API/GitHub CLI до переключения репозитория в Private.
+
 ## 6. Итог структурной правки
 
 Документы, отчёты, архивы и outputs разложены по назначению. Исходники, тесты, workflows, source pins, уникальные evidence и исторические ветки сохранены. Удалены только две точные текстовые копии из корня; их идентичное содержимое осталось в W16.10 experiment directory.
