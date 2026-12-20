@@ -148,6 +148,7 @@ jobs:
               refs.append((f"tag:{tag['name']}", tag["commit"]["sha"]))
 
           print(f"Scanning {len(refs)} additional branch/tag snapshots.")
+          failed_refs = []
           with tempfile.TemporaryDirectory(prefix="rfs2-ref-security-") as temp:
               temp_root = pathlib.Path(temp)
               for index, (label, sha) in enumerate(refs):
@@ -159,10 +160,15 @@ jobs:
                   scan_env["RFS2_SCAN_ROOT"] = str(scan_root)
                   scan_env["RFS2_SCAN_LABEL"] = label
                   print(f"Scanning {label} at {sha}.", flush=True)
-                  subprocess.run(
+                  result = subprocess.run(
                       [sys.executable, "security/scan_repository.py"],
                       env=scan_env,
-                      check=True,
+                      check=False,
                   )
+                  if result.returncode != 0:
+                      failed_refs.append(label)
+          if failed_refs:
+              print("Security scan FAILED for refs: " + ", ".join(failed_refs))
+              raise SystemExit(1)
           print("Security scan PASS: main, active branches and tags passed.")
           PY
