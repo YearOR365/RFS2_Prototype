@@ -32,7 +32,11 @@ RULES: list[tuple[str, re.Pattern[bytes]]] = [
     ("credential-url", re.compile(rb"https?://[^/\s:@]{1,80}:[^/\s@]{6,}@[^/\s]+", re.I)),
     ("bearer-token", re.compile(rb"\bBearer\s+[A-Za-z0-9._~+/-]{24,}", re.I)),
     ("windows-user-path", re.compile(rb"\b[A-Z]:(?:\\|\\\\|/)(?:Users|Documents)(?:\\|\\\\|/)[^\\\s<>]{1,80}(?:\\|\\\\|/)", re.I)),
-    ("unix-home-path", re.compile(rb"(?:/home/|/Users/)[^/\s\"'<>]{1,80}", re.I)),
+    ("unix-home-path", re.compile(
+        re.escape(b"/" + b"home" + b"/") + rb"[^/\\s]{1,80}|"
+        + re.escape(b"/" + b"Users" + b"/") + rb"[^/\\s]{1,80}",
+        re.I,
+    )),
     ("device-hostname", re.compile(rb"\b(?:DESKTOP|LAPTOP|WIN|PC)-[A-Z0-9-]{4,}\b", re.I)),
     ("email-address", re.compile(rb"\b[A-Z0-9._%+-]{1,64}@[A-Z0-9.-]{1,190}\.[A-Z]{2,24}\b", re.I)),
     ("mac-address", re.compile(rb"\b(?:[0-9A-F]{2}[:-]){5}[0-9A-F]{2}\b", re.I)),

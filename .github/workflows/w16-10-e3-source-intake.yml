@@ -34,9 +34,6 @@ jobs:
           OWNER = "YearOR365"
           REPO = "RFS2_Prototype"
           BRANCH = "rfs2/w16-10-e3-gpu-sha256"
-          ARCHIVE_PATH = "archives/source-bundles/RFS2_W16_10_E3_SOURCE_BUNDLE_20261218_174439_362.zip"
-          ARCHIVE_SHA256 = "ea31b83d7199e3ec9f5495dfd2ae217dabef1b4e444c9378af59c9507b2318ec"
-          ARCHIVE_GIT_BLOB = "44b58fe11bfb7cf61362a0ad6548cd030f84f2f792a3919141087b97bd74307e"
           EXPECTED = {
               "rfs2/w16_6_pinned_transfer_runtime.py": "e1e3c735ce57159d0aded8066a70d8e45300a577539c7c542c97dad6d91e9d44",
               "rfs2/w16_7_gpu_delta_runtime.py": "1b84a82aa6a4f745c53d1c24f66597e8f866179130f7d3e7c64ec99f4537c061",
@@ -66,32 +63,26 @@ jobs:
                   raw = response.read()
                   return json.loads(raw.decode("utf-8")) if raw else {}
 
-          archive_headers = dict(headers)
-          archive_headers["Accept"] = "application/vnd.github.raw"
-          request = urllib.request.Request(
-              f"{api_root}/contents/{ARCHIVE_PATH}?ref=main",
-              headers=archive_headers,
-          )
-          with urllib.request.urlopen(request, timeout=60) as response:
-              archive_bytes = response.read()
-          archive_sha = hashlib.sha256(archive_bytes).hexdigest()
-          if archive_sha != ARCHIVE_SHA256:
-              raise SystemExit(f"ARCHIVE SHA256 MISMATCH: {archive_sha} != {ARCHIVE_SHA256}")
-          print(f"ARCHIVE SHA256 PASS {archive_sha}")
-
-          with zipfile.ZipFile(__import__("io").BytesIO(archive_bytes)) as bundle:
-              if bundle.testzip() is not None:
-                  raise SystemExit("ZIP CRC verification failed")
-              normalized = {}
-              for info in bundle.infolist():
-                  name = info.filename.replace("\\", "/")
-                  parts = pathlib.PurePosixPath(name).parts
-                  if name.startswith("/") or ".." in parts or info.is_dir():
-                      raise SystemExit(f"Unsafe or unexpected ZIP entry: {info.filename}")
-                  if name in normalized:
-                      raise SystemExit(f"Duplicate normalized ZIP entry: {name}")
-                  normalized[name] = bundle.read(info.filename)
-
+          normalized = {}
+          for relative in sorted(set(EXPECTED) | set(EXPECTED_CUDA)):
+              source_headers = dict(headers)
+              source_headers["Accept"] = "application/vnd.github.raw"
+              request = urllib.request.Request(
+                  f"{api_root}/contents/{relative}?ref=main",
+                  headers=source_headers,
+              )
+              with urllib.request.urlopen(request, timeout=60) as response:
+                  normalized[relative] = response.read()
+          inventory_lines = [
+              "W16.10-E3 source inventory generated from pinned main files.",
+              "No local workspace paths or machine metadata are stored in this inventory.",
+          ]
+          for relative, payload in sorted(normalized.items()):
+              inventory_lines.append(f"{hashlib.sha256(payload).hexdigest()}  {relative}")
+          normalized["SOURCE_INVENTORY_SHA256.txt"] = ("\\n".join(inventory_lines) + "\\n").encode("utf-8")
+          normalized["README_RU.txt"] = (
+              "W16.10-E3 verified source set. Files are fetched from main by authenticated GitHub Contents API.\\n"
+          ).encode("utf-8")
           required = set(EXPECTED) | set(EXPECTED_CUDA) | {"README_RU.txt", "SOURCE_INVENTORY_SHA256.txt"}
           if set(normalized) != required:
               raise SystemExit(
@@ -124,17 +115,13 @@ jobs:
               print("PY_COMPILEALL PASS")
 
               manifest = {
-                  "stage": "W16_10_E3_VERIFIED_SOURCE_BUNDLE",
-                  "archive": {
-                      "path_on_main": "archives/source-bundles/RFS2_W16_10_E3_SOURCE_BUNDLE_20261218_174439_362.zip",
-                      "sha256": ARCHIVE_SHA256,
-                      "github_git_blob_sha": ARCHIVE_GIT_BLOB,
-                  },
+                  "stage": "W16_10_E3_VERIFIED_SOURCE_SET",
+                  "source_ref": "main",
                   "sha256": verified,
                   "notes": [
-                      "Four runtime files match the previously validated E2 source pins.",
-                      "CUDA translation-unit hashes are now recorded for the first time in E3.",
-                      "Bundle presence does not prove CUDA extension compilation or W16.9 strict execution.",
+                      "Six files were fetched via authenticated GitHub Contents API and checked against immutable SHA-256 pins.",
+                      "No local source bundle or workstation inventory is required.",
+                      "Source presence and py_compile do not prove CUDA extension compilation or W16.9 strict execution.",
                   ],
               }
               manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")

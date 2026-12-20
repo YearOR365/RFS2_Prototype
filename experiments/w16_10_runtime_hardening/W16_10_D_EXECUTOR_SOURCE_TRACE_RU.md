@@ -118,7 +118,7 @@ Runner проверит актуальные локальные исходник
 experiments\\w16_10_runtime_hardening\\RUN_W16_10_D_EXECUTOR_SOURCE_TRACE.bat
 \`\`\`
 
-Если запускается отдельная копия BAT из \`Desktop\\RFS2_AI\`, runner использует известный корень проекта \`C:\\Users\\Admin\\Desktop\\RFS2_Prototype\`.
+Если запускается отдельная копия BAT из \`Desktop\\RFS2_AI\`, runner использует известный корень проекта \`<LOCAL_WORKSPACE>\`.
 
 После запуска загрузить в GitHub самый новый файл:
 
