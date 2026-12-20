@@ -1,12 +1,12 @@
 {
   "ok": true,
   "stage": "W16.9_STRICT_READBACK_FALLBACK",
-  "graph_archive": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_1\\pythia14b_step142000_step143000_recursive_family.rfsrf",
+  "graph_archive": "<LOCAL_WORKSPACE>\\outputs\\w16_1\\pythia14b_step142000_step143000_recursive_family.rfsrf",
   "graph_file_bytes": 4184279149,
   "graph_footer_sha256_verified_on_open": true,
   "source_checkpoints": {
-    "step142000": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\models\\pythia-1.4b\\step142000\\model.safetensors",
-    "step143000": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\models\\pythia-1.4b\\step143000\\model.safetensors"
+    "step142000": "<LOCAL_WORKSPACE>\\models\\pythia-1.4b\\step142000\\model.safetensors",
+    "step143000": "<LOCAL_WORKSPACE>\\models\\pythia-1.4b\\step143000\\model.safetensors"
   },
   "source_schema": {
     "step142000": {
@@ -1081,7 +1081,7 @@
     "reader_open_events": [
       {
         "reader_index": 1,
-        "path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_1\\pythia14b_step142000_step143000_recursive_family.rfsrf",
+        "path": "<LOCAL_WORKSPACE>\\outputs\\w16_1\\pythia14b_step142000_step143000_recursive_family.rfsrf",
         "verify_footer_requested": true,
         "constructor_wall_seconds": 3.9927249000029406,
         "footer_sha256_wall_seconds": 3.835818300001847,
@@ -1122,7 +1122,7 @@
     ],
     "w16_10_c_initialization": null,
     "overlay_installed": true,
-    "python_executable": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\.venv\\Scripts\\python.exe",
+    "python_executable": "<LOCAL_WORKSPACE>\\.venv\\Scripts\\python.exe",
     "timing_semantics": [
       "W16.5, W16.7, W16.8 and W16.9 stage wall timers are nested; do not add them",
       "reader constructor includes footer/hash and manifest validation; subphase timers are nested",

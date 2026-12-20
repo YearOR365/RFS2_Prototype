@@ -33,7 +33,7 @@ if not defined PROJECT_ROOT (
 )
 
 rem 4. BAT downloaded/copied to Desktop\RFS2_AI or another helper folder.
-if not defined PROJECT_ROOT if exist "C:\Users\Admin\Desktop\RFS2_Prototype\rfs2\" set "PROJECT_ROOT=C:\Users\Admin\Desktop\RFS2_Prototype"
+if not defined PROJECT_ROOT if exist "%USERPROFILE%\Desktop\RFS2_Prototype\rfs2\" set "PROJECT_ROOT=%USERPROFILE%\Desktop\RFS2_Prototype"
 
 rem 5. Common sibling-folder layouts.
 if not defined PROJECT_ROOT (
@@ -87,7 +87,7 @@ set "LOG_FILE=%REPORT_DIR%\executor_source_inventory_console.log"
 rem Prefer the project-local venv, then the established W16 venv, then PATH.
 set "PYTHON_EXE="
 if exist "%PROJECT_ROOT%\.venv\Scripts\python.exe" set "PYTHON_EXE=%PROJECT_ROOT%\.venv\Scripts\python.exe"
-if not defined PYTHON_EXE if exist "C:\Users\Admin\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe" set "PYTHON_EXE=C:\Users\Admin\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe"
+if not defined PYTHON_EXE if exist "%USERPROFILE%\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe" set "PYTHON_EXE=%USERPROFILE%\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe"
 
 if defined PYTHON_EXE (
     echo Python: "%PYTHON_EXE%"

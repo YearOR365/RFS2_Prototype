@@ -1,6 +1,6 @@
 HEL LM_HEAD / LAST-TOKEN PATH INSPECTION
 Timestamp: 2026-12-17T16:43:19
-Project root: C:\Users\Admin\Desktop\RFS2_AI
+Project root: <LOCAL_RFS2_WORKSPACE>
 
 This is static source inspection only. No model weights are loaded.
 No source files are changed and no CUDA kernels are executed.

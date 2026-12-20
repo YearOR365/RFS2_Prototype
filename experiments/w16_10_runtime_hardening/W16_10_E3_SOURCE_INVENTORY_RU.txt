@@ -1,6 +1,6 @@
 RFS2 W16.10-E3 SOURCE BUNDLE
 Created UTC: 2026-12-18T14:44:39.4199611Z
-Source root: C:\Users\Admin\Desktop\RFS2_Prototype
+Source root: <LOCAL_RFS2_REPOSITORY>
 Purpose: supply the exact W16.6-W16.9 runtime files and W16.9 CUDA source files for E3 source closure.
 Runtime modules: each SHA-256 was checked against the validated E2 pin manifest before copying.
 CUDA translation units: SHA-256 is recorded below; the previous E2 pin manifest did not provide expected CUDA-source hashes.

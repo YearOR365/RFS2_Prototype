@@ -50,7 +50,7 @@
     "prefill_max_absolute_error": 0.0,
     "decode_max_absolute_error": 0.0,
     "generated_token_ids_match": true,
-    "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\phase_timing_20261217_190357\\w16_10_b_warm_cache_primer.json",
+    "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\phase_timing_20261217_190357\\w16_10_b_warm_cache_primer.json",
     "parent_subprocess_wall_seconds": 114.99218239999755,
     "w16_5_run_wall_seconds": 107.74025890000485,
     "w16_7_run_wall_seconds": 107.74266270000226,
@@ -136,7 +136,7 @@
       "prefill_max_absolute_error": 0.0,
       "decode_max_absolute_error": 0.0,
       "generated_token_ids_match": true,
-      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\phase_timing_20261217_190357\\w16_10_b_auto_profile_1.json",
+      "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\phase_timing_20261217_190357\\w16_10_b_auto_profile_1.json",
       "parent_subprocess_wall_seconds": 111.00215920000483,
       "w16_5_run_wall_seconds": 107.32179069999984,
       "w16_7_run_wall_seconds": 107.32425809999404,
@@ -220,7 +220,7 @@
       "prefill_max_absolute_error": 0.0,
       "decode_max_absolute_error": 0.0,
       "generated_token_ids_match": true,
-      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\phase_timing_20261217_190357\\w16_10_b_auto_profile_2.json",
+      "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\phase_timing_20261217_190357\\w16_10_b_auto_profile_2.json",
       "parent_subprocess_wall_seconds": 117.40266770000017,
       "w16_5_run_wall_seconds": 113.7277899000037,
       "w16_7_run_wall_seconds": 113.73062780000328,
@@ -304,7 +304,7 @@
       "prefill_max_absolute_error": 0.0,
       "decode_max_absolute_error": 0.0,
       "generated_token_ids_match": true,
-      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\phase_timing_20261217_190357\\w16_10_b_auto_profile_3.json",
+      "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\phase_timing_20261217_190357\\w16_10_b_auto_profile_3.json",
       "parent_subprocess_wall_seconds": 115.34743299999536,
       "w16_5_run_wall_seconds": 111.60526489999756,
       "w16_7_run_wall_seconds": 111.60800690000178,
@@ -383,5 +383,5 @@
     "No Runtime source file, archive, checkpoint, format contract, worker default or CUDA kernel is modified.",
     "The overlay wraps functions at runtime and is active only when RFS_W16_10_B_TIMING=1."
   ],
-  "csv_report": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\phase_timing_20261217_190357\\w16_10_b_phase_timing_summary.csv"
+  "csv_report": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\phase_timing_20261217_190357\\w16_10_b_phase_timing_summary.csv"
 }

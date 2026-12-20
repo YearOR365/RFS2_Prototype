@@ -27,3 +27,19 @@ dist/
 logs/
 *.prof
 *.pstats
+
+# Secrets and local credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.ppk
+id_rsa*
+id_ed25519*
+.ssh/
+.aws/
+secrets/
+credentials.json

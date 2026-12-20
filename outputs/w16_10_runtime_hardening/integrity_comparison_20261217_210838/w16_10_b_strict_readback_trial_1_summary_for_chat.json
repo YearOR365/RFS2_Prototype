@@ -35,5 +35,5 @@
   "max_cuda_peak_allocated_bytes": 2559967744,
   "elapsed_seconds": 52.56106279999949,
   "fallback_reason": "strict_readback explicitly selected",
-  "full_report": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_210838\\w16_10_b_strict_readback_trial_1.json"
+  "full_report": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_210838\\w16_10_b_strict_readback_trial_1.json"
 }

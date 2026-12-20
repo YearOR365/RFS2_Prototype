@@ -3,8 +3,8 @@ setlocal EnableExtensions
 chcp 65001 >nul
 
 set "PYTHONUTF8=1"
-set "PY=C:\Users\Admin\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe"
-set "RFS2_SOURCE_ROOT=C:\Users\Admin\Desktop\RFS2_Prototype"
+set "PY=%USERPROFILE%\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe"
+set "RFS2_SOURCE_ROOT=%USERPROFILE%\Desktop\RFS2_Prototype"
 set "SCRIPT=%~dp0w16_10_d_cpu_probes.py"
 set "REPORT=%~dp0results\w16_10_d_cpu_probes.json"
 

@@ -49,7 +49,7 @@
     "prefill_max_absolute_error": 0.0,
     "decode_max_absolute_error": 0.0,
     "generated_token_ids_match": true,
-    "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\repeat_20261217_181217\\w16_10_warm_cache_primer.json",
+    "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\repeat_20261217_181217\\w16_10_warm_cache_primer.json",
     "is_warmup": true
   },
   "trials": [
@@ -100,7 +100,7 @@
       "prefill_max_absolute_error": 0.0,
       "decode_max_absolute_error": 0.0,
       "generated_token_ids_match": true,
-      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\repeat_20261217_181217\\w16_10_auto_repeat_1.json",
+      "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\repeat_20261217_181217\\w16_10_auto_repeat_1.json",
       "is_warmup": false
     },
     {
@@ -150,7 +150,7 @@
       "prefill_max_absolute_error": 0.0,
       "decode_max_absolute_error": 0.0,
       "generated_token_ids_match": true,
-      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\repeat_20261217_181217\\w16_10_workers4_repeat_1.json",
+      "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\repeat_20261217_181217\\w16_10_workers4_repeat_1.json",
       "is_warmup": false
     },
     {
@@ -200,7 +200,7 @@
       "prefill_max_absolute_error": 0.0,
       "decode_max_absolute_error": 0.0,
       "generated_token_ids_match": true,
-      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\repeat_20261217_181217\\w16_10_auto_repeat_2.json",
+      "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\repeat_20261217_181217\\w16_10_auto_repeat_2.json",
       "is_warmup": false
     },
     {
@@ -250,7 +250,7 @@
       "prefill_max_absolute_error": 0.0,
       "decode_max_absolute_error": 0.0,
       "generated_token_ids_match": true,
-      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\repeat_20261217_181217\\w16_10_workers4_repeat_2.json",
+      "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\repeat_20261217_181217\\w16_10_workers4_repeat_2.json",
       "is_warmup": false
     },
     {
@@ -300,7 +300,7 @@
       "prefill_max_absolute_error": 0.0,
       "decode_max_absolute_error": 0.0,
       "generated_token_ids_match": true,
-      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\repeat_20261217_181217\\w16_10_auto_repeat_3.json",
+      "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\repeat_20261217_181217\\w16_10_auto_repeat_3.json",
       "is_warmup": false
     },
     {
@@ -350,7 +350,7 @@
       "prefill_max_absolute_error": 0.0,
       "decode_max_absolute_error": 0.0,
       "generated_token_ids_match": true,
-      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\repeat_20261217_181217\\w16_10_workers4_repeat_3.json",
+      "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\repeat_20261217_181217\\w16_10_workers4_repeat_3.json",
       "is_warmup": false
     }
   ],
@@ -390,5 +390,5 @@
     "delta_payload_read_seconds is nested inside delta_decode_wall_seconds; do not add them.",
     "No worker default is changed by this experiment."
   ],
-  "csv_report": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\repeat_20261217_181217\\w16_10_worker_policy_repeats.csv"
+  "csv_report": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\repeat_20261217_181217\\w16_10_worker_policy_repeats.csv"
 }

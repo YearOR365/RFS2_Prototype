@@ -7,7 +7,7 @@
   "expected_parameter_count": 292,
   "expected_model_buffer_count": 73,
   "expected_archived_non_parameter_tensor_count": 72,
-  "baseline_builder_reference": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\model_init_20261217_201423\\w16_10_c_standard_builder_buffer_reference.json",
+  "baseline_builder_reference": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\model_init_20261217_201423\\w16_10_c_standard_builder_buffer_reference.json",
   "baseline_model_build_wall_seconds": 55.12239730000147,
   "baseline_initialization_profile": {
     "mode": "baseline_profile",
@@ -190,7 +190,7 @@
     "prefill_max_absolute_error": 0.0,
     "decode_max_absolute_error": 0.0,
     "generated_token_ids_match": true,
-    "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\model_init_20261217_201423\\w16_10_c_warmup.json",
+    "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\model_init_20261217_201423\\w16_10_c_warmup.json",
     "parent_subprocess_wall_seconds": 77.60528619999968,
     "w16_5_run_wall_seconds": 66.70785649999743,
     "w16_7_run_wall_seconds": 66.71067430000403,
@@ -270,7 +270,7 @@
       "prefill_max_absolute_error": 0.0,
       "decode_max_absolute_error": 0.0,
       "generated_token_ids_match": true,
-      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\model_init_20261217_201423\\w16_10_c_skip_init_1.json",
+      "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\model_init_20261217_201423\\w16_10_c_skip_init_1.json",
       "parent_subprocess_wall_seconds": 67.81177710000338,
       "w16_5_run_wall_seconds": 63.90604400000302,
       "w16_7_run_wall_seconds": 63.908662200003164,
@@ -348,7 +348,7 @@
       "prefill_max_absolute_error": 0.0,
       "decode_max_absolute_error": 0.0,
       "generated_token_ids_match": true,
-      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\model_init_20261217_201423\\w16_10_c_skip_init_2.json",
+      "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\model_init_20261217_201423\\w16_10_c_skip_init_2.json",
       "parent_subprocess_wall_seconds": 69.25561139999627,
       "w16_5_run_wall_seconds": 65.43380940000498,
       "w16_7_run_wall_seconds": 65.43651690000115,
@@ -426,7 +426,7 @@
       "prefill_max_absolute_error": 0.0,
       "decode_max_absolute_error": 0.0,
       "generated_token_ids_match": true,
-      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\model_init_20261217_201423\\w16_10_c_skip_init_3.json",
+      "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\model_init_20261217_201423\\w16_10_c_skip_init_3.json",
       "parent_subprocess_wall_seconds": 66.57225579999795,
       "w16_5_run_wall_seconds": 62.74275299999863,
       "w16_7_run_wall_seconds": 62.74547110000276,
@@ -498,5 +498,5 @@
     "The baseline and candidate use the same Python process configuration, Torch/Transformers versions, seed and CPU thread count.",
     "The candidate is not accepted unless all structural, parameter, buffer and inference parity checks pass."
   ],
-  "csv_report": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\model_init_20261217_201423\\w16_10_c_initialization_summary.csv"
+  "csv_report": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\model_init_20261217_201423\\w16_10_c_initialization_summary.csv"
 }

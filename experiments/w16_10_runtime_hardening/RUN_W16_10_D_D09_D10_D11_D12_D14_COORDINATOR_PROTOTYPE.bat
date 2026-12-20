@@ -3,8 +3,8 @@ setlocal EnableExtensions
 chcp 65001 >nul
 title RFS2 W16.10-D D09 D10 D11 D12 D14 Coordinator Prototype
 
-set "ROOT=C:\Users\Admin\Desktop\RFS2_Prototype"
-set "PYTHON=C:\Users\Admin\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe"
+set "ROOT=%USERPROFILE%\Desktop\RFS2_Prototype"
+set "PYTHON=%USERPROFILE%\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe"
 set "WORK=%TEMP%\rfs2_w16_10_d09_d10_d11_d12_d14"
 set "BASE=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/9c79e6dae49741567bb7d975f26e8c37ac99b2565b19152a87557ee580fcc4d5/experiments/w16_10_runtime_hardening"
 set "COORD=%WORK%\w16_10_d_transaction_coordinator_prototype.py"

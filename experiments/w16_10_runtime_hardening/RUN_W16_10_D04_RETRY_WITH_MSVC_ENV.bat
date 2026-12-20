@@ -3,8 +3,8 @@ setlocal EnableExtensions
 chcp 65001 >nul
 title RFS2 W16.10-D D04 Retry with MSVC x64 Environment
 
-set "ROOT=C:\Users\Admin\Desktop\RFS2_Prototype"
-set "PYTHON=C:\Users\Admin\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe"
+set "ROOT=%USERPROFILE%\Desktop\RFS2_Prototype"
+set "PYTHON=%USERPROFILE%\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe"
 set "SCRIPT=%TEMP%\w16_10_d_cuda_host_allocation_faults_probe.py"
 set "URL=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/b0c6281b489e339aa057d2b8adfa4aaed5791511bd708e05eaf1efdff88aa77e/experiments/w16_10_runtime_hardening/w16_10_d_cuda_host_allocation_faults_probe.py"
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"

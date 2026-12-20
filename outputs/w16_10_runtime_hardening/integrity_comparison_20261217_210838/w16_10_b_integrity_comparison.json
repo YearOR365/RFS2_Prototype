@@ -51,7 +51,7 @@
       "prefill_max_absolute_error": 0.0,
       "decode_max_absolute_error": 0.0,
       "generated_token_ids_match": true,
-      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_210838\\w16_10_b_gpu_sha256_warmup.json",
+      "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_210838\\w16_10_b_gpu_sha256_warmup.json",
       "parent_subprocess_wall_seconds": 118.775845199998,
       "w16_5_run_wall_seconds": 108.94383280000329,
       "w16_7_run_wall_seconds": 108.94630420000613,
@@ -146,7 +146,7 @@
       "prefill_max_absolute_error": 0.0,
       "decode_max_absolute_error": 0.0,
       "generated_token_ids_match": true,
-      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_210838\\w16_10_b_strict_readback_warmup.json",
+      "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_210838\\w16_10_b_strict_readback_warmup.json",
       "parent_subprocess_wall_seconds": 117.0154743000021,
       "w16_5_run_wall_seconds": 113.8574649000002,
       "w16_7_run_wall_seconds": 113.8600065999999,
@@ -199,32 +199,32 @@
     {
       "pair_index": 1,
       "backend": "gpu_sha256",
-      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_210838\\w16_10_b_gpu_sha256_trial_1.json"
+      "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_210838\\w16_10_b_gpu_sha256_trial_1.json"
     },
     {
       "pair_index": 1,
       "backend": "strict_readback",
-      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_210838\\w16_10_b_strict_readback_trial_1.json"
+      "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_210838\\w16_10_b_strict_readback_trial_1.json"
     },
     {
       "pair_index": 2,
       "backend": "strict_readback",
-      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_210838\\w16_10_b_strict_readback_trial_2.json"
+      "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_210838\\w16_10_b_strict_readback_trial_2.json"
     },
     {
       "pair_index": 2,
       "backend": "gpu_sha256",
-      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_210838\\w16_10_b_gpu_sha256_trial_2.json"
+      "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_210838\\w16_10_b_gpu_sha256_trial_2.json"
     },
     {
       "pair_index": 3,
       "backend": "gpu_sha256",
-      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_210838\\w16_10_b_gpu_sha256_trial_3.json"
+      "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_210838\\w16_10_b_gpu_sha256_trial_3.json"
     },
     {
       "pair_index": 3,
       "backend": "strict_readback",
-      "report_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_210838\\w16_10_b_strict_readback_trial_3.json"
+      "report_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_210838\\w16_10_b_strict_readback_trial_3.json"
     }
   ],
   "by_backend": {
@@ -996,5 +996,5 @@
     "This is diagnostic instrumentation with Python wrapper overhead. If it reveals a meaningful backend performance gap, confirm without overlay before changing defaults.",
     "No Runtime source, archive, checkpoint, format contract, CUDA kernel or global default is modified by this experiment."
   ],
-  "csv_report": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_210838\\w16_10_b_integrity_comparison.csv"
+  "csv_report": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\integrity_comparison_20261217_210838\\w16_10_b_integrity_comparison.csv"
 }

@@ -5,7 +5,7 @@ title RFS2 W16.10-E CUDA Retest
 
 for %%I in ("%~dp0..\..") do set "ROOT=%%~fI"
 if not exist "%ROOT%\experiments\w16_10_runtime_hardening" set "ROOT=%USERPROFILE%\Desktop\RFS2_Prototype"
-if not exist "%ROOT%\experiments\w16_10_runtime_hardening" set "ROOT=C:\Users\Admin\Desktop\RFS2_Prototype"
+if not exist "%ROOT%\experiments\w16_10_runtime_hardening" set "ROOT=%USERPROFILE%\Desktop\RFS2_Prototype"
 
 set "WORK=%TEMP%\rfs2_w16_10_e_cuda_retest"
 set "REPORTS=%ROOT%\experiments\w16_10_runtime_hardening\reports"

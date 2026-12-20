@@ -3,8 +3,8 @@ setlocal EnableExtensions
 chcp 65001 >nul
 title RFS2 W16.10-D-B01 Reverse Rollback Probe
 
-set "ROOT=C:\Users\Admin\Desktop\RFS2_Prototype"
-set "PYTHON=C:\Users\Admin\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe"
+set "ROOT=%USERPROFILE%\Desktop\RFS2_Prototype"
+set "PYTHON=%USERPROFILE%\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe"
 set "SCRIPT=%TEMP%\w16_10_db01_reverse_rollback_probe.py"
 set "REPORT=%USERPROFILE%\Desktop\w16_10_db01_reverse_rollback_report.json"
 set "URL=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/2810461bcb767701edd9e1d980fe37ec1c410f6187a13172a634551a54b1b958/experiments/w16_10_runtime_hardening/w16_10_db01_reverse_rollback_probe.py"

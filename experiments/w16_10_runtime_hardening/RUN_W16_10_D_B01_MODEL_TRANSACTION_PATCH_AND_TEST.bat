@@ -3,8 +3,8 @@ setlocal EnableExtensions
 chcp 65001 >nul
 title RFS2 W16.10-D-B01 Model Transaction Patch and Tests
 
-set "ROOT=C:\Users\Admin\Desktop\RFS2_Prototype"
-set "PYTHON=C:\Users\Admin\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe"
+set "ROOT=%USERPROFILE%\Desktop\RFS2_Prototype"
+set "PYTHON=%USERPROFILE%\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe"
 set "PATCHER=%TEMP%\w16_10_db01_apply_patch.py"
 set "URL=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/97879f95dd27a1d694a727c532e20d610ba8d5ad65729465844c4f7e721c85b2/experiments/w16_10_runtime_hardening/w16_10_db01_apply_patch.py"
 set "EXPECTED_SHA256=1dba26f6f39fef66e1626a3f7c2326bca74f628854db31b6d0636f91e2886ad9"

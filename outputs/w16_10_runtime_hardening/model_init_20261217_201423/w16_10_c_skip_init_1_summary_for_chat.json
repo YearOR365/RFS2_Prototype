@@ -35,5 +35,5 @@
   "max_cuda_peak_allocated_bytes": 2559967744,
   "elapsed_seconds": 57.946591799998714,
   "fallback_reason": null,
-  "full_report": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\model_init_20261217_201423\\w16_10_c_skip_init_1.json"
+  "full_report": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\model_init_20261217_201423\\w16_10_c_skip_init_1.json"
 }

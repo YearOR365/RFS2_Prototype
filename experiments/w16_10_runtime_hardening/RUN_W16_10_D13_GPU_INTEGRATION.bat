@@ -3,8 +3,8 @@ setlocal EnableExtensions
 chcp 65001 >nul
 title RFS2 W16.10-D13 GPU Integration Probe
 
-set "ROOT=C:\Users\Admin\Desktop\RFS2_Prototype"
-set "PYTHON=C:\Users\Admin\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe"
+set "ROOT=%USERPROFILE%\Desktop\RFS2_Prototype"
+set "PYTHON=%USERPROFILE%\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe"
 set "SCRIPT=%TEMP%\w16_10_d13_gpu_integration.py"
 set "REPORT=%USERPROFILE%\Desktop\w16_10_d13_gpu_integration_report.json"
 set "CUDA121=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.1"

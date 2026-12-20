@@ -52,6 +52,15 @@
 
 **Private-readiness:** W16.10 source-intake workflow загружает архив через authenticated GitHub Contents API с `GH_TOKEN`. Два batch launchers и PowerShell runner пока используют анонимные raw/codeload URL; их требуется перевести на token-authenticated API/GitHub CLI до переключения репозитория в Private.
 
-## 6. Итог структурной правки
+## 6. Защита приватных данных
+
+- Не коммитить `.env`, credentials, access tokens, private keys, SSH/cloud credentials и локальные конфигурации.
+- Не публиковать абсолютные пути к home/profile/workspace, имена ПК, usernames, email, сетевые адреса и полный вывод системного окружения.
+- Логи/профили и trace-файлы нужно санитизировать до `git add`; raw trace, содержащие machine identity или пути, заменять агрегированной сводкой.
+- Исходники следует проверять на операции загрузки/передачи: внешние GET для pinned source downloads допустимы; автоматические POST/PUT с локальными файлами требуют отдельного security review.
+- Проверка `Security scan` сканирует tracked content и архивы, не выводя найденные значения в CI log.
+- Удаление секрета из текущего дерева не очищает старые публичные commits, tags, forks, clones или downloads. При обнаружении реального credential его нужно немедленно отозвать/rotate, а историю репозитория отдельно очистить координированным rewrite всех refs.
+
+## 7. Итог структурной правки
 
 Документы, отчёты, архивы и outputs разложены по назначению. Исходники, тесты, workflows, source pins, уникальные evidence и исторические ветки сохранены. Удалены только две точные текстовые копии из корня; их идентичное содержимое осталось в W16.10 experiment directory.

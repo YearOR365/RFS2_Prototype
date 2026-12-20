@@ -3,8 +3,8 @@ setlocal EnableExtensions
 chcp 65001 >nul
 title RFS2 W16.10-D D09 D10 D11 Generation Lease Prototype
 
-set "ROOT=C:\Users\Admin\Desktop\RFS2_Prototype"
-set "PYTHON=C:\Users\Admin\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe"
+set "ROOT=%USERPROFILE%\Desktop\RFS2_Prototype"
+set "PYTHON=%USERPROFILE%\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe"
 set "WORK=%TEMP%\rfs2_w16_10_d09_d10_d11"
 set "MODULE=%WORK%\w16_10_d_transaction_coordinator_prototype.py"
 set "PROBE=%WORK%\test_w16_10_d_transaction_coordinator.py"

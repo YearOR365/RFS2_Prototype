@@ -4,8 +4,8 @@ chcp 65001 >nul
 title RFS2 W16.10-D13 Patch and Regression Tests
 
 set "PYTHONUTF8=1"
-set "PY=C:\Users\Admin\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe"
-set "ROOT=C:\Users\Admin\Desktop\RFS2_Prototype"
+set "PY=%USERPROFILE%\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe"
+set "ROOT=%USERPROFILE%\Desktop\RFS2_Prototype"
 set "SCRIPT=%~dp0w16_10_d13_apply_patch.py"
 set "EXPECTED_SHA=6be9316c55aea481c2803a3cfb80e9cf57040cce801a639da2583a2c70bd2287"
 set "URL=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/32fa34df04cc74f003299dbe0841c312ebce085314e0e8fd9d4440548b443ce1/experiments/w16_10_runtime_hardening/w16_10_d13_apply_patch.py"

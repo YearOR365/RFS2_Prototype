@@ -1,12 +1,12 @@
 {
   "ok": true,
   "stage": "W16.9_GPU_CHUNK_SHA256_VERIFIED_RESIDENT_DELTA",
-  "graph_archive": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_1\\pythia14b_step142000_step143000_recursive_family.rfsrf",
+  "graph_archive": "<LOCAL_WORKSPACE>\\outputs\\w16_1\\pythia14b_step142000_step143000_recursive_family.rfsrf",
   "graph_file_bytes": 4184279149,
   "graph_footer_sha256_verified_on_open": true,
   "source_checkpoints": {
-    "step142000": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\models\\pythia-1.4b\\step142000\\model.safetensors",
-    "step143000": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\models\\pythia-1.4b\\step143000\\model.safetensors"
+    "step142000": "<LOCAL_WORKSPACE>\\models\\pythia-1.4b\\step142000\\model.safetensors",
+    "step143000": "<LOCAL_WORKSPACE>\\models\\pythia-1.4b\\step143000\\model.safetensors"
   },
   "source_schema": {
     "step142000": {
@@ -26500,7 +26500,7 @@
   "gpu_integrity_verification": {
     "backend": "custom_cuda_sha256_chunks",
     "backend_known_answer_test": "SHA-256('abc') passed",
-    "sidecar_path": "C:\\Users\\Admin\\Desktop\\RFSW11_Local_Windows\\outputs\\w16_10_runtime_hardening\\repeat_20261217_181217\\rfs_w16_9_target_chunk_hashes.rfsih",
+    "sidecar_path": "<LOCAL_WORKSPACE>\\outputs\\w16_10_runtime_hardening\\repeat_20261217_181217\\rfs_w16_9_target_chunk_hashes.rfsih",
     "sidecar_cache_hit": true,
     "sidecar_bytes": 5809339,
     "sidecar_prepare_seconds": 0.1509522999986075,

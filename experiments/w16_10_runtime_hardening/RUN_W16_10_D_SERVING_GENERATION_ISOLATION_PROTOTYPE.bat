@@ -8,7 +8,7 @@ setlocal EnableExtensions
 chcp 65001 >nul
 title RFS2 W16.10-D Serving Generation Isolation
 set "ROOT=%USERPROFILE%\Desktop\RFS2_Prototype"
-if not exist "%ROOT%" set "ROOT=C:\Users\Admin\Desktop\RFS2_Prototype"
+if not exist "%ROOT%" set "ROOT=%USERPROFILE%\Desktop\RFS2_Prototype"
 set "WORK=%TEMP%\rfs2_w16_10_serving_isolation"
 set "REPORTS=%ROOT%\experiments\w16_10_runtime_hardening\reports"
 set "LOG=%USERPROFILE%\Desktop\RFS2_SERVING_GENERATION_ISOLATION_STARTUP.log"

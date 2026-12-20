@@ -3,8 +3,8 @@ setlocal EnableExtensions
 chcp 65001 >nul
 title RFS2 W16.10-D Executor Generation Lease Adapter Prototype
 
-set "ROOT=C:\Users\Admin\Desktop\RFS2_Prototype"
-set "PYTHON=C:\Users\Admin\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe"
+set "ROOT=%USERPROFILE%\Desktop\RFS2_Prototype"
+set "PYTHON=%USERPROFILE%\Desktop\RFSW11_Local_Windows\.venv\Scripts\python.exe"
 set "WORK=%TEMP%\rfs2_w16_10_executor_generation_adapter"
 set "BASE=https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/e2af17482d0e8f5aa710f64e138eeb591e8c2ef6a530532072873b6909c6eaf7/experiments/w16_10_runtime_hardening"
 

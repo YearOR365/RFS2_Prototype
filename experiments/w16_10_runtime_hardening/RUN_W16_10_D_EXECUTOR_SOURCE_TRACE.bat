@@ -12,7 +12,7 @@ setlocal EnableExtensions EnableDelayedExpansion
 title RFS2 W16.10-D Executor Source Trace - KEEP OPEN
 color 07
 
-set "PROJECT_ROOT=C:\Users\Admin\Desktop\RFS2_Prototype"
+set "PROJECT_ROOT=%USERPROFILE%\Desktop\RFS2_Prototype"
 if not exist "%PROJECT_ROOT%\rfs2\w16_5_adaptive_delta_runtime.py" set "PROJECT_ROOT=%USERPROFILE%\Desktop\RFS2_Prototype"
 set "TOOL_DIR=%TEMP%\RFS2_W16_10_D_TRACE"
 set "SCRIPT_PATH=%TOOL_DIR%\w16_10_executor_source_trace.py"

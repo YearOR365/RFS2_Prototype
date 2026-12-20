@@ -146,7 +146,7 @@ set "CUDA_PATH=%CUDA_HOME%"
 set "PATH=%CUDA_HOME%\bin;%PATH%"
 set "TORCH_CUDA_ARCH_LIST=7.5"
 set "MAX_JOBS=2"
-cd /d C:\Users\Admin\Desktop\RFS2_AI
+cd /d <LOCAL_RFS2_WORKSPACE>
 
 powershell -NoProfile -Command "Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/hel/int4-cuda-runtime-integration/experiments/hel_int4_cuda_sm75/hel_int4_kernel.cu' -OutFile 'hel_int4_cuda_sm75\hel_int4_kernel.cu'"
 .venv\Scripts\python.exe .\hel_int4_cuda_sm75\test_hel_int4_cuda.py
