@@ -141,22 +141,32 @@ def scan_nested(label: str, data: bytes, depth: int = 0) -> None:
 
 
 def tracked_paths() -> list[Path]:
-    result = subprocess.run(
-        ["git", "ls-files", "-z"],
-        cwd=ROOT,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=True,
-    )
-    paths = []
-    for raw in result.stdout.split(b"\x00"):
-        if not raw:
-            continue
-        candidate = ROOT / os.fsdecode(raw)
-        if candidate.is_file():
-            paths.append(candidate)
-    return paths
+    # GitHub's repository is SHA-256 object-format. GitHub Actions checkout
+    # currently expects SHA-1, so the workflow scans a REST API source snapshot.
+    # Keep git ls-files for local runs, but fall back to the extracted snapshot.
+    git_dir = ROOT / ".git"
+    if git_dir.exists():
+        result = subprocess.run(
+            ["git", "ls-files", "-z"],
+            cwd=ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        if result.returncode == 0:
+            paths = []
+            for raw in result.stdout.split(b"\x00"):
+                if not raw:
+                    continue
+                candidate = ROOT / os.fsdecode(raw)
+                if candidate.is_file():
+                    paths.append(candidate)
+            return paths
 
+    return sorted(
+        path for path in ROOT.rglob("*")
+        if path.is_file() and ".git" not in path.relative_to(ROOT).parts
+    )
 
 def main() -> int:
     global expanded_total
