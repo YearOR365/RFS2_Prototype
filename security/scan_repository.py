@@ -17,7 +17,8 @@ import zipfile
 from pathlib import Path
 from typing import Iterable
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("RFS2_SCAN_ROOT", Path(__file__).resolve().parents[1])).resolve()
+SCAN_LABEL = os.environ.get("RFS2_SCAN_LABEL", "main")
 MAX_ARCHIVE_DEPTH = 5
 MAX_ARCHIVE_FILES = 12000
 MAX_EXPANDED_BYTES = 800 * 1024 * 1024
@@ -177,6 +178,8 @@ def main() -> int:
     paths = tracked_paths()
     for path in paths:
         relative = path.relative_to(ROOT).as_posix()
+        if SCAN_LABEL:
+            relative = f"{SCAN_LABEL}::{relative}"
         suffix = path.suffix.lower()
         try:
             data = path.read_bytes()
@@ -187,7 +190,7 @@ def main() -> int:
         if suffix in ARCHIVE_SUFFIXES:
             scan_nested(relative, data)
 
-    print(f"Security scan: {len(paths)} tracked files scanned; archive expansion {expanded_total} bytes.")
+    print(f"Security scan [{SCAN_LABEL}]: {len(paths)} files scanned; archive expansion {expanded_total} bytes.")
     if findings:
         for path, rule, offset in sorted(findings):
             print(f"FINDING {rule} :: {path} :: offset={offset}")
