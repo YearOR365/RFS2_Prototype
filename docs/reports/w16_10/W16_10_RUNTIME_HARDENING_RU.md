@@ -153,7 +153,7 @@ Base profile показал median main reader/footer open около 3.7 s и B
 
 **Остался один memory telemetry gap:** первоначальная серия не сохранила process peak RAM; preflight estimate и 412,090,368-byte host staging peak не заменяют process high-water measurement. В новую overlay revision добавлен Windows GetProcessMemoryInfo PROCESS_MEMORY_COUNTERS_EX (PeakWorkingSetSize / PeakPagefileUsage). Нужен один paired measured run на backend с warm-up, чтобы закрыть этот dimension.
 
-Файлы: [sitecustomize.py](../../experiments/w16_10_runtime_hardening/sitecustomize.py), [phase timing runner](../../experiments/w16_10_runtime_hardening/w16_10_b_phase_timing_runner.py), [paired comparison runner](../../experiments/w16_10_runtime_hardening/w16_10_b_integrity_comparison_runner.py), [phase timing design](W16_10_B_PHASE_TIMING_DESIGN_RU.md), [результаты сравнения](W16_10_B_INTEGRITY_COMPARISON_RESULTS_RU.md).
+Файлы: [sitecustomize.py](../../../experiments/w16_10_runtime_hardening/sitecustomize.py), [phase timing runner](../../../experiments/w16_10_runtime_hardening/w16_10_b_phase_timing_runner.py), [paired comparison runner](../../../experiments/w16_10_runtime_hardening/w16_10_b_integrity_comparison_runner.py), [phase timing design](W16_10_B_PHASE_TIMING_DESIGN_RU.md), [результаты сравнения](W16_10_B_INTEGRITY_COMPARISON_RESULTS_RU.md).
 
 **Статус:** integrity comparison and GPU/reader phase profile — PASS; final RAM comparison — PENDING. Runtime code не изменялся. Wrapper overhead делает performance данные диагностическими; подтверждающий perf benchmark без overlay нужен перед любыми изменениями production defaults.
 
@@ -255,8 +255,8 @@ Post-load hash/buffer verification — дополнительная диагно
 - [Полный summary JSON](https://github.com/YearOR365/RFS2_Prototype/blob/main/model_init_20261217_201423/w16_10_c_initialization_summary.json)
 - [CSV измерений](https://github.com/YearOR365/RFS2_Prototype/blob/main/model_init_20261217_201423/w16_10_c_initialization_summary.csv)
 - [Каталог raw reports](https://github.com/YearOR365/RFS2_Prototype/tree/main/model_init_20261217_201423)
-- [Overlay](../../experiments/w16_10_runtime_hardening/w16_10_c_overlay.py)
-- [Runner](../../experiments/w16_10_runtime_hardening/w16_10_c_initialization_runner.py)
+- [Overlay](../../../experiments/w16_10_runtime_hardening/w16_10_c_overlay.py)
+- [Runner](../../../experiments/w16_10_runtime_hardening/w16_10_c_initialization_runner.py)
 - [Проект безопасного API](W16_10_C_PARAMETER_INIT_API_DESIGN_RU.md)
 
 ### Принятое решение

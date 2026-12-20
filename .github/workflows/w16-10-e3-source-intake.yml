@@ -121,7 +121,7 @@ jobs:
               manifest = {
                   "stage": "W16_10_E3_VERIFIED_SOURCE_BUNDLE",
                   "archive": {
-                      "path_on_main": "RFS2_W16_10_E3_SOURCE_BUNDLE_20261218_174439_362.zip",
+                      "path_on_main": "archives/source-bundles/RFS2_W16_10_E3_SOURCE_BUNDLE_20261218_174439_362.zip",
                       "sha256": ARCHIVE_SHA256,
                       "github_git_blob_sha": ARCHIVE_GIT_BLOB,
                   },
