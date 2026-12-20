@@ -45,7 +45,7 @@ set "CUDA_PATH=%CUDA_HOME%"
 set "PATH=%CUDA_HOME%\bin;%PATH%"
 set "TORCH_CUDA_ARCH_LIST=7.5"
 set "MAX_JOBS=2"
-cd /d C:\Users\Admin\Desktop\RFS2_AI
+cd /d <LOCAL_RFS2_WORKSPACE>
 \`\`\`
 
 Then run:
