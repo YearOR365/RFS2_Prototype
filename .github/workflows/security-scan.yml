@@ -147,11 +147,21 @@ jobs:
           for tag in list_all("tags"):
               refs.append((f"tag:{tag['name']}", tag["commit"]["sha"]))
 
-          print(f"Scanning {len(refs)} additional branch/tag snapshots.")
+          main_branch = get_json(f"{API}/branches/main")
+          main_commit = get_json(f"{API}/git/commits/{main_branch['commit']['sha']}")
+          seen_tree_shas = {main_commit["tree"]["sha"]}
+
+          print(f"Scanning {len(refs)} additional branch/tag refs (unique trees only).")
           failed_refs = []
           with tempfile.TemporaryDirectory(prefix="rfs2-ref-security-") as temp:
               temp_root = pathlib.Path(temp)
               for index, (label, sha) in enumerate(refs):
+                  commit_data = get_json(f"{API}/git/commits/{urllib.parse.quote(sha, safe='')}")
+                  tree_sha = commit_data["tree"]["sha"]
+                  if tree_sha in seen_tree_shas:
+                      print(f"Skipping {label}: tree {tree_sha} was already scanned.", flush=True)
+                      continue
+                  seen_tree_shas.add(tree_sha)
                   archive_url = f"{API}/zipball/{urllib.parse.quote(sha, safe='')}"
                   payload = get_bytes(archive_url)
                   scan_root = temp_root / f"ref_{index:03d}"
