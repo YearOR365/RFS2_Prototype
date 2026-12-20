@@ -1,41 +1,68 @@
 # RFS2 — Recursive Fractal Storage 2
 
-**RFS2 — Recursive Fractal Storage 2** — второе поколение архитектуры рекурсивного фрактального хранения данных.
+**RFS2** — второе поколение архитектуры рекурсивного фрактального хранения данных.
 
-Репозиторий объединяет архитектуру RFS2, реализацию и эксперименты W15/W16, HEL Executor, CUDA/INT4 прототипы, тесты, отчёты и первичные evidence-данные. Наличие эксперимента в репозитории не означает, что он прошёл production acceptance: статус каждого направления фиксируется в отчётах и roadmap.
+Репозиторий — единая интегрированная рабочая точка RFS2: ядро хранения и семейных графов, W15/W16 реализации, прототипы Runtime/Executor, HEL INT4/CUDA эксперименты, тестовые стенды, документация и первичные evidence-данные.
 
-## Единая точка проекта
+> Наличие исходника или отчёта не означает production-ready статус. Состояние каждого компонента и границы доказательств описаны в архитектурной карте и roadmap.
 
-**`main` — каноническая интегрированная ветка и единственная основная точка продолжения разработки.**
+## Каноническая точка проекта
 
-Ветка `rfs2/unified-project` отмечает исходный интеграционный snapshot. Исторические ветки сохранены для происхождения и анализа этапов, но новые изменения следует вносить в `main`, если отдельный экспериментальный branch не нужен специально.
+- **`main`** — единственная каноническая точка интеграции и продолжения разработки.
+- Исторические ветки W15/W16/HEL сохранены для provenance; новые изменения направлять в `main` через проверяемую feature-ветку или PR.
+- `rfs2/unified-project` — исходный merge snapshot, не параллельная основная ветка.
 
-## Главные документы
+## Начать отсюда
 
-Все основные документы находятся в `main`:
+1. [Архитектура проекта](docs/architecture/PROJECT_ARCHITECTURE_RU.md) — слои, фактические модули, текущие ограничения и целевая схема.
+2. [Архитектурная память](docs/architecture/RFS2_ARCHITECTURE_MEMORY_RU.md) — канонические определения и решения.
+3. [Research Vision и P0–P12](docs/architecture/RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md) — сквозная исследовательская концепция.
+4. [Master Roadmap](docs/roadmap/RFS2_MASTER_ROADMAP_RU.md) и [Development Plan](docs/roadmap/RFS2_DEVELOPMENT_PLAN_RU.md) — статусы и очередность работ.
+5. [Отчёты W16.10](docs/reports/w16_10/) — результаты, аудиты и evidence-ссылки.
+6. [Правила репозитория](docs/governance/RFS2_REPOSITORY_HYGIENE_RU.md) — структура, ветки и evidence policy.
 
-- [Research Vision and Roadmap](RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md) — сквозная концепция RFS2 и этапы P0–P12.
-- [Architecture Memory](RFS2_ARCHITECTURE_MEMORY_RU.md) — канонические определения и архитектурные решения.
-- [Master Roadmap](RFS2_MASTER_ROADMAP_RU.md) — текущие возможности, ограничения и состояние этапов.
-- [Development Plan](RFS2_DEVELOPMENT_PLAN_RU.md) — единая последовательность дальнейшей реализации.
-- [Repository Hygiene](RFS2_REPOSITORY_HYGIENE_RU.md) — правила веток, доказательных материалов и очистки.
+## Структура
 
-## Структура проекта
+```text
+.
+├── rfs2/                         # ядро: Archive, Family, Reader/Runtime, codecs, CUDA integrity
+├── experiments/
+│   ├── w16_10_runtime_hardening/ # W16.10 prototypes, tests, runners, source pins
+│   └── hel_int4_cuda_sm75/       # HEL INT4 CUDA prototype, benchmarks and tests
+├── docs/
+│   ├── architecture/             # architecture map, memory, vision
+│   ├── roadmap/                  # master roadmap and development plan
+│   ├── reports/w16_10/           # stage reports and audits
+│   └── governance/               # repository policy
+├── outputs/
+│   ├── w16_10_runtime_hardening/ # timestamped runs, logs, source traces
+│   └── hel_int4_cuda_sm75/       # HEL profiling and inspection evidence
+├── archives/                     # source bundles and historical snapshots
+├── .github/workflows/            # targeted workflow definitions
+├── README_RU.md
+└── LICENSE
+```
 
-- `rfs2/` — ядро хранения, Family Graph, Reader/Runtime, codecs и CUDA integrity components.
-- `experiments/w16_10_runtime_hardening/` — W16.10-D/E/F прототипы, runners, tests и документы.
-- `experiments/hel_int4_cuda_sm75/` — HEL CUDA/INT4 kernels, runtime integration, benchmarks и тесты.
-- `integrity_comparison_*`, `model_init_*`, `phase_timing_*`, `repeat_*` — исходные наборы измерений, на которые ссылаются отчёты.
-- Корневые ZIP/RAR и source snapshots — архивные пакеты и исторические исходники.
+## Фактическое состояние
 
-## Исследовательский статус
+- В `rfs2/` находится действующий Python namespace: archive primitives, Family, Reader/Runtime, W15/W16 modules и CUDA integrity component.
+- W16.10-D/E/E1/E2/E3/F содержит исходники, тесты, runners, source pins и design prototypes; наличие кода не доказывает production multi-process serving.
+- HEL представлен экспериментальными файлами в `experiments/`; отдельного законченного `hel/` package в дереве пока нет.
+- Тесты находятся внутри experimental workstreams. Единого корневого `tests/` suite сейчас нет.
+- Workflow definitions имеются, но commit без опубликованных workflow runs/status checks нельзя обозначать как CI PASS.
 
-Полная архитектурная гипотеза RFS2 охватывает веса моделей, входящие данные и токены, иерархический контекст, KV-cache/вычислительные состояния и операции над компактным представлением. Текущие проверенные реализации сосредоточены прежде всего на модельных весах, Archive/Family/Reader/Runtime и HEL. Токены, контекст, KV-cache как общий storage domain и native operations on compressed representations остаются последующими исследовательскими этапами.
+## Охват RFS2 и форматы
 
-Lossless exact restoration и semantic/controlled-loss compression — разные контракты. Не заявлять обратимость там, где исходная информация была отброшена.
+Полная гипотеза включает веса моделей, токены, иерархический контекст, KV-cache/вычислительные состояния и операции над компактным представлением. Текущая реализация сосредоточена прежде всего на модельных весах и Archive/Family/Reader/Runtime; остальные домены — исследовательские этапы.
 
-## Тестирование и evidence
+- `.rfs2` — single-model/archive container.
+- `.rfsrec` — экспериментальный recursive matrix codec.
+- `.rfsrf` — **RFS Recursive Family Graph**.
+- **RFS2** — название архитектуры, а не расширение файла.
 
-Не удалять первичные наборы измерений без сверки со ссылками из отчётов. Неудачные прогоны тоже сохраняются, если они фиксируют важное ограничение или блокер. Последний доступный CUDA validation log E3 указывает на сбой сборки/самопроверки CUDA SHA-256 extension; успешная strict CUDA validation этим логом не подтверждается.
+## Важные границы
 
-Перед изменением runtime/kernel проверять связанные tests, source pins, exactness/integrity contracts, memory bounds и поведение fail-closed. Использовать [Repository Hygiene](RFS2_REPOSITORY_HYGIENE_RU.md) для правил коммитов.
+- Сохранять первичные measurement sets, отрицательные результаты, traces и source pins; не удалять их только по словам `test`, `trial`, `trace` или датам.
+- Архивы в `archives/` — исторические snapshots/bundles, а не runtime imports.
+- HEL experimental README ссылается на `core/mistral/...`, которых нет в текущем Git-дереве; его clean-checkout воспроизводимость пока не подтверждена.
+- Полное описание слоёв и gaps: [PROJECT_ARCHITECTURE_RU.md](docs/architecture/PROJECT_ARCHITECTURE_RU.md).

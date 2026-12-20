@@ -1,6 +1,6 @@
 # RFS2 — единый план разработки
 
-> Каноническая архитектурная память: [RFS2_ARCHITECTURE_MEMORY_RU.md](RFS2_ARCHITECTURE_MEMORY_RU.md). Полная vision и сквозной план по весам, токенам, контексту, KV-cache и выполнению: [RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md](RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md).
+> Каноническая архитектурная память: [RFS2_ARCHITECTURE_MEMORY_RU.md](../architecture/RFS2_ARCHITECTURE_MEMORY_RU.md). Полная vision и сквозной план по весам, токенам, контексту, KV-cache и выполнению: [RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md](../architecture/RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md).
 **Дата актуализации:** 17 декабря 2026  
 **Репозиторий:** `YearOR365/RFS2_Prototype`  
 **Каноническая ветка проекта:** `main` (документ первоначально сформирован в `rfs2/master-roadmap`)  
@@ -201,7 +201,7 @@ Auto имеет на 2.087% лучшую медиану Target switch относ
 **Решение W16.10-A:** использовать auto как policy следующих измерений W16.10-B. Фиксированный workers=4 не продвигается. Глобальное поведение/default Runtime не меняется.
 
 Подробные документы:
-- [Исходный screening](W16_10_A_SCREENING_RESULTS_RU.md).
+- [Исходный screening](../reports/w16_10/W16_10_A_SCREENING_RESULTS_RU.md).
 - [Повторные измерения и решение](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2/w16-10-runtime-hardening/W16_10_A_REPEATED_POLICY_RESULTS_RU.md).
 - [Полные исходные отчёты повторов на main](https://github.com/YearOR365/RFS2_Prototype/tree/main/repeat_20261217_181217).
 

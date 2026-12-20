@@ -34,7 +34,7 @@ jobs:
           OWNER = "YearOR365"
           REPO = "RFS2_Prototype"
           BRANCH = "rfs2/w16-10-e3-gpu-sha256"
-          ARCHIVE_URL = "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/main/RFS2_W16_10_E3_SOURCE_BUNDLE_20261218_174439_362.zip"
+          ARCHIVE_URL = "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/main/archives/source-bundles/RFS2_W16_10_E3_SOURCE_BUNDLE_20261218_174439_362.zip"
           ARCHIVE_SHA256 = "ea31b83d7199e3ec9f5495dfd2ae217dabef1b4e444c9378af59c9507b2318ec"
           ARCHIVE_GIT_BLOB = "44b58fe11bfb7cf61362a0ad6548cd030f84f2f792a3919141087b97bd74307e"
           EXPECTED = {
