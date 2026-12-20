@@ -79,9 +79,9 @@ jobs:
           ]
           for relative, payload in sorted(normalized.items()):
               inventory_lines.append(f"{hashlib.sha256(payload).hexdigest()}  {relative}")
-          normalized["SOURCE_INVENTORY_SHA256.txt"] = ("\\n".join(inventory_lines) + "\\n").encode("utf-8")
+          normalized["SOURCE_INVENTORY_SHA256.txt"] = ("\n".join(inventory_lines) + "\n").encode("utf-8")
           normalized["README_RU.txt"] = (
-              "W16.10-E3 verified source set. Files are fetched from main by authenticated GitHub Contents API.\\n"
+              "W16.10-E3 verified source set. Files are fetched from main by authenticated GitHub Contents API.\n"
           ).encode("utf-8")
           required = set(EXPECTED) | set(EXPECTED_CUDA) | {"README_RU.txt", "SOURCE_INVENTORY_SHA256.txt"}
           if set(normalized) != required:
