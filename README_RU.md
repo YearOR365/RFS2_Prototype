@@ -8,12 +8,13 @@
 
 ## Каноническая точка проекта
 
-- **`main`** — единственная каноническая точка интеграции и продолжения разработки.
-- Исторические ветки W15/W16/HEL сохранены для provenance; новые изменения направлять в `main` через проверяемую feature-ветку или PR.
-- `rfs2/unified-project` — исходный merge snapshot, не параллельная основная ветка.
+- **main** — единственная каноническая точка интеграции и продолжения разработки.
+- Исторические ветки W15/W16/HEL сохранены для provenance; новые изменения направлять в main через проверяемую feature-ветку или PR.
+- rfs2/unified-project — исходный merge snapshot, не параллельная основная ветка.
 
 ## Начать отсюда
 
+0. [Рабочая памятка ИИ-ассистенту](docs/architecture/AI_ASSISTANT_PROJECT_MEMORY_RU.md) — контекст проекта, реальные границы реализации, правила анализа и приоритеты для будущих технических сессий.
 1. [Архитектура проекта](docs/architecture/PROJECT_ARCHITECTURE_RU.md) — слои, фактические модули, текущие ограничения и целевая схема.
 2. [Архитектурная память](docs/architecture/RFS2_ARCHITECTURE_MEMORY_RU.md) — канонические определения и решения.
 3. [Research Vision и P0–P12](docs/architecture/RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md) — сквозная исследовательская концепция.
@@ -45,10 +46,10 @@
 
 ## Фактическое состояние
 
-- В `rfs2/` находится действующий Python namespace: archive primitives, Family, Reader/Runtime, W15/W16 modules и CUDA integrity component.
+- В rfs2/ находится действующий Python namespace: archive primitives, Family, Reader/Runtime, W15/W16 modules и CUDA integrity component.
 - W16.10-D/E/E1/E2/E3/F содержит исходники, тесты, runners, source pins и design prototypes; наличие кода не доказывает production multi-process serving.
-- HEL представлен экспериментальными файлами в `experiments/`; отдельного законченного `hel/` package в дереве пока нет.
-- Тесты находятся внутри experimental workstreams. Единого корневого `tests/` suite сейчас нет.
+- HEL представлен экспериментальными файлами в experiments/; отдельного законченного hel/ package в дереве пока нет.
+- Тесты находятся внутри experimental workstreams. Единого корневого tests/ suite сейчас нет.
 - Workflow definitions имеются, но commit без опубликованных workflow runs/status checks нельзя обозначать как CI PASS.
 - Два исторических Windows download launchers и PowerShell runner пока используют анонимные raw/codeload URL; перед переводом репозитория в Private их нужно заменить на загрузку через GitHub API с пользовательским токеном/GitHub CLI. W16.10 source-intake workflow уже использует authenticated Contents API.
 
@@ -56,24 +57,24 @@
 
 Полная гипотеза включает веса моделей, токены, иерархический контекст, KV-cache/вычислительные состояния и операции над компактным представлением. Текущая реализация сосредоточена прежде всего на модельных весах и Archive/Family/Reader/Runtime; остальные домены — исследовательские этапы.
 
-- `.rfs2` — single-model/archive container.
-- `.rfsrec` — экспериментальный recursive matrix codec.
-- `.rfsrf` — **RFS Recursive Family Graph**.
+- .rfs2 — single-model/archive container.
+- .rfsrec — экспериментальный recursive matrix codec.
+- .rfsrf — **RFS Recursive Family Graph**.
 - **RFS2** — название архитектуры, а не расширение файла.
 
 ## Важные границы
 
-- Сохранять первичные measurement sets, отрицательные результаты, traces и source pins; не удалять их только по словам `test`, `trial`, `trace` или датам.
-- Архивы в `archives/` — исторические snapshots/bundles, а не runtime imports.
-- HEL experimental README ссылается на `core/mistral/...`, которых нет в текущем Git-дереве; его clean-checkout воспроизводимость пока не подтверждена.
+- Сохранять первичные measurement sets, отрицательные результаты, traces и source pins; не удалять их только по словам test, trial, trace или датам.
+- Архивы в archives/ — исторические snapshots/bundles, а не runtime imports.
+- HEL experimental README ссылается на core/mistral/..., которых нет в текущем Git-дереве; его clean-checkout воспроизводимость пока не подтверждена.
 - Полное описание слоёв и gaps: [PROJECT_ARCHITECTURE_RU.md](docs/architecture/PROJECT_ARCHITECTURE_RU.md).
 
 ## Безопасность и данные локального ПК
 
 - Перед публикацией любого отчёта/trace удалять локальные имена пользователя и компьютера, абсолютные пути Windows/Linux, адреса электронной почты и дампы переменных окружения.
-- Не добавлять в Git файлы `.env`, API tokens, private keys, SSH credentials, cloud credentials и локальные конфигурационные файлы.
-- Результаты в `outputs/` должны быть обезличены. Подробные сырые trace-файлы с hostname/profile path не публиковать; оставлять агрегированную безопасную сводку.
-- Проверка репозитория выполняется workflow `Security scan`; он проверяет tracked-файлы и содержимое архивов и выводит только тип находки и путь, не само значение.
+- Не добавлять в Git файлы .env, API tokens, private keys, SSH credentials, cloud credentials и локальные конфигурационные файлы.
+- Результаты в outputs/ должны быть обезличены. Подробные сырые trace-файлы с hostname/profile path не публиковать; оставлять агрегированную безопасную сводку.
+- Проверка репозитория выполняется workflow Security scan; он проверяет tracked-файлы и содержимое архивов и выводит только тип находки и путь, не само значение.
 - Скрипты проекта могут скачивать исходники/пакеты из GitHub по HTTPS GET. В ходе статической проверки не обнаружено автоматической отправки локальных файлов/логов на внешний сервер.
 
 Подробные правила: [Security policy](security/SECURITY_RU.md).
