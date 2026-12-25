@@ -477,7 +477,9 @@ class FractalPatternDiscoverer:
             # LSH query is made for both positive and negative affine correlation.
             target_signature = _fingerprint(target.values, config, projections)
             shortlisted: dict[tuple[int, str], tuple[_Variant, float]] = {}
-            if config.allow_approximate and target_signature is not None:
+            if target_signature is not None:
+                # The LSH shortlist is also used for LOSSLESS XOR-residual
+                # candidates; allow_approximate controls only numeric probes.
                 query_signatures = (target_signature, (~target_signature) & mask)
                 for query_signature in query_signatures:
                     for band in range(config.lsh_bands):
