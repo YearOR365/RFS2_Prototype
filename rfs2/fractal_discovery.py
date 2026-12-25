@@ -6,8 +6,10 @@ precede targets in the input sequence, so suggested DOMAIN_REF edges are acyclic
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
+import sys
 import math
 import zlib
 from collections import defaultdict
@@ -1227,3 +1229,136 @@ def iter_safetensors_blocks(
                     group=pool,
                     dtype_name=dtype_name,
                 )
+
+
+def _checkpoint_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(4 * 1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _load_group_mapping(path: Path | None) -> dict[str, str] | None:
+    if path is None:
+        return None
+    with path.open("r", encoding="utf-8") as stream:
+        value = json.load(stream)
+    if not isinstance(value, dict):
+        raise ValueError("groups-json must contain an object mapping tensor names to group labels")
+    mapping: dict[str, str] = {}
+    for key, group in value.items():
+        if not isinstance(key, str) or not key or not isinstance(group, str) or not group:
+            raise ValueError("groups-json keys and values must be non-empty strings")
+        mapping[key] = group
+    return mapping
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run read-only Safetensors discovery and persist its JSON report."""
+    parser = argparse.ArgumentParser(
+        description="Read-only RFS2 Fractal Core Pattern Discovery"
+    )
+    parser.add_argument("--source", required=True, help="Input Safetensors checkpoint")
+    parser.add_argument("--report", required=True, help="JSON report output path")
+    parser.add_argument("--object-id", required=True, help="Stable logical model/object identifier")
+    parser.add_argument("--version-id", required=True, help="Logical source checkpoint version")
+    parser.add_argument("--leaf-mib", type=int, default=1)
+    parser.add_argument("--max-block-mib", type=int, default=16)
+    parser.add_argument("--max-input-mib", type=int, default=1024)
+    parser.add_argument("--max-pair-raw-mib", type=int, default=4096)
+    parser.add_argument("--max-pairs", type=int, default=100_000)
+    parser.add_argument("--max-blocks", type=int, default=32_768)
+    parser.add_argument("--max-candidates", type=int, default=100_000)
+    parser.add_argument("--max-candidates-per-target", type=int, default=24)
+    parser.add_argument("--max-relative-l2", type=float, default=None)
+    parser.add_argument("--compression-level", type=int, default=6)
+    parser.add_argument("--groups-json", default=None, help="Optional JSON tensor-to-group mapping")
+    parser.add_argument("--cross-group-search", action="store_true")
+    parser.add_argument("--disable-approximate", action="store_true")
+    parser.add_argument("--no-transpose", action="store_true")
+    parser.add_argument("--include-non-saving", action="store_true")
+    parser.add_argument("--force", action="store_true", help="Replace an existing report")
+    args = parser.parse_args(argv)
+
+    source = Path(args.source)
+    report_path = Path(args.report)
+    if not source.is_file():
+        raise FileNotFoundError(f"Safetensors checkpoint not found: {source}")
+    if source.resolve() == report_path.resolve():
+        raise ValueError("Report path must be different from the source checkpoint")
+    if report_path.exists() and not args.force:
+        raise FileExistsError(f"Refusing to overwrite discovery report: {report_path}")
+    if any(value <= 0 for value in (
+        args.leaf_mib, args.max_block_mib, args.max_input_mib, args.max_pair_raw_mib
+    )):
+        raise ValueError("MiB limits must be positive integers")
+
+    groups_path = Path(args.groups_json) if args.groups_json else None
+    groups = _load_group_mapping(groups_path)
+    mib = 1024 * 1024
+    config = DiscoveryConfig(
+        max_blocks=args.max_blocks,
+        max_block_bytes=args.max_block_mib * mib,
+        max_total_input_bytes=args.max_input_mib * mib,
+        max_pair_raw_bytes=args.max_pair_raw_mib * mib,
+        max_pair_evaluations=args.max_pairs,
+        max_total_candidates=args.max_candidates,
+        max_candidates_per_target=args.max_candidates_per_target,
+        max_relative_l2=args.max_relative_l2,
+        compression_level=args.compression_level,
+        allow_transpose=not args.no_transpose,
+        allow_approximate=not args.disable_approximate,
+        include_non_saving=args.include_non_saving,
+        cross_group_search=args.cross_group_search,
+    )
+    report = discover_fractal_patterns(
+        iter_safetensors_blocks(
+            source,
+            object_id=args.object_id,
+            version_id=args.version_id,
+            leaf_bytes=args.leaf_mib * mib,
+            groups=groups,
+        ),
+        config,
+    )
+    report["source_checkpoint"] = {
+        "file_name": source.name,
+        "file_bytes": source.stat().st_size,
+        "sha256": _checkpoint_sha256(source),
+    }
+    report["run"] = {
+        "object_id": args.object_id,
+        "version_id": args.version_id,
+        "leaf_bytes": args.leaf_mib * mib,
+        "groups_file_name": groups_path.name if groups_path else None,
+    }
+
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text(
+        json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
+        + "\\n",
+        encoding="utf-8",
+    )
+    summary = report["summary"]
+    sys.stdout.write(
+        json.dumps(
+            {
+                "ok": True,
+                "status": report["status"],
+                "report": str(report_path),
+                "block_count": summary["block_count"],
+                "candidate_count": summary["candidate_count"],
+                "eligible_candidate_count": summary["eligible_candidate_count"],
+                "search_truncated": summary["search_truncated"],
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        + "\\n"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
