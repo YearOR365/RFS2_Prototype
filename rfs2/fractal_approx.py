@@ -674,6 +674,13 @@ def apply_approximate_linear(
         raise ValueError("Source array shape does not match approximate descriptor")
 
     affine = descriptor_mapping["affine"]
+    if affine["bias_mode"] == "output_channel":
+        expected_bias_dtype = "F64" if dtype_name == "F64" else "F32"
+        if affine["bias_dtype"] != expected_bias_dtype:
+            raise ValueError(
+                "L2 reference requires output-channel bias dtype "
+                f"{expected_bias_dtype}"
+            )
     affine_scratch_preflight = (
         2 * batch * compute_itemsize
         if affine["bias_mode"] in ("scalar", "output_channel") else 0
@@ -704,7 +711,10 @@ def apply_approximate_linear(
             + batch * compute_itemsize
             + qscale_copy_bytes
         )
-    source_compute_bytes = shape[0] * shape[1] * compute_itemsize
+    source_compute_bytes = (
+        shape[0] * shape[1] * compute_itemsize
+        if dtype_name in ("F16", "BF16") else 0
+    )
     source_staging_bytes = shape[0] * shape[1] * itemsize
     input_compute_bytes = shape[1] * batch * compute_itemsize
     branch_scratch_preflight = max(
@@ -727,9 +737,6 @@ def apply_approximate_linear(
     ).hexdigest()
     if source_digest != source_meta["sha256"]:
         raise ValueError("Approximate source SHA-256 mismatch")
-    canonical_source = _canonical_source(source_array, dtype_name)
-    if hashlib.sha256(memoryview(canonical_source).cast("B")).hexdigest() != source_digest:
-        raise ValueError("Grouped approximate source SHA-256 mismatch")
     x = np.ascontiguousarray(input_array.astype(compute_dtype, copy=False))
     if not np.isfinite(x).all():
         raise ValueError("Linear inputs must contain only finite values")
@@ -743,7 +750,9 @@ def apply_approximate_linear(
     scale = compute_dtype(_finite_number(affine["scale"], "affine.scale"))
     output *= scale
 
-    scratch_peak_bytes = 0
+    scratch_peak_bytes = (
+        source_staging_bytes + source_compute_bytes + input_compute_bytes
+    )
     bias_mode = affine["bias_mode"]
     if bias_mode in ("scalar", "output_channel"):
         row_scratch_bytes = batch * compute_itemsize
@@ -814,7 +823,8 @@ def apply_approximate_linear(
             output[row_start:row_stop] += contribution
             scratch_peak_bytes = max(
                 scratch_peak_bytes,
-                intermediate_bytes + contribution.nbytes,
+                source_staging_bytes + source_compute_bytes + input_compute_bytes
+                + intermediate_bytes + contribution.nbytes,
             )
             del contribution
         del low_rank_intermediate
@@ -2033,6 +2043,7 @@ def apply_approximate_linear_group(
         )
     compute_dtype = np.float64 if dtype_name == "F64" else np.float32
     compute_itemsize = 8 if dtype_name == "F64" else 4
+    storage_itemsize = {"F16": 2, "BF16": 2, "F32": 4, "F64": 8}[dtype_name]
     batch = int(input_array.shape[1])
     input_compute_bytes = columns * batch * compute_itemsize
     output_bytes = rows * batch * compute_itemsize * len(descriptors)
@@ -2042,8 +2053,11 @@ def apply_approximate_linear_group(
             f"max_result_bytes={max_result_bytes}"
         )
     shared_product_bytes = rows * batch * compute_itemsize
-    source_compute_bytes = rows * columns * compute_itemsize
-    source_staging_bytes = math.prod(source_shape) * itemsize
+    source_compute_bytes = (
+        rows * columns * compute_itemsize
+        if dtype_name in ("F16", "BF16") else 0
+    )
+    source_staging_bytes = math.prod(source_shape) * storage_itemsize
     max_branch_scratch = 0
     needs_input_sum = False
     residual_flops_total = 0
@@ -2120,6 +2134,9 @@ def apply_approximate_linear_group(
             f"{scratch_peak_bytes} bytes; max_scratch_bytes={max_scratch_bytes}"
         )
 
+    canonical_source = _canonical_source(source_array, dtype_name)
+    if hashlib.sha256(memoryview(canonical_source).cast("B")).hexdigest() != source_digest:
+        raise ValueError("Grouped approximate source SHA-256 mismatch")
     x = np.ascontiguousarray(input_array.astype(compute_dtype, copy=False))
     if not np.isfinite(x).all():
         raise ValueError("Linear inputs must contain only finite values")
@@ -2166,8 +2183,9 @@ def apply_approximate_linear_group(
             low_rank_intermediate = v.T @ x
             rows_per_tile = max(
                 1,
-                (max_scratch_bytes - source_compute_bytes - shared_product_bytes
-                 - input_sum_bytes - low_rank_intermediate.nbytes)
+                (max_scratch_bytes - source_staging_bytes - source_compute_bytes
+                 - input_compute_bytes - shared_product_bytes - input_sum_bytes
+                 - low_rank_intermediate.nbytes)
                 // max(1, batch * compute_itemsize),
             )
             if rows_per_tile < 1:
