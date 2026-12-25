@@ -27,6 +27,11 @@ _DISCOVERY_EXPORTS = {
     "iter_tensor_blocks",
 }
 
+_APPROX_EXPORTS = {
+    "decode_approximate_block",
+    "validate_approximate_descriptor",
+}
+
 
 def __getattr__(name: str) -> Any:
     if name in _RECURSIVE_EXPORTS:
@@ -35,6 +40,9 @@ def __getattr__(name: str) -> Any:
     elif name in _DISCOVERY_EXPORTS:
         module = import_module(".fractal_discovery", __name__)
         value = getattr(module, name)
+    elif name in _APPROX_EXPORTS:
+        module = import_module(".fractal_approx", __name__)
+        value = getattr(module, name)
     else:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     globals()[name] = value
@@ -42,7 +50,7 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | _RECURSIVE_EXPORTS | _DISCOVERY_EXPORTS)
+    return sorted(set(globals()) | _RECURSIVE_EXPORTS | _DISCOVERY_EXPORTS | _APPROX_EXPORTS)
 
 
 __all__ = [
@@ -57,6 +65,8 @@ __all__ = [
     "FractalPatternDiscoverer",
     "discover_fractal_patterns",
     "iter_tensor_blocks",
+    "decode_approximate_block",
+    "validate_approximate_descriptor",
 ]
 
 __version__ = "2.0.6-w15.6-transformers-parity"
