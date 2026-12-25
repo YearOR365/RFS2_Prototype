@@ -465,6 +465,7 @@ class FractalPatternDiscoverer:
             dtype_key = target.values.dtype.str
             target_digest = _sha256(target_raw)
             reference_cache: dict[str, int] = {}
+            target_candidates_emitted = 0
 
             # Direct byte-exact matches, including a reversible transpose.
             exact_matches = exact_index.get((dtype_key, target_shape, target_digest), [])
@@ -473,9 +474,10 @@ class FractalPatternDiscoverer:
                 if _raw_bytes(entry.values) == target_raw
             ]
             exact_matches.sort(key=lambda entry: (entry.source_index, entry.transform))
-            if len(exact_matches) > config.max_candidates_per_target:
+            remaining_exact_slots = config.max_candidates_per_target - target_candidates_emitted
+            if len(exact_matches) > remaining_exact_slots:
                 search_truncated = True
-            for entry in exact_matches[:config.max_candidates_per_target]:
+            for entry in exact_matches[:remaining_exact_slots]:
                 reference_bytes = reference_cache.setdefault(
                     entry.block.block_id, _reference_size(entry.block, config)
                 )
@@ -509,6 +511,7 @@ class FractalPatternDiscoverer:
                 if candidate["eligible_for_encoder"] or config.include_non_saving:
                     candidates.append(candidate)
                     lossless_count += 1
+                    target_candidates_emitted += 1
 
             # LSH query is made for both positive and negative affine correlation.
             target_signature = _fingerprint(target.values, config, projections)
@@ -556,11 +559,15 @@ class FractalPatternDiscoverer:
                 item for item in ranked
                 if item[1] >= config.min_fingerprint_similarity
             ]
-            if len(ranked) > config.max_candidates_per_target:
+            remaining_ranked_slots = config.max_candidates_per_target - target_candidates_emitted
+            if len(ranked) > remaining_ranked_slots:
                 search_truncated = True
-                ranked = ranked[:config.max_candidates_per_target]
+                ranked = ranked[:remaining_ranked_slots]
 
             for entry, similarity in ranked:
+                if target_candidates_emitted >= config.max_candidates_per_target:
+                    search_truncated = True
+                    break
                 if pair_evaluations >= config.max_pair_evaluations:
                     search_truncated = True
                     break
@@ -615,6 +622,7 @@ class FractalPatternDiscoverer:
                 if exact_candidate["eligible_for_encoder"] or config.include_non_saving:
                     candidates.append(exact_candidate)
                     lossless_count += 1
+                    target_candidates_emitted += 1
 
                 # Controlled-loss probes use floating blocks only and have a
                 # separate working-set bound from exact byte comparison.
@@ -635,6 +643,9 @@ class FractalPatternDiscoverer:
                     residual, target.values, alpha, bias, source_values, config
                 )
                 for option in options:
+                    if target_candidates_emitted >= config.max_candidates_per_target:
+                        search_truncated = True
+                        break
                     candidate = _make_candidate(
                         target=target,
                         source=entry.block,
@@ -667,6 +678,7 @@ class FractalPatternDiscoverer:
                             or config.include_non_saving):
                         candidates.append(candidate)
                         controlled_loss_count += 1
+                        target_candidates_emitted += 1
 
             # Only now is the current block indexed as a future source. This
             # enforces source_order < target_order for every discovered edge.
