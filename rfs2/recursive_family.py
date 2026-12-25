@@ -1578,13 +1578,49 @@ class RFSRecursiveFamilyV2Writer:
 
         self._finalized = True
         file_bytes = self.output_path.stat().st_size
+        manifest_size = len(manifest_bytes)
+        node_descriptor_bytes = sum(
+            self._json_node_cost(node_id, node)
+            for node_id, node in sorted(self.nodes.items())
+        )
+        if self.nodes:
+            # _json_node_cost is a marginal entry cost and includes a comma;
+            # the last JSON object entry has no trailing comma.
+            node_descriptor_bytes -= 1
+        fixed_manifest_bytes = manifest_size - node_descriptor_bytes
+        container_overhead_bytes = HEADER.size + manifest_size + FOOTER_SIZE
+        reconciled_file_bytes = container_overhead_bytes + payload_bytes
+        if reconciled_file_bytes != file_bytes:
+            raise RuntimeError(
+                "RFSRF2 file-size reconciliation failed: "
+                f"{reconciled_file_bytes} != {file_bytes}"
+            )
+        logical_tensor_bytes = int(self._expected_input_bytes)
+        storage_ratio = (
+            file_bytes / logical_tensor_bytes if logical_tensor_bytes else 0.0
+        )
+        space_savings_bytes = logical_tensor_bytes - file_bytes
+        space_savings_ratio = (
+            space_savings_bytes / logical_tensor_bytes
+            if logical_tensor_bytes else 0.0
+        )
         return {
             "ok": True,
             "format": "RFSRF2",
             "output": str(self.output_path),
             "file_bytes": file_bytes,
-            "manifest_bytes": len(manifest_bytes),
+            "logical_tensor_bytes": logical_tensor_bytes,
+            "storage_ratio": storage_ratio,
+            "space_savings_bytes": space_savings_bytes,
+            "space_savings_ratio": space_savings_ratio,
+            "header_bytes": HEADER.size,
+            "manifest_bytes": manifest_size,
+            "node_descriptor_bytes": node_descriptor_bytes,
+            "fixed_manifest_bytes": fixed_manifest_bytes,
             "payload_bytes": payload_bytes,
+            "footer_bytes": FOOTER_SIZE,
+            "container_overhead_bytes": container_overhead_bytes,
+            "reconciled_file_bytes": reconciled_file_bytes,
             **self.stats,
             "archive_sha256": _file_sha256(self.output_path),
             "discovery_summary": discovery_report["summary"],
