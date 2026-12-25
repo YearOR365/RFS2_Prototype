@@ -248,11 +248,12 @@ RFSRF3 должен:
 Добавлен `rfs2/fractal_approx.py`:
 - `validate_approximate_descriptor()` валидирует schema, shape/dtype, arithmetic profile, error budget и shape/dtype payload references;
 - `decode_approximate_block()` выполняет affine base + один residual branch на CPU;
+- Все descriptor/payload arrays в v1 используют canonical little-endian representation; payloads должны быть integrity-verified будущим graph Reader до передачи decoder-у. Текущий reference decoder не заменяет physical leaf digest verification.
 - BF16 передаётся как uint16 bit patterns, compute выполняется в FP32, а output BF16 округляется round-to-nearest-even;
 - source SHA-256 проверяется до вычисления; optional reconstructed SHA-256 — после output rounding;
 - decoder не принимает target block, поэтому не может заново измерить относительную ошибку; он только валидирует сериализованное quality attestation.
 
-Это reference implementation для дальнейшей статической интеграции, не RFSRF3 physical Reader/Writer и не performance kernel. По умолчанию decoder ограничивает output block 64 MiB, referenced residual payloads — 128 MiB; пределы можно переопределить явно. BF16 на входе/выходе представлен uint16 bit patterns, а не несуществующим в NumPy native dtype.
+Это reference implementation для дальнейшей статической интеграции, не RFSRF3 physical Reader/Writer и не performance kernel. По умолчанию decoder ограничивает output storage bytes 64 MiB и суммарные supplied payload arrays 128 MiB; это входные лимиты, не строгая верхняя граница общего process peak RAM, поскольку accumulator и residual temporaries могут занимать дополнительную память. Пределы можно переопределить явно. BF16 на входе/выходе представлен uint16 bit patterns, а не несуществующим в NumPy native dtype.
 ## 7. Порядок реализации F4
 
 1. **F4.0 — Numeric schema:** residual profile IDs, parameter encodings, error metadata и mode separation.
