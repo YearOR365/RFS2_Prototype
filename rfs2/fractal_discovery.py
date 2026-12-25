@@ -161,9 +161,9 @@ def _compress_size(raw: bytes, level: int) -> int:
 def _source_variants(block: FractalBlock, allow_transpose: bool) -> Iterator[tuple[str, np.ndarray]]:
     yield "identity", block.values
     if allow_transpose and block.values.ndim == 2:
-        transposed = block.values.T
-        if tuple(transposed.shape) != tuple(block.values.shape):
-            yield "transpose", transposed
+        # Square matrices also need a transpose candidate; shape equality does
+        # not imply that the transposed bytes equal the original bytes.
+        yield "transpose", block.values.T
 
 
 def _make_projection_matrix(config: DiscoveryConfig) -> np.ndarray:
@@ -609,9 +609,15 @@ class FractalPatternDiscoverer:
 
             # Only now is the current block indexed as a future source. This
             # enforces source_order < target_order for every discovered edge.
+            seen_variant_keys: set[tuple[tuple[int, ...], str]] = set()
             for transform, values in _source_variants(target, config.allow_transpose):
                 shape = tuple(int(dim) for dim in values.shape)
                 raw = _raw_bytes(values)
+                digest = _sha256(raw)
+                variant_key = (shape, digest)
+                if variant_key in seen_variant_keys:
+                    continue
+                seen_variant_keys.add(variant_key)
                 signature = _fingerprint(values, config, projections)
                 entry = _Variant(
                     source_index=target_index,
@@ -620,7 +626,7 @@ class FractalPatternDiscoverer:
                     values=values,
                     shape=shape,
                     dtype_key=values.dtype.str,
-                    raw_sha256=_sha256(raw),
+                    raw_sha256=digest,
                     signature=signature,
                 )
                 exact_index[(entry.dtype_key, entry.shape, entry.raw_sha256)].append(entry)
