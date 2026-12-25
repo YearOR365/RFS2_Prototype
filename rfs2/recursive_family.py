@@ -1579,6 +1579,8 @@ class RFSRecursiveFamilyReader:
                 elif transform == "transpose_2d":
                     if len(shape) != 2 or source_shape != (shape[1], shape[0]):
                         raise ValueError(f"DOMAIN_REF transpose shape mismatch in node {node_id}")
+                    if "TRANSPOSE_2D" not in self.manifest.get("format_capabilities", []):
+                        raise ValueError(f"DOMAIN_REF transpose capability is not declared in node {node_id}")
                 else:
                     raise ValueError(f"Unsupported DOMAIN_REF transform in node {node_id}")
                 locator = node.get("source_locator")
