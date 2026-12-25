@@ -255,6 +255,24 @@ Reader читает только эту source region, транспонируе�
 - Неизвестный transform отклоняется до обращения к payload.
 - Ошибка source/residual не должна возвращать частично восстановленные bytes.
 
+### 7.1. Working-set admission для Reader
+
+Три размера являются независимыми:
+- `max_output_bytes` ограничивает только логический byte size возвращаемой области;
+- `cache_bytes` — retained decoded LEAF raw bytes в LRU;
+- `max_working_bytes` — optional admission limit для консервативной оценки working set конкретного decode path.
+
+Reader предоставляет `estimate_region_working_bytes(version, name, region, include_output_array=False)`. Оценка рекурсивно учитывает:
+- физический encoded LEAF, inflate/inverse-transform buffers, полный decoded leaf и selected region copy;
+- одновременное удержание первого результата во время чтения второго в XOR;
+- source/transformed buffers во время DOMAIN_REF, включая transpose и residual XOR;
+- destination array, child byte results и final serialization в SPLIT;
+- configured `cache_limit` как консервативный reserve, а для `read_region()` — также итоговую NumPy array copy.
+
+`read_region_bytes()`, `read_region()`, `read_tensor()` и `iter_tensor_blocks()` принимают необязательный `max_working_bytes`; проверка выполняется до traversal конкретной области/tile. Для streaming лимит применяется к каждому выдаваемому tile, а не суммируется между последовательными tiles. Для array API учитывается дополнительная копия результата.
+
+Это **консервативный admission estimate, не hard cap process RSS**. Он не включает Python object overhead, allocator fragmentation, native zlib/NumPy/BLAS workspaces, память вызывающего кода и другие одновременные операции. Default остаётся `None` для обратной совместимости; caller явно включает admission limit. Нельзя называть его измеренным peak RAM без отдельного OS-level evidence.
+
 ## 8. Метрики и acceptance
 
 F3 оценивается отдельно по четырём направлениям.
@@ -325,8 +343,10 @@ RFSRF1 writer/reader semantics сохранены в том же модуле. �
 - Direct Writer принимает NumPy arrays и хранит ссылки/буферы до finalize. Safetensors adapter обходит это ограничение: он последовательно пишет входные tensor blocks в один disk-backed mmap spool и передаёт zero-copy NumPy views. Полная модель не копируется в Python heap.
 - Safetensors adapter делит source tensors на row-major contiguous tiles по max_chunk_bytes; если одна leading-dimension row больше лимита, она дополнительно режется по внутренней оси. Для RFSRF2 max_chunk_bytes ограничен 64 MiB.
 - Runtime Reader stream делит reconstructed tensors на row-major tiles по max_block_bytes; произвольный read_region по-прежнему материализует запрошенную область. В RFSRF2 decode одной физической LEAF ограничен raw_size <= leaf_bytes; Reader проверяет, что DEFLATE stored_size строго меньше raw_size (такое же правило использует Writer), поэтому encoded payload одной RFSRF2 LEAF также не превосходит leaf_bytes. Это явная гарантия RFSRF2; у RFSRF1 сохранена прежняя validation semantics без нового leaf_bytes cap.
-- LRU ограничивает сумму len(raw) закэшированных decoded LEAF bytes, а не число узлов и не полный process RAM. Reader.cache_info() возвращает limit_bytes/current_bytes/entries для точного raw-byte accounting. Кэш не включает Python object overhead, manifest/node dictionaries, in-flight encoded и decoded buffers, region output, XOR/transpose/SPLIT intermediates или память runtime/NumPy. При декодировании encoded и decoded buffers могут сосуществовать; cache_bytes не ограничивает этот пик.
-- max_block_bytes ограничивает размер выдаваемого stream tile, но не полный peak одной операции: внутренние region/dependency buffers и physical LEAF decode имеют собственные пределы. read_region/read_region_bytes ограничены размером запрошенной области, а read_tensor намеренно материализует полный tensor.
+- LRU ограничивает сумму len(raw) закэшированных decoded LEAF bytes, а не число узлов и не полный process RAM. Reader.cache_info() возвращает limit_bytes/current_bytes/entries для точного raw-byte accounting; clear_cache() освобождает retained LEAF buffers, а close() вызывает clear_cache().
+- Вставка новой LEAF сначала вытесняет старые cache entries, чтобы retained LRU accounting никогда не превышал cache_limit. Однако новая decoded LEAF создаётся до вставки, поэтому resident cache и in-flight decode buffers могут сосуществовать.
+- max_output_bytes ограничивает конечную область, но не промежуточные графовые allocations. Optional max_working_bytes использует estimate_region_working_bytes() для консервативного preflight рекурсивных LEAF/XOR/DOMAIN_REF/transpose/SPLIT buffers и configured cache reservation. Это admission estimate, не process-RSS hard cap: Python overhead, allocator fragmentation и native zlib/NumPy workspaces исключены.
+- max_block_bytes ограничивает размер выдаваемого stream tile, но не полный peak одной операции. iter_tensor_blocks() может применять max_working_bytes отдельно к каждому tile; последовательные tile estimates не суммируются. read_region/read_region_bytes ограничены размером запрошенной области, а read_tensor намеренно материализует полный tensor.
 - CPU stream_linear_from_chunks собирает неполные строки в carry buffer. Это не полная матрица, но память может достигать размера одной строки плюс входной tile; для очень широкой матрицы это может быть больше max_block_bytes и является отдельной границей L1 runtime.
 - При add_tensor фиксируется SHA-256 исходного массива; finalize проверяет неизменность входа до discovery и перед записью roots. Metadata копируется через JSON snapshot. Число ожидаемых tiles, максимальный tile bytes и суммарный input byte budget проверяются при add_tensor до регистрации массива. Вызывающая сторона обязана не модифицировать input arrays во время finalize; hash checks не заменяют синхронизацию с конкурентной записью в массивы.
 - F2 discovery ограничивает блоки (по умолчанию 32 768), общий вход (16 GiB; hard cap 1 TiB), число candidate pairs, candidate scan bytes и число кандидатов на блок. Отдельно RFSRF2 encoder ограничивает точные candidate-cost probes: 100 000 кандидатов / 4 GiB residual raw bytes на сборку. При исчерпании бюджета остальные shortlist entries пропускаются, это отражается в build_stats. Safetensors builder динамически масштабирует лимиты блоков/байтов по размеру source. При этом block list и hash/LSH indexes остаются in-memory.
