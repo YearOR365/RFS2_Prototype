@@ -43,6 +43,12 @@ class FractalBlock:
             raise ValueError("version_id must be a non-empty string")
         if not isinstance(self.tensor_name, str):
             raise TypeError("tensor_name must be a string")
+        if not isinstance(self.group, str):
+            raise TypeError("group must be a string")
+        if any(len(value) > 1024 for value in (self.block_id, self.object_id, self.version_id)):
+            raise ValueError("Block/object/version identifiers must not exceed 1024 characters")
+        if len(self.tensor_name) > 1024 or len(self.group) > 1024:
+            raise ValueError("Tensor/group names must not exceed 1024 characters")
         array = np.asarray(self.values)
         if array.ndim > 16:
             raise ValueError("Fractal blocks support ranks up to 16")
@@ -129,7 +135,7 @@ class DiscoveryConfig:
         hard_limits = {
             "max_blocks": 100_000,
             "max_block_bytes": 64 * 1024 * 1024,
-            "max_total_input_bytes": 64 * 1024 * 1024 * 1024,
+            "max_total_input_bytes": 1024 * 1024 * 1024 * 1024,
             "max_approximate_block_bytes": 64 * 1024 * 1024,
             "fingerprint_samples": 4096,
             "projection_bits": 256,
