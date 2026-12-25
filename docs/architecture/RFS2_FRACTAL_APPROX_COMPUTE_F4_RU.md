@@ -268,6 +268,29 @@ RFSRF3 должен:
 - decoder не принимает target block, поэтому не может заново измерить относительную ошибку; он только валидирует сериализованное quality attestation.
 
 Это reference implementation для дальнейшей статической интеграции, не RFSRF3 physical Reader/Writer и не performance kernel. L2 operator пока не уменьшает стоимость dense source matmul: он добавляет low-rank residual branch и устраняет необходимость materialize target weight. Выигрыш в FLOPs возможен лишь при дальнейшем reuse общего source@X результата между несколькими targets; такой reuse пока не реализован и не измерен. По умолчанию L1 decoder ограничивает output storage bytes 64 MiB и суммарные supplied payload arrays 128 MiB; L2 operator дополнительно ограничивает result bytes 256 MiB и explicit affine/low-rank/sparse/quantized row scratch budget 64 MiB. Это лимиты отдельных массивов/временных областей, не строгая верхняя граница общего process peak RAM: source casts/views, BLAS workspace и runtime overhead могут занимать дополнительную память. Пределы можно переопределить явно. BF16 на входе/выходе представлен uint16 bit patterns, а не несуществующим в NumPy native dtype.
+## 6.2. Per-block cost selector prototype
+
+Добавлен `select_approximate_candidate()` для выбора среди уже fitted candidates одного блока и exact LEAF fallback.
+
+Вход включает:
+- candidate_id, descriptor и payload arrays для каждого кандидата;
+- source_anchor_bytes — дополнительный размер source leaf, если source ещё не сохранён/не разделяется;
+- exact_leaf_total_bytes — стоимость exact fallback, уже включающую его leaf payload и descriptor;
+- batch_size и веса storage/FLOPs/scratch objective;
+- graph_reference_overhead_bytes и payload_record_overhead_bytes для явного учёта incremental metadata.
+
+Для каждого кандидата вычисляются:
+- canonical JSON descriptor bytes;
+- payload array bytes и per-payload record overhead;
+- graph reference overhead и optional new source anchor bytes;
+- analytical source/residual FLOPs estimates;
+- explicit CPU workspace estimate для source compute buffer, output и residual branch scratch;
+- normalized objective score относительно exact LEAF baseline.
+
+Выбор детерминирован: objective score, затем total storage bytes, FLOPs, profile и candidate_id. Approximate candidate выбирается только если score строго меньше exact baseline; при равенстве или проигрыше остаётся EXACT_LEAF. По умолчанию вес storage равен 1, а FLOPs/scratch weights — 0, то есть default режим storage-oriented.
+
+Это **per-block selector**, не global graph optimizer. Он не включает полный RFSRF3 manifest/index growth, cross-block shared-source lifetime, dedup/compaction, shared source@X reuse и measured latency. Caller должен передать точные/оценённые exact-leaf bytes и bytes нового source anchor. Latency model помечается NOT_ESTIMATED; score нельзя трактовать как прогноз времени инференса.
+
 ## 7. Порядок реализации F4
 
 1. **F4.0 — Numeric schema:** residual profile IDs, parameter encodings, error metadata и mode separation.
@@ -276,7 +299,7 @@ RFSRF3 должен:
 4. **F4.3 — Sparse profile:** COO candidate fitter/decoder, index bounds/order/uniqueness; physical archive packing и bounded region decode остаются отдельной задачей.
 5. **F4.4 — Quantized residual:** per-tensor/group-wise INT8 candidate fitter/decoder и accumulator contract; archive-level quantized payload integration ещё не реализовано.
 6. **F4.5 — CPU structured linear operator:** вычисление ветвей без сборки полной dense matrix. Reference prototype добавлен для всех четырёх профилей; optimized kernels и shared-source result reuse не реализованы.
-7. **F4.6 — Cost-aware planner:** выбор source/residual/operator с учётом storage, memory, FLOPs, latency и error.
+7. **F4.6 — Cost-aware planner:** per-block selector prototype уже есть; global graph planner, shared-source lifetime/reuse, full archive accounting и measured latency model остаются отдельными задачами.
 8. **F4.7 — GPU kernels:** только после фиксации CPU semantics и соответствующих backend contracts.
 
 ## 8. Что F4 не обещает
@@ -289,4 +312,4 @@ RFSRF3 должен:
 - Полностью bounded RAM только за счёт disk-backed tensor spool.
 - GPU acceleration до появления structured CPU operator contract.
 
-**Статус F4:** descriptor v1, single-candidate fitters AFFINE_ONLY/LOW_RANK/SPARSE/QUANTIZED_DENSE, CPU reference decoder и L2 CPU reference operator для всех четырёх профилей уже есть в изолированном модуле. RFSRF3 physical Reader/Writer, graph/source-locator integration, automatic rank search, global profile/storage planner, optimized sparse/INT8 kernels, shared-source reuse и GPU kernels ещё не добавлены. Runtime-проверок и измерений нет.
+**Статус F4:** descriptor v1, single-candidate fitters AFFINE_ONLY/LOW_RANK/SPARSE/QUANTIZED_DENSE, CPU reference decoder и L2 CPU reference operator для всех четырёх профилей уже есть в изолированном модуле. RFSRF3 physical Reader/Writer, graph/source-locator integration, automatic rank search, global graph/profile planner, full archive accounting, measured latency model, optimized sparse/INT8 kernels, shared-source result reuse и GPU kernels ещё не добавлены. Runtime-проверок и измерений нет.
