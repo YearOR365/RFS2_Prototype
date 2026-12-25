@@ -7,6 +7,7 @@ All numeric payloads are supplied as arrays resolved by the future graph reader.
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import math
 import re
@@ -1491,9 +1492,9 @@ def fit_sparse_approximation(
     )
 
     flat_residual = residual.reshape(-1)
-    nonzero_indices = np.flatnonzero(flat_residual != 0.0)
+    nonzero_count = int(np.count_nonzero(flat_residual))
     index_itemsize = 4 if max(shape[0] - 1, shape[1] - 1) <= np.iinfo(np.int32).max else 8
-    projected_nnz = min(int(nonzero_indices.size), max_nnz)
+    projected_nnz = min(nonzero_count, max_nnz)
     projected_sparse_payload = (
         sum(int(value.nbytes) for value in payloads.values())
         + projected_nnz * (2 * index_itemsize + (8 if dtype_name == "F64" else 4))
@@ -1503,14 +1504,29 @@ def fit_sparse_approximation(
             f"Sparse payload requires at least {projected_sparse_payload} bytes; "
             f"max_payload_bytes={max_payload_bytes}"
         )
-    if nonzero_indices.size > max_nnz:
-        ranked = np.lexsort((
-            nonzero_indices,
-            -np.abs(flat_residual[nonzero_indices]),
-        ))
-        selected = nonzero_indices[ranked[:max_nnz]]
+
+    if max_nnz == 0 or nonzero_count == 0:
+        selected = np.empty((0,), dtype=np.int64)
+    elif nonzero_count <= max_nnz:
+        selected = np.flatnonzero(flat_residual != 0.0)
     else:
-        selected = nonzero_indices
+        # Keep only max_nnz entries. Heap root is the weakest retained entry:
+        # smaller magnitude first, and for ties the larger flat index first.
+        top_entries: list[tuple[float, int]] = []
+        for flat_index, raw_value in enumerate(flat_residual):
+            value = float(raw_value)
+            if value == 0.0:
+                continue
+            entry = (abs(value), -flat_index)
+            if len(top_entries) < max_nnz:
+                heapq.heappush(top_entries, entry)
+            elif entry > top_entries[0]:
+                heapq.heapreplace(top_entries, entry)
+        selected = np.fromiter(
+            (-entry[1] for entry in top_entries),
+            dtype=np.int64,
+            count=len(top_entries),
+        )
     selected = np.sort(selected)
 
     values = np.asarray(flat_residual[selected], dtype=factor_numpy_dtype)
