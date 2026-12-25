@@ -308,6 +308,7 @@ RFSRF1 writer/reader semantics сохранены в том же модуле. �
 - [x] identity и transpose_2d byte-preserving transforms.
 - [x] Candidate cost повторно пересчитывается через текущий W16 _best_leaf; сравнивается фактический leaf payload и предварительно сериализованный JSON-entry cost узлов. Полный manifest/index/write-size cost пока не рассчитывается.
 - [x] Reader validates source/residual nodes, dtype/shape, declared/known capabilities, canonical block_id derived from object/version/tensor/region, tensor roots, source locator to exact tensor/version/region node mapping, DAG depth, node order, reachability and orphan nodes.
+- [x] Reader.iter_tensor_blocks() emits row-major C-contiguous tiles bounded by max_block_bytes, splitting oversized rows along an inner axis.
 - [x] Region reader dispatches DOMAIN_REF, including transpose region mapping.
 - [x] RFSRF1 remains a separate magic/version path in the same Reader.
 - [x] Existing Recursive Family Runtime uses the unified Reader and therefore has an L1 decoded-block path for RFSRF2.
@@ -319,6 +320,7 @@ RFSRF1 writer/reader semantics сохранены в том же модуле. �
 
 - Direct Writer принимает NumPy arrays и хранит ссылки/буферы до finalize. Safetensors adapter обходит это ограничение: он последовательно пишет входные tensor blocks в один disk-backed mmap spool и передаёт zero-copy NumPy views. Полная модель не копируется в Python heap.
 - Safetensors adapter делит source tensors на row-major contiguous tiles по max_chunk_bytes; если одна leading-dimension row больше лимита, она дополнительно режется по внутренней оси. Для RFSRF2 max_chunk_bytes ограничен 64 MiB.
+- Runtime Reader stream делит reconstructed tensors на row-major tiles по max_block_bytes; произвольный read_region по-прежнему материализует запрошенную область. Decode одной физической leaf ограничен leaf_bytes, а число закэшированных leaf — cache_bytes.
 - При add_tensor фиксируется SHA-256 исходного массива; finalize проверяет неизменность входа до discovery и перед записью roots. Metadata копируется через JSON snapshot. Вызывающая сторона обязана не модифицировать input arrays во время finalize; hash checks не заменяют синхронизацию с конкурентной записью в массивы.
 - F2 discovery ограничивает блоки (по умолчанию 32 768), общий вход (16 GiB; hard cap 1 TiB), число candidate pairs, candidate scan bytes и число кандидатов на блок. Safetensors builder динамически масштабирует лимиты блоков/байтов по размеру source. При этом block list и hash/LSH indexes остаются in-memory.
 - Default block layout shape-aware: выбирается максимально крупный near-proportional rectangular tile в рамках leaf_bytes. Safetensors builder заранее вычисляет точное количество tiles из shape/block_shape; hard limit — 100 000 blocks.
