@@ -226,7 +226,7 @@ RFSRF3 должен:
 | `nonfinite_policy` | `REJECT` |
 | `profile` | один из AFFINE_ONLY / LOW_RANK / SPARSE / QUANTIZED_DENSE |
 
-`source` содержит `shape`, `transform` (identity/transpose_2d) и lowercase `sha256` исходных canonical little-endian bytes. `affine` содержит finite scalar `scale` и `bias_mode`:
+`source` содержит `shape`, `transform` (identity/transpose_2d) и lowercase `sha256` исходных canonical little-endian bytes. Верхнеуровневый `target_sha256` фиксирует bytes оригинального target, по которому encoder получил error metrics; decoder не может проверить его без оригинального target. `affine` содержит finite scalar `scale` и `bias_mode`:
 - `none` — без bias;
 - `scalar` — один scalar offset для всех элементов блока;
 - `output_channel` — payload vector `[m]`, broadcasting по input columns.
