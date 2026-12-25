@@ -198,3 +198,17 @@ HEL не является синонимом RFS2. INT4 и CUDA в HEL — оп�
 7. Лишь затем расширять общую архитектуру на tokens, hierarchical context, shared KV-cache и native operations over compact representation.
 
 **Основной принцип:** сейчас ценнее сделать уже существующие Archive → Family → Runtime → Executor → Serving слои цельными, воспроизводимыми и проверяемыми, чем добавлять новые экспериментальные направления.
+
+## Fractal Core F3 — Reader working-set update (feature branch, 2026-12-25)
+
+This update applies only to `feature/fractal-pattern-discovery` / PR #2. It is not in canonical `main` until merge.
+
+Current static Reader changes in `rfs2/recursive_family.py`:
+- `estimate_region_working_bytes()` recursively models explicit in-flight buffers for LEAF inverse transforms/region copies, XOR sibling results, DOMAIN_REF identity/transpose/residual, and SPLIT destination/child retention.
+- Optional `max_working_bytes` preflight is exposed on `read_region_bytes()`, `read_region()`, `read_tensor()`, `iter_tensor_blocks()`, and `verify_all()`; streaming/verification applies the limit separately per tile.
+- `RFSRecursiveFamilyRuntime.stream_linear()` and `stream_recursive_family_linear()` accept `reader_max_working_bytes` and forward it to weight/bias Reader tile streams.
+- This controls Reader tile-decode estimates only. It excludes accumulated full bias bytes/Torch clone, model inputs/outputs, the consumer carry buffer and concurrent operations.
+- LRU eviction occurs before inserting a new leaf; `clear_cache()` and `close()` release retained cache bytes. RFSRF2 DEFLATE leaf `stored_size < raw_size <= leaf_bytes`; RFSRF1 validation semantics are unchanged.
+- The working-set formula is a conservative explicit-allocation admission estimate, not a process-RSS hard cap. OS high-water RAM and read amplification remain unmeasured.
+
+Evidence boundary: no tests, imports, Python execution, builds, benchmarks, CI, or runtime checks were run for these changes. Continue static-only work unless the owner explicitly changes that restriction.
