@@ -72,7 +72,14 @@ class FractalBlock:
             raise TypeError(f"Unsupported discovery dtype: {array.dtype}")
         # Match the existing Recursive Family Writer: model bytes are canonical
         # little-endian before hashing, indexing or residual generation.
-        if array.dtype.itemsize > 1 and array.dtype.byteorder == ">":
+        needs_little_endian_copy = (
+            array.dtype.itemsize > 1
+            and (
+                array.dtype.byteorder == ">"
+                or (array.dtype.byteorder == "=" and sys.byteorder == "big")
+            )
+        )
+        if needs_little_endian_copy:
             array = array.astype(array.dtype.newbyteorder("<"), copy=True)
         dtype_name = self.dtype_name or _dtype_name_from_array(array)
         expected_kind = {
