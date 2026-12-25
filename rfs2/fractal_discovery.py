@@ -101,6 +101,7 @@ class DiscoveryConfig:
     max_candidates_per_target: int = 24
     max_bucket_entries_per_target: int = 4096
     max_pair_evaluations: int = 100_000
+    max_pair_raw_bytes: int = 4 * 1024 * 1024 * 1024
     max_relative_l2: float | None = None
     compression_level: int = 6
     domain_ref_overhead_bytes: int = 96
@@ -116,7 +117,7 @@ class DiscoveryConfig:
             "max_approximate_block_bytes",
             "fingerprint_samples", "projection_bits", "lsh_bands", "band_bits",
             "max_candidates_per_target", "max_bucket_entries_per_target",
-            "max_pair_evaluations",
+            "max_pair_evaluations", "max_pair_raw_bytes",
             "domain_ref_overhead_bytes", "leaf_descriptor_bytes",
         )
         for name in positive:
@@ -135,6 +136,7 @@ class DiscoveryConfig:
             "max_candidates_per_target": 4096,
             "max_bucket_entries_per_target": 100_000,
             "max_pair_evaluations": 10_000_000,
+            "max_pair_raw_bytes": 16 * 1024 * 1024 * 1024,
         }
         for name, upper in hard_limits.items():
             if getattr(self, name) > upper:
@@ -487,6 +489,7 @@ class FractalPatternDiscoverer:
         lsh_index: dict[tuple[str, tuple[int, ...], int, int], list[_Variant]] = defaultdict(list)
         candidates: list[dict[str, Any]] = []
         pair_evaluations = 0
+        pair_raw_bytes = 0
         lossless_count = 0
         controlled_loss_count = 0
         search_truncated = False
@@ -613,7 +616,12 @@ class FractalPatternDiscoverer:
                 if pair_evaluations >= config.max_pair_evaluations:
                     search_truncated = True
                     break
+                pair_cost_bytes = 2 * len(target_raw)
+                if pair_raw_bytes + pair_cost_bytes > config.max_pair_raw_bytes:
+                    search_truncated = True
+                    break
                 pair_evaluations += 1
+                pair_raw_bytes += pair_cost_bytes
                 source_values = entry.values
                 if (tuple(source_values.shape) != target_shape
                         or source_values.dtype.str != dtype_key):
@@ -793,6 +801,7 @@ class FractalPatternDiscoverer:
                 "max_candidates_per_target": config.max_candidates_per_target,
                 "max_bucket_entries_per_target": config.max_bucket_entries_per_target,
                 "max_pair_evaluations": config.max_pair_evaluations,
+                "max_pair_raw_bytes": config.max_pair_raw_bytes,
                 "max_relative_l2": config.max_relative_l2,
                 "compression_level": config.compression_level,
                 "baseline_leaf_codec": "rfs2.w16_recursive_codec._best_leaf",
@@ -811,6 +820,7 @@ class FractalPatternDiscoverer:
                 "lossless_candidate_count": lossless_count,
                 "controlled_loss_candidate_count": controlled_loss_count,
                 "pair_evaluations": pair_evaluations,
+                "pair_raw_bytes_processed_estimate": pair_raw_bytes,
                 "search_truncated": search_truncated,
                 "candidate_counts_by_mode": dict(counts_by_mode),
             },
