@@ -1920,3 +1920,264 @@ def select_approximate_candidate(
         "global_graph_costs": "NOT_INCLUDED",
         "candidates": reports,
     }
+
+
+def apply_approximate_linear_group(
+    source: np.ndarray,
+    descriptors: Sequence[Mapping[str, Any]],
+    payloads_group: Sequence[Mapping[str, np.ndarray]],
+    inputs: np.ndarray,
+    *,
+    max_result_bytes: int = 512 * 1024 * 1024,
+    max_payload_bytes: int = 256 * 1024 * 1024,
+    max_scratch_bytes: int = 128 * 1024 * 1024,
+) -> tuple[list[np.ndarray], dict[str, Any]]:
+    """Reuse one source@X product across several compatible approximate blocks.
+
+    All descriptors must point to byte-identical source tensors with the same
+    transform, shape and dtype. X uses column-batch layout [in_features,batch].
+    Each target result is returned in accumulator dtype. This is a CPU reference
+    path demonstrating shared-source arithmetic reuse; it is not a graph
+    runtime cache or a GPU kernel.
+    """
+    for limit_name, limit in (
+        ("max_result_bytes", max_result_bytes),
+        ("max_payload_bytes", max_payload_bytes),
+        ("max_scratch_bytes", max_scratch_bytes),
+    ):
+        _positive_int(limit, limit_name)
+    if not isinstance(descriptors, Sequence) or not descriptors:
+        raise ValueError("descriptors must be a non-empty sequence")
+    if len(descriptors) != len(payloads_group):
+        raise ValueError("descriptors and payloads_group must have equal lengths")
+
+    first = _require_mapping(descriptors[0], "descriptors[0]")
+    shape = _shape(first.get("shape"), "shape")
+    dtype_name = first.get("dtype")
+    if dtype_name not in _OUTPUT_DTYPES:
+        raise ValueError(f"Unsupported approximate output dtype: {dtype_name!r}")
+    source_meta = _require_mapping(first.get("source"), "source")
+    source_shape = _shape(source_meta.get("shape"), "source.shape")
+    transform = source_meta.get("transform")
+    source_digest = source_meta.get("sha256")
+    if not isinstance(source_digest, str) or not _HEX_SHA256.fullmatch(source_digest):
+        raise ValueError("source.sha256 must be a lowercase SHA-256 digest")
+
+    validated_payloads: list[Mapping[str, np.ndarray]] = []
+    total_payload_bytes = 0
+    profiles: list[str] = []
+    for index, (descriptor, payloads) in enumerate(zip(descriptors, payloads_group)):
+        item = _require_mapping(descriptor, f"descriptors[{index}]")
+        item_shape, item_dtype = validate_approximate_descriptor(
+            item, payloads, max_payload_bytes=max_payload_bytes
+        )
+        if item_shape != shape or item_dtype != dtype_name:
+            raise ValueError("All grouped approximate blocks must share shape and dtype")
+        item_source = item["source"]
+        if (item_source["sha256"] != source_digest
+                or tuple(item_source["shape"]) != source_shape
+                or item_source["transform"] != transform):
+            raise ValueError(
+                "All grouped approximate blocks must share source hash, shape and transform"
+            )
+        total_payload_bytes += sum(int(value.nbytes) for value in payloads.values())
+        if total_payload_bytes > max_payload_bytes:
+            raise MemoryError(
+                f"Grouped residual payloads require {total_payload_bytes} bytes; "
+                f"max_payload_bytes={max_payload_bytes}"
+            )
+        validated_payloads.append(payloads)
+        profiles.append(str(item["profile"]))
+
+    source_array = np.asarray(source)
+    if tuple(source_array.shape) != source_shape:
+        raise ValueError("Source array shape does not match grouped descriptors")
+    canonical_source = _canonical_source(source_array, dtype_name)
+    if hashlib.sha256(memoryview(canonical_source).cast("B")).hexdigest() != source_digest:
+        raise ValueError("Grouped approximate source SHA-256 mismatch")
+
+    rows, columns = shape
+    input_array = np.asarray(inputs)
+    if (input_array.ndim != 2 or input_array.shape[0] != columns
+            or input_array.shape[1] <= 0 or input_array.dtype.kind != "f"):
+        raise ValueError(
+            f"inputs must be a floating matrix [in_features,batch] with "
+            f"in_features={columns}"
+        )
+    compute_dtype = np.float64 if dtype_name == "F64" else np.float32
+    compute_itemsize = 8 if dtype_name == "F64" else 4
+    x = np.ascontiguousarray(input_array.astype(compute_dtype, copy=False))
+    if not np.isfinite(x).all():
+        raise ValueError("Linear inputs must contain only finite values")
+
+    batch = int(x.shape[1])
+    output_bytes = rows * batch * compute_itemsize * len(descriptors)
+    if output_bytes > max_result_bytes:
+        raise MemoryError(
+            f"Grouped outputs require {output_bytes} bytes; "
+            f"max_result_bytes={max_result_bytes}"
+        )
+    shared_product_bytes = rows * batch * compute_itemsize
+    source_values = _to_compute(canonical_source, dtype_name)
+    if not np.isfinite(source_values).all():
+        raise ValueError("Grouped source contains non-finite values")
+    base = source_values.T if transform == "transpose_2d" else source_values
+
+    compute_itemsize = 8 if dtype_name == "F64" else 4
+    max_branch_scratch = 0
+    needs_input_sum = False
+    residual_flops_total = 0
+    affine_ops_total = 0
+    dequant_ops_total = 0
+    for descriptor, payloads, profile in zip(descriptors, validated_payloads, profiles):
+        affine = descriptor["affine"]
+        if affine["bias_mode"] in ("scalar", "output_channel"):
+            needs_input_sum = True
+            affine_ops_total += columns * batch + 2 * rows * batch
+        branch_scratch = 0
+        residual = descriptor["residual"]
+        if profile == "LOW_RANK":
+            rank = int(residual["rank"])
+            branch_scratch = (
+                rank * batch * compute_itemsize + batch * compute_itemsize
+            )
+            residual_flops_total += 2 * rank * (rows + columns) * batch
+        elif profile == "SPARSE":
+            branch_scratch = batch * compute_itemsize
+            residual_flops_total += 2 * int(residual["nnz"]) * batch
+        elif profile == "QUANTIZED_DENSE":
+            scales = payloads[residual["scales_key"]]
+            branch_scratch = (
+                columns * compute_itemsize
+                + batch * compute_itemsize
+                + int(scales.nbytes)
+            )
+            residual_flops_total += 2 * rows * columns * batch
+            dequant_ops_total += rows * columns
+        max_branch_scratch = max(max_branch_scratch, branch_scratch)
+
+    input_sum_bytes = batch * compute_itemsize if needs_input_sum else 0
+    scratch_peak_bytes = (
+        shared_product_bytes + input_sum_bytes + max_branch_scratch
+    )
+    if scratch_peak_bytes > max_scratch_bytes:
+        raise MemoryError(
+            f"Grouped source product and residual scratch require "
+            f"{scratch_peak_bytes} bytes; max_scratch_bytes={max_scratch_bytes}"
+        )
+
+    shared_source_product = np.asarray(base @ x, dtype=compute_dtype)
+    if not np.isfinite(shared_source_product).all():
+        raise FloatingPointError("Shared source matmul produced non-finite values")
+    input_sum = (
+        np.sum(x, axis=0, dtype=compute_dtype)
+        if needs_input_sum else None
+    )
+
+    outputs: list[np.ndarray] = []
+    for descriptor, payloads, profile in zip(descriptors, validated_payloads, profiles):
+        affine = descriptor["affine"]
+        scale = compute_dtype(_finite_number(affine["scale"], "affine.scale"))
+        output = np.asarray(shared_source_product * scale, dtype=compute_dtype)
+
+        bias_mode = affine["bias_mode"]
+        if bias_mode == "scalar":
+            scalar_bias = compute_dtype(_finite_number(affine["bias"], "affine.bias"))
+            row_contribution = np.empty((batch,), dtype=compute_dtype)
+            np.multiply(scalar_bias, input_sum, out=row_contribution)
+            for row_index in range(rows):
+                output[row_index] += row_contribution
+            del row_contribution
+        elif bias_mode == "output_channel":
+            bias = np.asarray(
+                payloads[affine["bias_key"]], dtype=compute_dtype
+            )
+            row_contribution = np.empty((batch,), dtype=compute_dtype)
+            for row_index in range(rows):
+                np.multiply(bias[row_index], input_sum, out=row_contribution)
+                output[row_index] += row_contribution
+            del row_contribution
+
+        residual = descriptor["residual"]
+        if profile == "LOW_RANK":
+            u = payloads[residual["u_key"]]
+            v = payloads[residual["v_key"]]
+            low_rank_intermediate = v.T @ x
+            rows_per_tile = max(
+                1,
+                (max_scratch_bytes - shared_product_bytes - input_sum_bytes
+                 - low_rank_intermediate.nbytes) // max(1, batch * compute_itemsize),
+            )
+            if rows_per_tile < 1:
+                raise MemoryError("Grouped low-rank scratch budget is insufficient")
+            for row_start in range(0, rows, rows_per_tile):
+                row_stop = min(rows, row_start + rows_per_tile)
+                contribution = u[row_start:row_stop] @ low_rank_intermediate
+                output[row_start:row_stop] += contribution
+                del contribution
+            del low_rank_intermediate
+        elif profile == "SPARSE":
+            sparse_rows = payloads[residual["rows_key"]]
+            sparse_cols = payloads[residual["cols_key"]]
+            sparse_values = payloads[residual["values_key"]]
+            contribution = np.empty((batch,), dtype=compute_dtype)
+            for index in range(int(residual["nnz"])):
+                np.multiply(
+                    sparse_values[index],
+                    x[int(sparse_cols[index])],
+                    out=contribution,
+                )
+                output[int(sparse_rows[index])] += contribution
+            del contribution
+        elif profile == "QUANTIZED_DENSE":
+            quantized = payloads[residual["values_key"]]
+            scales = np.asarray(
+                payloads[residual["scales_key"]], dtype=compute_dtype
+            )
+            group_axis = residual.get("group_axis")
+            group_size = residual.get("group_size")
+            for row_index in range(rows):
+                residual_row = quantized[row_index].astype(compute_dtype)
+                if group_axis is None:
+                    residual_row *= scales.reshape(-1)[0]
+                elif group_axis == 0:
+                    residual_row *= scales[row_index // int(group_size)]
+                else:
+                    for group_index, group_scale in enumerate(scales):
+                        start = group_index * int(group_size)
+                        stop = min(columns, start + int(group_size))
+                        residual_row[start:stop] *= group_scale
+                contribution = residual_row @ x
+                output[row_index] += contribution
+                del residual_row
+                del contribution
+
+        if not np.isfinite(output).all():
+            raise FloatingPointError("Grouped structured linear output became non-finite")
+        outputs.append(output)
+
+    individual_source_matmul_flops = (
+        2 * rows * columns * batch * len(descriptors)
+    )
+    shared_source_matmul_flops = 2 * rows * columns * batch
+    return outputs, {
+        "execution": "L2_CPU_SHARED_SOURCE_REFERENCE",
+        "target_count": len(descriptors),
+        "profiles": profiles,
+        "full_target_weight_materialized": False,
+        "shared_source_matmul_flops_estimate": shared_source_matmul_flops,
+        "independent_source_matmul_flops_estimate": individual_source_matmul_flops,
+        "source_matmul_flops_saved_estimate": (
+            individual_source_matmul_flops - shared_source_matmul_flops
+        ),
+        "affine_offset_ops_estimate": affine_ops_total,
+        "residual_flops_estimate": residual_flops_total,
+        "quantized_dequant_multiply_ops_estimate": dequant_ops_total,
+        "total_arithmetic_ops_estimate": (
+            shared_source_matmul_flops + affine_ops_total
+            + residual_flops_total + dequant_ops_total
+        ),
+        "result_bytes": output_bytes,
+        "scratch_budget_bytes": max_scratch_bytes,
+        "scratch_peak_estimate_bytes": scratch_peak_bytes,
+    }
