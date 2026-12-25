@@ -392,16 +392,21 @@ def decode_approximate_block(
     ):
         if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
             raise ValueError(f"{limit_name} must be a positive integer")
-    shape, dtype_name = validate_approximate_descriptor(
-        descriptor, payloads, max_payload_bytes=max_payload_bytes
-    )
-    itemsize = {"F16": 2, "BF16": 2, "F32": 4, "F64": 8}[dtype_name]
-    output_bytes = math.prod(shape) * itemsize
+    descriptor_mapping = _require_mapping(descriptor, "descriptor")
+    preflight_shape = _shape(descriptor_mapping.get("shape"), "shape")
+    preflight_dtype = descriptor_mapping.get("dtype")
+    if preflight_dtype not in _OUTPUT_DTYPES:
+        raise ValueError(f"Unsupported approximate output dtype: {preflight_dtype!r}")
+    itemsize = {"F16": 2, "BF16": 2, "F32": 4, "F64": 8}[preflight_dtype]
+    output_bytes = math.prod(preflight_shape) * itemsize
     if output_bytes > max_output_bytes:
         raise MemoryError(
             f"Approximate output block requires {output_bytes} bytes; "
             f"max_output_bytes={max_output_bytes}"
         )
+    shape, dtype_name = validate_approximate_descriptor(
+        descriptor_mapping, payloads, max_payload_bytes=max_payload_bytes
+    )
 
     source_meta = descriptor["source"]
     source_array = np.asarray(source)
