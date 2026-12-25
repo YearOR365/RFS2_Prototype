@@ -1537,10 +1537,13 @@ class RFSRecursiveFamilyReader:
             self.close(); raise ValueError("Unsupported Recursive Family format/version")
         if self.format_version == 2:
             capabilities = self.manifest.get("format_capabilities")
-            if not isinstance(capabilities, list) or "DOMAIN_REF" not in capabilities:
-                self.close(); raise ValueError("RFSRF2 required capabilities are missing")
+            if (not isinstance(capabilities, list)
+                    or any(not isinstance(item, str) for item in capabilities)
+                    or len(capabilities) != len(set(capabilities))
+                    or "DOMAIN_REF" not in capabilities):
+                self.close(); raise ValueError("RFSRF2 required capabilities are missing or invalid")
             object_id = self.manifest.get("object_id")
-            if not isinstance(object_id, str) or not object_id:
+            if not isinstance(object_id, str) or not object_id or len(object_id) > 256:
                 self.close(); raise ValueError("RFSRF2 object_id is missing or invalid")
             leaf_bytes = self.manifest.get("leaf_bytes")
             if (isinstance(leaf_bytes, bool) or not isinstance(leaf_bytes, int)
@@ -1602,6 +1605,8 @@ class RFSRecursiveFamilyReader:
             if self.tensors:
                 raise ValueError("Recursive Family manifest is missing versions or graph nodes")
         for version, info in self.versions.items():
+            if self.format_version == 2:
+                _validate_version_label(version)
             if not isinstance(info, dict):
                 raise ValueError(f"Invalid version descriptor: {version}")
             parent = info.get("parent")
@@ -1776,9 +1781,17 @@ class RFSRecursiveFamilyReader:
             dtype = tensor.get("dtype")
             if dtype not in DTYPE_SIZES:
                 raise ValueError(f"Unknown dtype for tensor {name}")
-            shape = _validate_shape(tensor.get("shape", []))
+            if self.format_version == 2:
+                shape = _validate_rfsrf2_shape(tensor.get("shape"), f"tensor {name} shape")
+            else:
+                shape = _validate_shape(tensor.get("shape", []))
             nbytes = _numel(shape) * DTYPE_SIZES[dtype]
-            if int(tensor.get("nbytes", -1)) != nbytes:
+            raw_nbytes = tensor.get("nbytes", -1)
+            if self.format_version == 2 and (
+                isinstance(raw_nbytes, bool) or not isinstance(raw_nbytes, int)
+            ):
+                raise ValueError(f"RFSRF2 tensor nbytes must be an integer for {name}")
+            if int(raw_nbytes) != nbytes:
                 raise ValueError(f"Tensor byte-size mismatch in manifest for {name}")
             roots = tensor.get("roots", {})
             hashes = tensor.get("sha256", {})
