@@ -354,8 +354,10 @@ def validate_approximate_descriptor(
                     raise ValueError("Sparse COO row index is out of bounds")
                 if int(cols.min()) < 0 or int(cols.max()) >= shape[1]:
                     raise ValueError("Sparse COO column index is out of bounds")
-                keys = rows.astype(np.int64) * shape[1] + cols.astype(np.int64)
-                if np.any(keys[1:] <= keys[:-1]):
+                row_order_ok = rows[1:] >= rows[:-1]
+                same_row = rows[1:] == rows[:-1]
+                col_order_ok = (~same_row) | (cols[1:] > cols[:-1])
+                if not np.all(row_order_ok & col_order_ok):
                     raise ValueError("Sparse COO indices must be strictly row-major sorted and unique")
         elif residual_kind == "quantized_dense":
             q = _payload(payloads, residual.get("values_key"), "residual.values_key")
@@ -609,7 +611,8 @@ def apply_approximate_linear(
         bias_values = np.asarray(bias, dtype=compute_dtype)
         if not np.isfinite(bias_values).all():
             raise ValueError("Output-channel bias contains non-finite values")
-        output += bias_values.reshape(shape[0], 1)
+        input_sum = np.sum(x, axis=0, dtype=compute_dtype).reshape(1, batch)
+        output += bias_values.reshape(shape[0], 1) * input_sum
 
     scratch_peak_bytes = 0
     if profile == "LOW_RANK":
