@@ -59,7 +59,14 @@ WX \approx \alpha T(D)X + b\mathbf{1}^{T}X + U(V^TX) + SX + QX
 R_i \approx 0
 \]
 
-Хранит \(\alpha,b\) и измеренную ошибку аппроксимации. Сам по себе affine reuse **не уменьшает плотные FLOPs**: умножение на source matrix всё ещё выполняется.
+F2 discovery currently estimates only one scalar \(\alpha\) and one scalar \(b\) per flattened block; this is an analysis-only candidate, not an encoder codec. F4 must declare the coefficient granularity explicitly:
+- scalar-per-block;
+- per-output-channel;
+- per-group with a versioned axis/group-size contract.
+
+A vector \(b\in\mathbb{R}^{m}\) broadcasts over input columns and contributes \(b(\mathbf{1}^{T}X)\). A scalar offset is a different representation and contributes \(b\mathbf{1}_{m}(\mathbf{1}_{n}^{T}X)\). The manifest must not infer one from the other.
+
+Хранит coefficients и измеренную ошибку аппроксимации. Сам по себе affine reuse **не уменьшает плотные FLOPs**: умножение на source matrix всё ещё выполняется.
 
 ### LOW_RANK
 
@@ -93,7 +100,7 @@ R_i \approx S_i
 Q_i \approx scale_g \cdot q_i
 \]
 
-В каждом профиле фиксируются signedness, bit width, group axis/size, scale dtype, rounding rule, saturation behavior и zero-point semantics. Не допускается «неявная INT8»: decode и native operator обязаны использовать один и тот же численный контракт.
+В каждом профиле фиксируются signedness, bit width, group axis/size, scale dtype, rounding rule, saturation behavior и zero-point semantics. Для symmetric INT8 reference profile предлагается signed range [-127, 127], zero-point=0 и round-to-nearest-even; scale хранится в явно объявленном dtype и scope. Не допускается «неявная INT8»: decode и native operator обязаны использовать один и тот же численный контракт.
 
 ### HYBRID
 
@@ -145,6 +152,21 @@ L_{\ell}\left(
 \]
 
 Это мотивирует распределять общий budget между слоями, а не независимо отдавать каждому слою одинаковую ошибку. Реальная approval policy должна учитывать модельный output, а не только локальные нормы.
+
+
+
+## 4.2. Numerical reference semantics
+
+До GPU backend фиксируется один CPU reference arithmetic profile:
+
+- все параметры codec и все исходные элементы approximate block должны быть конечными числами; NaN/Inf ведут к exact fallback, если отдельный non-finite preservation profile не объявлен;
+- decoder parameters имеют явные dtype и endianness в schema;
+- порядок применения source transform, affine term, low-rank branch и residual фиксирован schema version;
+- accumulator dtype объявляется отдельно от storage dtype; первый CPU reference profile использует FP32 accumulation для F16/BF16/FP32 inputs и FP64 только при явно заявленном F64 path;
+- rounding, saturation, zero-point и dequantization order определены до сериализации;
+- CPU reference decoder обязан быть детерминированным для одинаковых bytes, schema и arithmetic profile; backend допускает небольшие численные отклонения только в пределах отдельного backend tolerance.
+
+F2 affine/FP16/INT8 values остаются только estimates. Их нельзя использовать как RFSRF3 codec parameters без повторного fit, полной сериализации metadata и проверки тем же reference decoder.
 
 ## 5. Native compute contract
 
