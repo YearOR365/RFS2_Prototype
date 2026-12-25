@@ -3110,7 +3110,15 @@ class RFSRecursiveFamilyRuntime:
         inputs: Any,
         *,
         bias_name: str | None = None,
+        reader_max_working_bytes: int | None = None,
     ) -> tuple[Any, dict[str, Any]]:
+        if (reader_max_working_bytes is not None
+                and (isinstance(reader_max_working_bytes, bool)
+                     or not isinstance(reader_max_working_bytes, int)
+                     or reader_max_working_bytes < 0)):
+            raise ValueError(
+                "reader_max_working_bytes must be a non-negative integer or None"
+            )
         import torch
         from .runtime import _torch_dtype_map, stream_linear_from_chunks
 
@@ -3124,7 +3132,10 @@ class RFSRecursiveFamilyRuntime:
             if bias_desc["shape"] != [desc["shape"][0]]:
                 raise ValueError(f"Bias {bias_name} shape is incompatible with {weight_name}")
             raw_bias = bytearray()
-            for block in reader.iter_tensor_blocks(version, bias_name):
+            for block in reader.iter_tensor_blocks(
+                version, bias_name,
+                max_working_bytes=reader_max_working_bytes,
+            ):
                 raw_bias.extend(block)
             dtype_map = _torch_dtype_map(torch)
             if bias_desc["dtype"] not in dtype_map:
@@ -3132,7 +3143,10 @@ class RFSRecursiveFamilyRuntime:
             bias = torch.frombuffer(raw_bias, dtype=dtype_map[bias_desc["dtype"]]).clone()
 
         output, stream_stats = stream_linear_from_chunks(
-            reader.iter_tensor_blocks(version, weight_name),
+            reader.iter_tensor_blocks(
+                version, weight_name,
+                max_working_bytes=reader_max_working_bytes,
+            ),
             shape=desc["shape"], dtype=desc["dtype"], inputs=inputs, bias=bias,
         )
         return output, {
@@ -3143,6 +3157,7 @@ class RFSRecursiveFamilyRuntime:
             "bias": bias_name,
             "graph_reader_stats": dict(reader.stats),
             "graph_reader_cache": reader.cache_info(),
+            "reader_max_working_bytes_per_tile": reader_max_working_bytes,
             **stream_stats,
         }
 
@@ -3156,12 +3171,17 @@ def stream_recursive_family_linear(
     bias_name: str | None = None,
     verify_footer: bool = True,
     cache_bytes: int = 64 * 1024 * 1024,
+    reader_max_working_bytes: int | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """One-shot convenience wrapper; use RFSRecursiveFamilyRuntime for reuse."""
     with RFSRecursiveFamilyRuntime(
         archive_path, verify_footer=verify_footer, cache_bytes=cache_bytes
     ) as runtime:
-        return runtime.stream_linear(version, weight_name, inputs, bias_name=bias_name)
+        return runtime.stream_linear(
+            version, weight_name, inputs,
+            bias_name=bias_name,
+            reader_max_working_bytes=reader_max_working_bytes,
+        )
 
 
 def _build_cli(args: argparse.Namespace) -> int:
