@@ -634,13 +634,15 @@ F3 implementation update: первый RFSRF2 prototype добавлен в rfs2
 - существующий Recursive Family Runtime использует общий Reader.
 
 Ограничения и hardening:
-- Writer принимает готовые NumPy arrays, фиксирует input SHA-256 snapshots, JSON-snapshots metadata и проверяет неизменность входа до discovery и до фиксации tensor roots. Это не заменяет caller-side synchronization с конкурентными записями.
-- Writer и Discovery пока не bounded-memory streaming pipeline: сохраняются arrays/views и in-memory hash/LSH indexes.
-- Discovery defaults: до 32 768 блоков и 16 GiB входа; hard caps 100 000 блоков и 64 GiB. Pair probing ограничен count/raw-byte budgets, общий отчёт — 100 000 candidates (hard cap 1 000 000) с явным search_truncated.
+- Direct Writer принимает NumPy arrays, фиксирует input SHA-256 snapshots, JSON-snapshots metadata и проверяет неизменность входа до discovery и до фиксации tensor roots. Это не заменяет caller-side synchronization с конкурентными записями.
+- Добавлен build_rfsrf2_from_safetensors / CLI build-rfsrf2: Safetensors читается блоками, данные пишутся в единый временный disk-backed mmap-spool, тензоры передаются как zero-copy views. Полная копия checkpoint в Python heap не создаётся.
+- Discovery сохраняет block views и exact/LSH indexes в RAM; это уменьшает память весов, но ещё не external-memory/fully bounded-RAM search.
+- Временный spool требует свободное дисковое место примерно под uncompressed tensor payload.
+- Discovery defaults: до 32 768 блоков и 16 GiB входа; hard caps 100 000 блоков и 1 TiB. Pair probing ограничен count/raw-byte budgets, общий отчёт — 100 000 candidates (hard cap 1 000 000) с явным search_truncated. Safetensors builder подбирает max_blocks/max_total_input_bytes по source checkpoint size и tensor count.
 - Реализован один snapshot/version; append/branching и external archive refs пока отсутствуют.
 - Только identity и transpose_2d; controlled-loss, low-rank, sparse и quantized codec profiles остаются F4.
 - Native matrix compute не реализован: текущий runtime восстанавливает нужные bytes/tiles и вызывает обычный оператор.
-- Reader дополнительно проверяет точную coverage leaf payload без пересечений/пропусков, source locator → tensor/version/region root mapping, orphan nodes, node order, schema limits и exact root/version coverage.
+- Reader дополнительно проверяет точную coverage leaf payload без пересечений/пропусков, source locator → tensor/version/region root mapping, orphan nodes, node order, schema limits и exact root/version coverage. Поддержаны rank-0 scalar tensors без shape coercion.
 - Публичные символы F2/RFSRF2 экспортируются из rfs2 лениво; обычное подключение RFS2 Archive не обязано импортировать Recursive Family / NumPy stack.
 - Полный manifest/index/write-size accounting и global graph planner остаются открытыми.
 
