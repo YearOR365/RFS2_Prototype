@@ -1623,15 +1623,33 @@ def build_rfsrf2_from_safetensors(
         raise ValueError(
             f"max_chunk_bytes must be an integer in [1, {MAX_RFSRF2_LEAF_BYTES}]"
         )
+    if (isinstance(deflate_level, bool) or not isinstance(deflate_level, int)
+            or not 0 <= deflate_level <= 9):
+        raise ValueError("deflate_level must be an integer in [0, 9]")
+    _validate_version_label(version)
+    if object_id is not None and (
+        not isinstance(object_id, str) or not object_id or len(object_id) > 256
+    ):
+        raise ValueError("object_id must be a non-empty string of at most 256 characters")
     if not isinstance(overwrite, bool):
         raise TypeError("overwrite must be a boolean")
     if output.exists() and not overwrite:
         raise FileExistsError(f"Refusing to overwrite existing archive: {output}")
     if model_metadata is not None and not isinstance(model_metadata, dict):
         raise TypeError("model_metadata must be a dictionary")
+    from .fractal_discovery import DiscoveryConfig
+    if discovery_config is not None and not isinstance(discovery_config, DiscoveryConfig):
+        raise TypeError("discovery_config must be a DiscoveryConfig instance")
+    try:
+        metadata = json.loads(json.dumps(
+            {} if model_metadata is None else model_metadata,
+            ensure_ascii=False,
+            allow_nan=False,
+        ))
+    except (TypeError, ValueError) as exc:
+        raise TypeError("model_metadata must contain JSON-compatible values") from exc
 
     output.parent.mkdir(parents=True, exist_ok=True)
-    metadata = {} if model_metadata is None else dict(model_metadata)
     writer: RFSRecursiveFamilyV2Writer | None = None
     mapped: np.memmap | None = None
     temp_path: Path | None = None
@@ -1668,8 +1686,14 @@ def build_rfsrf2_from_safetensors(
                 raise ValueError("Safetensors source contains no tensors")
 
             estimated_blocks = 0
+            max_actual_block_bytes = 0
             for _name, _tensor_slice, dtype_name, shape, _nbytes in descriptors:
                 itemsize = DTYPE_SIZES[dtype_name]
+                if max_chunk_bytes < itemsize:
+                    raise ValueError(
+                        f"max_chunk_bytes={max_chunk_bytes} is below one "
+                        f"{dtype_name} element ({itemsize} bytes)"
+                    )
                 block_shape = _rfsrf2_default_block_shape(
                     shape, itemsize, leaf_bytes
                 )
@@ -1678,8 +1702,12 @@ def build_rfsrf2_from_safetensors(
                         (dim + block_dim - 1) // block_dim
                         for dim, block_dim in zip(shape, block_shape)
                     )
+                    max_actual_block_bytes = max(
+                        max_actual_block_bytes, math.prod(block_shape) * itemsize
+                    )
                 else:
                     estimated_blocks += 1
+                    max_actual_block_bytes = max(max_actual_block_bytes, itemsize)
             if estimated_blocks > MAX_DISCOVERY_BLOCKS:
                 raise ValueError(
                     f"Checkpoint requires {estimated_blocks} blocks; "
@@ -1693,7 +1721,6 @@ def build_rfsrf2_from_safetensors(
                 )
 
             if discovery_config is None:
-                from .fractal_discovery import DiscoveryConfig
                 discovery_config = DiscoveryConfig(
                     max_blocks=max(32768, estimated_blocks),
                     max_block_bytes=min(MAX_RFSRF2_LEAF_BYTES, leaf_bytes),
@@ -1713,6 +1740,11 @@ def build_rfsrf2_from_safetensors(
                 if discovery_config.max_total_input_bytes < total_tensor_bytes:
                     raise ValueError(
                         "Discovery max_total_input_bytes is below the checkpoint tensor payload"
+                    )
+                if discovery_config.max_block_bytes < max_actual_block_bytes:
+                    raise ValueError(
+                        f"Discovery max_block_bytes={discovery_config.max_block_bytes} is below "
+                        f"the required tile size {max_actual_block_bytes}"
                     )
 
             fd, temp_name = tempfile.mkstemp(
