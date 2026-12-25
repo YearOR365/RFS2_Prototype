@@ -179,7 +179,7 @@ report = FractalPatternDiscoverer(
 11. Поиск предназначен для offline analysis. Его стоимость не включается в inference latency и должна отдельно учитываться в полном build lifecycle.
 12. LSH bucket scan ограничен max_bucket_entries_per_target; memory footprint всё равно зависит от числа уже индексированных block variants и остаётся in-memory.
 13. Суммарный объём обрабатываемых блоков ограничен max_total_input_bytes; текущий default — 16 GiB, hard cap — 64 GiB. Лимит max_blocks по умолчанию — 32 768 (hard cap 100 000), чтобы F2 не отсеивал типичные многогигабайтные checkpoints из-за числа 1 MiB tiles.
-14. Residual pair probing ограничен одновременно числом пар и max_pair_raw_bytes; summary выводит pair_raw_bytes_processed_estimate.
+14. Residual pair probing ограничен одновременно числом пар и max_pair_raw_bytes (default 4 GiB, hard cap 16 GiB); summary выводит pair_raw_bytes_processed_estimate.
 15. iter_tensor_blocks() создаёт views, а discover() удерживает ограниченный список блоков и in-memory exact/LSH indexes; это не streaming/bounded-RAM discovery pipeline.
 
 ## 7. Критерии завершения F2
