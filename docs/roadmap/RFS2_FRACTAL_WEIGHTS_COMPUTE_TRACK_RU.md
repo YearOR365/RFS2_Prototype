@@ -1,10 +1,10 @@
 # RFS2 — фрактальное представление весов и вычисления
 
 **Тип документа:** специализированная архитектурно-инженерная линия RFS2  
-**Статус:** F0 — начальная спецификация; архитектурные решения зафиксированы для дальнейшего уточнения  
+**Статус:** F0 — архитектурный контракт зафиксирован; F1 — статическая карта интеграции выполнена; F2 — алгоритм Discovery специфицирован, реализация анализатора следующая  
 **Базовая ветка:** main  
-**Снимок исходников:** 6af6941e4a753ec3fa0f2e52eb8831043e27c746f08695d032cefdcfd28d7491  
-**Дата фиксации:** 2026-12-25
+**Снимок исходников F1:** 6af6941e4a753ec3fa0f2e52eb8831043e27c746f08695d032cefdcfd28d7491  
+**Обновление F2:** 2026-12-25
 
 Связанные канонические документы:
 - [RFS2 Research Vision and Roadmap](RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md)
@@ -565,3 +565,107 @@ RFS2 — архитектура. .rfs2, .rfsrf и .rfsrec — разные ар�
 7. Формат discovery report: не только compression ratio, но и доля блоков, для которых найден выгодный source, стоимость поиска и ожидаемая цена декодирования.
 
 F1 описывает интеграционные границы. Он не утверждает, что новая схема узлов уже реализована, что найдено полезное самоподобие в конкретной модели или что native compute уже существует.
+
+
+---
+
+## 13. F2 — спецификация Pattern Discovery
+
+**Статус:** algorithm/design specification; код анализатора и результаты на реальных checkpoint ещё не приняты.  
+**Цель:** найти и ранжировать выгодные source-domain связи до построения нового graph. Discovery не создаёт архив, не меняет веса и не выбирает окончательную кодировку.
+
+### 13.1. Переиспользуемые механизмы main
+
+F2 не реализует заново уже готовые операции:
+
+| Задача Discovery | Переиспользовать |
+|---|---|
+| Получение Safetensors regions и сохранение точных байтов, включая BF16 | `rfs2/recursive_family.py`: `_raw_from_safetensors_region`, `_raw_from_numpy_region`; `rfs2/safetensors_adapter.py`: `_torch_tensor_to_bytes`, `_iter_tensor_blocks` |
+| Общая геометрия разбиения и logical region identity | `RFSRecursiveFamilyWriter._build_pair_region`, `_validate_shape`, существующие region bounds |
+| Честный baseline обычного leaf | `rfs2/w16_recursive_codec.py`: `_best_leaf`; его внутренняя таблица `_candidate_transforms` остаётся единственным источником leaf transform choices |
+| Exact XOR residual | `rfs2/family.py`: `_xor_block`; не заводить вторую реализацию XOR |
+| Измерение существующего low-rank patch baseline | `w16_recursive_codec.lowrank_patch_probe`; не копировать SVD probe в Discovery |
+| Будущая проверка/запись graph | `RFSRecursiveFamilyWriter._store_leaf`, `_encode_leaf`; F2 их не вызывает и не меняет |
+
+Новый код F2 должен содержать только то, чего в main пока нет: candidate indexing, shortlist, pairwise candidate accounting и discovery report. Поиск нельзя помещать в `RFS2Writer._store_piece`: физический chunk writer не знает о матричной геометрии и source-domain semantics.
+
+### 13.2. Блоки и candidate pools
+
+1. Разбиение для Discovery должно совпадать с целевой геометрией F3: использовать существующий recursive longest-axis split и лимит leaf bytes. Не вводить вторую несовместимую схему tile boundaries.
+2. Каждый block получает стабильную логическую identity: object/checkpoint, version, tensor name, region bounds, dtype, shape и content digest. Физические file offsets в identity не входят.
+3. Candidate pools анализируются раздельно и в таком порядке:
+   - тот же tensor и тот же checkpoint;
+   - другие tensors того же layer/group;
+   - другие layers того же checkpoint;
+   - допустимые предыдущие checkpoint/family versions.
+4. По умолчанию source должен предшествовать target в детерминированном порядке обхода. Это даёт топологический порядок предложенных DOMAIN_REF edges и исключает циклы на стадии discovery.
+5. Для identity source dtype и shape должны совпадать. Для transpose разрешены только двумерные блоки с согласованным обратным shape. Любой иной layout mapping допускается только после отдельного явного контракта.
+6. Group/pool — реальное ограничение поиска, а не только поле отчёта. Discovery не должен случайно смешивать несвязанные слои и версии.
+
+### 13.3. Многоступенчатый поиск
+
+**Stage A — exact index.** Рассчитать SHA-256 исходных байтов для каждого блока и индексировать по dtype, shape и digest. Каждый hash hit подтвердить сравнением байтов. Для exact transpose индексировать отдельный contiguous transpose view. Exact match имеет нулевой residual и нулевую reconstruction error.
+
+**Stage B — cheap shortlist.** Для совместимых dtype/shape/group использовать детерминированную sampled signature и LSH/SimHash. Fingerprint применяется только для сокращения числа пар; он не доказывает ни равенство, ни близость с заданной error guarantee. Float signatures строятся по конечным sampled values с нормализацией масштаба/сдвига. NaN/Inf не допускаются в numeric approximate ranking, но остаются допустимыми в byte-exact path.
+
+**Stage C — exact residual cost.** Для shortlisted пары вычислить exact bytewise XOR через существующий `_xor_block`, затем измерить payload тем же `_best_leaf`, который применяется к обычным leaves. Candidate принимается только после полного расчёта reference metadata, transform metadata, residual payload и descriptor. Если сумма не меньше baseline, candidate не является storage win.
+
+**Stage D — numeric diagnostics.** Для floating-point блоков отдельно измерять affine residual, relative-L2, max-abs, RMSE, cosine similarity и sparse density. Low-rank diagnostics должны опираться на существующий W16.0 low-rank probe как исходный baseline. F2 не сериализует AFFINE/LOW_RANK/SPARSE/INT8 representation и не превращает диагностический candidate в encoder-ready codec.
+
+### 13.4. Сравнение стоимости
+
+Для каждого target baseline считается через существующий `_best_leaf`:
+
+`baseline_bytes = leaf_payload + leaf_descriptor`.
+
+Для exact DOMAIN_REF candidate:
+
+`candidate_bytes = reference_metadata + transform_metadata + residual_leaf_payload + residual_descriptor`.
+
+Отчёт отдельно показывает:
+- payload и descriptor для baseline;
+- размер source reference и transform metadata;
+- payload и descriptor exact residual;
+- полные оценочные bytes candidate и savings;
+- число source dependency reads, estimated decoded bytes и explicit peak buffers;
+- поиск/shortlist counters и флаг исчерпания бюджета.
+
+Размер полного будущего manifest/index/archive пока оценивается отдельной строкой: F2 не должен выдавать оценку пары блоков за окончательный размер готового .rfsrf. Аналогично, decode latency не выводится из числа bytes — это будущая измеряемая метрика F3/F5.
+
+### 13.5. Бюджеты поиска
+
+Обязательные независимые hard limits:
+- максимальное число блоков и максимальный размер одного блока;
+- общий объём просмотренных входных bytes;
+- размер exact index и LSH buckets;
+- число candidate entries на target и общее число candidates;
+- число exact pair evaluations;
+- суммарный объём raw bytes, участвовавших в pairwise residual evaluation.
+
+При достижении лимита поиск останавливается детерминированно, а отчёт получает `search_truncated=true` и точные counters. Это bound на объём работы, а не гарантия CPU wall time. В отчёте нельзя скрывать пропущенные пары или трактовать усечённый поиск как глобальный optimum.
+
+### 13.6. Discovery report contract
+
+JSON report версии 1 должен включать:
+- source checkpoint identifiers/digests, порядок версий и параметры разбиения;
+- полную конфигурацию всех лимитов и fingerprint seed;
+- число блоков, tensors, groups и входных raw bytes;
+- exact hits, shortlist candidates, evaluated pairs и число пропущенных/отсечённых кандидатов;
+- для каждого candidate: target/source logical identity, pool, transform, mode, baseline/candidate bytes, savings, residual bytes и quality metrics;
+- `eligible_for_encoder` только для exact кандидатов с положительной оценочной экономией; approximate candidates остаются unapproved без явно заданного domain error budget;
+- отрицательные результаты, search truncation и известные ограничения.
+
+Статус отчёта — `ANALYSIS_ONLY`. Он является рекомендацией для F3, а не сериализуемым graph fragment.
+
+### 13.7. F2 acceptance
+
+F2 можно закрыть только после того, как:
+1. Discovery повторно выдаёт идентичный report для одинаковых source bytes и config.
+2. Каждый exact match подтверждён сравнением исходных байтов, а residual reconstruction algebraically exact.
+3. Dtype/shape/group/version incompatibilities исключаются до дорогого pair evaluation.
+4. Все budgets соблюдаются, включая случай исчерпания лимита.
+5. Baseline и candidate используют один и тот же leaf codec и сопоставимую metadata accounting.
+6. Сохранены report и отрицательные результаты по представительным tensors/checkpoints.
+7. Подтверждена полезность поиска по нескольким candidate pools; единичный удачный tensor не считается доказательством для всей модели.
+
+**Следующий кодовый шаг:** реализовать read-only Discovery orchestration поверх перечисленных существующих helper-ов; не менять `.rfs2`, RFSRF1, Writer/Reader dispatch, W16 Runtime или GPU kernels. После статического review и пользовательского запуска F2 report можно выбирать минимальную F3 schema extension.
