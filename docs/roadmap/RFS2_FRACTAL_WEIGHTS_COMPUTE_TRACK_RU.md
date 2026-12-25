@@ -1,10 +1,10 @@
 # RFS2 — фрактальное представление весов и вычисления
 
 **Тип документа:** специализированная архитектурно-инженерная линия RFS2  
-**Статус:** F0 — архитектурный контракт зафиксирован; F1 — статическая карта интеграции выполнена; F2 — алгоритм Discovery специфицирован, реализация анализатора следующая  
+**Статус:** F0 — архитектурный контракт зафиксирован; F1 — статическая карта интеграции выполнена; F2 — read-only анализатор добавлен в main как статический прототип, реальные отчёты и acceptance ещё не выполнены  
 **Базовая ветка:** main  
 **Снимок исходников F1:** 6af6941e4a753ec3fa0f2e52eb8831043e27c746f08695d032cefdcfd28d7491  
-**Обновление F2:** 2026-12-25
+**Обновление F2:** 2026-12-25; анализатор: `rfs2/fractal_discovery.py`; F2 static prototype, no runtime evidence
 
 Связанные канонические документы:
 - [RFS2 Research Vision and Roadmap](RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md)
@@ -571,7 +571,7 @@ F1 описывает интеграционные границы. Он не у�
 
 ## 13. F2 — спецификация Pattern Discovery
 
-**Статус:** algorithm/design specification; код анализатора и результаты на реальных checkpoint ещё не приняты.  
+**Статус:** алгоритм специфицирован; read-only анализатор присутствует в main; результаты на реальных checkpoint и acceptance ещё не выполнены.  
 **Цель:** найти и ранжировать выгодные source-domain связи до построения нового graph. Discovery не создаёт архив, не меняет веса и не выбирает окончательную кодировку.
 
 ### 13.1. Переиспользуемые механизмы main
@@ -581,7 +581,7 @@ F2 не реализует заново уже готовые операции:
 | Задача Discovery | Переиспользовать |
 |---|---|
 | Получение Safetensors regions и сохранение точных байтов, включая BF16 | `rfs2/recursive_family.py`: `_raw_from_safetensors_region`, `_raw_from_numpy_region`; `rfs2/safetensors_adapter.py`: `_torch_tensor_to_bytes`, `_iter_tensor_blocks` |
-| Общая геометрия разбиения и logical region identity | `RFSRecursiveFamilyWriter._build_pair_region`, `_validate_shape`, существующие region bounds |
+| Общая геометрия разбиения и logical region identity | `RFSRecursiveFamilyWriter._build_pair_region`, `_split_recursive_region`, `_iter_recursive_leaf_regions`, `_validate_shape` |
 | Честный baseline обычного leaf | `rfs2/w16_recursive_codec.py`: `_best_leaf`; его внутренняя таблица `_candidate_transforms` остаётся единственным источником leaf transform choices |
 | Exact XOR residual | `rfs2/family.py`: `_xor_block`; не заводить вторую реализацию XOR |
 | Измерение существующего low-rank patch baseline | `w16_recursive_codec.lowrank_patch_probe`; не копировать SVD probe в Discovery |
@@ -591,16 +591,12 @@ F2 не реализует заново уже готовые операции:
 
 ### 13.2. Блоки и candidate pools
 
-1. Разбиение для Discovery должно совпадать с целевой геометрией F3: использовать существующий recursive longest-axis split и лимит leaf bytes. Не вводить вторую несовместимую схему tile boundaries.
+1. Разбиение по умолчанию совпадает с текущим RFSRF1 Writer: `RFSRecursiveFamilyWriter._build_pair_region` и Discovery используют общий `_split_recursive_region` / `_iter_recursive_leaf_regions` и одинаковый `leaf_bytes`. Явный `block_shape` допустим только для специальных контролируемых probes.
 2. Каждый block получает стабильную логическую identity: object/checkpoint, version, tensor name, region bounds, dtype, shape и content digest. Физические file offsets в identity не входят.
-3. Candidate pools анализируются раздельно и в таком порядке:
-   - тот же tensor и тот же checkpoint;
-   - другие tensors того же layer/group;
-   - другие layers того же checkpoint;
-   - допустимые предыдущие checkpoint/family versions.
-4. По умолчанию source должен предшествовать target в детерминированном порядке обхода. Это даёт топологический порядок предложенных DOMAIN_REF edges и исключает циклы на стадии discovery.
-5. Для identity source dtype и shape должны совпадать. Для transpose разрешены только двумерные блоки с согласованным обратным shape. Любой иной layout mapping допускается только после отдельного явного контракта.
-6. Group/pool — реальное ограничение поиска, а не только поле отчёта. Discovery не должен случайно смешивать несвязанные слои и версии.
+3. Область поиска задаётся явно через `FractalBlock.group` и mapping `groups` у iterators: по умолчанию сравниваются блоки одной группы (например, одного tensor); одинаковая group label может объединять tensors одного layer.
+4. `cross_group_search=True` разрешает поиск по всем group labels, но только внутри одного `object_id`. Между разными логическими объектами source references запрещены.
+5. Предыдущими source становятся только блоки, уже поступившие в детерминированный input order. Для исследования нескольких версий caller передаёт их в согласованном порядке; Discovery не переупорядочивает версии сам.
+6. Для identity source dtype и shape должны совпадать. Для transpose разрешены только двумерные блоки с согласованным обратным shape. Любой иной layout mapping допускается только после отдельного явного контракта.
 
 ### 13.3. Многоступенчатый поиск
 
@@ -610,7 +606,7 @@ F2 не реализует заново уже готовые операции:
 
 **Stage C — exact residual cost.** Для shortlisted пары вычислить exact bytewise XOR через существующий `_xor_block`, затем измерить payload тем же `_best_leaf`, который применяется к обычным leaves. Candidate принимается только после полного расчёта reference metadata, transform metadata, residual payload и descriptor. Если сумма не меньше baseline, candidate не является storage win.
 
-**Stage D — numeric diagnostics.** Для floating-point блоков отдельно измерять affine residual, relative-L2, max-abs, RMSE, cosine similarity и sparse density. Low-rank diagnostics должны опираться на существующий W16.0 low-rank probe как исходный baseline. F2 не сериализует AFFINE/LOW_RANK/SPARSE/INT8 representation и не превращает диагностический candidate в encoder-ready codec.
+**Stage D — numeric diagnostics.** Для floating-point блоков Discovery измеряет affine residual, relative-L2, max-abs, RMSE, cosine similarity, non-zero fraction и оценку sparse COO bytes. Sparse-поля являются только диагностикой; sparse payload не строится. Low-rank diagnostics остаются отдельным исследованием через существующий `w16_recursive_codec.lowrank_patch_probe`; этот probe не запускается автоматически из `FractalPatternDiscoverer`. F2 не сериализует AFFINE/LOW_RANK/SPARSE/INT8 representation и не превращает диагностический candidate в encoder-ready codec.
 
 ### 13.4. Сравнение стоимости
 
@@ -630,7 +626,7 @@ F2 не реализует заново уже готовые операции:
 - число source dependency reads, estimated decoded bytes и explicit peak buffers;
 - поиск/shortlist counters и флаг исчерпания бюджета.
 
-Размер полного будущего manifest/index/archive пока оценивается отдельной строкой: F2 не должен выдавать оценку пары блоков за окончательный размер готового .rfsrf. Аналогично, decode latency не выводится из числа bytes — это будущая измеряемая метрика F3/F5.
+Размер полного будущего manifest/index/archive пока оценивается отдельно: F2 не должен выдавать оценку пары блоков за окончательный размер готового .rfsrf. Аналогично, decode latency не выводится из числа bytes — это будущая измеряемая метрика F3/F5. Все входные блоки остаются адресуемыми до завершения прохода; поэтому `max_total_input_bytes` одновременно ограничивает удерживаемые исходные данные (default 1 GiB, hard cap 16 GiB), а не только объём сканирования. Это не гарантия process RSS.
 
 ### 13.5. Бюджеты поиска
 
@@ -647,8 +643,9 @@ F2 не реализует заново уже готовые операции:
 ### 13.6. Discovery report contract
 
 JSON report версии 1 должен включать:
-- source checkpoint identifiers/digests, порядок версий и параметры разбиения;
+- logical source identity (`object_id`, `version_id`, tensor, region, dtype/shape), caller-defined порядок версий и параметры разбиения;
 - полную конфигурацию всех лимитов и fingerprint seed;
+- checkpoint file digests/run metadata должны прикладываться вызывающей стороной: текущий анализатор получает blocks и сам не вычисляет digest исходного checkpoint файла;
 - число блоков, tensors, groups и входных raw bytes;
 - exact hits, shortlist candidates, evaluated pairs и число пропущенных/отсечённых кандидатов;
 - для каждого candidate: target/source logical identity, pool, transform, mode, baseline/candidate bytes, savings, residual bytes и quality metrics;
@@ -669,3 +666,18 @@ F2 можно закрыть только после того, как:
 7. Подтверждена полезность поиска по нескольким candidate pools; единичный удачный tensor не считается доказательством для всей модели.
 
 **Следующий кодовый шаг:** реализовать read-only Discovery orchestration поверх перечисленных существующих helper-ов; не менять `.rfs2`, RFSRF1, Writer/Reader dispatch, W16 Runtime или GPU kernels. После статического review и пользовательского запуска F2 report можно выбирать минимальную F3 schema extension.
+
+ 
+### 13.8. Фактическое состояние реализации в main
+
+В main добавлен read-only модуль rfs2/fractal_discovery.py и lazy exports через rfs2/__init__.py. Он использует:
+- общий partition helper из rfs2/recursive_family.py, который также вызывается текущим RFSRecursiveFamilyWriter._build_pair_region;
+- _raw_from_safetensors_region и _NP_DTYPE_BY_NAME существующего Recursive Family reader path, сохраняя BF16 как отдельный логический dtype;
+- _best_leaf из rfs2/w16_recursive_codec.py для общего baseline и точного residual cost;
+- _xor_block из rfs2/family.py вместо повторной реализации bytewise XOR.
+
+Discovery не пишет .rfsrf или .rfs2, не изменяет tensor data, не меняет RFSRF1 manifest/ops и не вызывает Runtime. По умолчанию поиск ограничен одним object_id и точной group label; cross_group_search расширяет scope только внутри того же object. Контролируемо-потерянные AFFINE probes остаются непринятыми без явного max_relative_l2.
+
+Статическая граница F2: analyzer materializes block descriptors and retains source block arrays/views for the duration of a discovery pass; default input budget is 1 GiB. Returned report is JSON-serializable but is not automatically persisted and does not include source checkpoint file digest unless the caller records it externally. No CLI wrapper or real-checkpoint report is yet accepted.
+
+Поэтому текущий статус — кодовый prototype присутствует, F2 acceptance не закрыт. Не выполнялись Python imports/execution, tests, builds, benchmarks или runtime checks; результаты остаются не подтверждёнными исполнением.
