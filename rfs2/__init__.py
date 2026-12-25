@@ -28,6 +28,7 @@ _DISCOVERY_EXPORTS = {
 }
 
 _APPROX_EXPORTS = {
+    "apply_approximate_linear",
     "decode_approximate_block",
     "validate_approximate_descriptor",
 }
@@ -65,6 +66,7 @@ __all__ = [
     "FractalPatternDiscoverer",
     "discover_fractal_patterns",
     "iter_tensor_blocks",
+    "apply_approximate_linear",
     "decode_approximate_block",
     "validate_approximate_descriptor",
 ]
