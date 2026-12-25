@@ -636,7 +636,7 @@ F3 implementation update: первый RFSRF2 prototype добавлен в rfs2
 Ограничения и hardening:
 - Writer принимает готовые NumPy arrays, фиксирует input SHA-256 snapshots, JSON-snapshots metadata и проверяет неизменность входа до discovery и до фиксации tensor roots. Это не заменяет caller-side synchronization с конкурентными записями.
 - Writer и Discovery пока не bounded-memory streaming pipeline: сохраняются arrays/views и in-memory hash/LSH indexes.
-- Discovery defaults: до 32 768 блоков и 16 GiB входа; hard caps 100 000 блоков и 64 GiB. Pair probing ограничен count и raw-byte budgets.
+- Discovery defaults: до 32 768 блоков и 16 GiB входа; hard caps 100 000 блоков и 64 GiB. Pair probing ограничен count/raw-byte budgets, общий отчёт — 100 000 candidates (hard cap 1 000 000) с явным search_truncated.
 - Реализован один snapshot/version; append/branching и external archive refs пока отсутствуют.
 - Только identity и transpose_2d; controlled-loss, low-rank, sparse и quantized codec profiles остаются F4.
 - Native matrix compute не реализован: текущий runtime восстанавливает нужные bytes/tiles и вызывает обычный оператор.
