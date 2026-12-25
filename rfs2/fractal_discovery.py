@@ -419,11 +419,15 @@ class FractalPatternDiscoverer:
 
     def discover(self, blocks: Iterable[FractalBlock]) -> dict[str, Any]:
         config = self.config
-        block_list = list(blocks)
-        if len(block_list) > config.max_blocks:
-            raise ValueError(
-                f"Block count {len(block_list)} exceeds max_blocks={config.max_blocks}"
-            )
+        block_list: list[FractalBlock] = []
+        for block in blocks:
+            if len(block_list) >= config.max_blocks:
+                raise ValueError(
+                    f"Block count exceeds max_blocks={config.max_blocks}"
+                )
+            if not isinstance(block, FractalBlock):
+                raise TypeError("Discovery input items must be FractalBlock instances")
+            block_list.append(block)
         block_ids = [block.block_id for block in block_list]
         if len(block_ids) != len(set(block_ids)):
             raise ValueError("block_id values must be unique within one discovery pass")
