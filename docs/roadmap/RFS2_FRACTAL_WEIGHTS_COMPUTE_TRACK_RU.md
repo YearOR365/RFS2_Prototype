@@ -644,6 +644,7 @@ F3 implementation update: первый RFSRF2 prototype добавлен в rfs2
 - Автоматический block layout выбирает near-proportional rectangular tiles в пределах leaf_bytes; Safetensors builder рассчитывает число tiles до создания mmap spool и отказывает до записи, если превышен hard cap 100 000 blocks.
 - RFSRF2 graph depth limit — 128; source DOMAIN_REF dependency chain conservatively capped at 64, оставляя запас для tensor-root SPLIT depth.
 - Reader.iter_tensor_blocks() выдаёт C-order tiles не больше max_block_bytes, включая oversized rows, которые режутся по внутренним осям; декодирование отдельной физической leaf ограничено leaf_bytes, а кэш — cache_bytes.
+- L1 stream_linear_from_chunks накапливает неполный row в carry buffer; peak этого consumer может достигать одной полной строки плюс входной tile, то есть для очень широких матриц превышать max_block_bytes, но не требует полной matrix materialization.
 - Публичные символы F2/RFSRF2 экспортируются из rfs2 лениво; обычное подключение RFS2 Archive не обязано импортировать Recursive Family / NumPy stack.
 - Полный manifest/index/write-size accounting и global graph planner остаются открытыми.
 
