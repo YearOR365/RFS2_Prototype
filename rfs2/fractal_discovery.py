@@ -46,7 +46,7 @@ class FractalBlock:
         array = np.asarray(self.values)
         if array.ndim < 1:
             raise ValueError("Fractal blocks must have at least one dimension")
-        if array.dtype.kind not in "fiub":
+        if array.dtype.kind not in "fiub" or array.dtype.itemsize not in (1, 2, 4, 8):
             raise TypeError(f"Unsupported discovery dtype: {array.dtype}")
         object.__setattr__(self, "values", array)
         if not self.tensor_name:
@@ -795,7 +795,7 @@ def iter_tensor_blocks(
                 f"block_shape rank {len(block_shape_tuple)} does not match "
                 f"tensor {tensor_name!r} rank {array.ndim}"
             )
-        if array.dtype.kind not in "fiub":
+        if array.dtype.kind not in "fiub" or array.dtype.itemsize not in (1, 2, 4, 8):
             raise TypeError(f"Unsupported tensor dtype for {tensor_name}: {array.dtype}")
         if any(int(dim) <= 0 for dim in array.shape):
             continue
