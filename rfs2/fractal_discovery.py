@@ -287,22 +287,23 @@ def _quantized_residual_options(
     reference = target.astype(np.float64, copy=False).reshape(-1)
 
     residual_fp16 = residual.astype(np.float16)
-    fp16_metrics = _metrics(reference, base + residual_fp16.astype(np.float64))
-    fp16_raw = memoryview(np.ascontiguousarray(residual_fp16)).cast("B").tobytes()
-    options.append({
-        "residual_format": "fp16",
-        "payload_bytes": _compress_size(fp16_raw, config.compression_level),
-        "metadata_bytes": 8,
-        "relative_l2": fp16_metrics["relative_l2"],
-        "max_abs_error": fp16_metrics["max_abs_error"],
-        "rmse": fp16_metrics["rmse"],
-        "cosine_similarity": fp16_metrics["cosine_similarity"],
-        "quantization_scale": None,
-        "raw_residual_bytes": int(residual_fp16.nbytes),
-    })
+    if np.isfinite(residual_fp16).all():
+        fp16_metrics = _metrics(reference, base + residual_fp16.astype(np.float64))
+        fp16_raw = memoryview(np.ascontiguousarray(residual_fp16)).cast("B").tobytes()
+        options.append({
+            "residual_format": "fp16",
+            "payload_bytes": _compress_size(fp16_raw, config.compression_level),
+            "metadata_bytes": 8,
+            "relative_l2": fp16_metrics["relative_l2"],
+            "max_abs_error": fp16_metrics["max_abs_error"],
+            "rmse": fp16_metrics["rmse"],
+            "cosine_similarity": fp16_metrics["cosine_similarity"],
+            "quantization_scale": None,
+            "raw_residual_bytes": int(residual_fp16.nbytes),
+        })
 
     max_abs = float(np.max(np.abs(residual))) if residual.size else 0.0
-    scale = float(np.float32(max_abs / 127.0)) if max_abs > 0.0 else 1.0
+    scale = max_abs / 127.0 if max_abs > 0.0 else 1.0
     quantized = np.clip(np.rint(residual / scale), -127, 127).astype(np.int8)
     int8_metrics = _metrics(
         reference, base + quantized.astype(np.float64) * scale
@@ -347,8 +348,8 @@ def _make_candidate(
     reference_bytes: int,
     residual_payload_bytes: int,
     residual_metadata_bytes: int,
-    baseline_payload_bytes: int | None = None,
-    baseline_metadata_bytes: int | None = None,
+    baseline_payload_bytes: int,
+    baseline_metadata_bytes: int,
     estimated_error: Mapping[str, Any],
     fingerprint_similarity: float | None,
     config: DiscoveryConfig,
