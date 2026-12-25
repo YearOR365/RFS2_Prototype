@@ -526,6 +526,9 @@ class FractalPatternDiscoverer:
             if len(exact_matches) > remaining_exact_slots:
                 search_truncated = True
             for entry in exact_matches[:remaining_exact_slots]:
+                if len(candidates) >= config.max_total_candidates:
+                    search_truncated = True
+                    break
                 reference_bytes = reference_cache.setdefault(
                     entry.block.block_id, _reference_size(entry.block, config)
                 )
