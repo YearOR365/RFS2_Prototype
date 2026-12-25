@@ -598,9 +598,10 @@ F2 follow-up: baseline and exact residual estimates now call the existing W16 _b
 
 Open F2 work:
 - define source anchor retention/lifetime and candidate-pool policy;
-- design bounded streaming block adapters from the existing Reader/Safetensors paths;
+- add a direct Reader-to-discovery adapter and external-memory LSH/index path;
 - finalize full manifest/index/write-size accounting and discovery report aggregation;
-- add a global graph-level candidate selection policy before F3 uses discovery output.
+- add a global graph-level candidate selection policy;
+- compare measured candidate quality against representative real checkpoints once project-approved evidence is available.
 
 No tests, imports, Python execution, builds, benchmarks or runtime checks were run. The code has only been inspected statically. F2 is a research prototype, not yet accepted as production or as a source of final encoder decisions.
 
@@ -643,7 +644,27 @@ F3 implementation update: первый RFSRF2 prototype добавлен в rfs2
 - Только identity и transpose_2d; controlled-loss, low-rank, sparse и quantized codec profiles остаются F4.
 - Native matrix compute не реализован: текущий runtime восстанавливает нужные bytes/tiles и вызывает обычный оператор.
 - Reader дополнительно проверяет точную coverage leaf payload без пересечений/пропусков, source locator → tensor/version/region root mapping, orphan nodes, node order, schema limits и exact root/version coverage. Поддержаны rank-0 scalar tensors без shape coercion.
+- RFSRF2 graph depth limit — 128; source DOMAIN_REF dependency chain conservatively capped at 64, оставляя запас для tensor-root SPLIT depth.
 - Публичные символы F2/RFSRF2 экспортируются из rfs2 лениво; обычное подключение RFS2 Archive не обязано импортировать Recursive Family / NumPy stack.
 - Полный manifest/index/write-size accounting и global graph planner остаются открытыми.
 
 Это статически просмотренный prototype, не runtime-accepted результат. Код не исполнялся; exactness, RFSRF1 interoperability, archive output и memory behavior не подтверждались запуском. F3 остаётся IN PROGRESS до отдельного принятия по проектным evidence.
+
+
+---
+
+## 15. F4 design — Controlled-Loss Fractal Compute
+
+Спецификация: [RFS2_FRACTAL_APPROX_COMPUTE_F4_RU.md](../architecture/RFS2_FRACTAL_APPROX_COMPUTE_F4_RU.md).
+
+Зафиксированы следующие принципы:
+- F3 RFSRF2 остаётся строго LOSSLESS; approximate nodes не добавляются в RFSRF2.
+- F4 вводит отдельные residual profiles: AFFINE_ONLY, LOW_RANK, SPARSE, QUANTIZED_DENSE; hybrid-профили разрешаются только при однозначном порядке операций.
+- Каждый approximate node несёт версионированный error metric, explicit budget и quality gate.
+- Weight error и operator error на calibration inputs учитываются раздельно; локальная ошибка должна агрегироваться по сети, а не только по блокам.
+- DOMAIN_REF и affine reuse сами по себе не уменьшают dense FLOPs.
+- Native L2 operator обязан вычислять source и residual branches без реконструкции полной dense matrix; иначе это L1 decode-to-tile fallback.
+- Для approximate schema вводится отдельный major format — предварительно RFSRF3 — с capability dispatch и fail-closed behavior.
+- CPU numerical semantics и reference decoder предшествуют GPU kernels.
+
+F4 пока является архитектурной спецификацией. Код RFSRF3, approximate encoder/decoder и native structured compute не добавлены. Никакие численные результаты, качество модели или ускорение пока не заявляются.
