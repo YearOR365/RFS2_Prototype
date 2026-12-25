@@ -1127,7 +1127,9 @@ class RFSRecursiveFamilyV2Writer:
         node_by_block: dict[str, str],
         candidates_by_target: dict[str, list[dict[str, Any]]],
     ) -> str:
-        array = np.ascontiguousarray(block.values)
+        array = np.asarray(block.values)
+        if array.ndim:
+            array = np.ascontiguousarray(array)
         shape = tuple(int(x) for x in array.shape)
         dtype = self._tensor_inputs[block.tensor_name][2]
         itemsize = int(array.dtype.itemsize)
@@ -1158,7 +1160,9 @@ class RFSRecursiveFamilyV2Writer:
                 continue
             transform_name = candidate.get("transform")
             if transform_name == "identity":
-                transformed_array = np.ascontiguousarray(source.values)
+                transformed_array = np.asarray(source.values)
+                if transformed_array.ndim:
+                    transformed_array = np.ascontiguousarray(transformed_array)
                 transform = "identity"
             elif transform_name == "transpose" and source.values.ndim == 2:
                 transformed_array = np.ascontiguousarray(source.values.T)
@@ -1167,7 +1171,9 @@ class RFSRecursiveFamilyV2Writer:
                 continue
             if tuple(transformed_array.shape) != shape or transformed_array.dtype != array.dtype:
                 continue
-            source_array = np.ascontiguousarray(source.values)
+            source_array = np.asarray(source.values)
+            if source_array.ndim:
+                source_array = np.ascontiguousarray(source_array)
             source_raw = memoryview(source_array).cast("B").tobytes()
             transformed_raw = memoryview(transformed_array).cast("B").tobytes()
             residual_raw = bytes(a ^ b for a, b in zip(transformed_raw, target_raw))
@@ -1321,7 +1327,8 @@ class RFSRecursiveFamilyV2Writer:
             or (value.dtype.byteorder == "=" and sys.byteorder == "big")
         ):
             value = value.astype(value.dtype.newbyteorder("<"), copy=True)
-        value = np.ascontiguousarray(value)
+        if value.ndim:
+            value = np.ascontiguousarray(value)
         itemsize = int(value.dtype.itemsize)
         if itemsize > self.leaf_bytes:
             raise ValueError("leaf_bytes must be at least one tensor element")
