@@ -2,7 +2,7 @@
 
 **Версия памятки:** 1.1  
 **Составлена:** 2026-12-25  
-**Последняя сверенная точка main перед обновлением памятки:** 11a36ba023f49749f578fa9c86edf7ccdd17fd1e38b2e3732b897d88ee0b67dd (25.12.2026)  
+**Последняя сверенная точка main перед обновлением памятки:** 16c63334e34cbd31de1a440605e8598ad505dff47c518871c6b3f5057d7bbaac (25.12.2026)  
 **Назначение:** быстро восстановить смысл проекта и его реальные границы в будущих технических сессиях.  
 **Важно:** это навигационная рабочая память, а не замена архитектурной спецификации, тестового отчёта или проверки актуального кода.
 
@@ -93,13 +93,13 @@ HEL не является синонимом RFS2. INT4 и CUDA в HEL — оп�
 - Канонический план: `docs/roadmap/RFS2_FRACTAL_WEIGHTS_COMPUTE_TRACK_RU.md`; это специализированная линия внутри общей RFS2 roadmap, не отдельный engine.
 - `rfs2/fractal_discovery.py` — analysis-only модуль: exact hash/byte confirmation, sampled SimHash/LSH shortlist, exact XOR residual cost, affine FP16/INT8 probes, candidate report и multi-checkpoint CLI.
 - Переиспользует `rfs2/w16_recursive_codec.py::_best_leaf`, `rfs2/family.py::_xor_block`, `rfs2/recursive_family.py::_raw_from_safetensors_region`, `_NP_DTYPE_BY_NAME`, `_iter_recursive_leaf_regions` и `_validate_version_label`.
-- Partition общий с текущим RFSRF1 Writer: Writer использует `_split_recursive_region` в `_build_pair_region`, Discovery — `_iter_recursive_leaf_regions`; поэтому default `leaf_bytes` следует той же longest-axis геометрии.
+- Partition общий с текущим RFSRF1 Writer: Writer использует `_split_recursive_region` в `_build_pair_region`, Discovery — `_iter_recursive_leaf_regions`; поэтому default `leaf_bytes` следует той же longest-axis геометрии. Block IDs — SHA-256 canonical logical identity, не склеенная строка пользовательского tensor name; пустая group автоматически наследует tensor name.
 - `iter_safetensors_blocks()` читает существующим Safetensors region path и сохраняет BF16 identity. `rfs2.__init__` exposes Discovery symbols lazily, so normal Archive imports remain light.
 - Scope is restricted to one `object_id`; default search stays within exact group label; optional `cross_group_search` widens only inside that object. Input block order controls source-before-target DAG policy.
 - Discovery does not write `.rfs2`/`.rfsrf`, does not modify weights, and does not call Runtime. Report is `ANALYSIS_ONLY`; estimated pair storage is not full archive size.
 - Default retained input budget is 1 GiB; exact/LSH index entries are separately capped (`max_index_entries`, default 1.2M). This bounds entry count, not actual Python heap/RSS. Hitting `max_blocks` or `max_total_input_bytes` returns an explicitly truncated partial report; a single oversized block is rejected. Candidate records expose one logical source dependency and raw source-variant bytes, but not physical Reader I/O, decoder peak-working-set or process RSS.
 - CLI accepts repeated `--source` / `--version-id` pairs in source-before-target order, emits a JSON report, and records each checkpoint filename/size/SHA-256 with pre/post digest comparison. Optional `--groups-json` and `--cross-group-search` define the search pool. Optional repeated `--lowrank-tensor` invokes the existing W16.0 `lowrank_patch_probe()` separately for each checkpoint; its patch-level output is not included in F2 candidate ranking.
-- Controlled-loss affine candidates remain `eligible_for_encoder=false` even when `max_relative_l2` marks their diagnostic quality gate as passed; F4 codec/encoder is not implemented.
+- Controlled-loss affine candidates remain `eligible_for_encoder=false` even when `max_relative_l2` marks their diagnostic quality gate as passed; F4 codec/encoder is not implemented. Exact XOR candidates additionally expose raw residual byte count and SHA-256; direct exact references expose zero residual bytes.
 - F2 acceptance remains open pending deterministic execution evidence and reports on representative checkpoints. The CLI has not been run on a real checkpoint. No imports, tests, Python execution, builds, benchmarks, CI or runtime checks were run during this static implementation pass.
 
 ### Runtime и модельное исполнение
