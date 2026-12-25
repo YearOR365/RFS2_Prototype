@@ -594,10 +594,12 @@ Static review corrections made while authoring:
 - square-matrix transpose variants are included;
 - disabling approximate probes does not disable LOSSLESS XOR candidate discovery.
 
+F2 follow-up: baseline and exact residual estimates now call the existing W16 _best_leaf helper, which is also used by the current RFSRF leaf encoder. This closes the leaf-codec shortlist comparison, but not the complete archive-size comparison.
+
 Open F2 work:
-- compare baseline estimates against the actual best current W16 leaf-codec choice;
 - define source anchor retention/lifetime and candidate-pool policy;
 - design bounded streaming block adapters from the existing Reader/Safetensors paths;
-- finalize memory/time accounting and discovery report aggregation.
+- finalize full manifest/index/write-size accounting and discovery report aggregation;
+- add a global graph-level candidate selection policy before F3 uses discovery output.
 
 No tests, imports, Python execution, builds, benchmarks or runtime checks were run. The code has only been inspected statically. F2 is a research prototype, not yet accepted as production or as a source of final encoder decisions.
