@@ -25,6 +25,9 @@ _PROFILE_TO_RESIDUAL = {
     "SPARSE": "sparse_coo",
     "QUANTIZED_DENSE": "quantized_dense",
 }
+_ARITHMETIC_PROFILE = "CPU_REFERENCE_V1"
+_ROUNDING_MODE = "ROUND_TO_NEAREST_EVEN"
+_NONFINITE_POLICY = "REJECT"
 
 
 def _require_mapping(value: Any, label: str) -> Mapping[str, Any]:
@@ -171,6 +174,17 @@ def validate_approximate_descriptor(
     dtype_name = item.get("dtype")
     if dtype_name not in _OUTPUT_DTYPES:
         raise ValueError(f"Unsupported approximate output dtype: {dtype_name!r}")
+    expected_accumulator = "F64" if dtype_name == "F64" else "F32"
+    if item.get("arithmetic_profile") != _ARITHMETIC_PROFILE:
+        raise ValueError("Unsupported approximate arithmetic_profile")
+    if item.get("accumulator_dtype") != expected_accumulator:
+        raise ValueError(
+            f"{dtype_name} requires accumulator_dtype={expected_accumulator}"
+        )
+    if item.get("rounding_mode") != _ROUNDING_MODE:
+        raise ValueError("Unsupported approximate rounding_mode")
+    if item.get("nonfinite_policy") != _NONFINITE_POLICY:
+        raise ValueError("Unsupported approximate nonfinite_policy")
 
     profile = item.get("profile")
     if profile not in _PROFILE_TO_RESIDUAL:
@@ -206,6 +220,8 @@ def validate_approximate_descriptor(
     elif bias_mode == "output_channel":
         if "bias_key" not in affine:
             raise ValueError("output_channel bias_mode requires affine.bias_key")
+        if affine.get("bias_dtype") not in ("F32", "F64"):
+            raise ValueError("output_channel bias_dtype must be F32 or F64")
         if "bias" in affine:
             raise ValueError("output_channel bias must use a payload reference")
     else:
@@ -225,6 +241,8 @@ def validate_approximate_descriptor(
         for field in ("u_key", "v_key"):
             if not isinstance(residual.get(field), str) or not residual[field]:
                 raise ValueError(f"residual.{field} must be a non-empty payload key")
+        if residual.get("factor_dtype") not in ("F32", "F64"):
+            raise ValueError("low-rank factor_dtype must be F32 or F64")
     elif residual_kind == "sparse_coo":
         nnz = residual.get("nnz")
         if isinstance(nnz, bool) or not isinstance(nnz, int) or nnz < 0:
@@ -232,11 +250,18 @@ def validate_approximate_descriptor(
         for field in ("rows_key", "cols_key", "values_key"):
             if not isinstance(residual.get(field), str) or not residual[field]:
                 raise ValueError(f"residual.{field} must be a non-empty payload key")
+        if residual.get("index_dtype") not in ("I32", "I64"):
+            raise ValueError("sparse index_dtype must be I32 or I64")
+        if residual.get("value_dtype") not in ("F32", "F64"):
+            raise ValueError("sparse value_dtype must be F32 or F64")
     elif residual_kind == "quantized_dense":
         if residual.get("bits") != 8 or residual.get("signed") is not True:
             raise ValueError("Version-1 quantized residual requires signed INT8")
-        if residual.get("zero_point") != 0:
+        if (isinstance(residual.get("zero_point"), bool)
+                or residual.get("zero_point") != 0):
             raise ValueError("Version-1 symmetric INT8 residual requires zero_point=0")
+        if residual.get("scale_dtype") not in ("F32", "F64"):
+            raise ValueError("quantized scale_dtype must be F32 or F64")
         if not isinstance(residual.get("values_key"), str) or not residual["values_key"]:
             raise ValueError("quantized residual requires values_key")
         if not isinstance(residual.get("scales_key"), str) or not residual["scales_key"]:
@@ -257,16 +282,21 @@ def validate_approximate_descriptor(
         _require_mapping(payloads, "payloads")
         if bias_mode == "output_channel":
             bias = _payload(payloads, affine.get("bias_key"), "affine.bias_key")
-            if bias.shape != (shape[0],) or bias.dtype.kind != "f":
-                raise ValueError("output-channel bias payload must be a floating vector [rows]")
+            expected_bias_itemsize = 4 if affine["bias_dtype"] == "F32" else 8
+            if (bias.shape != (shape[0],) or bias.dtype.kind != "f"
+                    or bias.dtype.itemsize != expected_bias_itemsize):
+                raise ValueError("output-channel bias payload dtype/shape mismatch")
         if residual_kind == "low_rank":
             u = _payload(payloads, residual.get("u_key"), "residual.u_key")
             v = _payload(payloads, residual.get("v_key"), "residual.v_key")
             rank = int(residual["rank"])
+            expected_factor_itemsize = 4 if residual["factor_dtype"] == "F32" else 8
             if u.shape != (shape[0], rank) or v.shape != (shape[1], rank):
                 raise ValueError("Low-rank factors have incompatible shapes")
-            if u.dtype.kind != "f" or v.dtype.kind != "f":
-                raise TypeError("Low-rank factors must use floating dtypes")
+            if (u.dtype.kind != "f" or v.dtype.kind != "f"
+                    or u.dtype.itemsize != expected_factor_itemsize
+                    or v.dtype.itemsize != expected_factor_itemsize):
+                raise TypeError("Low-rank factor payload dtype/shape mismatch")
         elif residual_kind == "sparse_coo":
             rows = _payload(payloads, residual.get("rows_key"), "residual.rows_key")
             cols = _payload(payloads, residual.get("cols_key"), "residual.cols_key")
@@ -274,10 +304,14 @@ def validate_approximate_descriptor(
             nnz = int(residual["nnz"])
             if rows.shape != (nnz,) or cols.shape != (nnz,) or values.shape != (nnz,):
                 raise ValueError("Sparse COO arrays must each have shape [nnz]")
-            if rows.dtype.kind not in "iu" or cols.dtype.kind not in "iu":
-                raise TypeError("Sparse COO indices must be integer arrays")
-            if values.dtype.kind != "f":
-                raise TypeError("Sparse COO values must use a floating dtype")
+            expected_index_itemsize = 4 if residual["index_dtype"] == "I32" else 8
+            expected_value_itemsize = 4 if residual["value_dtype"] == "F32" else 8
+            if (rows.dtype.kind not in "iu" or cols.dtype.kind not in "iu"
+                    or rows.dtype.itemsize != expected_index_itemsize
+                    or cols.dtype.itemsize != expected_index_itemsize):
+                raise TypeError("Sparse COO index payload dtype mismatch")
+            if values.dtype.kind != "f" or values.dtype.itemsize != expected_value_itemsize:
+                raise TypeError("Sparse COO value payload dtype mismatch")
             if nnz:
                 if int(rows.min()) < 0 or int(rows.max()) >= shape[0]:
                     raise ValueError("Sparse COO row index is out of bounds")
@@ -293,8 +327,9 @@ def validate_approximate_descriptor(
                 raise TypeError("Quantized residual values must be an INT8 matrix matching target shape")
             if np.any(q < -127):
                 raise ValueError("Symmetric INT8 residual values must be in [-127, 127]")
-            if scales.dtype.kind != "f":
-                raise TypeError("Quantized residual scales must use a floating dtype")
+            expected_scale_itemsize = 4 if residual["scale_dtype"] == "F32" else 8
+            if scales.dtype.kind != "f" or scales.dtype.itemsize != expected_scale_itemsize:
+                raise TypeError("Quantized residual scale payload dtype mismatch")
             group_axis = residual.get("group_axis")
             if group_axis is None:
                 if scales.size != 1:
