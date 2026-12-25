@@ -2716,6 +2716,8 @@ class RFSRecursiveFamilyReader:
             tensor = self.tensors[name]
         except KeyError as exc:
             raise KeyError(f"Unknown logical tensor: {name}") from exc
+        if not isinstance(include_output_array, bool):
+            raise TypeError("include_output_array must be a bool")
         shape = tuple(int(x) for x in tensor["shape"])
         bounds = self._normalize_region(shape, region)
         out_shape = tuple(stop - start for start, stop in bounds)
@@ -2881,8 +2883,6 @@ class RFSRecursiveFamilyReader:
                      or not isinstance(max_working_bytes, int)
                      or max_working_bytes < 0)):
             raise ValueError("max_working_bytes must be a non-negative integer or None")
-        if not isinstance(include_output_array, bool):
-            raise TypeError("include_output_array must be a bool")
         shape = tuple(int(x) for x in tensor["shape"])
         bounds = self._normalize_region(shape, region)
         out_shape = tuple(stop - start for start, stop in bounds)
