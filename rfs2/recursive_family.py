@@ -1,18 +1,20 @@
-"""RFS Recursive Family Graph (W16.1 prototype).
+"""RFS Recursive Family Graph.
 
-A lossless family archive that unifies the W15 shared-base/XOR model with the
-W16 recursive tensor tree. The archive is independent of the existing RFS2
-container and .rfsrec files; those formats remain readable and unchanged.
+RFSRF1 is the existing lossless two-version graph with split/leaf/xor/ref nodes.
+RFSRF2 extends the same graph with exact domain_ref source-block dependencies and
+byte-preserving transforms. The Reader dispatches both physical versions.
 
-Graph node operations:
-  split: recursively partition a logical tensor region;
-  leaf:  store a bounded raw/DEFLATE+transform tile;
-  xor:   reconstruct a target tile from a base tile XOR a delta tile;
-  ref:   reuse an already stored identical leaf.
+Graph operations:
+  split:      recursively partition a logical tensor region;
+  leaf:       store a raw/DEFLATE+transform tile;
+  xor:        reconstruct a target tile from base bytes XOR delta bytes;
+  ref:        reuse an already stored identical block;
+  domain_ref: transform another graph block and apply an exact XOR residual.
 
-The reader supports rectangular region requests and row-block iteration. A
-request only decodes intersecting leaves (each bounded by leaf_bytes), while
-full-tensor iteration verifies the logical tensor SHA-256 at end-of-stream.
+RFSRF2 preserves the RFSRF1 operations and their semantics. It is an extension
+of the Recursive Family subsystem, not an independent Fractal Engine. Region
+reads decode only intersecting source/residual regions; full tensor streaming
+verifies the logical tensor SHA-256 at end-of-stream.
 """
 from __future__ import annotations
 
@@ -2262,7 +2264,7 @@ def _inspect_cli(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="RFS W16.1 Recursive Family Graph")
+    parser = argparse.ArgumentParser(description="RFS Recursive Family Graph (RFSRF1/RFSRF2)")
     sub = parser.add_subparsers(dest="command", required=True)
     build = sub.add_parser("build", help="Build a recursive family from two Safetensors checkpoints")
     build.add_argument("--base", required=True)
