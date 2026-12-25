@@ -2608,10 +2608,12 @@ class RFSRecursiveFamilyReader:
         if op == "leaf":
             raw_size = int(node.get("raw_size", _numel(shape) * itemsize))
             stored_size = int(node.get("stored_size", raw_size))
-            # Encoded bytes + inflate output + inverse-transform array/bytes;
-            # also cover full decoded leaf plus a selected array and its bytes.
+            # Combined byte-unshuffle + inverse-predictor transforms can retain
+            # the original transformed bytes, unshuffled bytes, result array and
+            # result bytes at once. Four raw-size buffers plus encoded bytes cover
+            # that path; the second term covers full-leaf plus selected-region copies.
             return max(
-                stored_size + 3 * raw_size,
+                stored_size + 4 * raw_size,
                 raw_size + 2 * output_bytes,
             )
 
