@@ -574,37 +574,38 @@ class FractalPatternDiscoverer:
             if target_signature is not None:
                 # The LSH shortlist is also used for LOSSLESS XOR-residual
                 # candidates; allow_approximate controls only numeric probes.
-                query_signatures = (target_signature, (~target_signature) & mask)
+                # Each source variant is indexed under both its own signature
+                # and its bitwise complement. Querying the target signature once
+                # therefore covers positive and negative correlations without
+                # charging the same bucket entries twice against the scan budget.
                 bucket_entries_seen = 0
                 stop_shortlist = False
-                for query_signature in query_signatures:
+                query_signature = target_signature
+                for band in range(config.lsh_bands):
                     if stop_shortlist:
                         break
-                    for band in range(config.lsh_bands):
-                        if stop_shortlist:
+                    shift = band * config.band_bits
+                    band_value = (query_signature >> shift) & band_mask
+                    bucket = (dtype_key, target_shape, band, band_value)
+                    for entry in lsh_index.get(bucket, ()):
+                        if bucket_entries_seen >= config.max_bucket_entries_per_target:
+                            search_truncated = True
+                            stop_shortlist = True
                             break
-                        shift = band * config.band_bits
-                        band_value = (query_signature >> shift) & band_mask
-                        bucket = (dtype_key, target_shape, band, band_value)
-                        for entry in lsh_index.get(bucket, ()):
-                            if bucket_entries_seen >= config.max_bucket_entries_per_target:
-                                search_truncated = True
-                                stop_shortlist = True
-                                break
-                            bucket_entries_seen += 1
-                            key = (entry.source_index, entry.transform)
-                            similarity = max(
-                                _hamming_similarity(
-                                    target_signature, int(entry.signature), config.projection_bits
-                                ),
-                                _hamming_similarity(
-                                    (~target_signature) & mask,
-                                    int(entry.signature), config.projection_bits
-                                ),
-                            )
-                            previous = shortlisted.get(key)
-                            if previous is None or similarity > previous[1]:
-                                shortlisted[key] = (entry, similarity)
+                        bucket_entries_seen += 1
+                        key = (entry.source_index, entry.transform)
+                        similarity = max(
+                            _hamming_similarity(
+                                target_signature, int(entry.signature), config.projection_bits
+                            ),
+                            _hamming_similarity(
+                                (~target_signature) & mask,
+                                int(entry.signature), config.projection_bits
+                            ),
+                        )
+                        previous = shortlisted.get(key)
+                        if previous is None or similarity > previous[1]:
+                            shortlisted[key] = (entry, similarity)
 
             ranked = sorted(
                 shortlisted.values(),
