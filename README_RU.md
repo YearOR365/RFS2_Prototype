@@ -18,9 +18,10 @@
 1. [Архитектура проекта](docs/architecture/PROJECT_ARCHITECTURE_RU.md) — слои, фактические модули, текущие ограничения и целевая схема.
 2. [Архитектурная память](docs/architecture/RFS2_ARCHITECTURE_MEMORY_RU.md) — канонические определения и решения.
 3. [Research Vision и P0–P12](docs/architecture/RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md) — сквозная исследовательская концепция.
-4. [Master Roadmap](docs/roadmap/RFS2_MASTER_ROADMAP_RU.md) и [Development Plan](docs/roadmap/RFS2_DEVELOPMENT_PLAN_RU.md) — статусы и очередность работ.
-5. [Отчёты W16.10](docs/reports/w16_10/) — результаты, аудиты и evidence-ссылки.
-6. [Правила репозитория](docs/governance/RFS2_REPOSITORY_HYGIENE_RU.md) — структура, ветки и evidence policy.
+4. [Master Roadmap](docs/roadmap/RFS2_MASTER_ROADMAP_RU.md) и [Development Plan](docs/roadmap/RFS2_DEVELOPMENT_PLAN_RU.md) — глобальные статусы и очередность работ.
+5. [Fractal Core F0–F7](docs/roadmap/RFS2_FRACTAL_WEIGHTS_COMPUTE_TRACK_RU.md) — специализированная инженерная линия модельных весов, подчинённая общей RFS2 architecture и Master Roadmap.
+6. [Отчёты W16.10](docs/reports/w16_10/) — результаты, аудиты и evidence-ссылки.
+7. [Правила репозитория](docs/governance/RFS2_REPOSITORY_HYGIENE_RU.md) — структура, ветки и evidence policy.
 
 ## Структура
 
@@ -32,7 +33,7 @@
 │   └── hel_int4_cuda_sm75/       # HEL INT4 CUDA prototype, benchmarks and tests
 ├── docs/
 │   ├── architecture/             # architecture map, memory, vision
-│   ├── roadmap/                  # master roadmap and development plan
+│   ├── roadmap/                  # master, development and Fractal Core F0–F7 plans
 │   ├── reports/w16_10/           # stage reports and audits
 │   └── governance/               # repository policy
 ├── outputs/
