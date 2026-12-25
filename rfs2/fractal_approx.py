@@ -2084,7 +2084,7 @@ def apply_approximate_linear_group(
         affine = descriptor["affine"]
         if affine["bias_mode"] in ("scalar", "output_channel"):
             needs_input_sum = True
-            affine_ops_total += columns * batch + 2 * rows * batch
+            affine_ops_total += 2 * rows * batch
             if affine["bias_mode"] == "output_channel":
                 expected_bias_dtype = "F64" if dtype_name == "F64" else "F32"
                 if affine["bias_dtype"] != expected_bias_dtype:
@@ -2135,6 +2135,9 @@ def apply_approximate_linear_group(
             dequant_ops_total += rows * columns
         max_branch_scratch = max(max_branch_scratch, branch_scratch)
 
+    if needs_input_sum:
+        # The shared input reduction is performed once for the whole group.
+        affine_ops_total += columns * batch
     input_sum_bytes = batch * compute_itemsize if needs_input_sum else 0
     scratch_peak_bytes = (
         source_staging_bytes
