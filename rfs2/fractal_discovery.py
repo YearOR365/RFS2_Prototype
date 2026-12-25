@@ -1,0 +1,1125 @@
+"""Offline candidate discovery for RFS2 fractal weight representations.
+
+This module does not write archives, mutate model tensors, or execute operators.
+It emits analysis-only suggestions for a later encoder. Candidate sources must
+precede targets in the input sequence, so suggested DOMAIN_REF edges are acyclic.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import zlib
+from collections import defaultdict
+from dataclasses import dataclass, field
+from typing import Any, Iterable, Iterator, Mapping, Sequence
+
+import numpy as np
+
+from pathlib import Path
+
+from .family import _xor_block
+from .format import DTYPE_SIZES
+from .recursive_family import _NP_DTYPE_BY_NAME, _raw_from_safetensors_region
+from .w16_recursive_codec import _best_leaf
+
+
+Region = tuple[tuple[int, int], ...]
+
+
+@dataclass(frozen=True)
+class FractalBlock:
+    """A bounded tensor region. The values array is referenced, never modified."""
+
+    block_id: str
+    values: np.ndarray = field(repr=False, compare=False)
+    object_id: str = "model"
+    version_id: str = "base"
+    tensor_name: str = ""
+    region: Region = ()
+    group: str = ""
+    dtype_name: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.block_id, str) or not self.block_id:
+            raise ValueError("block_id must be a non-empty string")
+        if not isinstance(self.object_id, str) or not self.object_id:
+            raise ValueError("object_id must be a non-empty string")
+        if not isinstance(self.version_id, str) or not self.version_id:
+            raise ValueError("version_id must be a non-empty string")
+        if not isinstance(self.tensor_name, str):
+            raise TypeError("tensor_name must be a string")
+        if not isinstance(self.group, str):
+            raise TypeError("group must be a string")
+        if any(len(value) > 1024 for value in (self.block_id, self.object_id, self.version_id)):
+            raise ValueError("Block/object/version identifiers must not exceed 1024 characters")
+        if len(self.tensor_name) > 1024 or len(self.group) > 1024:
+            raise ValueError("Tensor/group names must not exceed 1024 characters")
+        array = np.asarray(self.values)
+        if array.ndim > 16:
+            raise ValueError("Fractal blocks support ranks up to 16")
+        if array.dtype.kind not in "fiub" or array.dtype.itemsize not in (1, 2, 4, 8):
+            raise TypeError(f"Unsupported discovery dtype: {array.dtype}")
+        dtype_name = self.dtype_name or _dtype_name_from_array(array)
+        if dtype_name not in DTYPE_SIZES:
+            raise ValueError(f"Unsupported RFS2 dtype name: {dtype_name!r}")
+        if DTYPE_SIZES[dtype_name] != array.dtype.itemsize:
+            raise ValueError(
+                f"dtype_name {dtype_name} itemsize does not match array dtype {array.dtype}"
+            )
+        object.__setattr__(self, "dtype_name", dtype_name)
+        object.__setattr__(self, "values", array)
+        if not self.tensor_name:
+            object.__setattr__(self, "tensor_name", self.block_id)
+        clean_region: list[tuple[int, int]] = []
+        for pair in self.region:
+            if len(pair) != 2:
+                raise ValueError("Each region axis must be a (start, stop) pair")
+            start, stop = pair
+            if (isinstance(start, bool) or isinstance(stop, bool)
+                    or not isinstance(start, int) or not isinstance(stop, int)
+                    or start < 0 or stop < start):
+                raise ValueError("Region bounds must be non-negative integer pairs")
+            clean_region.append((start, stop))
+        if clean_region and len(clean_region) != array.ndim:
+            raise ValueError("Region rank must match block rank")
+        if clean_region:
+            extents = tuple(stop - start for start, stop in clean_region)
+            if extents != tuple(array.shape):
+                raise ValueError("Region extents must match block shape")
+        object.__setattr__(self, "region", tuple(clean_region))
+
+    def reference(self) -> dict[str, Any]:
+        """Return logical identity; physical offsets are deliberately excluded."""
+        return {
+            "object_id": self.object_id,
+            "version_id": self.version_id,
+            "tensor_name": self.tensor_name,
+            "region": [list(axis) for axis in self.region],
+            "block_id": self.block_id,
+            "group": self.group,
+            "dtype": self.dtype_name,
+        }
+
+
+@dataclass(frozen=True)
+class DiscoveryConfig:
+    """Deterministic and bounded discovery settings.
+
+    max_relative_l2 is intentionally optional. Without a domain-approved error
+    budget, approximate candidates remain unreviewed and encoder-ineligible.
+    """
+
+    max_blocks: int = 32768
+    max_block_bytes: int = 64 * 1024 * 1024
+    max_total_input_bytes: int = 16 * 1024 * 1024 * 1024
+    max_approximate_block_bytes: int = 8 * 1024 * 1024
+    fingerprint_samples: int = 128
+    projection_bits: int = 64
+    lsh_bands: int = 8
+    band_bits: int = 8
+    min_fingerprint_similarity: float = 0.65
+    max_candidates_per_target: int = 24
+    max_total_candidates: int = 100_000
+    max_bucket_entries_per_target: int = 4096
+    max_pair_evaluations: int = 100_000
+    max_pair_raw_bytes: int = 4 * 1024 * 1024 * 1024
+    max_relative_l2: float | None = None
+    compression_level: int = 6
+    domain_ref_overhead_bytes: int = 96
+    leaf_descriptor_bytes: int = 48
+    allow_transpose: bool = True
+    allow_approximate: bool = True
+    include_non_saving: bool = False
+    cross_group_search: bool = False
+    seed: int = 20261225
+
+    def __post_init__(self) -> None:
+        positive = (
+            "max_blocks", "max_block_bytes", "max_total_input_bytes",
+            "max_approximate_block_bytes",
+            "fingerprint_samples", "projection_bits", "lsh_bands", "band_bits",
+            "max_candidates_per_target", "max_total_candidates",
+            "max_bucket_entries_per_target",
+            "max_pair_evaluations", "max_pair_raw_bytes",
+            "domain_ref_overhead_bytes", "leaf_descriptor_bytes",
+        )
+        for name in positive:
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError(f"{name} must be a positive integer")
+        hard_limits = {
+            "max_blocks": 100_000,
+            "max_block_bytes": 64 * 1024 * 1024,
+            "max_total_input_bytes": 1024 * 1024 * 1024 * 1024,
+            "max_approximate_block_bytes": 64 * 1024 * 1024,
+            "fingerprint_samples": 4096,
+            "projection_bits": 256,
+            "lsh_bands": 32,
+            "band_bits": 16,
+            "max_candidates_per_target": 4096,
+            "max_total_candidates": 1_000_000,
+            "max_bucket_entries_per_target": 100_000,
+            "max_pair_evaluations": 10_000_000,
+            "max_pair_raw_bytes": 16 * 1024 * 1024 * 1024,
+        }
+        for name, upper in hard_limits.items():
+            if getattr(self, name) > upper:
+                raise ValueError(f"{name} exceeds hard limit {upper}")
+        if self.projection_bits != self.lsh_bands * self.band_bits:
+            raise ValueError("projection_bits must equal lsh_bands * band_bits")
+        if (isinstance(self.min_fingerprint_similarity, bool)
+                or not isinstance(self.min_fingerprint_similarity, (int, float))
+                or not math.isfinite(float(self.min_fingerprint_similarity))
+                or not 0.0 <= self.min_fingerprint_similarity <= 1.0):
+            raise ValueError("min_fingerprint_similarity must be finite and in [0, 1]")
+        if self.max_relative_l2 is not None:
+            if (isinstance(self.max_relative_l2, bool)
+                    or not isinstance(self.max_relative_l2, (int, float))
+                    or not math.isfinite(float(self.max_relative_l2))
+                    or self.max_relative_l2 < 0):
+                raise ValueError("max_relative_l2 must be finite and non-negative, or None")
+        if (isinstance(self.compression_level, bool)
+                or not isinstance(self.compression_level, int)
+                or not 0 <= self.compression_level <= 9):
+            raise ValueError("compression_level must be an integer in [0, 9]")
+        if (isinstance(self.seed, bool) or not isinstance(self.seed, int)
+                or not 0 <= self.seed <= 0xFFFFFFFFFFFFFFFF):
+            raise ValueError("seed must be an unsigned 64-bit integer")
+        for flag_name in ("allow_transpose", "allow_approximate", "include_non_saving", "cross_group_search"):
+            if not isinstance(getattr(self, flag_name), bool):
+                raise ValueError(f"{flag_name} must be a boolean")
+        if self.domain_ref_overhead_bytes > 1024 * 1024:
+            raise ValueError("domain_ref_overhead_bytes exceeds 1 MiB hard limit")
+        if self.leaf_descriptor_bytes > 1024 * 1024:
+            raise ValueError("leaf_descriptor_bytes exceeds 1 MiB hard limit")
+
+
+@dataclass(frozen=True)
+class _Variant:
+    source_index: int
+    block: FractalBlock
+    transform: str
+    values: np.ndarray
+    shape: tuple[int, ...]
+    dtype_key: str
+    raw_sha256: str
+    signature: int | None
+
+
+def _dtype_name_from_array(values: np.ndarray) -> str:
+    dtype = np.dtype(values.dtype)
+    mapping = {
+        ("b", 1): "BOOL",
+        ("u", 1): "U8", ("i", 1): "I8",
+        ("u", 2): "U16", ("i", 2): "I16", ("f", 2): "F16",
+        ("u", 4): "U32", ("i", 4): "I32", ("f", 4): "F32",
+        ("u", 8): "U64", ("i", 8): "I64", ("f", 8): "F64",
+    }
+    try:
+        return mapping[(dtype.kind, dtype.itemsize)]
+    except KeyError as exc:
+        raise TypeError(f"Unsupported discovery dtype: {dtype}") from exc
+
+
+def _raw_bytes(values: np.ndarray) -> bytes:
+    contiguous = np.ascontiguousarray(values)
+    return memoryview(contiguous).cast("B").tobytes()
+
+
+def _sha256(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _compress_size(raw: bytes, level: int) -> int:
+    if not raw:
+        return 0
+    return min(len(raw), len(zlib.compress(raw, level)))
+
+
+def _leaf_codec_estimate(
+    raw: bytes,
+    shape: tuple[int, ...],
+    itemsize: int,
+    config: DiscoveryConfig,
+) -> tuple[int, int, int]:
+    """Estimate payload and descriptor using the current W16 best-leaf codec."""
+    encoded, descriptor = _best_leaf(
+        raw, shape, itemsize, config.compression_level
+    )
+    descriptor_bytes = (
+        config.leaf_descriptor_bytes
+        + len(json.dumps(
+            descriptor, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8"))
+    )
+    return len(encoded) + descriptor_bytes, len(encoded), descriptor_bytes
+
+
+def _source_variants(block: FractalBlock, allow_transpose: bool) -> Iterator[tuple[str, np.ndarray]]:
+    yield "identity", block.values
+    if allow_transpose and block.values.ndim == 2:
+        # Square matrices also need a transpose candidate; shape equality does
+        # not imply that the transposed bytes equal the original bytes.
+        yield "transpose", block.values.T
+
+
+def _make_projection_matrix(config: DiscoveryConfig) -> np.ndarray:
+    rng = np.random.default_rng(config.seed)
+    return rng.choice(
+        np.asarray([-1.0, 1.0], dtype=np.float64),
+        size=(config.projection_bits, config.fingerprint_samples),
+    )
+
+
+def _fingerprint(
+    values: np.ndarray,
+    config: DiscoveryConfig,
+    projections: np.ndarray,
+) -> int | None:
+    if values.dtype.kind not in "fiub" or values.size == 0:
+        return None
+    flat = values.reshape(-1)
+    indices = np.linspace(
+        0, flat.size - 1, num=config.fingerprint_samples, dtype=np.int64
+    )
+    sample = flat[indices].astype(np.float64, copy=False)
+    if not np.isfinite(sample).all():
+        return None
+    centered = sample - float(np.mean(sample))
+    rms = float(np.sqrt(np.mean(centered * centered)))
+    if rms > np.finfo(np.float64).eps:
+        centered = centered / rms
+    else:
+        centered = np.zeros_like(centered)
+    scores = projections @ centered
+    signature = 0
+    for bit, score in enumerate(scores):
+        if float(score) >= 0.0:
+            signature |= 1 << bit
+    return signature
+
+
+def _hamming_similarity(left: int, right: int, bits: int) -> float:
+    return 1.0 - bin(left ^ right).count("1") / float(bits)
+
+
+def _reference_size(block: FractalBlock, config: DiscoveryConfig) -> int:
+    encoded = json.dumps(
+        block.reference(), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    return config.domain_ref_overhead_bytes + len(encoded)
+
+
+def _metrics(reference: np.ndarray, reconstructed: np.ndarray) -> dict[str, float]:
+    ref = np.asarray(reference, dtype=np.float64).reshape(-1)
+    rec = np.asarray(reconstructed, dtype=np.float64).reshape(-1)
+    error = rec - ref
+    ref_norm = float(np.linalg.norm(ref))
+    error_norm = float(np.linalg.norm(error))
+    rec_norm = float(np.linalg.norm(rec))
+    denom = max(ref_norm, np.finfo(np.float64).eps)
+    cosine_denom = max(ref_norm * rec_norm, np.finfo(np.float64).eps)
+    cosine = 1.0 if ref_norm == 0.0 and rec_norm == 0.0 else float(
+        np.dot(ref, rec) / cosine_denom
+    )
+    return {
+        "relative_l2": error_norm / denom,
+        "max_abs_error": float(np.max(np.abs(error))) if error.size else 0.0,
+        "rmse": float(np.sqrt(np.mean(error * error))) if error.size else 0.0,
+        "cosine_similarity": cosine if error.size else 1.0,
+    }
+
+
+def _affine_fit(source: np.ndarray, target: np.ndarray) -> tuple[float, float, np.ndarray]:
+    """Fit target ~= alpha * source + bias in float64 analysis precision."""
+    x = source.astype(np.float64, copy=False).reshape(-1)
+    y = target.astype(np.float64, copy=False).reshape(-1)
+    x_mean = float(np.mean(x))
+    y_mean = float(np.mean(y))
+    centered_x = x - x_mean
+    denominator = float(np.dot(centered_x, centered_x))
+    if denominator <= np.finfo(np.float64).eps:
+        alpha = 1.0
+        bias = float(np.mean(y - x))
+    else:
+        alpha = float(np.dot(centered_x, y - y_mean) / denominator)
+        bias = y_mean - alpha * x_mean
+    return alpha, bias, y - (alpha * x + bias)
+
+
+def _quantized_residual_options(
+    residual: np.ndarray,
+    target: np.ndarray,
+    alpha: float,
+    bias: float,
+    source: np.ndarray,
+    config: DiscoveryConfig,
+) -> list[dict[str, Any]]:
+    """Estimate FP16 and symmetric INT8 residuals; do not write payloads."""
+    options: list[dict[str, Any]] = []
+    # The affine fitter returns a flattened residual; use the same one-dimensional
+    # shape for the reconstructed base and target when adding quantized residuals.
+    base = (alpha * source.astype(np.float64, copy=False) + bias).reshape(-1)
+    reference = target.astype(np.float64, copy=False).reshape(-1)
+
+    residual_fp16 = residual.astype(np.float16)
+    if np.isfinite(residual_fp16).all():
+        fp16_metrics = _metrics(reference, base + residual_fp16.astype(np.float64))
+        fp16_raw = memoryview(np.ascontiguousarray(residual_fp16)).cast("B").tobytes()
+        options.append({
+            "residual_format": "fp16",
+            "payload_bytes": _compress_size(fp16_raw, config.compression_level),
+            "metadata_bytes": 8,
+            "relative_l2": fp16_metrics["relative_l2"],
+            "max_abs_error": fp16_metrics["max_abs_error"],
+            "rmse": fp16_metrics["rmse"],
+            "cosine_similarity": fp16_metrics["cosine_similarity"],
+            "quantization_scale": None,
+            "raw_residual_bytes": int(residual_fp16.nbytes),
+        })
+
+    max_abs = float(np.max(np.abs(residual))) if residual.size else 0.0
+    scale = max(max_abs / 127.0, float(np.finfo(np.float64).tiny)) if max_abs > 0.0 else 1.0
+    quantized = np.clip(np.rint(residual / scale), -127, 127).astype(np.int8)
+    int8_metrics = _metrics(
+        reference, base + quantized.astype(np.float64) * scale
+    )
+    int8_raw = memoryview(np.ascontiguousarray(quantized)).cast("B").tobytes()
+    options.append({
+        "residual_format": "int8_symmetric",
+        "payload_bytes": _compress_size(int8_raw, config.compression_level),
+        "metadata_bytes": 4,
+        "relative_l2": int8_metrics["relative_l2"],
+        "max_abs_error": int8_metrics["max_abs_error"],
+        "rmse": int8_metrics["rmse"],
+        "cosine_similarity": int8_metrics["cosine_similarity"],
+        "quantization_scale": scale,
+        "raw_residual_bytes": int(quantized.nbytes),
+    })
+
+    finite_options: list[dict[str, Any]] = []
+    metric_fields = (
+        "relative_l2", "max_abs_error", "rmse", "cosine_similarity"
+    )
+    for option in options:
+        if not all(math.isfinite(float(option[field])) for field in metric_fields):
+            continue
+        if option.get("quantization_scale") is not None and not math.isfinite(
+            float(option["quantization_scale"])
+        ):
+            continue
+        option["error_budget"] = config.max_relative_l2
+        if config.max_relative_l2 is None:
+            option["quality_gate"] = "UNREVIEWED_ERROR_BUDGET"
+        elif option["relative_l2"] <= config.max_relative_l2:
+            option["quality_gate"] = "WITHIN_DISCOVERY_BUDGET"
+        else:
+            option["quality_gate"] = "EXCEEDS_DISCOVERY_BUDGET"
+        option["quality_approved"] = (
+            config.max_relative_l2 is not None
+            and option["relative_l2"] <= config.max_relative_l2
+        )
+        finite_options.append(option)
+    return finite_options
+
+
+def _make_candidate(
+    *,
+    target: FractalBlock,
+    source: FractalBlock,
+    target_index: int,
+    source_index: int,
+    transform: str,
+    mode: str,
+    baseline_bytes: int,
+    reference_bytes: int,
+    residual_payload_bytes: int,
+    residual_metadata_bytes: int,
+    baseline_payload_bytes: int,
+    baseline_metadata_bytes: int,
+    estimated_error: Mapping[str, Any],
+    fingerprint_similarity: float | None,
+    config: DiscoveryConfig,
+    residual_format: str,
+    alpha: float | None = None,
+    bias: float | None = None,
+    quantization_scale: float | None = None,
+    quality_gate: str = "EXACT",
+    quality_approved: bool = True,
+) -> dict[str, Any]:
+    transform_bytes = 8 if transform != "identity" else 0
+    coefficient_bytes = 16 if alpha is not None else 0
+    estimated_total = (
+        reference_bytes + transform_bytes + coefficient_bytes
+        + residual_metadata_bytes + residual_payload_bytes
+    )
+    savings = baseline_bytes - estimated_total
+    eligible = savings > 0 and quality_approved
+    if mode == "LOSSLESS_DOMAIN_REF":
+        eligible = savings > 0
+    if not config.include_non_saving and savings <= 0:
+        eligible = False
+    return {
+        "target": target.reference(),
+        "source": source.reference(),
+        "target_order": target_index,
+        "source_order": source_index,
+        "mode": mode,
+        "transform": transform,
+        "residual_format": residual_format,
+        "alpha": alpha,
+        "bias": bias,
+        "quantization_scale": quantization_scale,
+        "fingerprint_similarity": fingerprint_similarity,
+        "baseline_estimated_bytes": baseline_bytes,
+        "baseline_leaf_payload_estimated_bytes": baseline_payload_bytes,
+        "baseline_leaf_metadata_estimated_bytes": baseline_metadata_bytes,
+        "reference_metadata_bytes": reference_bytes,
+        "transform_metadata_bytes": transform_bytes,
+        "coefficient_bytes": coefficient_bytes,
+        "residual_metadata_bytes": residual_metadata_bytes,
+        "residual_payload_estimated_bytes": residual_payload_bytes,
+        "candidate_estimated_bytes": estimated_total,
+        "estimated_savings_bytes": savings,
+        "estimated_savings_ratio": savings / baseline_bytes if baseline_bytes else 0.0,
+        "relative_l2_error": float(estimated_error.get("relative_l2", 0.0)),
+        "max_abs_error": float(estimated_error.get("max_abs_error", 0.0)),
+        "rmse": float(estimated_error.get("rmse", 0.0)),
+        "cosine_similarity": float(estimated_error.get("cosine_similarity", 1.0)),
+        "quality_gate": quality_gate,
+        "quality_approved": bool(quality_approved),
+        "eligible_for_encoder": bool(eligible),
+        "compute_note": (
+            "DOMAIN_REF does not by itself reduce FLOPs. Native compute requires "
+            "a structured operator and an independently defined compute contract."
+        ),
+    }
+
+
+class FractalPatternDiscoverer:
+    """Find bounded, topologically safe source candidates for tensor blocks."""
+
+    def __init__(self, config: DiscoveryConfig | None = None) -> None:
+        self.config = config or DiscoveryConfig()
+
+    def discover(self, blocks: Iterable[FractalBlock]) -> dict[str, Any]:
+        config = self.config
+        block_list: list[FractalBlock] = []
+        for block in blocks:
+            if len(block_list) >= config.max_blocks:
+                raise ValueError(
+                    f"Block count exceeds max_blocks={config.max_blocks}"
+                )
+            if not isinstance(block, FractalBlock):
+                raise TypeError("Discovery input items must be FractalBlock instances")
+            block_list.append(block)
+        block_ids = [block.block_id for block in block_list]
+        if len(block_ids) != len(set(block_ids)):
+            raise ValueError("block_id values must be unique within one discovery pass")
+
+        total_raw_bytes = 0
+        for block in block_list:
+            raw_size = int(block.values.nbytes)
+            if raw_size <= 0:
+                raise ValueError(f"Empty block is not supported: {block.block_id}")
+            if raw_size > config.max_block_bytes:
+                raise ValueError(
+                    f"Block {block.block_id} exceeds max_block_bytes="
+                    f"{config.max_block_bytes}"
+                )
+            total_raw_bytes += raw_size
+            if total_raw_bytes > config.max_total_input_bytes:
+                raise ValueError(
+                    f"Discovery input bytes exceed max_total_input_bytes="
+                    f"{config.max_total_input_bytes}"
+                )
+
+        projections = _make_projection_matrix(config)
+        exact_index: dict[tuple[str, str, tuple[int, ...], str], list[_Variant]] = defaultdict(list)
+        lsh_index: dict[tuple[str, str, tuple[int, ...], int, int], list[_Variant]] = defaultdict(list)
+        candidates: list[dict[str, Any]] = []
+        pair_evaluations = 0
+        pair_raw_bytes = 0
+        lossless_count = 0
+        controlled_loss_count = 0
+        search_truncated = False
+        mask = (1 << config.projection_bits) - 1
+        band_mask = (1 << config.band_bits) - 1
+
+        for target_index, target in enumerate(block_list):
+            target_raw = _raw_bytes(target.values)
+            target_shape = tuple(int(dim) for dim in target.values.shape)
+            baseline_bytes, baseline_payload_bytes, baseline_descriptor_bytes = (
+                _leaf_codec_estimate(
+                    target_raw,
+                    target_shape,
+                    int(target.values.dtype.itemsize),
+                    config,
+                )
+            )
+            dtype_key = str(target.dtype_name)
+            pool_key = "*" if config.cross_group_search else target.group
+            target_digest = _sha256(target_raw)
+            reference_cache: dict[str, int] = {}
+            target_candidates_emitted = 0
+
+            # Direct byte-exact matches, including a reversible transpose.
+            exact_bucket = exact_index.get((pool_key, dtype_key, target_shape, target_digest), [])
+            remaining_exact_bytes = max(0, config.max_pair_raw_bytes - pair_raw_bytes)
+            exact_checks_by_bytes = remaining_exact_bytes // max(1, 2 * len(target_raw))
+            exact_checks_by_count = max(0, config.max_pair_evaluations - pair_evaluations)
+            exact_scan_count = min(
+                len(exact_bucket),
+                config.max_bucket_entries_per_target,
+                exact_checks_by_bytes,
+                exact_checks_by_count,
+            )
+            if len(exact_bucket) > exact_scan_count:
+                search_truncated = True
+            pair_evaluations += exact_scan_count
+            pair_raw_bytes += exact_scan_count * 2 * len(target_raw)
+            exact_matches = [
+                entry for entry in exact_bucket[:exact_scan_count]
+                if _raw_bytes(entry.values) == target_raw
+            ]
+            exact_matches.sort(key=lambda entry: (entry.source_index, entry.transform))
+            remaining_exact_slots = config.max_candidates_per_target - target_candidates_emitted
+            if len(exact_matches) > remaining_exact_slots:
+                search_truncated = True
+            for entry in exact_matches[:remaining_exact_slots]:
+                if len(candidates) >= config.max_total_candidates:
+                    search_truncated = True
+                    break
+                reference_bytes = reference_cache.setdefault(
+                    entry.block.block_id, _reference_size(entry.block, config)
+                )
+                candidate = _make_candidate(
+                    target=target,
+                    source=entry.block,
+                    target_index=target_index,
+                    source_index=entry.source_index,
+                    transform=entry.transform,
+                    mode="LOSSLESS_DOMAIN_REF",
+                    baseline_bytes=baseline_bytes,
+                    baseline_payload_bytes=baseline_payload_bytes,
+                    baseline_metadata_bytes=baseline_descriptor_bytes,
+                    reference_bytes=reference_bytes,
+                    residual_payload_bytes=0,
+                    residual_metadata_bytes=0,
+                    estimated_error={
+                        "relative_l2": 0.0,
+                        "max_abs_error": 0.0,
+                        "rmse": 0.0,
+                        "cosine_similarity": 1.0,
+                    },
+                    fingerprint_similarity=1.0,
+                    config=config,
+                    residual_format="none",
+                )
+                candidate["exact_byte_match"] = True
+                candidate["quality_gate"] = "BYTE_EXACT"
+                candidate["quality_approved"] = True
+                candidate["eligible_for_encoder"] = candidate["estimated_savings_bytes"] > 0
+                if candidate["eligible_for_encoder"] or config.include_non_saving:
+                    candidates.append(candidate)
+                    lossless_count += 1
+                    target_candidates_emitted += 1
+
+            if len(candidates) >= config.max_total_candidates:
+                search_truncated = True
+                break
+
+            # LSH query is made for both positive and negative affine correlation.
+            target_signature = _fingerprint(target.values, config, projections)
+            shortlisted: dict[tuple[int, str], tuple[_Variant, float]] = {}
+            if target_signature is not None:
+                # The LSH shortlist is also used for LOSSLESS XOR-residual
+                # candidates; allow_approximate controls only numeric probes.
+                # Each source variant is indexed under both its own signature
+                # and its bitwise complement. Querying the target signature once
+                # therefore covers positive and negative correlations without
+                # charging the same bucket entries twice against the scan budget.
+                bucket_entries_seen = 0
+                stop_shortlist = False
+                query_signature = target_signature
+                for band in range(config.lsh_bands):
+                    if stop_shortlist:
+                        break
+                    shift = band * config.band_bits
+                    band_value = (query_signature >> shift) & band_mask
+                    bucket = (pool_key, dtype_key, target_shape, band, band_value)
+                    for entry in lsh_index.get(bucket, ()):
+                        if bucket_entries_seen >= config.max_bucket_entries_per_target:
+                            search_truncated = True
+                            stop_shortlist = True
+                            break
+                        bucket_entries_seen += 1
+                        key = (entry.source_index, entry.transform)
+                        similarity = max(
+                            _hamming_similarity(
+                                target_signature, int(entry.signature), config.projection_bits
+                            ),
+                            _hamming_similarity(
+                                (~target_signature) & mask,
+                                int(entry.signature), config.projection_bits
+                            ),
+                        )
+                        previous = shortlisted.get(key)
+                        if previous is None or similarity > previous[1]:
+                            shortlisted[key] = (entry, similarity)
+
+            ranked = sorted(
+                shortlisted.values(),
+                key=lambda item: (-item[1], item[0].source_index, item[0].transform),
+            )
+            ranked = [
+                item for item in ranked
+                if item[1] >= config.min_fingerprint_similarity
+            ]
+            remaining_ranked_slots = config.max_candidates_per_target - target_candidates_emitted
+            if len(ranked) > remaining_ranked_slots:
+                search_truncated = True
+                ranked = ranked[:remaining_ranked_slots]
+
+            for entry, similarity in ranked:
+                if len(candidates) >= config.max_total_candidates:
+                    search_truncated = True
+                    break
+                if target_candidates_emitted >= config.max_candidates_per_target:
+                    search_truncated = True
+                    break
+                if pair_evaluations >= config.max_pair_evaluations:
+                    search_truncated = True
+                    break
+                pair_cost_bytes = 2 * len(target_raw)
+                if pair_raw_bytes + pair_cost_bytes > config.max_pair_raw_bytes:
+                    search_truncated = True
+                    break
+                pair_evaluations += 1
+                pair_raw_bytes += pair_cost_bytes
+                source_values = entry.values
+                if (tuple(source_values.shape) != target_shape
+                        or entry.dtype_key != dtype_key):
+                    continue
+                source_raw = _raw_bytes(source_values)
+                if source_raw == target_raw:
+                    continue
+
+                reference_bytes = reference_cache.setdefault(
+                    entry.block.block_id, _reference_size(entry.block, config)
+                )
+                xor_delta = _xor_block(np, source_raw, target_raw)
+                _, xor_payload, xor_descriptor = _leaf_codec_estimate(
+                    xor_delta,
+                    target_shape,
+                    int(target.values.dtype.itemsize),
+                    config,
+                )
+                exact_candidate = _make_candidate(
+                    target=target,
+                    source=entry.block,
+                    target_index=target_index,
+                    source_index=entry.source_index,
+                    transform=entry.transform,
+                    mode="LOSSLESS_DOMAIN_REF",
+                    baseline_bytes=baseline_bytes,
+                    baseline_payload_bytes=baseline_payload_bytes,
+                    baseline_metadata_bytes=baseline_descriptor_bytes,
+                    reference_bytes=reference_bytes,
+                    residual_payload_bytes=xor_payload,
+                    residual_metadata_bytes=xor_descriptor,
+                    estimated_error={
+                        "relative_l2": 0.0,
+                        "max_abs_error": 0.0,
+                        "rmse": 0.0,
+                        "cosine_similarity": 1.0,
+                    },
+                    fingerprint_similarity=similarity,
+                    config=config,
+                    residual_format="exact_xor",
+                )
+                exact_candidate["exact_byte_match"] = False
+                exact_candidate["quality_gate"] = "BYTE_EXACT"
+                exact_candidate["quality_approved"] = True
+                exact_candidate["eligible_for_encoder"] = (
+                    exact_candidate["estimated_savings_bytes"] > 0
+                )
+                if exact_candidate["eligible_for_encoder"] or config.include_non_saving:
+                    candidates.append(exact_candidate)
+                    lossless_count += 1
+                    target_candidates_emitted += 1
+
+                # Controlled-loss probes use floating blocks only and have a
+                # separate working-set bound from exact byte comparison.
+                if (not config.allow_approximate
+                        or target.values.dtype.kind != "f"
+                        or target.values.nbytes > config.max_approximate_block_bytes
+                        or source_values.nbytes > config.max_approximate_block_bytes):
+                    continue
+                source_float = source_values.astype(np.float64, copy=False)
+                target_float = target.values.astype(np.float64, copy=False)
+                if not (np.isfinite(source_float).all() and np.isfinite(target_float).all()):
+                    continue
+                alpha, bias, residual = _affine_fit(source_values, target.values)
+                if (not math.isfinite(alpha) or not math.isfinite(bias)
+                        or not np.isfinite(residual).all()):
+                    continue
+                options = _quantized_residual_options(
+                    residual, target.values, alpha, bias, source_values, config
+                )
+                for option in options:
+                    if len(candidates) >= config.max_total_candidates:
+                        search_truncated = True
+                        break
+                    if target_candidates_emitted >= config.max_candidates_per_target:
+                        search_truncated = True
+                        break
+                    candidate = _make_candidate(
+                        target=target,
+                        source=entry.block,
+                        target_index=target_index,
+                        source_index=entry.source_index,
+                        transform=entry.transform,
+                        mode="CONTROLLED_LOSS_AFFINE",
+                        baseline_bytes=baseline_bytes,
+                        baseline_payload_bytes=baseline_payload_bytes,
+                        baseline_metadata_bytes=baseline_descriptor_bytes,
+                        reference_bytes=reference_bytes,
+                        residual_payload_bytes=int(option["payload_bytes"]),
+                        residual_metadata_bytes=int(option["metadata_bytes"]),
+                        estimated_error=option,
+                        fingerprint_similarity=similarity,
+                        config=config,
+                        residual_format=str(option["residual_format"]),
+                        alpha=alpha,
+                        bias=bias,
+                        quantization_scale=option["quantization_scale"],
+                        quality_gate=str(option["quality_gate"]),
+                        quality_approved=bool(option["quality_approved"]),
+                    )
+                    candidate["exact_byte_match"] = False
+                    candidate["raw_residual_bytes"] = int(option["raw_residual_bytes"])
+                    candidate["error_budget"] = option["error_budget"]
+                    # Keep positive-storage-saving probes visible even when
+                    # the quality budget is not yet set or the probe exceeds it.
+                    if (candidate["estimated_savings_bytes"] > 0
+                            or config.include_non_saving):
+                        candidates.append(candidate)
+                        controlled_loss_count += 1
+                        target_candidates_emitted += 1
+
+            if len(candidates) >= config.max_total_candidates:
+                search_truncated = True
+                break
+
+            # Only now is the current block indexed as a future source. This
+            # enforces source_order < target_order for every discovered edge.
+            seen_variant_keys: set[tuple[tuple[int, ...], str]] = set()
+            for transform, values in _source_variants(target, config.allow_transpose):
+                shape = tuple(int(dim) for dim in values.shape)
+                raw = _raw_bytes(values)
+                digest = _sha256(raw)
+                variant_key = (shape, digest)
+                if variant_key in seen_variant_keys:
+                    continue
+                seen_variant_keys.add(variant_key)
+                signature = _fingerprint(values, config, projections)
+                entry = _Variant(
+                    source_index=target_index,
+                    block=target,
+                    transform=transform,
+                    values=values,
+                    shape=shape,
+                    dtype_key=str(target.dtype_name),
+                    raw_sha256=digest,
+                    signature=signature,
+                )
+                entry_pool_key = "*" if config.cross_group_search else target.group
+                exact_index[(entry_pool_key, entry.dtype_key, entry.shape, entry.raw_sha256)].append(entry)
+                if signature is not None:
+                    for signature_value in (signature, (~signature) & mask):
+                        for band in range(config.lsh_bands):
+                            shift = band * config.band_bits
+                            band_value = (signature_value >> shift) & band_mask
+                            lsh_index[
+                                (entry_pool_key, entry.dtype_key, entry.shape, band, band_value)
+                            ].append(entry)
+
+        candidates.sort(
+            key=lambda item: (
+                item["target"]["block_id"],
+                not item["eligible_for_encoder"],
+                item["candidate_estimated_bytes"],
+                item["relative_l2_error"],
+                -item["estimated_savings_bytes"],
+                item["source_order"],
+            )
+        )
+        counts_by_mode: dict[str, int] = defaultdict(int)
+        eligible_count = 0
+        for item in candidates:
+            counts_by_mode[item["mode"]] += 1
+            if item["eligible_for_encoder"]:
+                eligible_count += 1
+
+        return {
+            "format": "RFS2-FRACTAL-DISCOVERY",
+            "version": 1,
+            "status": "ANALYSIS_ONLY",
+            "candidate_generation": "deterministic_simhash_lsh_plus_exact_digest",
+            "source_order_policy": (
+                "Only earlier input blocks may be sources; suggested DOMAIN_REF edges "
+                "are topologically ordered."
+            ),
+            "config": {
+                "max_blocks": config.max_blocks,
+                "max_block_bytes": config.max_block_bytes,
+                "max_total_input_bytes": config.max_total_input_bytes,
+                "max_approximate_block_bytes": config.max_approximate_block_bytes,
+                "fingerprint_samples": config.fingerprint_samples,
+                "projection_bits": config.projection_bits,
+                "lsh_bands": config.lsh_bands,
+                "band_bits": config.band_bits,
+                "min_fingerprint_similarity": config.min_fingerprint_similarity,
+                "max_candidates_per_target": config.max_candidates_per_target,
+                "max_total_candidates": config.max_total_candidates,
+                "max_bucket_entries_per_target": config.max_bucket_entries_per_target,
+                "max_pair_evaluations": config.max_pair_evaluations,
+                "max_pair_raw_bytes": config.max_pair_raw_bytes,
+                "max_relative_l2": config.max_relative_l2,
+                "compression_level": config.compression_level,
+                "baseline_leaf_codec": "rfs2.w16_recursive_codec._best_leaf",
+                "domain_ref_overhead_bytes": config.domain_ref_overhead_bytes,
+                "leaf_descriptor_bytes": config.leaf_descriptor_bytes,
+                "allow_transpose": config.allow_transpose,
+                "allow_approximate": config.allow_approximate,
+                "include_non_saving": config.include_non_saving,
+                "cross_group_search": config.cross_group_search,
+                "seed": config.seed,
+            },
+            "summary": {
+                "block_count": len(block_list),
+                "total_input_raw_bytes": total_raw_bytes,
+                "candidate_count": len(candidates),
+                "eligible_candidate_count": eligible_count,
+                "lossless_candidate_count": lossless_count,
+                "controlled_loss_candidate_count": controlled_loss_count,
+                "pair_evaluations": pair_evaluations,
+                "pair_raw_bytes_processed_estimate": pair_raw_bytes,
+                "search_truncated": search_truncated,
+                "candidate_counts_by_mode": dict(counts_by_mode),
+            },
+            "candidates": candidates,
+            "limitations": [
+                "Discovery suggestions are not an encoded graph and must be revalidated by the encoder.",
+                "Input block ordering is a topological source policy; sources must precede targets.",
+                "Approximate candidates are encoder-ineligible until an explicit error budget is supplied.",
+                "Exact leaf and XOR residual sizes use the current W16 best-leaf helper; approximate FP16/INT8 residuals use zlib estimates, and full archive/index overhead remains estimated.",
+                "Low-rank and sparse residual fitting are deferred to later codec/profile work.",
+                "A DOMAIN_REF relation does not by itself reduce matrix FLOPs or inference latency.",
+                "Fingerprint search is approximate and may miss candidates; configured limits are reported.",
+            ],
+        }
+
+
+def discover_fractal_patterns(
+    blocks: Iterable[FractalBlock],
+    config: DiscoveryConfig | None = None,
+) -> dict[str, Any]:
+    """Convenience wrapper returning a JSON-serializable discovery report."""
+    return FractalPatternDiscoverer(config).discover(blocks)
+
+
+def iter_tensor_blocks(
+    tensors: Mapping[str, np.ndarray],
+    *,
+    block_shape: Sequence[int],
+    object_id: str,
+    version_id: str,
+    group: str = "",
+    groups: Mapping[str, str] | None = None,
+    dtype_names: Mapping[str, str] | None = None,
+) -> Iterator[FractalBlock]:
+    """Yield non-copying, non-overlapping views over a mapping of tensors.
+
+    Caller iteration order is significant: only preceding blocks can become
+    DOMAIN_REF sources, guaranteeing a topologically ordered suggestion set.
+    """
+    if not isinstance(object_id, str) or not object_id:
+        raise ValueError("object_id must be a non-empty string")
+    if not isinstance(version_id, str) or not version_id:
+        raise ValueError("version_id must be a non-empty string")
+    block_shape_tuple = tuple(block_shape)
+    for value in block_shape_tuple:
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError("block_shape dimensions must be positive integers")
+
+    for tensor_name, tensor_value in tensors.items():
+        if not isinstance(tensor_name, str) or not tensor_name:
+            raise ValueError("Tensor names must be non-empty strings")
+        array = np.asarray(tensor_value)
+        if array.ndim == 0:
+            if block_shape_tuple:
+                raise ValueError("Scalar tensors require block_shape=()")
+            block_id = f"{object_id}/{version_id}/{tensor_name}@"
+            yield FractalBlock(
+                block_id=block_id,
+                values=array,
+                object_id=object_id,
+                version_id=version_id,
+                tensor_name=tensor_name,
+                region=(),
+                group=(groups or {}).get(tensor_name, group or tensor_name),
+                dtype_name=(dtype_names or {}).get(tensor_name),
+            )
+            continue
+        if not block_shape_tuple:
+            raise ValueError("Non-scalar tensors require a non-empty block_shape")
+        if array.ndim != len(block_shape_tuple):
+            raise ValueError(
+                f"block_shape rank {len(block_shape_tuple)} does not match "
+                f"tensor {tensor_name!r} rank {array.ndim}"
+            )
+        if array.dtype.kind not in "fiub" or array.dtype.itemsize not in (1, 2, 4, 8):
+            raise TypeError(f"Unsupported tensor dtype for {tensor_name}: {array.dtype}")
+        if any(int(dim) <= 0 for dim in array.shape):
+            continue
+        grid_shape = tuple(
+            (int(dim) + block_dim - 1) // block_dim
+            for dim, block_dim in zip(array.shape, block_shape_tuple)
+        )
+        for grid_index in np.ndindex(*grid_shape):
+            bounds: list[tuple[int, int]] = []
+            slices: list[slice] = []
+            for index, block_dim, dim in zip(grid_index, block_shape_tuple, array.shape):
+                start = int(index) * block_dim
+                stop = min(start + block_dim, int(dim))
+                bounds.append((start, stop))
+                slices.append(slice(start, stop))
+            region = tuple(bounds)
+            region_id = ",".join(
+                f"{start}-{stop}" for start, stop in region
+            )
+            block_id = f"{object_id}/{version_id}/{tensor_name}@{region_id}"
+            yield FractalBlock(
+                block_id=block_id,
+                values=array[tuple(slices)],
+                object_id=object_id,
+                version_id=version_id,
+                tensor_name=tensor_name,
+                region=region,
+                group=(groups or {}).get(tensor_name, group or tensor_name),
+                dtype_name=(dtype_names or {}).get(tensor_name),
+            )
+
+
+
+def iter_safetensors_blocks(
+    source_path: str | Path,
+    *,
+    block_shape: int | Sequence[int] = 256,
+    object_id: str,
+    version_id: str,
+    groups: Mapping[str, str] | None = None,
+) -> Iterator[FractalBlock]:
+    """Stream bounded, row-major regions from an existing Safetensors checkpoint.
+
+    The helper reuses the repository's byte-preserving Safetensors region path.
+    BF16 is exposed internally as its uint16 bit pattern but retains dtype_name
+    so it can never be confused with ordinary U16 tensors or numeric float data.
+    """
+    try:
+        from safetensors import safe_open
+    except ImportError as exc:
+        raise RuntimeError(
+            "Fractal discovery from Safetensors requires the 'safetensors' package"
+        ) from exc
+
+    if not isinstance(object_id, str) or not object_id:
+        raise ValueError("object_id must be a non-empty string")
+    if not isinstance(version_id, str) or not version_id:
+        raise ValueError("version_id must be a non-empty string")
+    if isinstance(block_shape, bool):
+        raise ValueError("block_shape must be a positive integer or a sequence")
+    if isinstance(block_shape, int) and block_shape <= 0:
+        raise ValueError("block_shape must be positive")
+
+    with safe_open(str(source_path), framework="pt", device="cpu") as safe_file:
+        for tensor_name in sorted(safe_file.keys()):
+            tensor_slice = safe_file.get_slice(tensor_name)
+            dtype_name = str(tensor_slice.get_dtype()).upper()
+            if dtype_name not in _NP_DTYPE_BY_NAME:
+                raise TypeError(
+                    f"Unsupported Safetensors dtype {dtype_name!r} in {tensor_name!r}"
+                )
+            shape = tuple(int(value) for value in tensor_slice.get_shape())
+            if len(shape) > 16 or any(value < 0 for value in shape):
+                raise ValueError(f"Invalid tensor shape for {tensor_name!r}: {shape}")
+            pool = (groups or {}).get(tensor_name, tensor_name)
+
+            if not shape:
+                bounds: tuple[tuple[int, int], ...] = ()
+                raw = _raw_from_safetensors_region(
+                    safe_file, tensor_name, tensor_slice, bounds, shape
+                )
+                values = np.frombuffer(raw, dtype=_NP_DTYPE_BY_NAME[dtype_name]).reshape(())
+                yield FractalBlock(
+                    block_id=f"{object_id}/{version_id}/{tensor_name}@",
+                    values=values,
+                    object_id=object_id,
+                    version_id=version_id,
+                    tensor_name=tensor_name,
+                    region=(),
+                    group=pool,
+                    dtype_name=dtype_name,
+                )
+                continue
+
+            if any(value == 0 for value in shape):
+                continue
+            if isinstance(block_shape, int):
+                tile_shape = (block_shape,) * len(shape)
+            else:
+                tile_shape = tuple(block_shape)
+                if (len(tile_shape) != len(shape)
+                        or any(isinstance(value, bool)
+                               or not isinstance(value, int) or value <= 0
+                               for value in tile_shape)):
+                    raise ValueError(
+                        f"block_shape must contain {len(shape)} positive dimensions"
+                    )
+
+            grid_shape = tuple(
+                (dim + tile - 1) // tile
+                for dim, tile in zip(shape, tile_shape)
+            )
+            for grid_index in np.ndindex(*grid_shape):
+                bounds_list: list[tuple[int, int]] = []
+                for index, tile, dim in zip(grid_index, tile_shape, shape):
+                    start = int(index) * tile
+                    stop = min(start + tile, dim)
+                    bounds_list.append((start, stop))
+                bounds = tuple(bounds_list)
+                local_shape = tuple(stop - start for start, stop in bounds)
+                raw = _raw_from_safetensors_region(
+                    safe_file, tensor_name, tensor_slice, bounds, shape
+                )
+                values = np.frombuffer(
+                    raw, dtype=_NP_DTYPE_BY_NAME[dtype_name]
+                ).reshape(local_shape)
+                region_id = ",".join(
+                    f"{start}-{stop}" for start, stop in bounds
+                )
+                yield FractalBlock(
+                    block_id=(
+                        f"{object_id}/{version_id}/{tensor_name}@{region_id}"
+                    ),
+                    values=values,
+                    object_id=object_id,
+                    version_id=version_id,
+                    tensor_name=tensor_name,
+                    region=bounds,
+                    group=pool,
+                    dtype_name=dtype_name,
+                )
