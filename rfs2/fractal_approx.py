@@ -682,3 +682,328 @@ def apply_approximate_linear(
         "scratch_budget_bytes": max_scratch_bytes,
         "scratch_peak_estimate_bytes": scratch_peak_bytes,
     }
+
+
+def _stable_mean(
+    values: np.ndarray,
+    axis: int | None = None,
+    *,
+    keepdims: bool = False,
+) -> np.ndarray:
+    array = np.asarray(values, dtype=np.float64)
+    scale = float(np.max(np.abs(array))) if array.size else 0.0
+    if scale == 0.0:
+        if axis is None:
+            return np.asarray(0.0)
+        shape = list(array.shape)
+        shape.pop(axis)
+        if keepdims:
+            shape.insert(axis, 1)
+        return np.zeros(shape, dtype=np.float64)
+    return np.mean(array / scale, axis=axis, keepdims=keepdims) * scale
+
+
+def _fit_error_metrics(
+    reference: np.ndarray,
+    reconstructed: np.ndarray,
+) -> dict[str, float]:
+    ref = np.asarray(reference, dtype=np.float64).reshape(-1)
+    rec = np.asarray(reconstructed, dtype=np.float64).reshape(-1)
+    if ref.shape != rec.shape or not np.isfinite(ref).all() or not np.isfinite(rec).all():
+        raise ValueError("Reference and reconstructed arrays must be finite and shape-matched")
+    error = rec - ref
+    if not np.isfinite(error).all():
+        raise FloatingPointError("Approximation error overflowed")
+
+    error_scale = float(np.max(np.abs(error))) if error.size else 0.0
+    ref_scale = float(np.max(np.abs(ref))) if ref.size else 0.0
+    rec_scale = float(np.max(np.abs(rec))) if rec.size else 0.0
+
+    if error_scale == 0.0:
+        relative_l2 = 0.0
+        rmse = 0.0
+        max_abs_error = 0.0
+    else:
+        normalized_error = error / error_scale
+        normalized_error_sq = float(np.sum(normalized_error * normalized_error))
+        error_norm_factor = math.sqrt(normalized_error_sq)
+        max_abs_error = error_scale
+        rmse = error_scale * math.sqrt(normalized_error_sq / max(1, error.size))
+        if ref_scale == 0.0:
+            relative_l2 = float(np.finfo(np.float64).max)
+        else:
+            normalized_ref = ref / ref_scale
+            ref_norm_sq = float(np.sum(normalized_ref * normalized_ref))
+            log_ratio = (
+                math.log(error_scale) - math.log(ref_scale)
+                + 0.5 * (math.log(normalized_error_sq) - math.log(ref_norm_sq))
+            )
+            relative_l2 = (
+                float(np.finfo(np.float64).max)
+                if log_ratio >= math.log(np.finfo(np.float64).max)
+                else math.exp(log_ratio)
+            )
+
+    if ref_scale == 0.0 or rec_scale == 0.0:
+        cosine = 1.0 if ref_scale == 0.0 and rec_scale == 0.0 else 0.0
+    else:
+        normalized_ref = ref / ref_scale
+        normalized_rec = rec / rec_scale
+        denominator = math.sqrt(
+            float(np.sum(normalized_ref * normalized_ref))
+            * float(np.sum(normalized_rec * normalized_rec))
+        )
+        cosine = (
+            float(np.dot(normalized_ref, normalized_rec) / denominator)
+            if denominator > 0.0 else 0.0
+        )
+        cosine = min(1.0, max(-1.0, cosine))
+
+    metrics = {
+        "relative_l2": float(relative_l2),
+        "max_abs_error": float(max_abs_error),
+        "rmse": float(rmse),
+        "cosine_similarity": float(cosine),
+    }
+    if not all(math.isfinite(value) for value in metrics.values()):
+        raise FloatingPointError("Approximation metrics are not finite")
+    return metrics
+
+
+def fit_low_rank_approximation(
+    source: np.ndarray,
+    target: np.ndarray,
+    rank: int,
+    *,
+    dtype: str,
+    transform: str = "identity",
+    bias_mode: str = "output_channel",
+    error_budget: float = 0.01,
+    max_input_bytes: int = 128 * 1024 * 1024,
+    max_output_bytes: int = 64 * 1024 * 1024,
+    max_payload_bytes: int = 128 * 1024 * 1024,
+) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    """Fit one affine-plus-low-rank descriptor and approve it via the reference decoder.
+
+    This is an offline CPU fitting primitive for one block. It uses a truncated
+    SVD of the affine residual, serializes factors in F32 (or F64 for F64
+    weights), then reconstructs through decode_approximate_block() and measures
+    the post-output-rounding error. It does not choose ranks globally or compare
+    the final descriptor against every alternative storage profile.
+    """
+    dtype_name = str(dtype).upper()
+    if dtype_name not in _OUTPUT_DTYPES:
+        raise ValueError(f"Unsupported low-rank target dtype: {dtype!r}")
+    rank = _positive_int(rank, "rank")
+    error_budget = _finite_number(error_budget, "error_budget")
+    if error_budget < 0:
+        raise ValueError("error_budget must be non-negative")
+    for limit_name, limit in (
+        ("max_input_bytes", max_input_bytes),
+        ("max_output_bytes", max_output_bytes),
+        ("max_payload_bytes", max_payload_bytes),
+    ):
+        _positive_int(limit, limit_name)
+
+    source_array = np.asarray(source)
+    target_array = np.asarray(target)
+    target_shape = _shape(target_array.shape, "target.shape")
+    if transform == "identity":
+        if tuple(source_array.shape) != target_shape:
+            raise ValueError("identity source and target shapes must match")
+    elif transform == "transpose_2d":
+        if tuple(source_array.shape) != (target_shape[1], target_shape[0]):
+            raise ValueError("transpose_2d source shape must reverse target shape")
+    else:
+        raise ValueError(f"Unsupported source transform: {transform!r}")
+    if rank > min(target_shape):
+        raise ValueError("rank must not exceed the smallest target dimension")
+
+    canonical_source = _canonical_source(source_array, dtype_name)
+    canonical_target = _canonical_source(target_array, dtype_name)
+    if canonical_target.shape != target_shape:
+        raise ValueError("Canonical target shape changed unexpectedly")
+    input_bytes = int(canonical_source.nbytes + canonical_target.nbytes)
+    if input_bytes > max_input_bytes:
+        raise MemoryError(
+            f"Source and target blocks require {input_bytes} bytes; "
+            f"max_input_bytes={max_input_bytes}"
+        )
+    if canonical_target.nbytes > max_output_bytes:
+        raise MemoryError(
+            f"Target block requires {canonical_target.nbytes} bytes; "
+            f"max_output_bytes={max_output_bytes}"
+        )
+
+    source_compute = _to_compute(canonical_source, dtype_name).astype(np.float64)
+    target_compute = _to_compute(canonical_target, dtype_name).astype(np.float64)
+    if not np.isfinite(source_compute).all() or not np.isfinite(target_compute).all():
+        raise ValueError("F4 low-rank fitting requires finite source and target values")
+    base = source_compute.T if transform == "transpose_2d" else source_compute
+    if base.shape != target_shape:
+        raise ValueError("Transformed source shape does not match target")
+
+    if bias_mode == "none":
+        x_offset: Any = 0.0
+        y_offset: Any = 0.0
+        centered_source = base
+        centered_target = target_compute
+    elif bias_mode == "scalar":
+        x_offset = _stable_mean(base)
+        y_offset = _stable_mean(target_compute)
+        centered_source = base - x_offset
+        centered_target = target_compute - y_offset
+    elif bias_mode == "output_channel":
+        x_offset = _stable_mean(base, axis=1, keepdims=True)
+        y_offset = _stable_mean(target_compute, axis=1, keepdims=True)
+        centered_source = base - x_offset
+        centered_target = target_compute - y_offset
+    else:
+        raise ValueError("bias_mode must be none, scalar or output_channel")
+
+    if not np.isfinite(centered_source).all() or not np.isfinite(centered_target).all():
+        raise FloatingPointError("Affine centering overflowed")
+    source_scale = float(np.max(np.abs(centered_source)))
+    target_scale = float(np.max(np.abs(centered_target)))
+    if source_scale == 0.0 or target_scale == 0.0:
+        alpha_fit = 0.0 if target_scale == 0.0 else 1.0
+    else:
+        normalized_source = centered_source / source_scale
+        normalized_target = centered_target / target_scale
+        denominator = float(np.sum(normalized_source * normalized_source))
+        numerator = float(np.sum(normalized_source * normalized_target))
+        alpha_fit = (
+            (target_scale / source_scale) * (numerator / denominator)
+            if denominator > 0.0 else 1.0
+        )
+    if not math.isfinite(alpha_fit):
+        raise FloatingPointError("Affine scale fit is not finite")
+
+    compute_dtype = np.float64 if dtype_name == "F64" else np.float32
+    alpha = float(compute_dtype(alpha_fit))
+    if not math.isfinite(alpha):
+        raise FloatingPointError("Affine scale is not representable in accumulator dtype")
+    pre_bias_residual = target_compute - alpha * base
+    if not np.isfinite(pre_bias_residual).all():
+        raise FloatingPointError("Affine residual overflowed")
+
+    factor_dtype = "F64" if dtype_name == "F64" else "F32"
+    factor_numpy_dtype = np.dtype("<f8" if factor_dtype == "F64" else "<f4")
+    affine: dict[str, Any] = {"scale": alpha, "bias_mode": bias_mode}
+    residual_for_svd = pre_bias_residual
+    payloads: dict[str, np.ndarray] = {}
+
+    if bias_mode == "scalar":
+        scalar_bias = float(compute_dtype(_stable_mean(pre_bias_residual)))
+        affine["bias"] = scalar_bias
+        residual_for_svd = pre_bias_residual - scalar_bias
+    elif bias_mode == "output_channel":
+        bias_values = np.asarray(
+            _stable_mean(pre_bias_residual, axis=1), dtype=factor_numpy_dtype
+        )
+        if not np.isfinite(bias_values).all():
+            raise FloatingPointError("Output-channel affine offsets are not finite")
+        affine.update({"bias_key": "bias", "bias_dtype": factor_dtype})
+        payloads["bias"] = np.ascontiguousarray(bias_values)
+        residual_for_svd = pre_bias_residual - bias_values.astype(np.float64).reshape(-1, 1)
+
+    if not np.isfinite(residual_for_svd).all():
+        raise FloatingPointError("Low-rank residual is not finite")
+    residual_scale = float(np.max(np.abs(residual_for_svd)))
+    if residual_scale == 0.0:
+        left_factors = np.zeros((target_shape[0], rank), dtype=factor_numpy_dtype)
+        right_factors = np.zeros((target_shape[1], rank), dtype=factor_numpy_dtype)
+    else:
+        normalized_residual = residual_for_svd / residual_scale
+        left, singular_values, right_t = np.linalg.svd(
+            normalized_residual, full_matrices=False
+        )
+        root_scale = math.sqrt(residual_scale)
+        root_singular = np.sqrt(singular_values[:rank])
+        left_factors = (
+            left[:, :rank] * root_singular.reshape(1, rank)
+        ) * root_scale
+        right_factors = (
+            right_t[:rank, :].T * root_singular.reshape(1, rank)
+        ) * root_scale
+        for component in range(rank):
+            pivot = int(np.argmax(np.abs(left_factors[:, component])))
+            if left_factors[pivot, component] < 0:
+                left_factors[:, component] *= -1.0
+                right_factors[:, component] *= -1.0
+        left_factors = np.ascontiguousarray(left_factors, dtype=factor_numpy_dtype)
+        right_factors = np.ascontiguousarray(right_factors, dtype=factor_numpy_dtype)
+
+    if not np.isfinite(left_factors).all() or not np.isfinite(right_factors).all():
+        raise FloatingPointError("Low-rank factors are not finite in storage dtype")
+    payloads["u"] = np.ascontiguousarray(left_factors)
+    payloads["v"] = np.ascontiguousarray(right_factors)
+    payload_total_bytes = sum(int(value.nbytes) for value in payloads.values())
+    if payload_total_bytes > max_payload_bytes:
+        raise MemoryError(
+            f"Low-rank payloads require {payload_total_bytes} bytes; "
+            f"max_payload_bytes={max_payload_bytes}"
+        )
+
+    descriptor: dict[str, Any] = {
+        "schema": APPROX_SCHEMA,
+        "schema_version": APPROX_SCHEMA_VERSION,
+        "shape": [target_shape[0], target_shape[1]],
+        "dtype": dtype_name,
+        "arithmetic_profile": _ARITHMETIC_PROFILE,
+        "accumulator_dtype": "F64" if dtype_name == "F64" else "F32",
+        "rounding_mode": _ROUNDING_MODE,
+        "nonfinite_policy": _NONFINITE_POLICY,
+        "profile": "LOW_RANK",
+        "source": {
+            "shape": list(canonical_source.shape),
+            "transform": transform,
+            "sha256": hashlib.sha256(
+                memoryview(canonical_source).cast("B")
+            ).hexdigest(),
+        },
+        "target_sha256": hashlib.sha256(
+            memoryview(canonical_target).cast("B")
+        ).hexdigest(),
+        "affine": affine,
+        "residual": {
+            "kind": "low_rank",
+            "rank": rank,
+            "factor_dtype": factor_dtype,
+            "u_key": "u",
+            "v_key": "v",
+        },
+        "error": {
+            "metric_id": _ERROR_METRIC_ID,
+            "relative_l2": 0.0,
+            "max_abs_error": 0.0,
+            "rmse": 0.0,
+            "cosine_similarity": 1.0,
+            "error_budget": error_budget,
+            "quality_gate": "APPROVED",
+        },
+    }
+
+    decoded = decode_approximate_block(
+        canonical_source,
+        descriptor,
+        payloads,
+        max_output_bytes=max_output_bytes,
+        max_payload_bytes=max_payload_bytes,
+    )
+    decoded_compute = _to_compute(decoded, dtype_name).astype(np.float64)
+    metrics = _fit_error_metrics(target_compute, decoded_compute)
+    if metrics["relative_l2"] > error_budget:
+        raise ValueError(
+            f"Low-rank rank={rank} relative-L2 error {metrics['relative_l2']} "
+            f"exceeds error_budget={error_budget}"
+        )
+    descriptor["error"].update(metrics)
+    descriptor["error"]["quality_gate"] = "APPROVED"
+    descriptor["reconstructed_sha256"] = hashlib.sha256(
+        memoryview(np.ascontiguousarray(decoded)).cast("B")
+    ).hexdigest()
+    validate_approximate_descriptor(
+        descriptor, payloads, max_payload_bytes=max_payload_bytes
+    )
+    return descriptor, payloads
