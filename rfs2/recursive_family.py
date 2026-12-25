@@ -1775,11 +1775,14 @@ class RFSRecursiveFamilyReader:
                     if tuple(child.get("shape", [])) != shape or child.get("dtype") != dtype:
                         raise ValueError(f"XOR dependency shape/dtype mismatch in node {node_id}")
             elif op == "ref":
-                if node.get("target") not in self.nodes:
+                target_id = node.get("target")
+                if not isinstance(target_id, str) or target_id not in self.nodes:
                     raise ValueError(f"Missing REF target in node {node_id}")
-                child = self.nodes[node["target"]]
+                child = self.nodes[target_id]
                 if tuple(child.get("shape", [])) != shape or child.get("dtype") != dtype:
                     raise ValueError(f"REF target shape/dtype mismatch in node {node_id}")
+                if self.format_version == 2 and child.get("op") != "leaf":
+                    raise ValueError(f"RFSRF2 REF must point directly to a LEAF in node {node_id}")
             elif op == "domain_ref" and self.format_version == 2:
                 source_node_id = node.get("source_node")
                 if not isinstance(source_node_id, str) or source_node_id not in self.nodes:
