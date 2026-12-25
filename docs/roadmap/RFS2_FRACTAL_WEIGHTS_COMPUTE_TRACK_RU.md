@@ -674,11 +674,12 @@ F4 implementation update — isolated CPU reference prototype:
 - F4.1 L1 reference decoder: добавлен decode_approximate_block() для AFFINE_ONLY, LOW_RANK, SPARSE COO и QUANTIZED_DENSE symmetric INT8 residual; один profile на block, HYBRID в v1 отвергается.
 - F4.2 partial low-rank fitter: fit_low_rank_approximation() принимает заданный rank, fit-ит affine base + truncated SVD residual, формирует payload factors и валидирует error budget через тот же decoder после output rounding. Это single-candidate fitter, не automatic rank/profile planner.
 - F4.5 partial L2 CPU reference operator: добавлен apply_approximate_linear() для AFFINE_ONLY и LOW_RANK. Source matmul и low-rank residual branch считаются раздельно без reconstruction полной target matrix; per-row weight offset использует b*(1^T X), scalar offset использует c*1_m*(1^T X). SPARSE/QUANTIZED_DENSE пока используют L1 fallback.
+- F4.2 low-rank fitter: fit_low_rank_approximation() принимает explicit rank и bias_mode, выполняет affine fit + truncated SVD residual, затем проверяет post-rounding relative-L2 тем же decoder. При превышении error_budget descriptor не выдаётся.
 - fit_low_rank_approximation, apply_approximate_linear, decode_approximate_block и validator лениво экспортируются из rfs2.__init__.
 - L2 operator оставляет source dense matmul O(m*n*batch); он не доказывает снижение FLOPs или latency. Потенциальный compute benefit требует reuse одного source@X между несколькими targets или более дешёвого structured source operator, чего ещё нет.
-- Зафиксированы CPU_REFERENCE_V1, accumulator dtype, round-to-nearest-even, finite-only policy, source/target digests и explicit error budget.
+- Зафиксированы CPU_REFERENCE_V1, accumulator dtype, round-to-nearest-even, finite-only policy, source/target digests и explicit error budget. SVD factor sign convention канонизируется, но degenerate singular subspaces могут зависеть от LAPACK backend.
 - BF16 передаётся как uint16 bit patterns, compute выполняется в FP32.
-- Default input limits: output storage block 64 MiB, supplied payload arrays суммарно 128 MiB; L2 result limit 256 MiB, low-rank/affine scratch limit 64 MiB. Это не строгая гарантия общего process peak RAM.
+- Default input limits: fit source+target 128 MiB; output storage block 64 MiB; supplied payload arrays суммарно 128 MiB; L2 result limit 256 MiB, low-rank/affine scratch limit 64 MiB. Это не строгая гарантия общего process peak RAM; SVD workspace зависит от LAPACK.
 - Все payload arrays требуют canonical little-endian и integrity verification будущим graph Reader; reference decoder проверяет source/reconstructed digests, но не заменяет physical leaf checks.
 - apply_approximate_linear, decode_approximate_block и validator экспортируются лениво из rfs2.__init__; базовый RFS2 import path не должен eagerly загружать NumPy reference module.
 
