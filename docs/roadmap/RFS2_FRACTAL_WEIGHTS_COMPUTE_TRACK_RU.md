@@ -665,7 +665,9 @@ F2 можно закрыть только после того, как:
 6. Сохранены report и отрицательные результаты по представительным tensors/checkpoints.
 7. Подтверждена полезность поиска по нескольким candidate pools; единичный удачный tensor не считается доказательством для всей модели.
 
-**Следующий кодовый шаг:** реализовать read-only Discovery orchestration поверх перечисленных существующих helper-ов; не менять `.rfs2`, RFSRF1, Writer/Reader dispatch, W16 Runtime или GPU kernels. После статического review и пользовательского запуска F2 report можно выбирать минимальную F3 schema extension.
+**CLI:** `python -m rfs2.fractal_discovery --source model.safetensors --report discovery.json --object-id model-a --version-id base`. Optional `--groups-json` maps tensor names to search groups; `--cross-group-search` widens the pool only inside that object. `--max-relative-l2` is required before controlled-loss candidates can be marked quality-approved.
+
+**Следующий шаг:** получить пользовательский read-only report на представительных checkpoint/tensor groups и сохранить также отрицательные результаты. До evidence не менять `.rfs2`, RFSRF1 schema, graph Writer/Reader dispatch, W16 Runtime или GPU kernels.
 
  
 ### 13.8. Фактическое состояние реализации в main
@@ -678,6 +680,6 @@ F2 можно закрыть только после того, как:
 
 Discovery не пишет .rfsrf или .rfs2, не изменяет tensor data, не меняет RFSRF1 manifest/ops и не вызывает Runtime. По умолчанию поиск ограничен одним object_id и точной group label; cross_group_search расширяет scope только внутри того же object. Контролируемо-потерянные AFFINE probes остаются непринятыми без явного max_relative_l2.
 
-Статическая граница F2: analyzer materializes block descriptors and retains source block arrays/views for the duration of a discovery pass; default input budget is 1 GiB. Returned report is JSON-serializable but is not automatically persisted and does not include source checkpoint file digest unless the caller records it externally. No CLI wrapper or real-checkpoint report is yet accepted.
+Статическая граница F2: analyzer materializes block descriptors and retains source block arrays/views for the duration of a discovery pass; default input budget is 1 GiB. Returned report is JSON-serializable. The module now includes `python -m rfs2.fractal_discovery` to write the report and attach the source checkpoint filename, byte size and SHA-256. The lower-level `discover_fractal_patterns()` API still returns a report without file-level provenance; callers supply that metadata themselves. No real-checkpoint report is yet accepted.
 
 Поэтому текущий статус — кодовый prototype присутствует, F2 acceptance не закрыт. Не выполнялись Python imports/execution, tests, builds, benchmarks или runtime checks; результаты остаются не подтверждёнными исполнением.
