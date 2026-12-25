@@ -311,48 +311,63 @@ RFSRF1 writer/reader semantics сохранены в том же модуле. �
 - [x] Region reader dispatches DOMAIN_REF, including transpose region mapping.
 - [x] RFSRF1 remains a separate magic/version path in the same Reader.
 - [x] Existing Recursive Family Runtime uses the unified Reader and therefore has an L1 decoded-block path for RFSRF2.
-- [x] Public API exports the new writer/reader and F2 discovery symbols lazily from rfs2.__init__, preserving lightweight imports of the base archive.
+- [x] Public API exports the new writer/reader, Safetensors builder and F2 discovery symbols lazily from rfs2.__init__, preserving lightweight imports of the base archive.
+- [x] Added build-rfsrf2 CLI command for a single Safetensors checkpoint.
+- [x] Scalar tensors are represented as rank-0 LEAF/DOMAIN_REF nodes without shape coercion.
 
 ### Ограничения prototype
 
-- Writer принимает готовые NumPy arrays и хранит ссылки/буферы до finalize; это **не bounded-memory streaming encoder**.
+- Direct Writer принимает NumPy arrays и хранит ссылки/буферы до finalize. Safetensors adapter обходит это ограничение: он последовательно пишет входные tensor blocks в один disk-backed mmap spool и передаёт zero-copy NumPy views. Полная модель не копируется в Python heap.
 - При add_tensor фиксируется SHA-256 исходного массива; finalize проверяет неизменность входа до discovery и перед записью roots. Metadata копируется через JSON snapshot. Вызывающая сторона обязана не модифицировать input arrays во время finalize; hash checks не заменяют синхронизацию с конкурентной записью в массивы.
-- F2 discovery ограничивает блоки (по умолчанию 32 768), общий вход (16 GiB), число candidate pairs, candidate scan bytes и число кандидатов на блок, но строит in-memory block list и hash/LSH indexes; это не bounded-memory streaming.
+- F2 discovery ограничивает блоки (по умолчанию 32 768), общий вход (16 GiB; hard cap 1 TiB), число candidate pairs, candidate scan bytes и число кандидатов на блок. Safetensors builder динамически масштабирует лимиты блоков/байтов по размеру source. При этом block list и hash/LSH indexes остаются in-memory.
 - Первая версия создаёт один snapshot/version; append versions, branching, cross-archive source refs и external anchors не реализованы.
 - Разрешены только identity и transpose_2d. Нет affine floating-point transforms, low-rank/SVD, sparse residuals или quantized residuals.
 - DOMAIN_REF пока не выполняет native matrix compute. Runtime восстанавливает нужные bytes/region и передаёт их обычному оператору.
 - Полный manifest/index/write-size accounting и глобальная оптимизация зависимостей остаются открытыми.
-- Writer создаёт временный payload spool и финальный archive atomically via replace, но процессный peak RAM не ограничивает; он зависит от исходных NumPy массивов, списка block views и discovery indexes.
-- CLI пока не имеет отдельной команды build-rfsrf2; writer доступен через Python API модуля recursive_family.
+- Safetensors builder требует временного дискового mmap-spool примерно размера исходных несжатых тензоров; при недостатке свободного места сборка остановится. RAM не содержит полной копии checkpoint, но индекс и block metadata остаются in-memory, поэтому peak process RAM растёт с числом блоков.
+- CLI команда build-rfsrf2 добавлена; append/branching и настройки глобального graph optimizer пока не предусмотрены.
 
 ### API прототипа
 
-Пример ниже — только интерфейсный образец; он не запускался:
+Примеры интерфейса; не запускались в рамках статического review:
 
 ~~~~python
 from rfs2 import (
     RFSRecursiveFamilyV2Writer,
     RFSRecursiveFamilyReader,
+    build_rfsrf2_from_safetensors,
 )
 
-with RFSRecursiveFamilyV2Writer(
+# Disk-backed import from one Safetensors checkpoint.
+report = build_rfsrf2_from_safetensors(
+    "model.safetensors",
     "model.rfsrf",
-    version="base",
-    object_id="checkpoint-A",
-    leaf_bytes=1024 * 1024,
-) as writer:
-    writer.add_tensor(
-        "layer.0.weight",
-        weight_array,
-        block_shape=(128, 128),
-    )
-    build_report = writer.finalize()
+    leaf_bytes=8 * 1024 * 1024,
+)
 
 with RFSRecursiveFamilyReader("model.rfsrf") as reader:
     restored = reader.read_tensor("base", "layer.0.weight")
+
+# In-memory array path remains available for smaller inputs.
+with RFSRecursiveFamilyV2Writer(
+    "small-model.rfsrf",
+    version="base",
+    object_id="checkpoint-A",
+) as writer:
+    writer.add_tensor("layer.0.weight", weight_array)
+    build_report = writer.finalize()
 ~~~~
 
-Для BF16 можно передать 16-битный integer array с исходными bit patterns и dtype="BF16"; числовое преобразование значений не выполняется.
+CLI:
+~~~~bash
+python -m rfs2.recursive_family build-rfsrf2 \
+  --source model.safetensors \
+  --output model.rfsrf \
+  --leaf-mib 8 \
+  --chunk-mib 4
+~~~~
+
+Для BF16 adapter сохраняет исходные 16-bit bit patterns без числового преобразования. Scalar tensors также сохраняются как rank-0 tensors. Safetensors путь требует временное место на диске примерно под весь uncompressed tensor payload.
 
 ### Evidence boundary
 
