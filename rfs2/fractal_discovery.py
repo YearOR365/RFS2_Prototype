@@ -26,6 +26,7 @@ from .recursive_family import (
     _NP_DTYPE_BY_NAME,
     _iter_recursive_leaf_regions,
     _raw_from_safetensors_region,
+    _validate_version_label as _validate_family_version_label,
 )
 from .w16_recursive_codec import _best_leaf, lowrank_patch_probe
 
@@ -53,6 +54,7 @@ class FractalBlock:
             raise ValueError("object_id must be a non-empty string")
         if not isinstance(self.version_id, str) or not self.version_id:
             raise ValueError("version_id must be a non-empty string")
+        _validate_family_version_label(self.version_id)
         if not isinstance(self.tensor_name, str):
             raise TypeError("tensor_name must be a string")
         if not isinstance(self.group, str):
