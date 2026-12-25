@@ -772,6 +772,644 @@ def build_recursive_family_from_safetensors(
     return report
 
 
+
+
+RFSRF2_MAGIC = b"RFSRF2\r\n"
+RFSRF2_VERSION = "2.0"
+
+
+class RFSRecursiveFamilyV2Writer:
+    """Build an RFSRF2 snapshot using exact DOMAIN_REF dependencies.
+
+    This first writer is an offline, in-memory model builder. It accepts NumPy
+    tensors, creates bounded block views, discovers source candidates, then
+    writes one immutable version graph. It does not modify input arrays.
+    """
+
+    def __init__(
+        self,
+        output_path: str | os.PathLike[str],
+        *,
+        version: str = "model",
+        object_id: str = "model",
+        model_metadata: dict[str, Any] | None = None,
+        leaf_bytes: int = 1024 * 1024,
+        deflate_level: int = 6,
+        overwrite: bool = False,
+        discovery_config: Any | None = None,
+    ) -> None:
+        if leaf_bytes <= 0 or not 0 <= deflate_level <= 9:
+            raise ValueError("leaf_bytes must be positive and deflate_level must be in [0, 9]")
+        self.output_path = Path(output_path)
+        self.output_path.parent.mkdir(parents=True, exist_ok=True)
+        if self.output_path.exists() and not overwrite:
+            raise FileExistsError(f"Refusing to overwrite existing archive: {self.output_path}")
+        self.version = _validate_version_label(version)
+        self.object_id = _validate_version_label(object_id)
+        self.model_metadata = {} if model_metadata is None else dict(model_metadata)
+        json.dumps(self.model_metadata, ensure_ascii=False, allow_nan=False)
+        self.leaf_bytes = int(leaf_bytes)
+        self.deflate_level = int(deflate_level)
+        self.overwrite = bool(overwrite)
+
+        if discovery_config is None:
+            from .fractal_discovery import DiscoveryConfig
+            discovery_config = DiscoveryConfig(
+                max_block_bytes=self.leaf_bytes,
+                max_approximate_block_bytes=min(self.leaf_bytes, 8 * 1024 * 1024),
+                max_relative_l2=None,
+                allow_approximate=False,
+            )
+        self.discovery_config = discovery_config
+
+        fd, payload_name = tempfile.mkstemp(
+            prefix=f".{self.output_path.name}.rfsrf2-payload-",
+            suffix=".tmp",
+            dir=str(self.output_path.parent),
+        )
+        self._payload_tmp = Path(payload_name)
+        self._payload = os.fdopen(fd, "w+b")
+        self._tensor_inputs: dict[str, tuple[np.ndarray, tuple[int, ...]]] = {}
+        self.nodes: dict[str, dict[str, Any]] = {}
+        self.tensors: list[dict[str, Any]] = []
+        self._next_node = 0
+        self._leaf_dedup: dict[tuple[str, tuple[int, ...], str], str] = {}
+        self._node_depth: dict[str, int] = {}
+        self._finalized = False
+        self.stats: dict[str, Any] = {
+            "tensor_count": 0,
+            "block_count": 0,
+            "discovery_candidate_count": 0,
+            "selected_domain_ref_count": 0,
+            "zero_residual_domain_ref_count": 0,
+            "exact_residual_domain_ref_count": 0,
+            "standalone_block_count": 0,
+            "leaf_node_count": 0,
+            "split_node_count": 0,
+            "ref_node_count": 0,
+            "payload_bytes": 0,
+        }
+
+    def _ensure_open(self) -> None:
+        if self._finalized or self._payload.closed:
+            raise RuntimeError("RFSRF2 writer is no longer open")
+
+    def _new_id(self) -> str:
+        self._next_node += 1
+        return f"n{self._next_node:09d}"
+
+    @staticmethod
+    def _json_node_cost(node_id: str, node: dict[str, Any]) -> int:
+        key_bytes = json.dumps(node_id, ensure_ascii=False).encode("utf-8")
+        value_bytes = json.dumps(
+            node, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        ).encode("utf-8")
+        return len(key_bytes) + 1 + len(value_bytes) + 1
+
+    def _preview_leaf(
+        self,
+        raw: bytes,
+        shape: tuple[int, ...],
+        dtype: str,
+        itemsize: int,
+    ) -> tuple[dict[str, Any], bytes, int]:
+        raw_hash = _sha256(raw)
+        key = (dtype, shape, raw_hash)
+        node_id = f"n{self._next_node + 1:09d}"
+        existing = self._leaf_dedup.get(key)
+        if existing is not None:
+            node = {
+                "op": "ref",
+                "shape": list(shape),
+                "dtype": dtype,
+                "itemsize": itemsize,
+                "target": existing,
+            }
+            return node, b"", self._json_node_cost(node_id, node)
+
+        encoded, descriptor = _best_leaf(raw, shape, itemsize, self.deflate_level)
+        if _decode_encoded_leaf(encoded, descriptor, shape, itemsize) != raw:
+            raise ValueError("RFSRF2 internal leaf encode/decode exactness check failed")
+        node = {
+            "op": "leaf",
+            "shape": list(shape),
+            "dtype": dtype,
+            "itemsize": itemsize,
+            "offset": int(self._payload.tell()),
+            "stored_size": len(encoded),
+            "storage": descriptor["storage"],
+            "transform": descriptor["transform"],
+            "raw_size": len(raw),
+            "raw_sha256": descriptor["raw_sha256"],
+            "raw_crc32": int(descriptor["raw_crc32"]),
+        }
+        return node, encoded, len(encoded) + self._json_node_cost(node_id, node)
+
+    def _store_leaf(
+        self,
+        raw: bytes,
+        shape: tuple[int, ...],
+        dtype: str,
+        itemsize: int,
+    ) -> str:
+        self._ensure_open()
+        if not raw:
+            raise ValueError("RFSRF2 does not store empty leaf payloads")
+        raw_hash = _sha256(raw)
+        key = (dtype, shape, raw_hash)
+        node_id = self._new_id()
+        existing = self._leaf_dedup.get(key)
+        if existing is not None:
+            self.nodes[node_id] = {
+                "op": "ref",
+                "shape": list(shape),
+                "dtype": dtype,
+                "itemsize": itemsize,
+                "target": existing,
+            }
+            self._node_depth[node_id] = self._node_depth[existing] + 1
+            self.stats["ref_node_count"] += 1
+            if self._node_depth[node_id] > MAX_GRAPH_DEPTH:
+                raise ValueError("RFSRF2 REF exceeds maximum graph depth")
+            return node_id
+
+        encoded, descriptor = _best_leaf(raw, shape, itemsize, self.deflate_level)
+        decoded = _decode_encoded_leaf(encoded, descriptor, shape, itemsize)
+        if decoded != raw:
+            raise ValueError("RFSRF2 leaf failed its exact encode/decode contract")
+        offset = int(self._payload.tell())
+        self._payload.write(encoded)
+        self.nodes[node_id] = {
+            "op": "leaf",
+            "shape": list(shape),
+            "dtype": dtype,
+            "itemsize": itemsize,
+            "offset": offset,
+            "stored_size": len(encoded),
+            "storage": descriptor["storage"],
+            "transform": descriptor["transform"],
+            "raw_size": len(raw),
+            "raw_sha256": descriptor["raw_sha256"],
+            "raw_crc32": int(descriptor["raw_crc32"]),
+        }
+        self._node_depth[node_id] = 0
+        self._leaf_dedup[key] = node_id
+        self.stats["leaf_node_count"] += 1
+        return node_id
+
+    def _preview_domain_cost(
+        self,
+        target: Any,
+        source: Any,
+        source_node: str,
+        transform: str,
+        target_raw: bytes,
+        source_raw: bytes,
+        residual_raw: bytes,
+        dtype: str,
+        itemsize: int,
+    ) -> tuple[int, dict[str, Any], dict[str, Any] | None, bytes]:
+        shape = tuple(int(x) for x in target.values.shape)
+        residual_node_preview: dict[str, Any] | None = None
+        residual_encoded = b""
+        residual_cost = 0
+        residual_id = None
+        if any(residual_raw):
+            residual_node_preview, residual_encoded, residual_cost = self._preview_leaf(
+                residual_raw, shape, dtype, itemsize
+            )
+            residual_id = f"n{self._next_node + 1:09d}"
+        node = {
+            "op": "domain_ref",
+            "shape": list(shape),
+            "dtype": dtype,
+            "itemsize": itemsize,
+            "source_node": source_node,
+            "source_locator": source.reference(),
+            "transform": transform,
+            "residual_node": residual_id,
+            "source_sha256": _sha256(source_raw),
+            "target_sha256": _sha256(target_raw),
+        }
+        domain_id = f"n{self._next_node + (2 if residual_node_preview is not None else 1):09d}"
+        domain_cost = self._json_node_cost(domain_id, node)
+        return domain_cost + residual_cost, node, residual_node_preview, residual_encoded
+
+    def _store_domain_ref(
+        self,
+        target: Any,
+        source: Any,
+        source_node: str,
+        transform: str,
+        target_raw: bytes,
+        source_raw: bytes,
+        residual_raw: bytes,
+        dtype: str,
+        itemsize: int,
+    ) -> str:
+        residual_node = None
+        if any(residual_raw):
+            residual_node = self._store_leaf(
+                residual_raw, tuple(int(x) for x in target.values.shape), dtype, itemsize
+            )
+        node_id = self._new_id()
+        node = {
+            "op": "domain_ref",
+            "shape": [int(x) for x in target.values.shape],
+            "dtype": dtype,
+            "itemsize": itemsize,
+            "source_node": source_node,
+            "source_locator": source.reference(),
+            "transform": transform,
+            "residual_node": residual_node,
+            "source_sha256": _sha256(source_raw),
+            "target_sha256": _sha256(target_raw),
+        }
+        child_depths = [self._node_depth[source_node]]
+        if residual_node is not None:
+            child_depths.append(self._node_depth[residual_node])
+        depth = max(child_depths) + 1
+        if depth > MAX_GRAPH_DEPTH:
+            raise ValueError("RFSRF2 DOMAIN_REF exceeds maximum graph depth")
+        self.nodes[node_id] = node
+        self._node_depth[node_id] = depth
+        self.stats["selected_domain_ref_count"] += 1
+        if residual_node is None:
+            self.stats["zero_residual_domain_ref_count"] += 1
+        else:
+            self.stats["exact_residual_domain_ref_count"] += 1
+        return node_id
+
+    def _encode_block(
+        self,
+        block: Any,
+        block_order: int,
+        block_by_id: dict[str, Any],
+        block_order_by_id: dict[str, int],
+        node_by_block: dict[str, str],
+        candidates_by_target: dict[str, list[dict[str, Any]]],
+    ) -> str:
+        array = np.ascontiguousarray(block.values)
+        shape = tuple(int(x) for x in array.shape)
+        dtype = _numpy_dtype_name(array.dtype)
+        itemsize = int(array.dtype.itemsize)
+        target_raw = memoryview(array).cast("B").tobytes()
+        baseline_node, baseline_encoded, baseline_cost = self._preview_leaf(
+            target_raw, shape, dtype, itemsize
+        )
+        best_choice: tuple[int, int, str, Any, str, bytes, bytes] | None = None
+
+        for candidate in candidates_by_target.get(block.block_id, ()):
+            if candidate.get("mode") != "LOSSLESS_DOMAIN_REF":
+                continue
+            source_ref = candidate.get("source")
+            if not isinstance(source_ref, dict):
+                continue
+            source_id = source_ref.get("block_id")
+            if not isinstance(source_id, str) or source_id not in block_by_id:
+                continue
+            source_order = block_order_by_id[source_id]
+            if source_order >= block_order:
+                continue
+            source_node = node_by_block.get(source_id)
+            if source_node is None:
+                continue
+            source = block_by_id[source_id]
+            transform_name = candidate.get("transform")
+            if transform_name == "identity":
+                transformed_array = np.ascontiguousarray(source.values)
+                transform = "identity"
+            elif transform_name == "transpose" and source.values.ndim == 2:
+                transformed_array = np.ascontiguousarray(source.values.T)
+                transform = "transpose_2d"
+            else:
+                continue
+            if tuple(transformed_array.shape) != shape or transformed_array.dtype != array.dtype:
+                continue
+            source_array = np.ascontiguousarray(source.values)
+            source_raw = memoryview(source_array).cast("B").tobytes()
+            transformed_raw = memoryview(transformed_array).cast("B").tobytes()
+            residual_raw = bytes(a ^ b for a, b in zip(transformed_raw, target_raw))
+            candidate_cost, _, _, _ = self._preview_domain_cost(
+                block, source, source_node, transform, target_raw, source_raw,
+                residual_raw, dtype, itemsize,
+            )
+            source_depth = self._node_depth[source_node]
+            tie_key = (candidate_cost, source_depth, source_order)
+            if candidate_cost < baseline_cost and (
+                best_choice is None or tie_key < best_choice[:3]
+            ):
+                best_choice = (
+                    candidate_cost, source_depth, source_order, source,
+                    transform, source_raw, residual_raw,
+                )
+
+        if best_choice is None:
+            self.stats["standalone_block_count"] += 1
+            return self._store_leaf(target_raw, shape, dtype, itemsize)
+
+        _, _, source_order, source, transform, source_raw, residual_raw = best_choice
+        source_node = node_by_block[source.block_id]
+        node_id = self._store_domain_ref(
+            block, source, source_node, transform, target_raw, source_raw,
+            residual_raw, dtype, itemsize,
+        )
+        return node_id
+
+    def _split_node(
+        self,
+        bounds: tuple[tuple[int, int], ...],
+        axis: int,
+        midpoint_global: int,
+        left_node: str,
+        right_node: str,
+        dtype: str,
+        itemsize: int,
+    ) -> str:
+        shape = tuple(stop - start for start, stop in bounds)
+        midpoint = midpoint_global - bounds[axis][0]
+        if midpoint <= 0 or midpoint >= shape[axis]:
+            raise ValueError("Invalid RFSRF2 tensor-root split boundary")
+        left_shape = list(shape)
+        right_shape = list(shape)
+        left_shape[axis] = midpoint
+        right_shape[axis] -= midpoint
+        node_id = self._new_id()
+        depth = max(self._node_depth[left_node], self._node_depth[right_node]) + 1
+        if depth > MAX_GRAPH_DEPTH:
+            raise ValueError("RFSRF2 tensor root exceeds maximum graph depth")
+        self.nodes[node_id] = {
+            "op": "split",
+            "shape": list(shape),
+            "dtype": dtype,
+            "itemsize": itemsize,
+            "axis": axis,
+            "midpoint": midpoint,
+            "left_shape": left_shape,
+            "right_shape": right_shape,
+            "left": left_node,
+            "right": right_node,
+        }
+        self._node_depth[node_id] = depth
+        self.stats["split_node_count"] += 1
+        return node_id
+
+    def _build_tensor_root(
+        self,
+        shape: tuple[int, ...],
+        dtype: str,
+        itemsize: int,
+        entries: list[tuple[tuple[tuple[int, int], ...], str]],
+    ) -> str:
+        full_bounds = tuple((0, int(dim)) for dim in shape)
+
+        def build(
+            bounds: tuple[tuple[int, int], ...],
+            subset: list[tuple[tuple[tuple[int, int], ...], str]],
+        ) -> str:
+            if len(subset) == 1 and subset[0][0] == bounds:
+                return subset[0][1]
+            for axis, (axis_start, axis_stop) in enumerate(bounds):
+                boundaries = sorted({
+                    region[axis][1]
+                    for region, _ in subset
+                    if axis_start < region[axis][1] < axis_stop
+                })
+                for boundary in boundaries:
+                    left_entries = [
+                        item for item in subset if item[0][axis][1] <= boundary
+                    ]
+                    right_entries = [
+                        item for item in subset if item[0][axis][0] >= boundary
+                    ]
+                    if not left_entries or not right_entries:
+                        continue
+                    if len(left_entries) + len(right_entries) != len(subset):
+                        continue
+                    left_bounds = list(bounds)
+                    right_bounds = list(bounds)
+                    left_bounds[axis] = (axis_start, boundary)
+                    right_bounds[axis] = (boundary, axis_stop)
+                    left_node = build(tuple(left_bounds), left_entries)
+                    right_node = build(tuple(right_bounds), right_entries)
+                    return self._split_node(
+                        bounds, axis, boundary, left_node, right_node, dtype, itemsize
+                    )
+            raise ValueError(
+                "RFSRF2 block regions do not form a complete non-overlapping tensor partition"
+            )
+
+        if not entries:
+            raise ValueError("RFSRF2 cannot encode an empty tensor block set")
+        total_region_elements = sum(
+            _numel(tuple(stop - start for start, stop in region))
+            for region, _ in entries
+        )
+        if total_region_elements != _numel(shape):
+            raise ValueError("RFSRF2 block regions do not cover the logical tensor exactly")
+        return build(full_bounds, entries)
+
+    def add_tensor(
+        self,
+        name: str,
+        array: np.ndarray,
+        *,
+        block_shape: Sequence[int] | None = None,
+    ) -> None:
+        self._ensure_open()
+        if not isinstance(name, str) or not name:
+            raise ValueError("Tensor name must be a non-empty string")
+        if name in self._tensor_inputs:
+            raise ValueError(f"Duplicate logical tensor: {name}")
+        value = np.asarray(array)
+        if value.ndim < 1:
+            raise ValueError("RFSRF2 fractal tensors must have at least one dimension")
+        if value.dtype.kind not in "fiub" or value.dtype.itemsize not in (1, 2, 4, 8):
+            raise TypeError(f"Unsupported RFSRF2 dtype: {value.dtype}")
+        if any(int(dim) <= 0 for dim in value.shape):
+            raise ValueError("RFSRF2 does not yet support zero-length tensor dimensions")
+        if value.dtype.itemsize > 1 and value.dtype.byteorder == ">":
+            value = value.astype(value.dtype.newbyteorder("<"), copy=True)
+        value = np.ascontiguousarray(value)
+        itemsize = int(value.dtype.itemsize)
+        shape = _validate_shape(value.shape)
+        if block_shape is None:
+            target_items = max(1, self.leaf_bytes // itemsize)
+            side = max(1, int(target_items ** (1.0 / len(shape))))
+            clean_block_shape = [min(int(dim), side) for dim in shape]
+            while math.prod(clean_block_shape) > target_items:
+                axis = max(range(len(clean_block_shape)), key=lambda index: clean_block_shape[index])
+                clean_block_shape[axis] -= 1
+            block_shape_tuple = tuple(clean_block_shape)
+        else:
+            block_shape_tuple = tuple(block_shape)
+            if len(block_shape_tuple) != len(shape):
+                raise ValueError("block_shape rank must match tensor rank")
+            for dim in block_shape_tuple:
+                if isinstance(dim, bool) or not isinstance(dim, int) or dim <= 0:
+                    raise ValueError("block_shape dimensions must be positive integers")
+            if math.prod(block_shape_tuple) * itemsize > self.leaf_bytes:
+                raise ValueError("block_shape must not exceed leaf_bytes")
+        self._tensor_inputs[name] = (value, block_shape_tuple)
+
+    def finalize(self) -> dict[str, Any]:
+        self._ensure_open()
+        from .fractal_discovery import FractalPatternDiscoverer, iter_tensor_blocks
+
+        blocks: list[Any] = []
+        blocks_by_tensor: dict[str, list[Any]] = {}
+        for tensor_name, (array, block_shape) in self._tensor_inputs.items():
+            tensor_blocks = list(iter_tensor_blocks(
+                {tensor_name: array},
+                block_shape=block_shape,
+                object_id=self.object_id,
+                version_id=self.version,
+                group=tensor_name,
+            ))
+            blocks.extend(tensor_blocks)
+            blocks_by_tensor[tensor_name] = tensor_blocks
+
+        discovery_report = FractalPatternDiscoverer(self.discovery_config).discover(blocks)
+        candidates_by_target: dict[str, list[dict[str, Any]]] = {}
+        for candidate in discovery_report["candidates"]:
+            target_id = candidate.get("target", {}).get("block_id")
+            if isinstance(target_id, str):
+                candidates_by_target.setdefault(target_id, []).append(candidate)
+
+        block_by_id = {block.block_id: block for block in blocks}
+        block_order_by_id = {block.block_id: index for index, block in enumerate(blocks)}
+        node_by_block: dict[str, str] = {}
+        regions_by_tensor: dict[str, list[tuple[tuple[tuple[int, int], ...], str]]] = {
+            name: [] for name in self._tensor_inputs
+        }
+
+        for block_order, block in enumerate(blocks):
+            node_id = self._encode_block(
+                block, block_order, block_by_id, block_order_by_id,
+                node_by_block, candidates_by_target,
+            )
+            node_by_block[block.block_id] = node_id
+            regions_by_tensor[block.tensor_name].append((block.region, node_id))
+            self.stats["block_count"] += 1
+
+        for tensor_name, (array, _) in self._tensor_inputs.items():
+            dtype = _numpy_dtype_name(array.dtype)
+            shape = tuple(int(x) for x in array.shape)
+            itemsize = int(array.dtype.itemsize)
+            root = self._build_tensor_root(
+                shape, dtype, itemsize, regions_by_tensor[tensor_name]
+            )
+            raw = memoryview(array).cast("B")
+            self.tensors.append({
+                "name": tensor_name,
+                "dtype": dtype,
+                "shape": list(shape),
+                "nbytes": int(array.nbytes),
+                "roots": {self.version: root},
+                "sha256": {self.version: _sha256(raw)},
+            })
+            self.stats["tensor_count"] += 1
+
+        self.stats["payload_bytes"] = int(self._payload.tell())
+        self.stats["discovery_candidate_count"] = int(
+            discovery_report["summary"]["candidate_count"]
+        )
+        payload_bytes = int(self._payload.tell())
+        manifest = {
+            "format": "RFS-RECURSIVE-FAMILY",
+            "version": RFSRF2_VERSION,
+            "format_capabilities": ["DOMAIN_REF", "TRANSPOSE_2D"],
+            "model": self.model_metadata,
+            "versions": {
+                self.version: {"parent": None, "role": "model"}
+            },
+            "leaf_bytes": self.leaf_bytes,
+            "deflate_level": self.deflate_level,
+            "tensors": self.tensors,
+            "nodes": self.nodes,
+            "payload_bytes": payload_bytes,
+            "build_stats": self.stats,
+        }
+        manifest_bytes = json.dumps(
+            manifest, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        ).encode("utf-8")
+        if len(manifest_bytes) > MAX_MANIFEST_BYTES:
+            self.close()
+            raise ValueError(f"RFSRF2 manifest exceeds {MAX_MANIFEST_BYTES} bytes")
+
+        fd, temp_name = tempfile.mkstemp(
+            prefix=f".{self.output_path.name}.rfsrf2-build-",
+            suffix=".tmp",
+            dir=str(self.output_path.parent),
+        )
+        temp_path = Path(temp_name)
+        try:
+            if self.output_path.exists() and not self.overwrite:
+                raise FileExistsError(f"Refusing to overwrite existing archive: {self.output_path}")
+            digest = hashlib.sha256()
+            with os.fdopen(fd, "wb") as output:
+                header = HEADER.pack(RFSRF2_MAGIC, len(manifest_bytes))
+                output.write(header)
+                output.write(manifest_bytes)
+                digest.update(header)
+                digest.update(manifest_bytes)
+                self._payload.flush()
+                self._payload.seek(0)
+                while True:
+                    chunk = self._payload.read(4 * 1024 * 1024)
+                    if not chunk:
+                        break
+                    output.write(chunk)
+                    digest.update(chunk)
+                output.write(digest.digest())
+                output.flush()
+                os.fsync(output.fileno())
+            self._payload.close()
+            if self.output_path.exists() and not self.overwrite:
+                raise FileExistsError(f"Refusing to overwrite existing archive: {self.output_path}")
+            os.replace(temp_path, self.output_path)
+        except Exception:
+            try:
+                temp_path.unlink(missing_ok=True)
+            finally:
+                self.close()
+            raise
+        finally:
+            if not self._payload.closed:
+                self._payload.close()
+            self._payload_tmp.unlink(missing_ok=True)
+
+        self._finalized = True
+        file_bytes = self.output_path.stat().st_size
+        return {
+            "ok": True,
+            "format": "RFSRF2",
+            "output": str(self.output_path),
+            "file_bytes": file_bytes,
+            "manifest_bytes": len(manifest_bytes),
+            "payload_bytes": payload_bytes,
+            **self.stats,
+            "archive_sha256": _file_sha256(self.output_path),
+            "discovery_summary": discovery_report["summary"],
+        }
+
+    def close(self) -> None:
+        try:
+            if not self._payload.closed:
+                self._payload.close()
+        finally:
+            self._payload_tmp.unlink(missing_ok=True)
+
+    def __enter__(self) -> "RFSRecursiveFamilyV2Writer":
+        self._ensure_open()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if not self._finalized:
+            self.close()
+
+
 class RFSRecursiveFamilyReader:
     """Random-access reader for RFS Recursive Family Graph archives."""
 
