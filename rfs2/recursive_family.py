@@ -45,6 +45,7 @@ FOOTER_SIZE = 32
 FORMAT_VERSION = 1
 MAX_MANIFEST_BYTES = 128 * 1024 * 1024
 MAX_GRAPH_DEPTH = 128
+MAX_RFSRF2_DEPENDENCY_DEPTH = 64
 MAX_GRAPH_NODES = 2_000_000
 MAX_RFSRF2_LEAF_BYTES = 64 * 1024 * 1024
 
@@ -1083,8 +1084,10 @@ class RFSRecursiveFamilyV2Writer:
                 if existing_residual is not None else 1
             )
         prospective_depth = max(source_depth, residual_depth) + 1
-        if prospective_depth > MAX_GRAPH_DEPTH:
-            raise ValueError("RFSRF2 DOMAIN_REF exceeds maximum graph depth")
+        if prospective_depth > MAX_RFSRF2_DEPENDENCY_DEPTH:
+            raise ValueError(
+                "RFSRF2 DOMAIN_REF dependency chain exceeds reserved depth budget"
+            )
         required_nodes = 2 if any(residual_raw) else 1
         if self._next_node + required_nodes > MAX_GRAPH_NODES:
             raise ValueError(f"RFSRF2 node count would exceed {MAX_GRAPH_NODES}")
