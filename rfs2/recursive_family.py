@@ -802,11 +802,14 @@ class RFSRecursiveFamilyV2Writer:
         overwrite: bool = False,
         discovery_config: Any | None = None,
     ) -> None:
-        if not 0 < leaf_bytes <= MAX_RFSRF2_LEAF_BYTES or not 0 <= deflate_level <= 9:
+        if (isinstance(leaf_bytes, bool) or not isinstance(leaf_bytes, int)
+                or not 0 < leaf_bytes <= MAX_RFSRF2_LEAF_BYTES):
             raise ValueError(
-                f"leaf_bytes must be in [1, {MAX_RFSRF2_LEAF_BYTES}] and "
-                "deflate_level must be in [0, 9]"
+                f"leaf_bytes must be an integer in [1, {MAX_RFSRF2_LEAF_BYTES}]"
             )
+        if (isinstance(deflate_level, bool) or not isinstance(deflate_level, int)
+                or not 0 <= deflate_level <= 9):
+            raise ValueError("deflate_level must be an integer in [0, 9]")
         self.output_path = Path(output_path)
         self.output_path.parent.mkdir(parents=True, exist_ok=True)
         if self.output_path.exists() and not overwrite:
@@ -1523,6 +1526,10 @@ class RFSRecursiveFamilyReader:
             object_id = self.manifest.get("object_id")
             if not isinstance(object_id, str) or not object_id:
                 self.close(); raise ValueError("RFSRF2 object_id is missing or invalid")
+            leaf_bytes = self.manifest.get("leaf_bytes")
+            if (isinstance(leaf_bytes, bool) or not isinstance(leaf_bytes, int)
+                    or not 0 < leaf_bytes <= MAX_RFSRF2_LEAF_BYTES):
+                self.close(); raise ValueError("RFSRF2 leaf_bytes is missing or outside allowed limits")
         self.data_offset = HEADER.size + manifest_size
         raw_nodes = self.manifest.get("nodes")
         raw_versions = self.manifest.get("versions")
