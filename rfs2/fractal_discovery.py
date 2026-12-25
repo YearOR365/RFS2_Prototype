@@ -88,7 +88,10 @@ class FractalBlock:
         if not self.tensor_name:
             object.__setattr__(self, "tensor_name", self.block_id)
         clean_region: list[tuple[int, int]] = []
-        for pair in self.region:
+        raw_region = self.region
+        if not raw_region and array.ndim:
+            raw_region = tuple((0, int(dim)) for dim in array.shape)
+        for pair in raw_region:
             if len(pair) != 2:
                 raise ValueError("Each region axis must be a (start, stop) pair")
             start, stop = pair
@@ -990,11 +993,11 @@ class FractalPatternDiscoverer:
                 "Input block ordering is a topological source policy; sources must precede targets.",
                 "Approximate candidates are encoder-ineligible until an explicit error budget is supplied.",
                 "Exact leaf and XOR residual sizes use the current W16 best-leaf helper; approximate FP16/INT8 residuals use zlib estimates, and full archive/index overhead remains estimated.",
-                "Sparse residual density and estimated COO bytes are diagnostics only; no sparse payload is encoded. Low-rank analysis remains the separate W16.0 lowrank_patch_probe path.",
+                "Sparse residual density and estimated COO bytes are diagnostics only; no sparse payload is encoded.",
+                "The W16.0 lowrank_patch_probe remains a separate analysis command and is not automatically run by FractalPatternDiscoverer.",
                 "A DOMAIN_REF relation does not by itself reduce matrix FLOPs or inference latency.",
                 "Fingerprint search is approximate and may miss candidates; configured limits are reported.",
                 "All discovery source blocks remain addressable until the pass completes; max_total_input_bytes bounds this retained input, not process RSS.",
-                "The W16.0 lowrank_patch_probe remains a separate analysis command and is not automatically run by FractalPatternDiscoverer.",
             ],
         }
 
