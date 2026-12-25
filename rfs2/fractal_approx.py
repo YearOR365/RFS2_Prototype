@@ -836,12 +836,7 @@ def apply_approximate_linear(
             )
         rows = _payload(payloads, residual["rows_key"], "residual.rows_key")
         cols = _payload(payloads, residual["cols_key"], "residual.cols_key")
-        values = np.asarray(
-            _payload(payloads, residual["values_key"], "residual.values_key"),
-            dtype=compute_dtype,
-        )
-        if not np.isfinite(values).all():
-            raise ValueError("Sparse residual values contain non-finite values")
+        values = _payload(payloads, residual["values_key"], "residual.values_key")
         row_scratch_bytes = batch * compute_itemsize
         if (source_staging_bytes + source_compute_bytes + input_compute_bytes
                 + row_scratch_bytes > max_scratch_bytes):
@@ -2164,9 +2159,7 @@ def apply_approximate_linear_group(
                 output[row_index] += row_contribution
             del row_contribution
         elif bias_mode == "output_channel":
-            bias = np.asarray(
-                payloads[affine["bias_key"]], dtype=compute_dtype
-            )
+            bias = payloads[affine["bias_key"]]
             row_contribution = np.empty((batch,), dtype=compute_dtype)
             for row_index in range(rows):
                 np.multiply(bias[row_index], input_sum, out=row_contribution)
