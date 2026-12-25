@@ -120,8 +120,8 @@ def _validate_shape(shape: Sequence[int]) -> tuple[int, ...]:
 
 
 def _validate_rfsrf2_shape(shape: Any, label: str) -> tuple[int, ...]:
-    if not isinstance(shape, list) or not shape or len(shape) > 16:
-        raise ValueError(f"RFSRF2 {label} must be a non-empty shape list of rank <= 16")
+    if not isinstance(shape, list) or len(shape) > 16:
+        raise ValueError(f"RFSRF2 {label} must be a shape list of rank <= 16")
     if any(
         isinstance(dim, bool) or not isinstance(dim, int) or dim <= 0
         for dim in shape
@@ -1310,8 +1310,8 @@ class RFSRecursiveFamilyV2Writer:
         if name in self._tensor_inputs:
             raise ValueError(f"Duplicate logical tensor: {name}")
         value = np.asarray(array)
-        if value.ndim < 1:
-            raise ValueError("RFSRF2 fractal tensors must have at least one dimension")
+        if value.ndim > 16:
+            raise ValueError("RFSRF2 supports tensor ranks up to 16")
         if value.dtype.kind not in "fiub" or value.dtype.itemsize not in (1, 2, 4, 8):
             raise TypeError(f"Unsupported RFSRF2 dtype: {value.dtype}")
         if any(int(dim) <= 0 for dim in value.shape):
@@ -1338,13 +1338,16 @@ class RFSRecursiveFamilyV2Writer:
             )
         shape = _validate_shape(value.shape)
         if block_shape is None:
-            target_items = max(1, self.leaf_bytes // itemsize)
-            side = max(1, int(target_items ** (1.0 / len(shape))))
-            clean_block_shape = [min(int(dim), side) for dim in shape]
-            while math.prod(clean_block_shape) > target_items:
-                axis = max(range(len(clean_block_shape)), key=lambda index: clean_block_shape[index])
-                clean_block_shape[axis] -= 1
-            block_shape_tuple = tuple(clean_block_shape)
+            if not shape:
+                block_shape_tuple = ()
+            else:
+                target_items = max(1, self.leaf_bytes // itemsize)
+                side = max(1, int(target_items ** (1.0 / len(shape))))
+                clean_block_shape = [min(int(dim), side) for dim in shape]
+                while math.prod(clean_block_shape) > target_items:
+                    axis = max(range(len(clean_block_shape)), key=lambda index: clean_block_shape[index])
+                    clean_block_shape[axis] -= 1
+                block_shape_tuple = tuple(clean_block_shape)
         else:
             block_shape_tuple = tuple(block_shape)
             if len(block_shape_tuple) != len(shape):
@@ -1352,7 +1355,7 @@ class RFSRecursiveFamilyV2Writer:
             for dim in block_shape_tuple:
                 if isinstance(dim, bool) or not isinstance(dim, int) or dim <= 0:
                     raise ValueError("block_shape dimensions must be positive integers")
-            if math.prod(block_shape_tuple) * itemsize > self.leaf_bytes:
+            if block_shape_tuple and math.prod(block_shape_tuple) * itemsize > self.leaf_bytes:
                 raise ValueError("block_shape must not exceed leaf_bytes")
         snapshot_sha256 = _sha256(memoryview(value).cast("B"))
         self._tensor_inputs[name] = (
