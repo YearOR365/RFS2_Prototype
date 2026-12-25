@@ -306,7 +306,8 @@ RFSRF1 writer/reader semantics сохранены в том же модуле. �
 - [x] RFSRF2 snapshot writer с узлами SPLIT/LEAF/REF/DOMAIN_REF.
 - [x] Exact bytewise XOR residual; zero residual represented by null.
 - [x] identity и transpose_2d byte-preserving transforms.
-- [x] Candidate cost повторно пересчитывается через текущий W16 _best_leaf; сравнивается фактический leaf payload и предварительно сериализованный JSON-entry cost узлов. Полный manifest/index/write-size cost пока не рассчитывается.
+- [x] Candidate cost повторно пересчитывается через текущий W16 _best_leaf; сравнивается фактический residual/leaf payload и сериализованный marginal JSON-entry cost новых узлов. Fixed manifest fields и уже записанные source nodes общие для сравниваемых вариантов; глобальный graph optimizer не выполняется.
+- [x] Final build report выполняет точный file-size reconciliation: header + manifest + payload + footer = физический file size. Отдельно сообщает node_descriptor_bytes, fixed_manifest_bytes, storage_ratio и space_savings относительно исходных logical tensor bytes.
 - [x] Reader validates source/residual nodes, dtype/shape, declared/known capabilities, canonical block_id derived from object/version/tensor/region, tensor roots, source locator to exact tensor/version/region node mapping, DAG depth, node order, reachability and orphan nodes.
 - [x] Reader.iter_tensor_blocks() emits row-major C-contiguous tiles bounded by max_block_bytes, splitting oversized rows along an inner axis.
 - [x] Existing stream_linear_from_chunks consumer correctly accepts fragments that split rows; its carry buffer can grow to one full row plus the next tile, so wide layers may exceed max_block_bytes without materializing the full matrix.
@@ -329,7 +330,7 @@ RFSRF1 writer/reader semantics сохранены в том же модуле. �
 - Первая версия создаёт один snapshot/version; append versions, branching, cross-archive source refs и external anchors не реализованы.
 - Разрешены только identity и transpose_2d. Нет affine floating-point transforms, low-rank/SVD, sparse residuals или quantized residuals.
 - DOMAIN_REF пока не выполняет native matrix compute. Runtime восстанавливает нужные bytes/region и передаёт их обычному оператору.
-- Полный manifest/index/write-size accounting и глобальная оптимизация зависимостей остаются открытыми.
+- Local candidate ranking остаётся greedy и использует точный marginal cost новых node entries/payload; глобальное сравнение альтернативных графов, shared-source lifetime и поиск оптимального source pool остаются открытыми. Final archive accounting уже точный и включает полный manifest/header/payload/footer.
 - Safetensors builder требует временного дискового mmap-spool примерно размера исходных несжатых тензоров; при недостатке свободного места сборка остановится. RAM не содержит полной копии checkpoint, но индекс и block metadata остаются in-memory, поэтому peak process RAM растёт с числом блоков.
 - CLI команда build-rfsrf2 добавлена; append/branching и настройки глобального graph optimizer пока не предусмотрены.
 
