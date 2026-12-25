@@ -934,6 +934,8 @@ class RFSRecursiveFamilyV2Writer:
         self._payload_tmp = Path(payload_name)
         self._payload = os.fdopen(fd, "w+b")
         self._tensor_inputs: dict[str, tuple[np.ndarray, tuple[int, ...], str, str]] = {}
+        self._expected_blocks = 0
+        self._expected_input_bytes = 0
         self.nodes: dict[str, dict[str, Any]] = {}
         self.tensors: list[dict[str, Any]] = []
         self._next_node = 0
@@ -1406,10 +1408,35 @@ class RFSRecursiveFamilyV2Writer:
                     raise ValueError("block_shape dimensions must be positive integers")
             if block_shape_tuple and math.prod(block_shape_tuple) * itemsize > self.leaf_bytes:
                 raise ValueError("block_shape must not exceed leaf_bytes")
+        tile_bytes = math.prod(block_shape_tuple) * itemsize if shape else itemsize
+        if tile_bytes > self.discovery_config.max_block_bytes:
+            raise ValueError(
+                f"Tensor {name!r} tile size {tile_bytes} exceeds Discovery "
+                f"max_block_bytes={self.discovery_config.max_block_bytes}"
+            )
+        tensor_block_count = (
+            math.prod(
+                (dim + block_dim - 1) // block_dim
+                for dim, block_dim in zip(shape, block_shape_tuple)
+            )
+            if shape else 1
+        )
+        if self._expected_blocks + tensor_block_count > self.discovery_config.max_blocks:
+            raise ValueError(
+                f"Adding tensor {name!r} would exceed Discovery "
+                f"max_blocks={self.discovery_config.max_blocks}"
+            )
+        if self._expected_input_bytes + int(value.nbytes) > self.discovery_config.max_total_input_bytes:
+            raise ValueError(
+                "Adding tensor would exceed Discovery max_total_input_bytes="
+                f"{self.discovery_config.max_total_input_bytes}"
+            )
         snapshot_sha256 = _sha256(memoryview(value).cast("B"))
         self._tensor_inputs[name] = (
             value, block_shape_tuple, dtype_name, snapshot_sha256
         )
+        self._expected_blocks += tensor_block_count
+        self._expected_input_bytes += int(value.nbytes)
 
     def finalize(self) -> dict[str, Any]:
         self._ensure_open()
