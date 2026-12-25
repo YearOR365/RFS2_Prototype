@@ -865,7 +865,7 @@ class RFSRecursiveFamilyV2Writer:
         )
         self._payload_tmp = Path(payload_name)
         self._payload = os.fdopen(fd, "w+b")
-        self._tensor_inputs: dict[str, tuple[np.ndarray, tuple[int, ...], str]] = {}
+        self._tensor_inputs: dict[str, tuple[np.ndarray, tuple[int, ...], str, str]] = {}
         self.nodes: dict[str, dict[str, Any]] = {}
         self.tensors: list[dict[str, Any]] = []
         self._next_node = 0
@@ -1324,7 +1324,10 @@ class RFSRecursiveFamilyV2Writer:
                     raise ValueError("block_shape dimensions must be positive integers")
             if math.prod(block_shape_tuple) * itemsize > self.leaf_bytes:
                 raise ValueError("block_shape must not exceed leaf_bytes")
-        self._tensor_inputs[name] = (value, block_shape_tuple, dtype_name)
+        snapshot_sha256 = _sha256(memoryview(value).cast("B"))
+        self._tensor_inputs[name] = (
+            value, block_shape_tuple, dtype_name, snapshot_sha256
+        )
 
     def finalize(self) -> dict[str, Any]:
         self._ensure_open()
@@ -1333,7 +1336,12 @@ class RFSRecursiveFamilyV2Writer:
         from .fractal_discovery import FractalPatternDiscoverer, iter_tensor_blocks
 
         blocks: list[Any] = []
-        for tensor_name, (array, block_shape, _) in self._tensor_inputs.items():
+        for tensor_name, (array, block_shape, _, snapshot_sha256) in self._tensor_inputs.items():
+            if _sha256(memoryview(array).cast("B")) != snapshot_sha256:
+                raise ValueError(
+                    f"Input tensor {tensor_name!r} changed after add_tensor(); "
+                    "keep RFSRF2 inputs immutable until finalize completes"
+                )
             tensor_blocks = list(iter_tensor_blocks(
                 {tensor_name: array},
                 block_shape=block_shape,
@@ -1366,20 +1374,24 @@ class RFSRecursiveFamilyV2Writer:
             regions_by_tensor[block.tensor_name].append((block.region, node_id))
             self.stats["block_count"] += 1
 
-        for tensor_name, (array, _, dtype) in self._tensor_inputs.items():
+        for tensor_name, (array, _, dtype, snapshot_sha256) in self._tensor_inputs.items():
+            raw = memoryview(array).cast("B")
+            if _sha256(raw) != snapshot_sha256:
+                raise ValueError(
+                    f"Input tensor {tensor_name!r} changed during RFSRF2 graph construction"
+                )
             shape = tuple(int(x) for x in array.shape)
             itemsize = int(array.dtype.itemsize)
             root = self._build_tensor_root(
                 shape, dtype, itemsize, regions_by_tensor[tensor_name]
             )
-            raw = memoryview(array).cast("B")
             self.tensors.append({
                 "name": tensor_name,
                 "dtype": dtype,
                 "shape": list(shape),
                 "nbytes": int(array.nbytes),
                 "roots": {self.version: root},
-                "sha256": {self.version: _sha256(raw)},
+                "sha256": {self.version: snapshot_sha256},
             })
             self.stats["tensor_count"] += 1
 
