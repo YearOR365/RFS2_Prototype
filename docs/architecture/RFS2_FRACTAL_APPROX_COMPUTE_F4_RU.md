@@ -247,8 +247,13 @@ RFSRF3 должен:
 
 Добавлен `rfs2/fractal_approx.py`:
 - `validate_approximate_descriptor()` валидирует schema, shape/dtype, arithmetic profile, error budget и shape/dtype payload references;
+- `fit_affine_only_approximation()` строит AFFINE_ONLY candidate и возвращает его только при прохождении post-rounding error budget;
 - `fit_low_rank_approximation()` строит AFFINE + заданный-rank SVD residual descriptor для одного source/target pair; после факторизации вызывает тот же decoder, измеряет post-rounding error и возвращает descriptor только если заданный error budget пройден;
+- `fit_sparse_approximation()` выбирает до max_nnz наибольших по модулю affine residual values, с deterministic index tie-break, и сериализует sorted unique COO;
+- `fit_quantized_dense_approximation()` квантует affine residual в symmetric signed INT8 с per-tensor или group-wise scale по axis 0/1;
 - LOW_RANK fitter принимает явно заданный rank; sign convention факторов нормализуется, но при кратных singular values LAPACK backends могут выбрать разные базисы в вырожденном подпространстве. Hashes фиксируют фактически полученные source/factors/target; межмашинный bit-identical fit пока не обещается.
+- SPARSE fitter использует deterministic top-|residual| selection и возвращает row-major unique COO; фактическое число nnz может быть ниже max_nnz после удаления значений, обнулившихся при storage cast.
+- QUANTIZED_DENSE fitter использует round-to-nearest-even и scale в accumulator/storage-compatible dtype; group_axis=0 задаёт группы output rows, group_axis=1 — группы input columns.
 - Fitter имеет input/output/payload byte limits, но SVD workspace зависит от NumPy/LAPACK backend и не является строго bounded-RAM.
 - `decode_approximate_block()` выполняет affine base + один residual branch на CPU;
 - `apply_approximate_linear()` вычисляет L2 operator для AFFINE_ONLY и LOW_RANK при X layout [in_features, batch]; source matmul и low-rank ветвь выполняются отдельно, полная target matrix не восстанавливается. Per-output-channel weight offset в операторе даёт вклад b(1_n^T X), scalar offset даёт c 1_m(1_n^T X).
@@ -282,4 +287,4 @@ RFSRF3 должен:
 - Полностью bounded RAM только за счёт disk-backed tensor spool.
 - GPU acceleration до появления structured CPU operator contract.
 
-**Статус F4:** descriptor v1, low-rank candidate fitter, CPU reference decoder и частичный L2 CPU reference operator уже есть в изолированном модуле. RFSRF3 physical Reader/Writer, graph integration, approximate encoder/fitting pipeline, sparse/quantized L2 kernels, cost planner и GPU kernels ещё не добавлены. Runtime-проверок и измерений нет.
+**Статус F4:** descriptor v1, fitters AFFINE_ONLY/LOW_RANK/SPARSE/QUANTIZED_DENSE, CPU reference decoder и частичный L2 CPU reference operator уже есть в изолированном модуле. RFSRF3 physical Reader/Writer, graph integration, approximate encoder/fitting pipeline, sparse/quantized L2 kernels, cost planner и GPU kernels ещё не добавлены. Runtime-проверок и измерений нет.
