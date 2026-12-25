@@ -1,0 +1,408 @@
+"""F4 CPU reference decoder for controlled-loss fractal weight blocks.
+
+This module defines an isolated RFSRF3 approximate-block contract. It does not
+change RFSRF1/RFSRF2 parsing and is not yet a physical archive reader/writer.
+All numeric payloads are supplied as arrays resolved by the future graph reader.
+"""
+from __future__ import annotations
+
+import hashlib
+import math
+import re
+from collections.abc import Mapping
+from typing import Any
+
+import numpy as np
+
+APPROX_SCHEMA = "RFSRF3_APPROX_BLOCK"
+APPROX_SCHEMA_VERSION = 1
+_ERROR_METRIC_ID = "RELATIVE_FROBENIUS_L2_V1"
+_HEX_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_OUTPUT_DTYPES = {"F16", "BF16", "F32", "F64"}
+_PROFILE_TO_RESIDUAL = {
+    "AFFINE_ONLY": "none",
+    "LOW_RANK": "low_rank",
+    "SPARSE": "sparse_coo",
+    "QUANTIZED_DENSE": "quantized_dense",
+}
+
+
+def _require_mapping(value: Any, label: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise TypeError(f"{label} must be a mapping")
+    return value
+
+
+def _positive_int(value: Any, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{label} must be a positive integer")
+    return value
+
+
+def _finite_number(value: Any, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{label} must be a finite number")
+    result = float(value)
+    if not math.isfinite(result):
+        raise ValueError(f"{label} must be a finite number")
+    return result
+
+
+def _shape(value: Any, label: str) -> tuple[int, int]:
+    if (not isinstance(value, (list, tuple)) or len(value) != 2
+            or any(isinstance(dim, bool) or not isinstance(dim, int) or dim <= 0
+                   for dim in value)):
+        raise ValueError(f"{label} must contain two positive integer dimensions")
+    return int(value[0]), int(value[1])
+
+
+def _canonical_source(source: np.ndarray, dtype_name: str) -> tuple[np.ndarray, bytes]:
+    value = np.asarray(source)
+    if dtype_name == "BF16":
+        if value.dtype.kind != "u" or value.dtype.itemsize != 2:
+            raise TypeError("BF16 source must be supplied as uint16 bit patterns")
+        canonical = np.ascontiguousarray(value.astype(np.dtype("<u2"), copy=False))
+    else:
+        dtype_map = {
+            "F16": np.dtype("<f2"),
+            "F32": np.dtype("<f4"),
+            "F64": np.dtype("<f8"),
+        }
+        expected = dtype_map[dtype_name]
+        if value.dtype.kind != "f" or value.dtype.itemsize != expected.itemsize:
+            raise TypeError(f"{dtype_name} source must use a {expected.itemsize}-byte floating dtype")
+        canonical = np.ascontiguousarray(value.astype(expected, copy=False))
+    return canonical, canonical.tobytes(order="C")
+
+
+def _to_compute(array: np.ndarray, dtype_name: str) -> np.ndarray:
+    if dtype_name == "BF16":
+        bits = np.asarray(array, dtype=np.dtype("<u2")).astype(np.uint32)
+        return (bits << 16).view(np.float32)
+    if dtype_name in ("F16", "F32"):
+        return np.asarray(array, dtype=np.float32)
+    return np.asarray(array, dtype=np.float64)
+
+
+def _from_compute(array: np.ndarray, dtype_name: str) -> np.ndarray:
+    if dtype_name == "F16":
+        result = np.asarray(array, dtype=np.dtype("<f2"))
+        if not np.isfinite(result).all():
+            raise FloatingPointError("F16 reconstruction overflowed or became non-finite")
+        return result
+    if dtype_name == "F32":
+        result = np.asarray(array, dtype=np.dtype("<f4"))
+        if not np.isfinite(result).all():
+            raise FloatingPointError("F32 reconstruction overflowed or became non-finite")
+        return result
+    if dtype_name == "F64":
+        result = np.asarray(array, dtype=np.dtype("<f8"))
+        if not np.isfinite(result).all():
+            raise FloatingPointError("F64 reconstruction became non-finite")
+        return result
+
+    # IEEE round-to-nearest, ties-to-even for BF16 conversion.
+    value = np.asarray(array, dtype=np.float32)
+    if not np.isfinite(value).all():
+        raise FloatingPointError("BF16 reconstruction became non-finite")
+    bits = value.view(np.uint32)
+    rounding_bias = np.uint32(0x7FFF) + ((bits >> 16) & np.uint32(1))
+    rounded = bits + rounding_bias
+    result = (rounded >> 16).astype(np.dtype("<u2"))
+    restored = _to_compute(result, "BF16")
+    if not np.isfinite(restored).all():
+        raise FloatingPointError("BF16 reconstruction overflowed")
+    return result
+
+
+def _payload(
+    payloads: Mapping[str, np.ndarray],
+    key: Any,
+    label: str,
+) -> np.ndarray:
+    if not isinstance(key, str) or not key:
+        raise ValueError(f"{label} must name a non-empty payload key")
+    try:
+        value = payloads[key]
+    except KeyError as exc:
+        raise KeyError(f"Missing approximate payload {key!r} for {label}") from exc
+    if not isinstance(value, np.ndarray):
+        raise TypeError(f"Approximate payload {key!r} must be a NumPy array")
+    return value
+
+
+def _validate_error_contract(error: Any) -> None:
+    fields = _require_mapping(error, "error")
+    if fields.get("metric_id") != _ERROR_METRIC_ID:
+        raise ValueError(f"Unsupported error metric: {fields.get('metric_id')!r}")
+    relative_l2 = _finite_number(fields.get("relative_l2"), "error.relative_l2")
+    max_abs = _finite_number(fields.get("max_abs_error"), "error.max_abs_error")
+    rmse = _finite_number(fields.get("rmse"), "error.rmse")
+    cosine = _finite_number(fields.get("cosine_similarity"), "error.cosine_similarity")
+    budget = _finite_number(fields.get("error_budget"), "error.error_budget")
+    if min(relative_l2, max_abs, rmse, budget) < 0:
+        raise ValueError("Error metrics and error_budget must be non-negative")
+    if not -1.000001 <= cosine <= 1.000001:
+        raise ValueError("error.cosine_similarity must be in [-1, 1]")
+    if relative_l2 > budget:
+        raise ValueError("Approximate block exceeds its declared relative-L2 error budget")
+    if fields.get("quality_gate") != "APPROVED":
+        raise ValueError("Approximate block does not carry an APPROVED quality_gate")
+
+
+def validate_approximate_descriptor(
+    descriptor: Mapping[str, Any],
+    payloads: Mapping[str, np.ndarray] | None = None,
+) -> tuple[tuple[int, int], str]:
+    """Validate the version-1 JSON descriptor and referenced array contracts.
+
+    This validates schema consistency and the declared quality gate. It cannot
+    independently prove target error metrics because the original target block
+    is intentionally not required by the decoder.
+    """
+    item = _require_mapping(descriptor, "descriptor")
+    if item.get("schema") != APPROX_SCHEMA:
+        raise ValueError(f"Unsupported approximate schema: {item.get('schema')!r}")
+    schema_version = item.get("schema_version")
+    if (isinstance(schema_version, bool) or schema_version != APPROX_SCHEMA_VERSION):
+        raise ValueError(f"Unsupported approximate schema version: {schema_version!r}")
+
+    shape = _shape(item.get("shape"), "shape")
+    dtype_name = item.get("dtype")
+    if dtype_name not in _OUTPUT_DTYPES:
+        raise ValueError(f"Unsupported approximate output dtype: {dtype_name!r}")
+
+    profile = item.get("profile")
+    if profile not in _PROFILE_TO_RESIDUAL:
+        raise ValueError(f"Unsupported approximate profile: {profile!r}")
+
+    source = _require_mapping(item.get("source"), "source")
+    source_shape = _shape(source.get("shape"), "source.shape")
+    transform = source.get("transform")
+    if transform == "identity":
+        if source_shape != shape:
+            raise ValueError("identity source shape must match target shape")
+    elif transform == "transpose_2d":
+        if source_shape != (shape[1], shape[0]):
+            raise ValueError("transpose_2d source shape must reverse target shape")
+    else:
+        raise ValueError(f"Unsupported source transform: {transform!r}")
+    source_digest = source.get("sha256")
+    if not isinstance(source_digest, str) or not _HEX_SHA256.fullmatch(source_digest):
+        raise ValueError("source.sha256 must be a lowercase SHA-256 digest")
+
+    affine = _require_mapping(item.get("affine"), "affine")
+    _finite_number(affine.get("scale"), "affine.scale")
+    bias_mode = affine.get("bias_mode")
+    if bias_mode == "none":
+        if "bias" in affine or "bias_key" in affine:
+            raise ValueError("bias fields are forbidden when bias_mode='none'")
+    elif bias_mode == "scalar":
+        if "bias" not in affine:
+            raise ValueError("scalar bias_mode requires affine.bias")
+        _finite_number(affine["bias"], "affine.bias")
+        if "bias_key" in affine:
+            raise ValueError("scalar bias must not reference an array payload")
+    elif bias_mode == "output_channel":
+        if "bias_key" not in affine:
+            raise ValueError("output_channel bias_mode requires affine.bias_key")
+        if "bias" in affine:
+            raise ValueError("output_channel bias must use a payload reference")
+    else:
+        raise ValueError(f"Unsupported affine.bias_mode: {bias_mode!r}")
+
+    residual = _require_mapping(item.get("residual"), "residual")
+    residual_kind = residual.get("kind")
+    if residual_kind != _PROFILE_TO_RESIDUAL[profile]:
+        raise ValueError(
+            f"Profile {profile!r} requires residual kind "
+            f"{_PROFILE_TO_RESIDUAL[profile]!r}"
+        )
+    if residual_kind == "low_rank":
+        rank = _positive_int(residual.get("rank"), "residual.rank")
+        if rank > min(shape):
+            raise ValueError("Low-rank residual rank exceeds matrix dimensions")
+        for field in ("u_key", "v_key"):
+            if not isinstance(residual.get(field), str) or not residual[field]:
+                raise ValueError(f"residual.{field} must be a non-empty payload key")
+    elif residual_kind == "sparse_coo":
+        nnz = residual.get("nnz")
+        if isinstance(nnz, bool) or not isinstance(nnz, int) or nnz < 0:
+            raise ValueError("residual.nnz must be a non-negative integer")
+        for field in ("rows_key", "cols_key", "values_key"):
+            if not isinstance(residual.get(field), str) or not residual[field]:
+                raise ValueError(f"residual.{field} must be a non-empty payload key")
+    elif residual_kind == "quantized_dense":
+        if residual.get("bits") != 8 or residual.get("signed") is not True:
+            raise ValueError("Version-1 quantized residual requires signed INT8")
+        if residual.get("zero_point") != 0:
+            raise ValueError("Version-1 symmetric INT8 residual requires zero_point=0")
+        if not isinstance(residual.get("values_key"), str) or not residual["values_key"]:
+            raise ValueError("quantized residual requires values_key")
+        if not isinstance(residual.get("scales_key"), str) or not residual["scales_key"]:
+            raise ValueError("quantized residual requires scales_key")
+        group_axis = residual.get("group_axis")
+        group_size = residual.get("group_size")
+        if group_axis is None:
+            if group_size is not None:
+                raise ValueError("per-tensor quantization must not specify group_size")
+        else:
+            if isinstance(group_axis, bool) or group_axis not in (0, 1):
+                raise ValueError("quantized group_axis must be null, 0 or 1")
+            _positive_int(group_size, "residual.group_size")
+
+    _validate_error_contract(item.get("error"))
+
+    if payloads is not None:
+        _require_mapping(payloads, "payloads")
+        if bias_mode == "output_channel":
+            bias = _payload(payloads, affine.get("bias_key"), "affine.bias_key")
+            if bias.shape != (shape[0],) or bias.dtype.kind != "f":
+                raise ValueError("output-channel bias payload must be a floating vector [rows]")
+        if residual_kind == "low_rank":
+            u = _payload(payloads, residual.get("u_key"), "residual.u_key")
+            v = _payload(payloads, residual.get("v_key"), "residual.v_key")
+            rank = int(residual["rank"])
+            if u.shape != (shape[0], rank) or v.shape != (shape[1], rank):
+                raise ValueError("Low-rank factors have incompatible shapes")
+            if u.dtype.kind != "f" or v.dtype.kind != "f":
+                raise TypeError("Low-rank factors must use floating dtypes")
+        elif residual_kind == "sparse_coo":
+            rows = _payload(payloads, residual.get("rows_key"), "residual.rows_key")
+            cols = _payload(payloads, residual.get("cols_key"), "residual.cols_key")
+            values = _payload(payloads, residual.get("values_key"), "residual.values_key")
+            nnz = int(residual["nnz"])
+            if rows.shape != (nnz,) or cols.shape != (nnz,) or values.shape != (nnz,):
+                raise ValueError("Sparse COO arrays must each have shape [nnz]")
+            if rows.dtype.kind not in "iu" or cols.dtype.kind not in "iu":
+                raise TypeError("Sparse COO indices must be integer arrays")
+            if values.dtype.kind != "f":
+                raise TypeError("Sparse COO values must use a floating dtype")
+            if nnz:
+                if int(rows.min()) < 0 or int(rows.max()) >= shape[0]:
+                    raise ValueError("Sparse COO row index is out of bounds")
+                if int(cols.min()) < 0 or int(cols.max()) >= shape[1]:
+                    raise ValueError("Sparse COO column index is out of bounds")
+                keys = rows.astype(np.int64) * shape[1] + cols.astype(np.int64)
+                if np.any(keys[1:] <= keys[:-1]):
+                    raise ValueError("Sparse COO indices must be strictly row-major sorted and unique")
+        elif residual_kind == "quantized_dense":
+            q = _payload(payloads, residual.get("values_key"), "residual.values_key")
+            scales = _payload(payloads, residual.get("scales_key"), "residual.scales_key")
+            if q.shape != shape or q.dtype != np.dtype("i1"):
+                raise TypeError("Quantized residual values must be an INT8 matrix matching target shape")
+            if np.any(q < -127):
+                raise ValueError("Symmetric INT8 residual values must be in [-127, 127]")
+            if scales.dtype.kind != "f":
+                raise TypeError("Quantized residual scales must use a floating dtype")
+            group_axis = residual.get("group_axis")
+            if group_axis is None:
+                if scales.size != 1:
+                    raise ValueError("Per-tensor quantization requires one scale")
+            else:
+                group_size = int(residual["group_size"])
+                expected_groups = math.ceil(shape[group_axis] / group_size)
+                if scales.shape != (expected_groups,):
+                    raise ValueError("Quantized group scale count does not match group geometry")
+            if not np.isfinite(scales).all() or np.any(scales <= 0):
+                raise ValueError("Quantized residual scales must be finite and positive")
+
+    return shape, str(dtype_name)
+
+
+def decode_approximate_block(
+    source: np.ndarray,
+    descriptor: Mapping[str, Any],
+    payloads: Mapping[str, np.ndarray],
+) -> np.ndarray:
+    """Decode one approved RFSRF3 approximate matrix block on CPU.
+
+    The output is stored in the dtype declared by the descriptor. F16/BF16/F32
+    accumulate in FP32; F64 accumulates in FP64. The original target tensor is
+    not needed and is not reconstructed. The error metadata is checked for
+    internal consistency but cannot be independently re-measured here.
+    """
+    shape, dtype_name = validate_approximate_descriptor(descriptor, payloads)
+    source_meta = descriptor["source"]
+    source_array = np.asarray(source)
+    if tuple(source_array.shape) != tuple(source_meta["shape"]):
+        raise ValueError("Source array shape does not match approximate descriptor")
+    canonical_source, source_bytes = _canonical_source(source_array, dtype_name)
+    if hashlib.sha256(source_bytes).hexdigest() != source_meta["sha256"]:
+        raise ValueError("Approximate source SHA-256 mismatch")
+
+    compute_dtype = np.float64 if dtype_name == "F64" else np.float32
+    source_values = _to_compute(canonical_source, dtype_name)
+    if not np.isfinite(source_values).all():
+        raise ValueError("F4 reference decoder requires finite source values")
+
+    if source_meta["transform"] == "transpose_2d":
+        base = source_values.T
+    else:
+        base = source_values
+    base = np.asarray(base, dtype=compute_dtype)
+    affine = descriptor["affine"]
+    scale = _finite_number(affine["scale"], "affine.scale")
+    reconstructed = np.asarray(base * scale, dtype=compute_dtype).copy()
+
+    bias_mode = affine["bias_mode"]
+    if bias_mode == "scalar":
+        reconstructed += _finite_number(affine["bias"], "affine.bias")
+    elif bias_mode == "output_channel":
+        bias = _payload(payloads, affine["bias_key"], "affine.bias_key")
+        bias_values = np.asarray(bias, dtype=compute_dtype)
+        if not np.isfinite(bias_values).all():
+            raise ValueError("Output-channel bias contains non-finite values")
+        reconstructed += bias_values.reshape(shape[0], 1)
+
+    residual = descriptor["residual"]
+    residual_kind = residual["kind"]
+    if residual_kind == "low_rank":
+        u = np.asarray(_payload(payloads, residual["u_key"], "residual.u_key"), dtype=compute_dtype)
+        v = np.asarray(_payload(payloads, residual["v_key"], "residual.v_key"), dtype=compute_dtype)
+        if not np.isfinite(u).all() or not np.isfinite(v).all():
+            raise ValueError("Low-rank factors contain non-finite values")
+        reconstructed += u @ v.T
+    elif residual_kind == "sparse_coo":
+        rows = _payload(payloads, residual["rows_key"], "residual.rows_key").astype(np.intp, copy=False)
+        cols = _payload(payloads, residual["cols_key"], "residual.cols_key").astype(np.intp, copy=False)
+        values = np.asarray(
+            _payload(payloads, residual["values_key"], "residual.values_key"),
+            dtype=compute_dtype,
+        )
+        if not np.isfinite(values).all():
+            raise ValueError("Sparse residual values contain non-finite values")
+        if values.size:
+            reconstructed[rows, cols] += values
+    elif residual_kind == "quantized_dense":
+        q = _payload(payloads, residual["values_key"], "residual.values_key")
+        scales = np.asarray(
+            _payload(payloads, residual["scales_key"], "residual.scales_key"),
+            dtype=compute_dtype,
+        )
+        q_values = q.astype(compute_dtype)
+        group_axis = residual.get("group_axis")
+        if group_axis is None:
+            residual_values = q_values * float(scales.reshape(-1)[0])
+        else:
+            group_size = int(residual["group_size"])
+            scale_map = np.repeat(scales, group_size)[:shape[group_axis]]
+            scale_shape = [1, 1]
+            scale_shape[group_axis] = shape[group_axis]
+            residual_values = q_values * scale_map.reshape(scale_shape)
+        reconstructed += residual_values
+
+    if reconstructed.shape != shape:
+        raise ValueError("Decoded approximate matrix shape mismatch")
+    if not np.isfinite(reconstructed).all():
+        raise FloatingPointError("Approximate reconstruction became non-finite")
+    output = _from_compute(reconstructed, dtype_name)
+
+    expected_digest = descriptor.get("reconstructed_sha256")
+    if expected_digest is not None:
+        if not isinstance(expected_digest, str) or not _HEX_SHA256.fullmatch(expected_digest):
+            raise ValueError("reconstructed_sha256 must be a lowercase SHA-256 digest")
+        canonical_output = np.ascontiguousarray(output)
+        if hashlib.sha256(canonical_output.tobytes(order="C")).hexdigest() != expected_digest:
+            raise ValueError("Approximate reconstructed SHA-256 mismatch")
+    return output
