@@ -905,6 +905,7 @@ def apply_approximate_linear(
         "total_arithmetic_ops_estimate": (
             2 * shape[0] * shape[1] * batch
             + affine_offset_ops
+            + quantized_dequant_ops
             + (
                 2 * rank * (shape[0] + shape[1]) * batch
                 if profile == "LOW_RANK" else
@@ -1855,7 +1856,9 @@ def select_approximate_candidate(
                 + output_bytes
                 + max(affine_scratch_bytes, residual_scratch_bytes)
             )
-            total_flops = baseline_flops + affine_offset_ops + residual_flops
+            total_flops = (
+                baseline_flops + affine_offset_ops + residual_flops + dequant_ops
+            )
             score_components = {
                 "storage": weights["storage"] * total_storage_bytes / exact_leaf_total_bytes,
                 "flops": weights["flops"] * total_flops / baseline_flops,
