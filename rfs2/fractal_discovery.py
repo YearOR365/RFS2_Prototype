@@ -91,6 +91,7 @@ class DiscoveryConfig:
 
     max_blocks: int = 4096
     max_block_bytes: int = 64 * 1024 * 1024
+    max_total_input_bytes: int = 4 * 1024 * 1024 * 1024
     max_approximate_block_bytes: int = 8 * 1024 * 1024
     fingerprint_samples: int = 128
     projection_bits: int = 64
@@ -111,7 +112,8 @@ class DiscoveryConfig:
 
     def __post_init__(self) -> None:
         positive = (
-            "max_blocks", "max_block_bytes", "max_approximate_block_bytes",
+            "max_blocks", "max_block_bytes", "max_total_input_bytes",
+            "max_approximate_block_bytes",
             "fingerprint_samples", "projection_bits", "lsh_bands", "band_bits",
             "max_candidates_per_target", "max_bucket_entries_per_target",
             "max_pair_evaluations",
@@ -121,6 +123,22 @@ class DiscoveryConfig:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
+        hard_limits = {
+            "max_blocks": 100_000,
+            "max_block_bytes": 64 * 1024 * 1024,
+            "max_total_input_bytes": 16 * 1024 * 1024 * 1024,
+            "max_approximate_block_bytes": 64 * 1024 * 1024,
+            "fingerprint_samples": 4096,
+            "projection_bits": 256,
+            "lsh_bands": 32,
+            "band_bits": 16,
+            "max_candidates_per_target": 4096,
+            "max_bucket_entries_per_target": 100_000,
+            "max_pair_evaluations": 10_000_000,
+        }
+        for name, upper in hard_limits.items():
+            if getattr(self, name) > upper:
+                raise ValueError(f"{name} exceeds hard limit {upper}")
         if self.projection_bits != self.lsh_bands * self.band_bits:
             raise ValueError("projection_bits must equal lsh_bands * band_bits")
         if not 0.0 <= self.min_fingerprint_similarity <= 1.0:
@@ -131,8 +149,10 @@ class DiscoveryConfig:
                     or not math.isfinite(float(self.max_relative_l2))
                     or self.max_relative_l2 < 0):
                 raise ValueError("max_relative_l2 must be finite and non-negative, or None")
-        if not 0 <= self.compression_level <= 9:
-            raise ValueError("compression_level must be in [0, 9]")
+        if (isinstance(self.compression_level, bool)
+                or not isinstance(self.compression_level, int)
+                or not 0 <= self.compression_level <= 9):
+            raise ValueError("compression_level must be an integer in [0, 9]")
 
 
 @dataclass(frozen=True)
@@ -443,6 +463,11 @@ class FractalPatternDiscoverer:
                     f"{config.max_block_bytes}"
                 )
             total_raw_bytes += raw_size
+            if total_raw_bytes > config.max_total_input_bytes:
+                raise ValueError(
+                    f"Discovery input bytes exceed max_total_input_bytes="
+                    f"{config.max_total_input_bytes}"
+                )
 
         projections = _make_projection_matrix(config)
         exact_index: dict[tuple[str, tuple[int, ...], str], list[_Variant]] = defaultdict(list)
@@ -745,6 +770,7 @@ class FractalPatternDiscoverer:
             "config": {
                 "max_blocks": config.max_blocks,
                 "max_block_bytes": config.max_block_bytes,
+                "max_total_input_bytes": config.max_total_input_bytes,
                 "max_approximate_block_bytes": config.max_approximate_block_bytes,
                 "fingerprint_samples": config.fingerprint_samples,
                 "projection_bits": config.projection_bits,
