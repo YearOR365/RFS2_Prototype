@@ -1,6 +1,7 @@
 # RFS2 — Master Roadmap и Current State
 
 > Каноническая архитектурная память: [RFS2_ARCHITECTURE_MEMORY_RU.md](../architecture/RFS2_ARCHITECTURE_MEMORY_RU.md). Полная vision и сквозной план по весам, токенам, контексту, KV-cache и выполнению: [RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md](../architecture/RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md). Правила структуры веток и хранения исходников/экспериментальных артефактов: [RFS2_REPOSITORY_HYGIENE_RU.md](../governance/RFS2_REPOSITORY_HYGIENE_RU.md).
+> Для специализированной линии модельных весов см. [Fractal Core F0–F7 roadmap](RFS2_FRACTAL_WEIGHTS_COMPUTE_TRACK_RU.md); он уточняет engineering sequence, не заменяя глобальный Master Roadmap или Research Vision.
 **Версия документа:** 1.0  
 **Дата фиксации:** 2026-12-17  
 **Статус:** рабочая дорожная карта экспериментального проекта  

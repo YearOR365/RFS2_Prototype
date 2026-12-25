@@ -54,9 +54,11 @@ def stream_linear_from_chunks(
 ) -> tuple[Any, dict[str, Any]]:
     """Compute F.linear(inputs, weight, bias) from a streamed 2-D weight.
 
-    Weight rows are decoded and consumed a chunk at a time. If an RFS2 chunk
-    boundary splits a row, the incomplete row is held in a small carry buffer.
-    The full weight matrix is never assembled in memory.
+    Weight rows are consumed a chunk at a time. If a streamed tile boundary
+    splits a row, incomplete row bytes are held in a carry buffer until that row
+    is complete. This buffer can grow to one full row plus one incoming tile;
+    it is not bounded by the tile size alone. The full weight matrix is never
+    assembled in memory.
 
     The CPU projection is calculated in FP32 for consistent operation on
     common Windows CPUs. The stored source dtype is preserved in the archive;

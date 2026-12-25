@@ -1,18 +1,20 @@
-"""RFS Recursive Family Graph (W16.1 prototype).
+"""RFS Recursive Family Graph.
 
-A lossless family archive that unifies the W15 shared-base/XOR model with the
-W16 recursive tensor tree. The archive is independent of the existing RFS2
-container and .rfsrec files; those formats remain readable and unchanged.
+RFSRF1 is the existing lossless two-version graph with split/leaf/xor/ref nodes.
+RFSRF2 extends the same graph with exact domain_ref source-block dependencies and
+byte-preserving transforms. The Reader dispatches both physical versions.
 
-Graph node operations:
-  split: recursively partition a logical tensor region;
-  leaf:  store a bounded raw/DEFLATE+transform tile;
-  xor:   reconstruct a target tile from a base tile XOR a delta tile;
-  ref:   reuse an already stored identical leaf.
+Graph operations:
+  split:      recursively partition a logical tensor region;
+  leaf:       store a raw/DEFLATE+transform tile;
+  xor:        reconstruct a target tile from base bytes XOR delta bytes;
+  ref:        reuse an already stored identical block;
+  domain_ref: transform another graph block and apply an exact XOR residual.
 
-The reader supports rectangular region requests and row-block iteration. A
-request only decodes intersecting leaves (each bounded by leaf_bytes), while
-full-tensor iteration verifies the logical tensor SHA-256 at end-of-stream.
+RFSRF2 preserves the RFSRF1 operations and their semantics. It is an extension
+of the Recursive Family subsystem, not an independent Fractal Engine. Region
+reads decode only intersecting source/residual regions; full tensor streaming
+verifies the logical tensor SHA-256 at end-of-stream.
 """
 from __future__ import annotations
 
@@ -27,7 +29,7 @@ import tempfile
 import zlib
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Callable, Iterator, Sequence
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
 import numpy as np
 
@@ -43,6 +45,13 @@ FOOTER_SIZE = 32
 FORMAT_VERSION = 1
 MAX_MANIFEST_BYTES = 128 * 1024 * 1024
 MAX_GRAPH_DEPTH = 128
+MAX_RFSRF2_DEPENDENCY_DEPTH = 64
+MAX_GRAPH_NODES = 2_000_000
+MAX_RFSRF2_LEAF_BYTES = 64 * 1024 * 1024
+MAX_DISCOVERY_BLOCKS = 100_000
+MAX_DISCOVERY_INPUT_BYTES = 1024 * 1024 * 1024 * 1024
+MAX_RFSRF2_ENCODER_CANDIDATE_PROBES = 100_000
+MAX_RFSRF2_ENCODER_CANDIDATE_RAW_BYTES = 4 * 1024 * 1024 * 1024
 
 _UNSIGNED_BY_SIZE = {
     1: np.dtype("u1"),
@@ -66,6 +75,19 @@ def _sha256(data: bytes | bytearray | memoryview) -> str:
     return h.hexdigest()
 
 
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON object key: {key!r}")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"Non-standard JSON numeric constant: {value}")
+
+
 def _numpy_dtype_name(dtype: np.dtype) -> str:
     dt = np.dtype(dtype)
     if dt.kind == "b":
@@ -86,6 +108,48 @@ def _numel(shape: Sequence[int]) -> int:
     return math.prod(int(x) for x in shape)
 
 
+def _rfsrf2_default_block_shape(
+    shape: Sequence[int], itemsize: int, leaf_bytes: int
+) -> tuple[int, ...]:
+    """Choose the largest near-proportional block shape within the leaf budget."""
+    dimensions = tuple(int(dim) for dim in shape)
+    if not dimensions:
+        return ()
+    if (itemsize <= 0 or leaf_bytes < itemsize
+            or any(dim <= 0 for dim in dimensions)):
+        raise ValueError("Invalid shape/itemsize/leaf_bytes for RFSRF2 block layout")
+    target_items = max(1, leaf_bytes // itemsize)
+    total_items = math.prod(dimensions)
+    if total_items <= target_items:
+        return dimensions
+
+    def candidate(scale: float) -> tuple[int, ...]:
+        return tuple(
+            max(1, min(dim, int(dim * scale)))
+            for dim in dimensions
+        )
+
+    low = 0.0
+    high = 1.0
+    for _ in range(64):
+        mid = (low + high) / 2.0
+        block = candidate(mid)
+        if math.prod(block) <= target_items:
+            low = mid
+        else:
+            high = mid
+    result = candidate(low)
+    while math.prod(result) > target_items:
+        axis = max(
+            (index for index, value in enumerate(result) if value > 1),
+            key=lambda index: result[index],
+        )
+        mutable = list(result)
+        mutable[axis] -= 1
+        result = tuple(mutable)
+    return result
+
+
 def _validate_version_label(label: str) -> str:
     if not isinstance(label, str) or not label or len(label) > 80:
         raise ValueError("Version labels must be non-empty strings of at most 80 characters")
@@ -100,6 +164,17 @@ def _validate_shape(shape: Sequence[int]) -> tuple[int, ...]:
     if len(result) > 16 or any(x < 0 for x in result):
         raise ValueError(f"Invalid tensor shape: {result}")
     return result
+
+
+def _validate_rfsrf2_shape(shape: Any, label: str) -> tuple[int, ...]:
+    if not isinstance(shape, list) or len(shape) > 16:
+        raise ValueError(f"RFSRF2 {label} must be a shape list of rank <= 16")
+    if any(
+        isinstance(dim, bool) or not isinstance(dim, int) or dim <= 0
+        for dim in shape
+    ):
+        raise ValueError(f"RFSRF2 {label} dimensions must be positive integers")
+    return tuple(shape)
 
 
 def _raw_from_numpy_region(array: np.ndarray, bounds: tuple[tuple[int, int], ...]) -> bytes:
@@ -772,6 +847,1130 @@ def build_recursive_family_from_safetensors(
     return report
 
 
+
+
+RFSRF2_MAGIC = b"RFSRF2\r\n"
+RFSRF2_VERSION = "2.0"
+
+
+class RFSRecursiveFamilyV2Writer:
+    """Build an RFSRF2 snapshot using exact DOMAIN_REF dependencies.
+
+    This first writer is an offline, in-memory model builder. It accepts NumPy
+    tensors, creates bounded block views, discovers source candidates, then
+    writes one immutable version graph. It does not modify input arrays.
+    """
+
+    def __init__(
+        self,
+        output_path: str | os.PathLike[str],
+        *,
+        version: str = "model",
+        object_id: str = "model",
+        model_metadata: dict[str, Any] | None = None,
+        leaf_bytes: int = 1024 * 1024,
+        deflate_level: int = 6,
+        overwrite: bool = False,
+        discovery_config: Any | None = None,
+    ) -> None:
+        if (isinstance(leaf_bytes, bool) or not isinstance(leaf_bytes, int)
+                or not 0 < leaf_bytes <= MAX_RFSRF2_LEAF_BYTES):
+            raise ValueError(
+                f"leaf_bytes must be an integer in [1, {MAX_RFSRF2_LEAF_BYTES}]"
+            )
+        if (isinstance(deflate_level, bool) or not isinstance(deflate_level, int)
+                or not 0 <= deflate_level <= 9):
+            raise ValueError("deflate_level must be an integer in [0, 9]")
+        self.output_path = Path(output_path)
+        self.output_path.parent.mkdir(parents=True, exist_ok=True)
+        if self.output_path.exists() and not overwrite:
+            raise FileExistsError(f"Refusing to overwrite existing archive: {self.output_path}")
+        self.version = _validate_version_label(version)
+        if not isinstance(object_id, str) or not object_id or len(object_id) > 256:
+            raise ValueError("object_id must be a non-empty string of at most 256 characters")
+        self.object_id = object_id
+        if not isinstance(overwrite, bool):
+            raise TypeError("overwrite must be a boolean")
+        metadata_input = {} if model_metadata is None else model_metadata
+        try:
+            self.model_metadata = json.loads(json.dumps(
+                metadata_input, ensure_ascii=False, allow_nan=False
+            ))
+        except (TypeError, ValueError) as exc:
+            raise TypeError("model_metadata must contain JSON-compatible values") from exc
+        if not isinstance(self.model_metadata, dict):
+            raise TypeError("model_metadata must be a JSON object")
+        self.leaf_bytes = int(leaf_bytes)
+        self.deflate_level = int(deflate_level)
+        self.overwrite = overwrite
+
+        from .fractal_discovery import DiscoveryConfig
+        if discovery_config is None:
+            discovery_config = DiscoveryConfig(
+                max_block_bytes=self.leaf_bytes,
+                max_approximate_block_bytes=min(self.leaf_bytes, 8 * 1024 * 1024),
+                max_relative_l2=None,
+                compression_level=self.deflate_level,
+                allow_approximate=False,
+            )
+        if not isinstance(discovery_config, DiscoveryConfig):
+            raise TypeError("discovery_config must be a DiscoveryConfig instance")
+        # F3 is strictly LOSSLESS: keep the complete candidate shortlist visible
+        # to the encoder, which evaluates it under a separate bounded cost-probe budget.
+        if not discovery_config.include_non_saving or discovery_config.allow_approximate:
+            config_values = {
+                name: getattr(discovery_config, name)
+                for name in DiscoveryConfig.__dataclass_fields__
+            }
+            config_values["include_non_saving"] = True
+            config_values["allow_approximate"] = False
+            config_values["compression_level"] = self.deflate_level
+            discovery_config = DiscoveryConfig(**config_values)
+        self.discovery_config = discovery_config
+
+        fd, payload_name = tempfile.mkstemp(
+            prefix=f".{self.output_path.name}.rfsrf2-payload-",
+            suffix=".tmp",
+            dir=str(self.output_path.parent),
+        )
+        self._payload_tmp = Path(payload_name)
+        self._payload = os.fdopen(fd, "w+b")
+        self._tensor_inputs: dict[str, tuple[np.ndarray, tuple[int, ...], str, str]] = {}
+        self._expected_blocks = 0
+        self._expected_input_bytes = 0
+        self.nodes: dict[str, dict[str, Any]] = {}
+        self.tensors: list[dict[str, Any]] = []
+        self._next_node = 0
+        self._leaf_dedup: dict[tuple[str, tuple[int, ...], str], str] = {}
+        self._node_depth: dict[str, int] = {}
+        self._finalized = False
+        self.stats: dict[str, Any] = {
+            "tensor_count": 0,
+            "block_count": 0,
+            "discovery_candidate_count": 0,
+            "encoder_candidate_cost_probe_count": 0,
+            "encoder_candidate_cost_probe_raw_bytes": 0,
+            "encoder_candidate_cost_probe_skipped_count": 0,
+            "encoder_candidate_cost_probe_budget_exhausted": False,
+            "encoder_candidate_cost_probe_limit": MAX_RFSRF2_ENCODER_CANDIDATE_PROBES,
+            "encoder_candidate_cost_probe_raw_bytes_limit": MAX_RFSRF2_ENCODER_CANDIDATE_RAW_BYTES,
+            "selected_domain_ref_count": 0,
+            "zero_residual_domain_ref_count": 0,
+            "exact_residual_domain_ref_count": 0,
+            "standalone_block_count": 0,
+            "leaf_node_count": 0,
+            "split_node_count": 0,
+            "ref_node_count": 0,
+            "payload_bytes": 0,
+        }
+
+    def _ensure_open(self) -> None:
+        if self._finalized or self._payload.closed:
+            raise RuntimeError("RFSRF2 writer is no longer open")
+
+    def _new_id(self) -> str:
+        if self._next_node >= MAX_GRAPH_NODES:
+            raise ValueError(f"RFSRF2 node count exceeds {MAX_GRAPH_NODES}")
+        self._next_node += 1
+        return f"n{self._next_node:09d}"
+
+    @staticmethod
+    def _json_node_cost(node_id: str, node: dict[str, Any]) -> int:
+        key_bytes = json.dumps(node_id, ensure_ascii=False).encode("utf-8")
+        value_bytes = json.dumps(
+            node, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        ).encode("utf-8")
+        return len(key_bytes) + 1 + len(value_bytes) + 1
+
+    def _preview_leaf(
+        self,
+        raw: bytes,
+        shape: tuple[int, ...],
+        dtype: str,
+        itemsize: int,
+    ) -> tuple[dict[str, Any], bytes, int]:
+        raw_hash = _sha256(raw)
+        key = (dtype, shape, raw_hash)
+        node_id = f"n{self._next_node + 1:09d}"
+        existing = self._leaf_dedup.get(key)
+        if existing is not None:
+            node = {
+                "op": "ref",
+                "shape": list(shape),
+                "dtype": dtype,
+                "itemsize": itemsize,
+                "target": existing,
+            }
+            return node, b"", self._json_node_cost(node_id, node)
+
+        encoded, descriptor = _best_leaf(raw, shape, itemsize, self.deflate_level)
+        if _decode_encoded_leaf(encoded, descriptor, shape, itemsize) != raw:
+            raise ValueError("RFSRF2 internal leaf encode/decode exactness check failed")
+        node = {
+            "op": "leaf",
+            "shape": list(shape),
+            "dtype": dtype,
+            "itemsize": itemsize,
+            "offset": int(self._payload.tell()),
+            "stored_size": len(encoded),
+            "storage": descriptor["storage"],
+            "transform": descriptor["transform"],
+            "raw_size": len(raw),
+            "raw_sha256": descriptor["raw_sha256"],
+            "raw_crc32": int(descriptor["raw_crc32"]),
+        }
+        return node, encoded, len(encoded) + self._json_node_cost(node_id, node)
+
+    def _store_leaf(
+        self,
+        raw: bytes,
+        shape: tuple[int, ...],
+        dtype: str,
+        itemsize: int,
+    ) -> str:
+        self._ensure_open()
+        if not raw:
+            raise ValueError("RFSRF2 does not store empty leaf payloads")
+        raw_hash = _sha256(raw)
+        key = (dtype, shape, raw_hash)
+        existing = self._leaf_dedup.get(key)
+        if existing is not None:
+            depth = self._node_depth[existing] + 1
+            if depth > MAX_GRAPH_DEPTH:
+                raise ValueError("RFSRF2 REF exceeds maximum graph depth")
+            node_id = self._new_id()
+            self.nodes[node_id] = {
+                "op": "ref",
+                "shape": list(shape),
+                "dtype": dtype,
+                "itemsize": itemsize,
+                "target": existing,
+            }
+            self._node_depth[node_id] = depth
+            self.stats["ref_node_count"] += 1
+            return node_id
+
+        node_id = self._new_id()
+        encoded, descriptor = _best_leaf(raw, shape, itemsize, self.deflate_level)
+        decoded = _decode_encoded_leaf(encoded, descriptor, shape, itemsize)
+        if decoded != raw:
+            raise ValueError("RFSRF2 leaf failed its exact encode/decode contract")
+        offset = int(self._payload.tell())
+        self._payload.write(encoded)
+        self.nodes[node_id] = {
+            "op": "leaf",
+            "shape": list(shape),
+            "dtype": dtype,
+            "itemsize": itemsize,
+            "offset": offset,
+            "stored_size": len(encoded),
+            "storage": descriptor["storage"],
+            "transform": descriptor["transform"],
+            "raw_size": len(raw),
+            "raw_sha256": descriptor["raw_sha256"],
+            "raw_crc32": int(descriptor["raw_crc32"]),
+        }
+        self._node_depth[node_id] = 1
+        self._leaf_dedup[key] = node_id
+        self.stats["leaf_node_count"] += 1
+        return node_id
+
+    def _preview_domain_cost(
+        self,
+        target: Any,
+        source: Any,
+        source_node: str,
+        transform: str,
+        target_raw: bytes,
+        source_raw: bytes,
+        residual_raw: bytes,
+        dtype: str,
+        itemsize: int,
+    ) -> tuple[int, dict[str, Any], dict[str, Any] | None, bytes]:
+        shape = tuple(int(x) for x in target.values.shape)
+        residual_node_preview: dict[str, Any] | None = None
+        residual_encoded = b""
+        residual_cost = 0
+        residual_id = None
+        if any(residual_raw):
+            residual_node_preview, residual_encoded, residual_cost = self._preview_leaf(
+                residual_raw, shape, dtype, itemsize
+            )
+            residual_id = f"n{self._next_node + 1:09d}"
+        node = {
+            "op": "domain_ref",
+            "shape": list(shape),
+            "dtype": dtype,
+            "itemsize": itemsize,
+            "source_node": source_node,
+            "source_locator": source.reference(),
+            "transform": transform,
+            "residual_node": residual_id,
+            "source_sha256": _sha256(source_raw),
+            "target_sha256": _sha256(target_raw),
+        }
+        domain_id = f"n{self._next_node + (2 if residual_node_preview is not None else 1):09d}"
+        domain_cost = self._json_node_cost(domain_id, node)
+        return domain_cost + residual_cost, node, residual_node_preview, residual_encoded
+
+    def _store_domain_ref(
+        self,
+        target: Any,
+        source: Any,
+        source_node: str,
+        transform: str,
+        target_raw: bytes,
+        source_raw: bytes,
+        residual_raw: bytes,
+        dtype: str,
+        itemsize: int,
+    ) -> str:
+        residual_node = None
+        source_depth = self._node_depth[source_node]
+        residual_depth = 0
+        if any(residual_raw):
+            residual_key = (
+                dtype,
+                tuple(int(x) for x in target.values.shape),
+                _sha256(residual_raw),
+            )
+            existing_residual = self._leaf_dedup.get(residual_key)
+            residual_depth = (
+                self._node_depth[existing_residual] + 1
+                if existing_residual is not None else 1
+            )
+        prospective_depth = max(source_depth, residual_depth) + 1
+        if prospective_depth > MAX_RFSRF2_DEPENDENCY_DEPTH:
+            raise ValueError(
+                "RFSRF2 DOMAIN_REF dependency chain exceeds reserved depth budget"
+            )
+        required_nodes = 2 if any(residual_raw) else 1
+        if self._next_node + required_nodes > MAX_GRAPH_NODES:
+            raise ValueError(f"RFSRF2 node count would exceed {MAX_GRAPH_NODES}")
+        if any(residual_raw):
+            residual_node = self._store_leaf(
+                residual_raw, tuple(int(x) for x in target.values.shape), dtype, itemsize
+            )
+        node_id = self._new_id()
+        node = {
+            "op": "domain_ref",
+            "shape": [int(x) for x in target.values.shape],
+            "dtype": dtype,
+            "itemsize": itemsize,
+            "source_node": source_node,
+            "source_locator": source.reference(),
+            "transform": transform,
+            "residual_node": residual_node,
+            "source_sha256": _sha256(source_raw),
+            "target_sha256": _sha256(target_raw),
+        }
+        depth = max(
+            source_depth,
+            self._node_depth[residual_node] if residual_node is not None else 0,
+        ) + 1
+        self.nodes[node_id] = node
+        self._node_depth[node_id] = depth
+        self.stats["selected_domain_ref_count"] += 1
+        if residual_node is None:
+            self.stats["zero_residual_domain_ref_count"] += 1
+        else:
+            self.stats["exact_residual_domain_ref_count"] += 1
+        return node_id
+
+    def _encode_block(
+        self,
+        block: Any,
+        block_order: int,
+        block_by_id: dict[str, Any],
+        block_order_by_id: dict[str, int],
+        node_by_block: dict[str, str],
+        candidates_by_target: dict[str, list[dict[str, Any]]],
+    ) -> str:
+        array = np.asarray(block.values)
+        if array.ndim:
+            array = np.ascontiguousarray(array)
+        shape = tuple(int(x) for x in array.shape)
+        dtype = self._tensor_inputs[block.tensor_name][2]
+        itemsize = int(array.dtype.itemsize)
+        target_raw = memoryview(array).cast("B").tobytes()
+        baseline_node, baseline_encoded, baseline_cost = self._preview_leaf(
+            target_raw, shape, dtype, itemsize
+        )
+        best_choice: tuple[int, int, int, Any, str, bytes, bytes] | None = None
+
+        lossless_candidates = [
+            candidate
+            for candidate in candidates_by_target.get(block.block_id, ())
+            if candidate.get("mode") == "LOSSLESS_DOMAIN_REF"
+        ]
+        for candidate_index, candidate in enumerate(lossless_candidates):
+            source_ref = candidate.get("source")
+            if not isinstance(source_ref, dict):
+                continue
+            source_id = source_ref.get("block_id")
+            if not isinstance(source_id, str) or source_id not in block_by_id:
+                continue
+            source_order = block_order_by_id[source_id]
+            if source_order >= block_order:
+                continue
+            source_node = node_by_block.get(source_id)
+            if source_node is None:
+                continue
+            source = block_by_id[source_id]
+            source_dtype = self._tensor_inputs[source.tensor_name][2]
+            if source_dtype != dtype:
+                continue
+            transform_name = candidate.get("transform")
+            if transform_name == "identity":
+                transform = "identity"
+                source_shape = tuple(int(dim) for dim in source.values.shape)
+            elif transform_name == "transpose" and source.values.ndim == 2:
+                transform = "transpose_2d"
+                source_shape = tuple(reversed(source.values.shape))
+            else:
+                continue
+            if source_shape != shape or source.values.dtype != array.dtype:
+                continue
+
+            probe_bytes = len(target_raw)
+            probes_used = int(self.stats["encoder_candidate_cost_probe_count"])
+            bytes_used = int(self.stats["encoder_candidate_cost_probe_raw_bytes"])
+            if (probes_used >= MAX_RFSRF2_ENCODER_CANDIDATE_PROBES
+                    or bytes_used + probe_bytes > MAX_RFSRF2_ENCODER_CANDIDATE_RAW_BYTES):
+                self.stats["encoder_candidate_cost_probe_skipped_count"] += (
+                    len(lossless_candidates) - candidate_index
+                )
+                self.stats["encoder_candidate_cost_probe_budget_exhausted"] = True
+                break
+
+            source_array = np.asarray(source.values)
+            if source_array.ndim:
+                source_array = np.ascontiguousarray(source_array)
+            if transform == "identity":
+                transformed_array = source_array
+            else:
+                transformed_array = np.ascontiguousarray(source_array.T)
+            source_raw = memoryview(source_array).cast("B").tobytes()
+            transformed_raw = memoryview(transformed_array).cast("B").tobytes()
+            residual_raw = bytes(a ^ b for a, b in zip(transformed_raw, target_raw))
+            candidate_cost, _, _, _ = self._preview_domain_cost(
+                block, source, source_node, transform, target_raw, source_raw,
+                residual_raw, dtype, itemsize,
+            )
+            self.stats["encoder_candidate_cost_probe_count"] += 1
+            self.stats["encoder_candidate_cost_probe_raw_bytes"] += len(residual_raw)
+            source_depth = self._node_depth[source_node]
+            tie_key = (candidate_cost, source_depth, source_order)
+            if candidate_cost < baseline_cost and (
+                best_choice is None or tie_key < best_choice[:3]
+            ):
+                best_choice = (
+                    candidate_cost, source_depth, source_order, source,
+                    transform, source_raw, residual_raw,
+                )
+
+        if best_choice is None:
+            self.stats["standalone_block_count"] += 1
+            return self._store_leaf(target_raw, shape, dtype, itemsize)
+
+        _, _, source_order, source, transform, source_raw, residual_raw = best_choice
+        source_node = node_by_block[source.block_id]
+        node_id = self._store_domain_ref(
+            block, source, source_node, transform, target_raw, source_raw,
+            residual_raw, dtype, itemsize,
+        )
+        return node_id
+
+    def _split_node(
+        self,
+        bounds: tuple[tuple[int, int], ...],
+        axis: int,
+        midpoint_global: int,
+        left_node: str,
+        right_node: str,
+        dtype: str,
+        itemsize: int,
+    ) -> str:
+        shape = tuple(stop - start for start, stop in bounds)
+        midpoint = midpoint_global - bounds[axis][0]
+        if midpoint <= 0 or midpoint >= shape[axis]:
+            raise ValueError("Invalid RFSRF2 tensor-root split boundary")
+        left_shape = list(shape)
+        right_shape = list(shape)
+        left_shape[axis] = midpoint
+        right_shape[axis] -= midpoint
+        node_id = self._new_id()
+        depth = max(self._node_depth[left_node], self._node_depth[right_node]) + 1
+        if depth > MAX_GRAPH_DEPTH:
+            raise ValueError("RFSRF2 tensor root exceeds maximum graph depth")
+        self.nodes[node_id] = {
+            "op": "split",
+            "shape": list(shape),
+            "dtype": dtype,
+            "itemsize": itemsize,
+            "axis": axis,
+            "midpoint": midpoint,
+            "left_shape": left_shape,
+            "right_shape": right_shape,
+            "left": left_node,
+            "right": right_node,
+        }
+        self._node_depth[node_id] = depth
+        self.stats["split_node_count"] += 1
+        return node_id
+
+    def _build_tensor_root(
+        self,
+        shape: tuple[int, ...],
+        dtype: str,
+        itemsize: int,
+        entries: list[tuple[tuple[tuple[int, int], ...], str]],
+    ) -> str:
+        full_bounds = tuple((0, int(dim)) for dim in shape)
+
+        def build(
+            bounds: tuple[tuple[int, int], ...],
+            subset: list[tuple[tuple[tuple[int, int], ...], str]],
+        ) -> str:
+            if len(subset) == 1 and subset[0][0] == bounds:
+                return subset[0][1]
+            for axis, (axis_start, axis_stop) in enumerate(bounds):
+                boundaries = sorted(
+                    {
+                        region[axis][1]
+                        for region, _ in subset
+                        if axis_start < region[axis][1] < axis_stop
+                    },
+                    key=lambda boundary: (
+                        abs((2 * boundary) - axis_start - axis_stop),
+                        boundary,
+                    ),
+                )
+                for boundary in boundaries:
+                    left_entries = [
+                        item for item in subset if item[0][axis][1] <= boundary
+                    ]
+                    right_entries = [
+                        item for item in subset if item[0][axis][0] >= boundary
+                    ]
+                    if not left_entries or not right_entries:
+                        continue
+                    if len(left_entries) + len(right_entries) != len(subset):
+                        continue
+                    left_bounds = list(bounds)
+                    right_bounds = list(bounds)
+                    left_bounds[axis] = (axis_start, boundary)
+                    right_bounds[axis] = (boundary, axis_stop)
+                    left_node = build(tuple(left_bounds), left_entries)
+                    right_node = build(tuple(right_bounds), right_entries)
+                    return self._split_node(
+                        bounds, axis, boundary, left_node, right_node, dtype, itemsize
+                    )
+            raise ValueError(
+                "RFSRF2 block regions do not form a complete non-overlapping tensor partition"
+            )
+
+        if not entries:
+            raise ValueError("RFSRF2 cannot encode an empty tensor block set")
+        total_region_elements = sum(
+            _numel(tuple(stop - start for start, stop in region))
+            for region, _ in entries
+        )
+        if total_region_elements != _numel(shape):
+            raise ValueError("RFSRF2 block regions do not cover the logical tensor exactly")
+        return build(full_bounds, entries)
+
+    def add_tensor(
+        self,
+        name: str,
+        array: np.ndarray,
+        *,
+        block_shape: Sequence[int] | None = None,
+        dtype: str | None = None,
+    ) -> None:
+        self._ensure_open()
+        if not isinstance(name, str) or not name:
+            raise ValueError("Tensor name must be a non-empty string")
+        if name in self._tensor_inputs:
+            raise ValueError(f"Duplicate logical tensor: {name}")
+        value = np.asarray(array)
+        if value.ndim > 16:
+            raise ValueError("RFSRF2 supports tensor ranks up to 16")
+        if value.dtype.kind not in "fiub" or value.dtype.itemsize not in (1, 2, 4, 8):
+            raise TypeError(f"Unsupported RFSRF2 dtype: {value.dtype}")
+        if any(int(dim) <= 0 for dim in value.shape):
+            raise ValueError("RFSRF2 does not yet support zero-length tensor dimensions")
+        if value.dtype.itemsize > 1 and (
+            value.dtype.byteorder == ">"
+            or (value.dtype.byteorder == "=" and sys.byteorder == "big")
+        ):
+            value = value.astype(value.dtype.newbyteorder("<"), copy=True)
+        if value.ndim:
+            value = np.ascontiguousarray(value)
+        itemsize = int(value.dtype.itemsize)
+        if itemsize > self.leaf_bytes:
+            raise ValueError("leaf_bytes must be at least one tensor element")
+        inferred_dtype = _numpy_dtype_name(value.dtype)
+        dtype_name = inferred_dtype if dtype is None else str(dtype).upper()
+        if dtype_name not in DTYPE_SIZES or DTYPE_SIZES[dtype_name] != itemsize:
+            raise ValueError(f"RFSRF2 dtype override is incompatible with {value.dtype}: {dtype_name}")
+        if dtype_name == "BF16":
+            if itemsize != 2 or value.dtype.kind not in "ui":
+                raise ValueError("BF16 tensors must be supplied as 16-bit integer bit patterns")
+        elif dtype_name != inferred_dtype:
+            raise ValueError(
+                f"RFSRF2 dtype override {dtype_name} does not match inferred dtype {inferred_dtype}"
+            )
+        shape = _validate_shape(value.shape)
+        if block_shape is None:
+            block_shape_tuple = _rfsrf2_default_block_shape(
+                shape, itemsize, self.leaf_bytes
+            )
+        else:
+            block_shape_tuple = tuple(block_shape)
+            if len(block_shape_tuple) != len(shape):
+                raise ValueError("block_shape rank must match tensor rank")
+            for dim in block_shape_tuple:
+                if isinstance(dim, bool) or not isinstance(dim, int) or dim <= 0:
+                    raise ValueError("block_shape dimensions must be positive integers")
+            if block_shape_tuple and math.prod(block_shape_tuple) * itemsize > self.leaf_bytes:
+                raise ValueError("block_shape must not exceed leaf_bytes")
+        tile_bytes = math.prod(block_shape_tuple) * itemsize if shape else itemsize
+        if tile_bytes > self.discovery_config.max_block_bytes:
+            raise ValueError(
+                f"Tensor {name!r} tile size {tile_bytes} exceeds Discovery "
+                f"max_block_bytes={self.discovery_config.max_block_bytes}"
+            )
+        tensor_block_count = (
+            math.prod(
+                (dim + block_dim - 1) // block_dim
+                for dim, block_dim in zip(shape, block_shape_tuple)
+            )
+            if shape else 1
+        )
+        if self._expected_blocks + tensor_block_count > self.discovery_config.max_blocks:
+            raise ValueError(
+                f"Adding tensor {name!r} would exceed Discovery "
+                f"max_blocks={self.discovery_config.max_blocks}"
+            )
+        if self._expected_input_bytes + int(value.nbytes) > self.discovery_config.max_total_input_bytes:
+            raise ValueError(
+                "Adding tensor would exceed Discovery max_total_input_bytes="
+                f"{self.discovery_config.max_total_input_bytes}"
+            )
+        snapshot_sha256 = _sha256(memoryview(value).cast("B"))
+        self._tensor_inputs[name] = (
+            value, block_shape_tuple, dtype_name, snapshot_sha256
+        )
+        self._expected_blocks += tensor_block_count
+        self._expected_input_bytes += int(value.nbytes)
+
+    def finalize(self) -> dict[str, Any]:
+        self._ensure_open()
+        if not self._tensor_inputs:
+            raise ValueError("RFSRF2 requires at least one non-empty tensor")
+        from .fractal_discovery import FractalPatternDiscoverer, iter_tensor_blocks
+
+        blocks: list[Any] = []
+        for tensor_name, (array, block_shape, _, snapshot_sha256) in self._tensor_inputs.items():
+            if _sha256(memoryview(array).cast("B")) != snapshot_sha256:
+                raise ValueError(
+                    f"Input tensor {tensor_name!r} changed after add_tensor(); "
+                    "keep RFSRF2 inputs immutable until finalize completes"
+                )
+            tensor_blocks = list(iter_tensor_blocks(
+                {tensor_name: array},
+                block_shape=block_shape,
+                object_id=self.object_id,
+                version_id=self.version,
+                group=tensor_name,
+            ))
+            blocks.extend(tensor_blocks)
+
+        discovery_report = FractalPatternDiscoverer(self.discovery_config).discover(blocks)
+        candidates_by_target: dict[str, list[dict[str, Any]]] = {}
+        for candidate in discovery_report["candidates"]:
+            target_id = candidate.get("target", {}).get("block_id")
+            if isinstance(target_id, str):
+                candidates_by_target.setdefault(target_id, []).append(candidate)
+
+        block_by_id = {block.block_id: block for block in blocks}
+        block_order_by_id = {block.block_id: index for index, block in enumerate(blocks)}
+        node_by_block: dict[str, str] = {}
+        regions_by_tensor: dict[str, list[tuple[tuple[tuple[int, int], ...], str]]] = {
+            name: [] for name in self._tensor_inputs
+        }
+
+        for block_order, block in enumerate(blocks):
+            node_id = self._encode_block(
+                block, block_order, block_by_id, block_order_by_id,
+                node_by_block, candidates_by_target,
+            )
+            node_by_block[block.block_id] = node_id
+            regions_by_tensor[block.tensor_name].append((block.region, node_id))
+            self.stats["block_count"] += 1
+
+        for tensor_name, (array, _, dtype, snapshot_sha256) in self._tensor_inputs.items():
+            raw = memoryview(array).cast("B")
+            if _sha256(raw) != snapshot_sha256:
+                raise ValueError(
+                    f"Input tensor {tensor_name!r} changed during RFSRF2 graph construction"
+                )
+            shape = tuple(int(x) for x in array.shape)
+            itemsize = int(array.dtype.itemsize)
+            root = self._build_tensor_root(
+                shape, dtype, itemsize, regions_by_tensor[tensor_name]
+            )
+            self.tensors.append({
+                "name": tensor_name,
+                "dtype": dtype,
+                "shape": list(shape),
+                "nbytes": int(array.nbytes),
+                "roots": {self.version: root},
+                "sha256": {self.version: snapshot_sha256},
+            })
+            self.stats["tensor_count"] += 1
+
+        self.stats["payload_bytes"] = int(self._payload.tell())
+        self.stats["discovery_candidate_count"] = int(
+            discovery_report["summary"]["candidate_count"]
+        )
+        payload_bytes = int(self._payload.tell())
+        manifest = {
+            "format": "RFS-RECURSIVE-FAMILY",
+            "version": RFSRF2_VERSION,
+            "format_capabilities": ["DOMAIN_REF", "TRANSPOSE_2D"],
+            "object_id": self.object_id,
+            "model": self.model_metadata,
+            "versions": {
+                self.version: {"parent": None, "role": "model"}
+            },
+            "leaf_bytes": self.leaf_bytes,
+            "deflate_level": self.deflate_level,
+            "tensors": self.tensors,
+            "nodes": self.nodes,
+            "payload_bytes": payload_bytes,
+            "build_stats": self.stats,
+        }
+        manifest_bytes = json.dumps(
+            manifest, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        ).encode("utf-8")
+        if len(manifest_bytes) > MAX_MANIFEST_BYTES:
+            self.close()
+            raise ValueError(f"RFSRF2 manifest exceeds {MAX_MANIFEST_BYTES} bytes")
+
+        if self.output_path.exists() and not self.overwrite:
+            self.close()
+            raise FileExistsError(f"Refusing to overwrite existing archive: {self.output_path}")
+        fd, temp_name = tempfile.mkstemp(
+            prefix=f".{self.output_path.name}.rfsrf2-build-",
+            suffix=".tmp",
+            dir=str(self.output_path.parent),
+        )
+        temp_path = Path(temp_name)
+        try:
+            digest = hashlib.sha256()
+            with os.fdopen(fd, "wb") as output:
+                header = HEADER.pack(RFSRF2_MAGIC, len(manifest_bytes))
+                output.write(header)
+                output.write(manifest_bytes)
+                digest.update(header)
+                digest.update(manifest_bytes)
+                self._payload.flush()
+                self._payload.seek(0)
+                while True:
+                    chunk = self._payload.read(4 * 1024 * 1024)
+                    if not chunk:
+                        break
+                    output.write(chunk)
+                    digest.update(chunk)
+                output.write(digest.digest())
+                output.flush()
+                os.fsync(output.fileno())
+            self._payload.close()
+            if self.output_path.exists() and not self.overwrite:
+                raise FileExistsError(f"Refusing to overwrite existing archive: {self.output_path}")
+            os.replace(temp_path, self.output_path)
+        except Exception:
+            try:
+                temp_path.unlink(missing_ok=True)
+            finally:
+                self.close()
+            raise
+        finally:
+            if not self._payload.closed:
+                self._payload.close()
+            self._payload_tmp.unlink(missing_ok=True)
+
+        self._finalized = True
+        file_bytes = self.output_path.stat().st_size
+        manifest_size = len(manifest_bytes)
+        node_descriptor_bytes = sum(
+            self._json_node_cost(node_id, node)
+            for node_id, node in sorted(self.nodes.items())
+        )
+        if self.nodes:
+            # _json_node_cost is a marginal entry cost and includes a comma;
+            # the last JSON object entry has no trailing comma.
+            node_descriptor_bytes -= 1
+        fixed_manifest_bytes = manifest_size - node_descriptor_bytes
+        container_overhead_bytes = HEADER.size + manifest_size + FOOTER_SIZE
+        reconciled_file_bytes = container_overhead_bytes + payload_bytes
+        if reconciled_file_bytes != file_bytes:
+            raise RuntimeError(
+                "RFSRF2 file-size reconciliation failed: "
+                f"{reconciled_file_bytes} != {file_bytes}"
+            )
+        logical_tensor_bytes = int(self._expected_input_bytes)
+        storage_ratio = (
+            file_bytes / logical_tensor_bytes if logical_tensor_bytes else 0.0
+        )
+        payload_ratio = (
+            payload_bytes / logical_tensor_bytes if logical_tensor_bytes else 0.0
+        )
+        space_savings_bytes = logical_tensor_bytes - file_bytes
+        space_savings_ratio = (
+            space_savings_bytes / logical_tensor_bytes
+            if logical_tensor_bytes else 0.0
+        )
+        raw_source_bytes = self.model_metadata.get("source_file_bytes")
+        source_container_bytes = (
+            int(raw_source_bytes)
+            if self.model_metadata.get("source_format") == "safetensors"
+            and isinstance(raw_source_bytes, int)
+            and not isinstance(raw_source_bytes, bool)
+            and raw_source_bytes > 0
+            else None
+        )
+        source_container_ratio = (
+            file_bytes / source_container_bytes
+            if source_container_bytes else None
+        )
+        source_container_savings_bytes = (
+            source_container_bytes - file_bytes
+            if source_container_bytes is not None else None
+        )
+        source_container_savings_ratio = (
+            source_container_savings_bytes / source_container_bytes
+            if source_container_bytes is not None else None
+        )
+        return {
+            "ok": True,
+            "format": "RFSRF2",
+            "output": str(self.output_path),
+            "file_bytes": file_bytes,
+            "logical_tensor_bytes": logical_tensor_bytes,
+            "payload_ratio": payload_ratio,
+            "storage_ratio": storage_ratio,
+            "space_savings_bytes": space_savings_bytes,
+            "space_savings_ratio": space_savings_ratio,
+            "source_container_bytes": source_container_bytes,
+            "source_container_ratio": source_container_ratio,
+            "source_container_savings_bytes": source_container_savings_bytes,
+            "source_container_savings_ratio": source_container_savings_ratio,
+            "header_bytes": HEADER.size,
+            "manifest_bytes": manifest_size,
+            "node_descriptor_bytes": node_descriptor_bytes,
+            "fixed_manifest_bytes": fixed_manifest_bytes,
+            "payload_bytes": payload_bytes,
+            "footer_bytes": FOOTER_SIZE,
+            "container_overhead_bytes": container_overhead_bytes,
+            "reconciled_file_bytes": reconciled_file_bytes,
+            **self.stats,
+            "archive_sha256": _file_sha256(self.output_path),
+            "discovery_summary": discovery_report["summary"],
+        }
+
+    def close(self) -> None:
+        try:
+            if not self._payload.closed:
+                self._payload.close()
+        finally:
+            self._payload_tmp.unlink(missing_ok=True)
+
+    def __enter__(self) -> "RFSRecursiveFamilyV2Writer":
+        self._ensure_open()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if not self._finalized:
+            self.close()
+
+
+def build_rfsrf2_from_safetensors(
+    source_path: str | os.PathLike[str],
+    output_path: str | os.PathLike[str],
+    *,
+    object_id: str | None = None,
+    version: str = "base",
+    leaf_bytes: int = 8 * 1024 * 1024,
+    max_chunk_bytes: int = 4 * 1024 * 1024,
+    deflate_level: int = 6,
+    overwrite: bool = False,
+    model_metadata: dict[str, Any] | None = None,
+    discovery_config: Any | None = None,
+) -> dict[str, Any]:
+    """Build an RFSRF2 archive from Safetensors through one disk-backed spool.
+
+    Source tensor blocks are copied sequentially into a single temporary mmap.
+    Per-tensor NumPy arrays are zero-copy views into that mapping. This avoids
+    loading the complete checkpoint into process RAM and avoids opening one
+    temporary file per tensor. The uncompressed spool requires disk space
+    approximately equal to the source tensor payload size.
+    """
+    try:
+        from safetensors import safe_open
+    except ImportError as exc:
+        raise RuntimeError(
+            "RFSRF2 Safetensors import requires the 'safetensors' package"
+        ) from exc
+
+    source = Path(source_path)
+    output = Path(output_path)
+    if not source.is_file():
+        raise FileNotFoundError(f"Safetensors source not found: {source}")
+    if source.resolve() == output.resolve():
+        raise ValueError("Safetensors source and RFSRF2 output paths must differ")
+    if (isinstance(leaf_bytes, bool) or not isinstance(leaf_bytes, int)
+            or not 0 < leaf_bytes <= MAX_RFSRF2_LEAF_BYTES):
+        raise ValueError(
+            f"leaf_bytes must be an integer in [1, {MAX_RFSRF2_LEAF_BYTES}]"
+        )
+    if (isinstance(max_chunk_bytes, bool) or not isinstance(max_chunk_bytes, int)
+            or not 0 < max_chunk_bytes <= MAX_RFSRF2_LEAF_BYTES):
+        raise ValueError(
+            f"max_chunk_bytes must be an integer in [1, {MAX_RFSRF2_LEAF_BYTES}]"
+        )
+    if (isinstance(deflate_level, bool) or not isinstance(deflate_level, int)
+            or not 0 <= deflate_level <= 9):
+        raise ValueError("deflate_level must be an integer in [0, 9]")
+    _validate_version_label(version)
+    if object_id is not None and (
+        not isinstance(object_id, str) or not object_id or len(object_id) > 256
+    ):
+        raise ValueError("object_id must be a non-empty string of at most 256 characters")
+    if not isinstance(overwrite, bool):
+        raise TypeError("overwrite must be a boolean")
+    if output.exists() and not overwrite:
+        raise FileExistsError(f"Refusing to overwrite existing archive: {output}")
+    if model_metadata is not None and not isinstance(model_metadata, dict):
+        raise TypeError("model_metadata must be a dictionary")
+    from .fractal_discovery import DiscoveryConfig
+    if discovery_config is not None and not isinstance(discovery_config, DiscoveryConfig):
+        raise TypeError("discovery_config must be a DiscoveryConfig instance")
+    try:
+        metadata = json.loads(json.dumps(
+            {} if model_metadata is None else model_metadata,
+            ensure_ascii=False,
+            allow_nan=False,
+        ))
+    except (TypeError, ValueError) as exc:
+        raise TypeError("model_metadata must contain JSON-compatible values") from exc
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    writer: RFSRecursiveFamilyV2Writer | None = None
+    mapped: np.memmap | None = None
+    temp_path: Path | None = None
+    build_report: dict[str, Any] | None = None
+    try:
+        with safe_open(str(source), framework="pt", device="cpu") as safe_file:
+            source_metadata = safe_file.metadata() or {}
+            metadata.update({
+                "source_format": "safetensors",
+                "source_file_name": source.name,
+                "source_file_bytes": source.stat().st_size,
+                "safetensors_metadata": source_metadata,
+            })
+            try:
+                metadata = json.loads(json.dumps(
+                    metadata, ensure_ascii=False, allow_nan=False
+                ))
+            except (TypeError, ValueError) as exc:
+                raise TypeError(
+                    "model_metadata and Safetensors metadata must be JSON-compatible"
+                ) from exc
+            if not isinstance(metadata, dict):
+                raise TypeError("Combined RFSRF2 metadata must be a JSON object")
+            descriptors: list[tuple[str, Any, str, tuple[int, ...], int]] = []
+            total_tensor_bytes = 0
+            for name in sorted(safe_file.keys()):
+                tensor_slice = safe_file.get_slice(name)
+                dtype_name = str(tensor_slice.get_dtype()).upper()
+                if dtype_name not in _NP_DTYPE_BY_NAME or dtype_name not in DTYPE_SIZES:
+                    raise ValueError(
+                        f"Safetensors dtype {dtype_name!r} is not supported by RFSRF2"
+                    )
+                shape = tuple(int(dim) for dim in tensor_slice.get_shape())
+                if len(shape) > 16 or any(dim <= 0 for dim in shape):
+                    raise ValueError(
+                        f"Unsupported Safetensors tensor shape for {name}: {shape}"
+                    )
+                nbytes = math.prod(shape) * DTYPE_SIZES[dtype_name]
+                if nbytes <= 0:
+                    raise ValueError(f"Empty Safetensors tensor is not supported: {name}")
+                descriptors.append((name, tensor_slice, dtype_name, shape, nbytes))
+                total_tensor_bytes += nbytes
+            if not descriptors:
+                raise ValueError("Safetensors source contains no tensors")
+
+            estimated_blocks = 0
+            max_actual_block_bytes = 0
+            for _name, _tensor_slice, dtype_name, shape, _nbytes in descriptors:
+                itemsize = DTYPE_SIZES[dtype_name]
+                if max_chunk_bytes < itemsize:
+                    raise ValueError(
+                        f"max_chunk_bytes={max_chunk_bytes} is below one "
+                        f"{dtype_name} element ({itemsize} bytes)"
+                    )
+                block_shape = _rfsrf2_default_block_shape(
+                    shape, itemsize, leaf_bytes
+                )
+                if shape:
+                    estimated_blocks += math.prod(
+                        (dim + block_dim - 1) // block_dim
+                        for dim, block_dim in zip(shape, block_shape)
+                    )
+                    max_actual_block_bytes = max(
+                        max_actual_block_bytes, math.prod(block_shape) * itemsize
+                    )
+                else:
+                    estimated_blocks += 1
+                    max_actual_block_bytes = max(max_actual_block_bytes, itemsize)
+            if estimated_blocks > MAX_DISCOVERY_BLOCKS:
+                raise ValueError(
+                    f"Checkpoint requires {estimated_blocks} blocks; "
+                    f"RFSRF2 Discovery hard limit is {MAX_DISCOVERY_BLOCKS}. "
+                    "Increase leaf_bytes or use a coarser tensor block policy."
+                )
+            if total_tensor_bytes > MAX_DISCOVERY_INPUT_BYTES:
+                raise ValueError(
+                    f"Checkpoint tensor payload {total_tensor_bytes} bytes exceeds "
+                    f"RFSRF2 Discovery hard limit {MAX_DISCOVERY_INPUT_BYTES}."
+                )
+
+            if discovery_config is None:
+                discovery_config = DiscoveryConfig(
+                    max_blocks=max(32768, estimated_blocks),
+                    max_block_bytes=min(MAX_RFSRF2_LEAF_BYTES, leaf_bytes),
+                    max_total_input_bytes=max(
+                        16 * 1024 * 1024 * 1024, total_tensor_bytes
+                    ),
+                    max_approximate_block_bytes=min(8 * 1024 * 1024, leaf_bytes),
+                    allow_approximate=False,
+                    max_relative_l2=None,
+                )
+            else:
+                if discovery_config.max_blocks < estimated_blocks:
+                    raise ValueError(
+                        f"Discovery max_blocks={discovery_config.max_blocks} is below "
+                        f"the required block count {estimated_blocks}"
+                    )
+                if discovery_config.max_total_input_bytes < total_tensor_bytes:
+                    raise ValueError(
+                        "Discovery max_total_input_bytes is below the checkpoint tensor payload"
+                    )
+                if discovery_config.max_block_bytes < max_actual_block_bytes:
+                    raise ValueError(
+                        f"Discovery max_block_bytes={discovery_config.max_block_bytes} is below "
+                        f"the required tile size {max_actual_block_bytes}"
+                    )
+
+            fd, temp_name = tempfile.mkstemp(
+                prefix=f".{output.name}.rfsrf2-input-",
+                suffix=".mmap",
+                dir=str(output.parent),
+            )
+            os.close(fd)
+            temp_path = Path(temp_name)
+            mapped = np.memmap(
+                temp_path,
+                dtype=np.uint8,
+                mode="w+",
+                shape=(total_tensor_bytes,),
+            )
+
+            with RFSRecursiveFamilyV2Writer(
+                output,
+                version=version,
+                object_id=source.name if object_id is None else object_id,
+                model_metadata=metadata,
+                leaf_bytes=leaf_bytes,
+                deflate_level=deflate_level,
+                overwrite=overwrite,
+                discovery_config=discovery_config,
+            ) as active_writer:
+                writer = active_writer
+                file_offset = 0
+                for name, tensor_slice, dtype_name, shape, nbytes in descriptors:
+                    destination = mapped[file_offset : file_offset + nbytes]
+                    written = 0
+                    try:
+                        for chunk in _iter_tensor_blocks(
+                            safe_file,
+                            name,
+                            tensor_slice,
+                            list(shape),
+                            dtype_name,
+                            max_chunk_bytes,
+                        ):
+                            chunk_view = np.frombuffer(chunk, dtype=np.uint8)
+                            end = written + len(chunk_view)
+                            if end > nbytes:
+                                raise ValueError(
+                                    f"Safetensors stream exceeded declared size for {name}"
+                                )
+                            destination[written:end] = chunk_view
+                            written = end
+                        if written != nbytes:
+                            raise ValueError(
+                                f"Safetensors stream size mismatch for {name}: "
+                                f"{written} != {nbytes}"
+                            )
+                    finally:
+                        del destination
+
+                    tensor_array = np.ndarray(
+                        shape=shape,
+                        dtype=_NP_DTYPE_BY_NAME[dtype_name],
+                        buffer=mapped,
+                        offset=file_offset,
+                        order="C",
+                    )
+                    try:
+                        active_writer.add_tensor(name, tensor_array, dtype=dtype_name)
+                    finally:
+                        del tensor_array
+                    file_offset += nbytes
+
+                mapped.flush()
+                build_report = active_writer.finalize()
+                active_writer._tensor_inputs.clear()
+
+        if build_report is None:
+            raise RuntimeError("RFSRF2 Safetensors build did not produce a report")
+        return build_report
+    finally:
+        if writer is not None:
+            writer._tensor_inputs.clear()
+        if mapped is not None:
+            try:
+                mapped.flush()
+            except Exception:
+                pass
+            try:
+                mmap_handle = getattr(mapped, "_mmap", None)
+                if mmap_handle is not None and not mmap_handle.closed:
+                    mmap_handle.close()
+            except Exception:
+                pass
+        if temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 class RFSRecursiveFamilyReader:
     """Random-access reader for RFS Recursive Family Graph archives."""
 
@@ -797,8 +1996,9 @@ class RFSRecursiveFamilyReader:
         if len(header) != HEADER.size:
             self.close(); raise ValueError("Truncated Recursive Family header")
         magic, manifest_size = HEADER.unpack(header)
-        if magic != MAGIC:
+        if magic not in (MAGIC, RFSRF2_MAGIC):
             self.close(); raise ValueError("Not an RFS Recursive Family Graph archive")
+        self.format_version = 1 if magic == MAGIC else 2
         if manifest_size > MAX_MANIFEST_BYTES:
             self.close(); raise ValueError("Recursive Family manifest exceeds size limit")
         self._footer_verified = False
@@ -813,17 +2013,55 @@ class RFSRecursiveFamilyReader:
         if len(manifest_bytes) != manifest_size:
             self.close(); raise ValueError("Truncated Recursive Family manifest")
         try:
-            self.manifest = json.loads(manifest_bytes.decode("utf-8"))
+            json_options: dict[str, Any] = {}
+            if self.format_version == 2:
+                json_options["object_pairs_hook"] = _unique_json_object
+                json_options["parse_constant"] = _reject_json_constant
+            self.manifest = json.loads(
+                manifest_bytes.decode("utf-8"), **json_options
+            )
         except Exception as exc:
             self.close(); raise ValueError("Invalid Recursive Family JSON manifest") from exc
-        if self.manifest.get("format") != "RFS-RECURSIVE-FAMILY" or self.manifest.get("version") != FORMAT_VERSION:
+        if not isinstance(self.manifest, dict) or self.manifest.get("format") != "RFS-RECURSIVE-FAMILY":
+            self.close(); raise ValueError("Invalid Recursive Family manifest format")
+        expected_version = FORMAT_VERSION if self.format_version == 1 else RFSRF2_VERSION
+        if self.manifest.get("version") != expected_version:
             self.close(); raise ValueError("Unsupported Recursive Family format/version")
+        if self.format_version == 2:
+            capabilities = self.manifest.get("format_capabilities")
+            if (not isinstance(capabilities, list)
+                    or any(not isinstance(item, str) for item in capabilities)
+                    or len(capabilities) != len(set(capabilities))
+                    or "DOMAIN_REF" not in capabilities
+                    or any(item not in ("DOMAIN_REF", "TRANSPOSE_2D") for item in capabilities)):
+                self.close(); raise ValueError("RFSRF2 required capabilities are missing, unknown or invalid")
+            object_id = self.manifest.get("object_id")
+            if not isinstance(object_id, str) or not object_id or len(object_id) > 256:
+                self.close(); raise ValueError("RFSRF2 object_id is missing or invalid")
+            leaf_bytes = self.manifest.get("leaf_bytes")
+            if (isinstance(leaf_bytes, bool) or not isinstance(leaf_bytes, int)
+                    or not 0 < leaf_bytes <= MAX_RFSRF2_LEAF_BYTES):
+                self.close(); raise ValueError("RFSRF2 leaf_bytes is missing or outside allowed limits")
         self.data_offset = HEADER.size + manifest_size
-        self.nodes: dict[str, dict[str, Any]] = self.manifest.get("nodes", {})
-        self.versions: dict[str, dict[str, Any]] = self.manifest.get("versions", {})
-        self.tensors = {item["name"]: item for item in self.manifest.get("tensors", [])}
-        if len(self.tensors) != len(self.manifest.get("tensors", [])):
-            self.close(); raise ValueError("Duplicate logical tensor names in manifest")
+        raw_nodes = self.manifest.get("nodes")
+        raw_versions = self.manifest.get("versions")
+        raw_tensors = self.manifest.get("tensors")
+        if not isinstance(raw_nodes, dict) or not isinstance(raw_versions, dict):
+            self.close(); raise ValueError("Recursive Family nodes/versions must be objects")
+        if not isinstance(raw_tensors, list):
+            self.close(); raise ValueError("Recursive Family tensors must be a list")
+        if self.format_version == 2 and len(raw_nodes) > MAX_GRAPH_NODES:
+            self.close(); raise ValueError(f"RFSRF2 node count exceeds {MAX_GRAPH_NODES}")
+        self.nodes: dict[str, dict[str, Any]] = raw_nodes
+        self.versions: dict[str, dict[str, Any]] = raw_versions
+        self.tensors: dict[str, dict[str, Any]] = {}
+        for item in raw_tensors:
+            if not isinstance(item, dict):
+                self.close(); raise ValueError("Recursive Family tensor descriptor must be an object")
+            name = item.get("name")
+            if not isinstance(name, str) or not name or name in self.tensors:
+                self.close(); raise ValueError("Logical tensor names must be non-empty and unique")
+            self.tensors[name] = item
         try:
             self._validate_manifest()
         except Exception:
@@ -848,51 +2086,126 @@ class RFSRecursiveFamilyReader:
             raise ValueError("Recursive Family footer SHA-256 mismatch")
 
     def _validate_manifest(self) -> None:
-        payload_bytes = int(self.manifest.get("payload_bytes", -1))
+        raw_payload_bytes = self.manifest.get("payload_bytes", -1)
+        if self.format_version == 2 and (
+            isinstance(raw_payload_bytes, bool) or not isinstance(raw_payload_bytes, int)
+        ):
+            raise ValueError("RFSRF2 payload_bytes must be an integer")
+        payload_bytes = int(raw_payload_bytes)
         if payload_bytes < 0 or self.data_offset + payload_bytes + FOOTER_SIZE != self.path.stat().st_size:
             raise ValueError("Recursive Family size/manifest mismatch")
-        if not self.versions or not self.nodes:
+        if self.format_version == 2:
+            if not self.versions or not self.nodes or not self.tensors:
+                raise ValueError("RFSRF2 requires versions, graph nodes and tensor roots")
+        elif not self.versions or not self.nodes:
             if self.tensors:
                 raise ValueError("Recursive Family manifest is missing versions or graph nodes")
         for version, info in self.versions.items():
+            if self.format_version == 2:
+                _validate_version_label(version)
             if not isinstance(info, dict):
                 raise ValueError(f"Invalid version descriptor: {version}")
             parent = info.get("parent")
             if parent is not None and parent not in self.versions:
                 raise ValueError(f"Unknown parent version {parent!r} for {version}")
         self._validate_version_graph()
+        domain_ref_descriptors: list[tuple[str, dict[str, Any], tuple[int, ...], str]] = []
+        leaf_payload_ranges: list[tuple[int, int, str]] = []
 
         for node_id, node in self.nodes.items():
-            if not isinstance(node_id, str) or not isinstance(node, dict):
+            if not isinstance(node_id, str) or not node_id or not isinstance(node, dict):
                 raise ValueError("Invalid graph node entry")
             op = node.get("op")
-            shape = _validate_shape(node.get("shape", []))
+            if self.format_version == 2:
+                shape = _validate_rfsrf2_shape(node.get("shape"), f"node {node_id} shape")
+            else:
+                shape = _validate_shape(node.get("shape", []))
             dtype = node.get("dtype")
             if dtype not in DTYPE_SIZES:
                 raise ValueError(f"Unknown dtype in node {node_id}: {dtype!r}")
-            itemsize = int(node.get("itemsize", DTYPE_SIZES[dtype]))
+            raw_itemsize = node.get("itemsize", DTYPE_SIZES[dtype])
+            if self.format_version == 2 and (
+                isinstance(raw_itemsize, bool) or not isinstance(raw_itemsize, int)
+            ):
+                raise ValueError(f"RFSRF2 itemsize must be an integer in node {node_id}")
+            itemsize = int(raw_itemsize)
             if itemsize != DTYPE_SIZES[dtype]:
                 raise ValueError(f"Itemsize mismatch in node {node_id}")
             if op == "leaf":
-                if int(node.get("raw_size", -1)) != _numel(shape) * itemsize:
+                raw_size_value = node.get("raw_size", -1)
+                offset_value = node.get("offset", -1)
+                stored_value = node.get("stored_size", -1)
+                crc_value = node.get("raw_crc32", -1)
+                if self.format_version == 2:
+                    for field_name, field_value in (
+                        ("raw_size", raw_size_value),
+                        ("offset", offset_value),
+                        ("stored_size", stored_value),
+                        ("raw_crc32", crc_value),
+                    ):
+                        if isinstance(field_value, bool) or not isinstance(field_value, int):
+                            raise ValueError(
+                                f"RFSRF2 {field_name} must be an integer in node {node_id}"
+                            )
+                raw_size = int(raw_size_value)
+                offset = int(offset_value)
+                stored = int(stored_value)
+                if self.format_version == 2 and raw_size > int(self.manifest.get("leaf_bytes", -1)):
+                    raise ValueError(f"RFSRF2 leaf exceeds declared leaf_bytes in node {node_id}")
+                if raw_size != _numel(shape) * itemsize:
                     raise ValueError(f"Leaf raw_size mismatch in node {node_id}")
-                offset = int(node.get("offset", -1)); stored = int(node.get("stored_size", -1))
-                if offset < 0 or stored < 0 or offset + stored > payload_bytes:
+                if (offset < 0 or stored < 0
+                        or (self.format_version == 2 and stored == 0)
+                        or offset + stored > payload_bytes):
                     raise ValueError(f"Leaf payload bounds invalid in node {node_id}")
-                if node.get("storage") not in ("raw", "deflate"):
+                storage = node.get("storage")
+                transform = node.get("transform")
+                if storage not in ("raw", "deflate"):
                     raise ValueError(f"Invalid leaf storage in node {node_id}")
-                if node.get("storage") == "raw" and node.get("transform") != "identity":
+                if storage == "raw" and transform != "identity":
                     raise ValueError(f"Raw leaf must use identity transform in node {node_id}")
-                if len(str(node.get("raw_sha256", ""))) != 64:
+                if self.format_version == 2 and transform not in _candidate_transforms(shape, itemsize):
+                    raise ValueError(f"Unsupported RFSRF2 leaf transform in node {node_id}")
+                raw_digest = node.get("raw_sha256")
+                if (not isinstance(raw_digest, str) or len(raw_digest) != 64
+                        or (self.format_version == 2 and any(
+                            ch not in "0123456789abcdef" for ch in raw_digest
+                        ))):
                     raise ValueError(f"Invalid leaf SHA-256 in node {node_id}")
-                if node.get("storage") == "raw" and stored != int(node["raw_size"]):
+                if self.format_version == 2 and not 0 <= int(crc_value) <= 0xFFFFFFFF:
+                    raise ValueError(f"Invalid leaf CRC32 in node {node_id}")
+                if storage == "raw" and stored != raw_size:
                     raise ValueError(f"Raw leaf stored_size mismatch in node {node_id}")
+                if (self.format_version == 2 and storage == "deflate"
+                        and stored >= raw_size):
+                    raise ValueError(
+                        f"RFSRF2 deflate leaf must be smaller than raw_size in node {node_id}"
+                    )
+                if self.format_version == 2:
+                    leaf_payload_ranges.append((offset, offset + stored, node_id))
             elif op == "split":
-                axis = int(node.get("axis", -1)); midpoint = int(node.get("midpoint", -1))
+                raw_axis = node.get("axis", -1)
+                raw_midpoint = node.get("midpoint", -1)
+                if self.format_version == 2 and any(
+                    isinstance(value, bool) or not isinstance(value, int)
+                    for value in (raw_axis, raw_midpoint)
+                ):
+                    raise ValueError(f"RFSRF2 split axis/midpoint must be integers in node {node_id}")
+                axis = int(raw_axis)
+                midpoint = int(raw_midpoint)
                 if axis < 0 or axis >= len(shape) or midpoint <= 0 or midpoint >= shape[axis]:
                     raise ValueError(f"Invalid split in node {node_id}")
                 left_shape = list(shape); right_shape = list(shape)
                 left_shape[axis] = midpoint; right_shape[axis] -= midpoint
+                if self.format_version == 2:
+                    for shape_field in ("left_shape", "right_shape"):
+                        shape_value = node.get(shape_field)
+                        if (not isinstance(shape_value, list)
+                                or any(isinstance(v, bool) or not isinstance(v, int) or v <= 0
+                                       for v in shape_value)):
+                            raise ValueError(
+                                f"RFSRF2 {shape_field} must contain positive integers in node {node_id}"
+                            )
                 if node.get("left_shape") != left_shape or node.get("right_shape") != right_shape:
                     raise ValueError(f"Split child shape metadata mismatch in node {node_id}")
                 for key in ("left", "right"):
@@ -911,24 +2224,120 @@ class RFSRecursiveFamilyReader:
                     if tuple(child.get("shape", [])) != shape or child.get("dtype") != dtype:
                         raise ValueError(f"XOR dependency shape/dtype mismatch in node {node_id}")
             elif op == "ref":
-                if node.get("target") not in self.nodes:
+                target_id = node.get("target")
+                if not isinstance(target_id, str) or target_id not in self.nodes:
                     raise ValueError(f"Missing REF target in node {node_id}")
-                child = self.nodes[node["target"]]
+                child = self.nodes[target_id]
                 if tuple(child.get("shape", [])) != shape or child.get("dtype") != dtype:
                     raise ValueError(f"REF target shape/dtype mismatch in node {node_id}")
+                if self.format_version == 2 and child.get("op") != "leaf":
+                    raise ValueError(f"RFSRF2 REF must point directly to a LEAF in node {node_id}")
+            elif op == "domain_ref" and self.format_version == 2:
+                source_node_id = node.get("source_node")
+                if not isinstance(source_node_id, str) or source_node_id not in self.nodes:
+                    raise ValueError(f"Missing DOMAIN_REF source in node {node_id}")
+                source_node = self.nodes[source_node_id]
+                source_shape = _validate_rfsrf2_shape(
+                    source_node.get("shape"), f"DOMAIN_REF source {source_node_id} shape"
+                )
+                if source_node.get("dtype") != dtype:
+                    raise ValueError(f"DOMAIN_REF source dtype mismatch in node {node_id}")
+                transform = node.get("transform")
+                if transform == "identity":
+                    if source_shape != shape:
+                        raise ValueError(f"DOMAIN_REF identity shape mismatch in node {node_id}")
+                elif transform == "transpose_2d":
+                    if len(shape) != 2 or source_shape != (shape[1], shape[0]):
+                        raise ValueError(f"DOMAIN_REF transpose shape mismatch in node {node_id}")
+                    if "TRANSPOSE_2D" not in self.manifest.get("format_capabilities", []):
+                        raise ValueError(f"DOMAIN_REF transpose capability is not declared in node {node_id}")
+                else:
+                    raise ValueError(f"Unsupported DOMAIN_REF transform in node {node_id}")
+                locator = node.get("source_locator")
+                if not isinstance(locator, dict):
+                    raise ValueError(f"DOMAIN_REF source locator is invalid in node {node_id}")
+                for key in ("object_id", "version_id", "tensor_name", "block_id"):
+                    if not isinstance(locator.get(key), str) or not locator[key]:
+                        raise ValueError(f"DOMAIN_REF source locator missing {key} in node {node_id}")
+                if locator["object_id"] != self.manifest.get("object_id"):
+                    raise ValueError(f"DOMAIN_REF source object_id mismatch in node {node_id}")
+                if locator["version_id"] not in self.versions:
+                    raise ValueError(f"DOMAIN_REF source version is unknown in node {node_id}")
+                locator_region = locator.get("region")
+                if not isinstance(locator_region, list) or len(locator_region) != len(source_shape):
+                    raise ValueError(f"DOMAIN_REF source region rank mismatch in node {node_id}")
+                for axis, pair in enumerate(locator_region):
+                    if (not isinstance(pair, list) or len(pair) != 2
+                            or any(isinstance(v, bool) or not isinstance(v, int) for v in pair)
+                            or pair[0] < 0 or pair[1] < pair[0]
+                            or pair[1] - pair[0] != source_shape[axis]):
+                        raise ValueError(f"DOMAIN_REF source region is invalid in node {node_id}")
+                expected_block_id = (
+                    f"{locator['object_id']}/{locator['version_id']}/"
+                    f"{locator['tensor_name']}@"
+                    + ",".join(f"{start}-{stop}" for start, stop in locator_region)
+                )
+                if locator["block_id"] != expected_block_id:
+                    raise ValueError(f"DOMAIN_REF source block_id is non-canonical in node {node_id}")
+                group = locator.get("group")
+                if group is not None and (not isinstance(group, str) or not group):
+                    raise ValueError(f"DOMAIN_REF source group is invalid in node {node_id}")
+                for digest_key in ("source_sha256", "target_sha256"):
+                    digest_value = node.get(digest_key)
+                    if (not isinstance(digest_value, str) or len(digest_value) != 64
+                            or any(ch not in "0123456789abcdef" for ch in digest_value)):
+                        raise ValueError(f"DOMAIN_REF {digest_key} is invalid in node {node_id}")
+                residual_node_id = node.get("residual_node")
+                if residual_node_id is not None:
+                    if not isinstance(residual_node_id, str) or residual_node_id not in self.nodes:
+                        raise ValueError(f"Missing DOMAIN_REF residual in node {node_id}")
+                    residual_node = self.nodes[residual_node_id]
+                    if residual_node.get("op") not in ("leaf", "ref"):
+                        raise ValueError(f"DOMAIN_REF residual must be LEAF/REF in node {node_id}")
+                    if (tuple(residual_node.get("shape", [])) != shape
+                            or residual_node.get("dtype") != dtype):
+                        raise ValueError(f"DOMAIN_REF residual schema mismatch in node {node_id}")
+                domain_ref_descriptors.append((node_id, node, shape, dtype))
             else:
                 raise ValueError(f"Unknown graph operation {op!r} in node {node_id}")
+
+        if self.format_version == 2:
+            cursor = 0
+            for start, stop, node_id in sorted(leaf_payload_ranges):
+                if start != cursor:
+                    raise ValueError(
+                        f"RFSRF2 leaf payload ranges overlap or leave a gap before node {node_id}"
+                    )
+                cursor = stop
+            if cursor != payload_bytes:
+                raise ValueError("RFSRF2 leaf ranges do not cover the declared payload exactly")
 
         for name, tensor in self.tensors.items():
             dtype = tensor.get("dtype")
             if dtype not in DTYPE_SIZES:
                 raise ValueError(f"Unknown dtype for tensor {name}")
-            shape = _validate_shape(tensor.get("shape", []))
+            if self.format_version == 2:
+                shape = _validate_rfsrf2_shape(tensor.get("shape"), f"tensor {name} shape")
+            else:
+                shape = _validate_shape(tensor.get("shape", []))
             nbytes = _numel(shape) * DTYPE_SIZES[dtype]
-            if int(tensor.get("nbytes", -1)) != nbytes:
+            raw_nbytes = tensor.get("nbytes", -1)
+            if self.format_version == 2 and (
+                isinstance(raw_nbytes, bool) or not isinstance(raw_nbytes, int)
+            ):
+                raise ValueError(f"RFSRF2 tensor nbytes must be an integer for {name}")
+            if int(raw_nbytes) != nbytes:
                 raise ValueError(f"Tensor byte-size mismatch in manifest for {name}")
             roots = tensor.get("roots", {})
             hashes = tensor.get("sha256", {})
+            if not isinstance(roots, dict) or not isinstance(hashes, dict):
+                raise ValueError(f"Tensor roots/SHA descriptors must be objects for {name}")
+            if self.format_version == 2:
+                expected_versions = set(self.versions)
+                if set(roots) != expected_versions or set(hashes) != expected_versions:
+                    raise ValueError(
+                        f"RFSRF2 tensor roots and hashes must exactly cover versions for {name}"
+                    )
             for version in self.versions:
                 root = roots.get(version)
                 if root not in self.nodes:
@@ -936,10 +2345,108 @@ class RFSRecursiveFamilyReader:
                 node = self.nodes[root]
                 if tuple(node.get("shape", [])) != shape or node.get("dtype") != dtype:
                     raise ValueError(f"Tensor root schema mismatch for {name}/{version}")
-                if len(str(hashes.get(version, ""))) != 64:
+                tensor_digest = hashes.get(version, "")
+                if (not isinstance(tensor_digest, str) or len(tensor_digest) != 64
+                        or (self.format_version == 2 and any(
+                            ch not in "0123456789abcdef" for ch in tensor_digest
+                        ))):
                     raise ValueError(f"Tensor {name}/{version} has invalid SHA-256")
 
         self._validate_node_dag()
+        if self.format_version == 2:
+            # Resolve each logical source locator to the exact node occupying
+            # that tensor/version region in the archive's root partition.
+            node_region_map: dict[
+                tuple[str, str, tuple[tuple[int, int], ...]], str
+            ] = {}
+
+            def map_tensor_regions(
+                version: str,
+                tensor_name: str,
+                node_id: str,
+                bounds: tuple[tuple[int, int], ...],
+            ) -> None:
+                node = self.nodes[node_id]
+                if node["op"] == "split":
+                    axis = int(node["axis"])
+                    midpoint_global = bounds[axis][0] + int(node["midpoint"])
+                    left_bounds = list(bounds)
+                    right_bounds = list(bounds)
+                    left_bounds[axis] = (bounds[axis][0], midpoint_global)
+                    right_bounds[axis] = (midpoint_global, bounds[axis][1])
+                    map_tensor_regions(version, tensor_name, node["left"], tuple(left_bounds))
+                    map_tensor_regions(version, tensor_name, node["right"], tuple(right_bounds))
+                    return
+                key = (version, tensor_name, bounds)
+                if key in node_region_map and node_region_map[key] != node_id:
+                    raise ValueError("RFSRF2 tensor root maps one region to multiple nodes")
+                node_region_map[key] = node_id
+
+            for tensor_name, tensor in self.tensors.items():
+                tensor_shape = _validate_shape(tensor.get("shape", []))
+                full_bounds = tuple((0, int(dim)) for dim in tensor_shape)
+                for version, root in tensor.get("roots", {}).items():
+                    map_tensor_regions(version, tensor_name, root, full_bounds)
+
+            for node_id, node, target_shape, target_dtype in domain_ref_descriptors:
+                locator = node["source_locator"]
+                source_tensor = self.tensors.get(locator["tensor_name"])
+                if source_tensor is None:
+                    raise ValueError(f"DOMAIN_REF source tensor is unknown in node {node_id}")
+                if source_tensor.get("dtype") != target_dtype:
+                    raise ValueError(f"DOMAIN_REF source tensor dtype mismatch in node {node_id}")
+                source_tensor_shape = _validate_shape(source_tensor.get("shape", []))
+                source_region = tuple(tuple(pair) for pair in locator["region"])
+                if len(source_region) != len(source_tensor_shape):
+                    raise ValueError(f"DOMAIN_REF source tensor rank mismatch in node {node_id}")
+                for (start, stop), dimension in zip(source_region, source_tensor_shape):
+                    if start < 0 or stop > dimension or stop <= start:
+                        raise ValueError(f"DOMAIN_REF source tensor bounds invalid in node {node_id}")
+                source_key = (locator["version_id"], locator["tensor_name"], source_region)
+                if node_region_map.get(source_key) != node["source_node"]:
+                    raise ValueError(
+                        f"DOMAIN_REF source locator does not identify source node in {node_id}"
+                    )
+
+            node_order = {node_id: index for index, node_id in enumerate(self.nodes)}
+            reachable: set[str] = set()
+
+            def mark_reachable(node_id: str) -> None:
+                if node_id in reachable:
+                    return
+                reachable.add(node_id)
+                node = self.nodes[node_id]
+                op = node["op"]
+                if op == "split":
+                    mark_reachable(node["left"])
+                    mark_reachable(node["right"])
+                elif op == "xor":
+                    mark_reachable(node["base"])
+                    mark_reachable(node["delta"])
+                elif op == "ref":
+                    mark_reachable(node["target"])
+                elif op == "domain_ref":
+                    mark_reachable(node["source_node"])
+                    if node.get("residual_node") is not None:
+                        mark_reachable(node["residual_node"])
+
+            for tensor in self.tensors.values():
+                for root in tensor["roots"].values():
+                    mark_reachable(root)
+            if reachable != set(self.nodes):
+                raise ValueError("RFSRF2 graph contains unreachable/orphan nodes")
+            for node_id, node in self.nodes.items():
+                if node["op"] == "domain_ref":
+                    source_id = node["source_node"]
+                    if node_order[source_id] >= node_order[node_id]:
+                        raise ValueError(
+                            f"RFSRF2 DOMAIN_REF source must precede target node {node_id}"
+                        )
+                    residual_id = node.get("residual_node")
+                    if residual_id is not None and node_order[residual_id] >= node_order[node_id]:
+                        raise ValueError(
+                            f"RFSRF2 DOMAIN_REF residual must precede target node {node_id}"
+                        )
 
     def _validate_version_graph(self) -> None:
         for version in self.versions:
@@ -954,15 +2461,15 @@ class RFSRecursiveFamilyReader:
 
     def _validate_node_dag(self) -> None:
         state: dict[str, int] = {}
+        longest_subpath: dict[str, int] = {}
+        longest_domain_chain: dict[str, int] = {}
 
-        def visit(node_id: str, depth: int) -> None:
-            if depth > MAX_GRAPH_DEPTH:
-                raise ValueError("Graph exceeds maximum dependency depth")
+        def visit(node_id: str) -> tuple[int, int]:
             mark = state.get(node_id, 0)
             if mark == 1:
                 raise ValueError(f"Cycle detected in graph at node {node_id}")
             if mark == 2:
-                return
+                return longest_subpath[node_id], longest_domain_chain[node_id]
             state[node_id] = 1
             node = self.nodes[node_id]
             op = node["op"]
@@ -973,12 +2480,35 @@ class RFSRecursiveFamilyReader:
                 children = [node["base"], node["delta"]]
             elif op == "ref":
                 children = [node["target"]]
-            for child in children:
-                visit(child, depth + 1)
+            elif op == "domain_ref":
+                children = [node["source_node"]]
+                if node.get("residual_node") is not None:
+                    children.append(node["residual_node"])
+
+            child_results = [visit(child) for child in children]
+            child_depth = max((result[0] for result in child_results), default=0)
+            child_domain_depth = max((result[1] for result in child_results), default=0)
+            depth = child_depth + 1
+            if depth > MAX_GRAPH_DEPTH:
+                raise ValueError("Graph exceeds maximum dependency depth")
+
+            # SPLIT nodes define logical tensor geometry and are budgeted by
+            # MAX_GRAPH_DEPTH. The secondary metric counts only data-dependency
+            # nodes (LEAF/REF/XOR/DOMAIN_REF) along any source/residual path.
+            domain_depth = child_domain_depth + (0 if op == "split" else 1)
+            if (self.format_version == 2
+                    and domain_depth > MAX_RFSRF2_DEPENDENCY_DEPTH):
+                raise ValueError(
+                    "RFSRF2 source/residual dependency chain exceeds "
+                    f"{MAX_RFSRF2_DEPENDENCY_DEPTH} nodes"
+                )
+            longest_subpath[node_id] = depth
+            longest_domain_chain[node_id] = domain_depth
             state[node_id] = 2
+            return depth, domain_depth
 
         for root in self.nodes:
-            visit(root, 0)
+            visit(root)
 
     def list_tensors(self, version: str | None = None) -> list[dict[str, Any]]:
         if version is not None and version not in self.versions:
@@ -1012,12 +2542,32 @@ class RFSRecursiveFamilyReader:
         self.stats["leaf_decode_count"] += 1
         self.stats["decoded_raw_bytes"] += len(raw)
         if self.cache_limit and len(raw) <= self.cache_limit:
-            self._cache[node_id] = raw
-            self._cache_size += len(raw)
-            while self._cache_size > self.cache_limit and self._cache:
+            # Evict before insertion so retained cache bytes never temporarily
+            # exceed the configured budget during the insertion itself.
+            while self._cache and self._cache_size + len(raw) > self.cache_limit:
                 _, evicted = self._cache.popitem(last=False)
                 self._cache_size -= len(evicted)
+            self._cache[node_id] = raw
+            self._cache_size += len(raw)
         return raw
+
+    def clear_cache(self) -> None:
+        """Release all decoded LEAF buffers retained by the LRU cache."""
+        self._cache.clear()
+        self._cache_size = 0
+
+    def cache_info(self) -> dict[str, int | str]:
+        """Return exact LRU accounting for retained decoded LEAF raw bytes.
+
+        This excludes Python object overhead, in-flight encoded/decoded buffers,
+        region/intermediate arrays, manifest objects and process/runtime memory.
+        """
+        return {
+            "policy": "decoded_leaf_raw_bytes",
+            "limit_bytes": self.cache_limit,
+            "current_bytes": self._cache_size,
+            "entries": len(self._cache),
+        }
 
     @staticmethod
     def _clip_bounds(
@@ -1029,6 +2579,159 @@ class RFSRecursiveFamilyReader:
         if any(stop <= start for start, stop in clipped):
             return None
         return clipped
+
+    def _estimate_node_working_bytes(
+        self,
+        node_id: str,
+        bounds: tuple[tuple[int, int], ...],
+    ) -> int:
+        """Conservatively estimate explicit buffers live during one region decode.
+
+        The estimate models byte buffers and NumPy arrays created by the current
+        recursive Reader implementation. It intentionally overestimates sibling
+        retention and leaf transform copies. Python/object overhead and native
+        zlib/NumPy allocator workspaces are outside this model.
+        """
+        node = self.nodes[node_id]
+        shape = tuple(int(x) for x in node["shape"])
+        clipped = self._clip_bounds(bounds, shape)
+        if clipped is None:
+            return 0
+        itemsize = int(node["itemsize"])
+        region_shape = tuple(stop - start for start, stop in clipped)
+        output_bytes = _numel(region_shape) * itemsize
+        op = node["op"]
+
+        if op == "ref":
+            return self._estimate_node_working_bytes(node["target"], clipped)
+
+        if op == "leaf":
+            raw_size = int(node.get("raw_size", _numel(shape) * itemsize))
+            stored_size = int(node.get("stored_size", raw_size))
+            # Combined byte-unshuffle + inverse-predictor transforms can retain
+            # the original transformed bytes, unshuffled bytes, result array and
+            # result bytes at once. Four raw-size buffers plus encoded bytes cover
+            # that path; the second term covers full-leaf plus selected-region copies.
+            return max(
+                stored_size + 4 * raw_size,
+                raw_size + 2 * output_bytes,
+            )
+
+        if op == "xor":
+            base_peak = self._estimate_node_working_bytes(node["base"], clipped)
+            delta_peak = self._estimate_node_working_bytes(node["delta"], clipped)
+            # The first child result remains live while decoding the second;
+            # XOR then creates an ndarray temporary and immutable result bytes.
+            return max(
+                base_peak,
+                output_bytes + delta_peak,
+                4 * output_bytes,
+            )
+
+        if op == "domain_ref":
+            transform = node["transform"]
+            if transform == "identity":
+                source_bounds = clipped
+                source_hold_bytes = output_bytes
+                transform_peak = output_bytes
+            elif transform == "transpose_2d":
+                source_bounds = (clipped[1], clipped[0])
+                # source bytes, contiguous transposed ndarray and .tobytes()
+                # can coexist. This is intentionally conservative.
+                source_hold_bytes = 2 * output_bytes
+                transform_peak = 3 * output_bytes
+            else:
+                raise ValueError(f"Unsupported DOMAIN_REF transform in node {node_id}")
+            source_peak = self._estimate_node_working_bytes(
+                node["source_node"], source_bounds
+            )
+            peak = max(source_peak, transform_peak)
+            residual_node_id = node.get("residual_node")
+            if residual_node_id is not None:
+                residual_peak = self._estimate_node_working_bytes(
+                    residual_node_id, clipped
+                )
+                # Keep source/transformed bytes alive while the residual subtree
+                # is decoded; then account for XOR ndarray + immutable result.
+                peak = max(
+                    peak,
+                    source_hold_bytes + residual_peak,
+                    source_hold_bytes + 3 * output_bytes,
+                )
+            return peak
+
+        if op == "split":
+            axis = int(node["axis"])
+            midpoint = int(node["midpoint"])
+            peak = 2 * output_bytes  # destination ndarray plus final .tobytes()
+            start_axis, stop_axis = clipped[axis]
+            left_stop = min(stop_axis, midpoint)
+            left_length = max(0, left_stop - start_axis)
+            left_bytes = 0
+            if left_length:
+                left_bounds = list(clipped)
+                left_bounds[axis] = (start_axis, left_stop)
+                left_bounds_tuple = tuple(left_bounds)
+                left_bytes = _numel(
+                    tuple(stop - start for start, stop in left_bounds_tuple)
+                ) * itemsize
+                left_peak = self._estimate_node_working_bytes(
+                    node["left"], left_bounds_tuple
+                )
+                peak = max(peak, output_bytes + left_peak)
+
+            right_start = max(start_axis, midpoint)
+            right_length = max(0, stop_axis - right_start)
+            if right_length:
+                right_bounds = list(clipped)
+                right_bounds[axis] = (
+                    right_start - midpoint, stop_axis - midpoint
+                )
+                right_bounds_tuple = tuple(right_bounds)
+                right_peak = self._estimate_node_working_bytes(
+                    node["right"], right_bounds_tuple
+                )
+                # Destination and left bytes remain live through right decode.
+                peak = max(peak, output_bytes + left_bytes + right_peak)
+            # Both child byte results can remain referenced through tobytes().
+            return max(peak, 3 * output_bytes)
+
+        raise ValueError(f"Unsupported graph op: {op}")
+
+    def estimate_region_working_bytes(
+        self,
+        version: str,
+        name: str,
+        region: Sequence[slice] | None = None,
+        *,
+        include_output_array: bool = False,
+    ) -> int:
+        """Estimate cache reservation plus explicit buffers for a region read.
+
+        This is a conservative admission estimate, not a process-RSS guarantee.
+        """
+        if version not in self.versions:
+            raise KeyError(f"Unknown version: {version}")
+        try:
+            tensor = self.tensors[name]
+        except KeyError as exc:
+            raise KeyError(f"Unknown logical tensor: {name}") from exc
+        if not isinstance(include_output_array, bool):
+            raise TypeError("include_output_array must be a bool")
+        shape = tuple(int(x) for x in tensor["shape"])
+        bounds = self._normalize_region(shape, region)
+        out_shape = tuple(stop - start for start, stop in bounds)
+        if any(dim == 0 for dim in out_shape):
+            return 0
+        output_bytes = _numel(out_shape) * DTYPE_SIZES[tensor["dtype"]]
+        graph_peak = self._estimate_node_working_bytes(
+            tensor["roots"][version], bounds
+        )
+        return (
+            self.cache_limit
+            + graph_peak
+            + (output_bytes if include_output_array else 0)
+        )
 
     def _read_node_bytes(
         self,
@@ -1061,6 +2764,49 @@ class RFSRecursiveFamilyReader:
             result = np.bitwise_xor(np.frombuffer(base_raw, dtype=np.uint8),
                                     np.frombuffer(delta_raw, dtype=np.uint8)).tobytes()
             return result, base_shape
+        if op == "domain_ref":
+            transform = node["transform"]
+            full_request = all(
+                start == 0 and stop == dim
+                for (start, stop), dim in zip(clipped, shape)
+            )
+            if transform == "identity":
+                source_bounds = clipped
+            elif transform == "transpose_2d":
+                source_bounds = (clipped[1], clipped[0])
+            else:
+                raise ValueError(f"Unsupported DOMAIN_REF transform in node {node_id}")
+            source_raw, source_region_shape = self._read_node_bytes(
+                node["source_node"], source_bounds
+            )
+            if full_request and _sha256(source_raw) != node["source_sha256"]:
+                raise ValueError(f"DOMAIN_REF source SHA-256 mismatch at node {node_id}")
+            if transform == "identity":
+                transformed_raw = source_raw
+                transformed_shape = source_region_shape
+            else:
+                unsigned = _UNSIGNED_BY_SIZE[int(node["itemsize"])]
+                source_array = np.frombuffer(source_raw, dtype=unsigned).reshape(source_region_shape)
+                transformed = np.ascontiguousarray(source_array.T)
+                transformed_raw = transformed.tobytes(order="C")
+                transformed_shape = tuple(int(x) for x in transformed.shape)
+                del transformed
+            if transformed_shape != tuple(stop - start for start, stop in clipped):
+                raise ValueError(f"DOMAIN_REF transformed region shape mismatch at node {node_id}")
+            residual_node_id = node.get("residual_node")
+            if residual_node_id is not None:
+                residual_raw, residual_shape = self._read_node_bytes(residual_node_id, clipped)
+                if residual_shape != transformed_shape or len(residual_raw) != len(transformed_raw):
+                    raise ValueError(f"DOMAIN_REF residual region mismatch at node {node_id}")
+                result = np.bitwise_xor(
+                    np.frombuffer(transformed_raw, dtype=np.uint8),
+                    np.frombuffer(residual_raw, dtype=np.uint8),
+                ).tobytes()
+            else:
+                result = transformed_raw
+            if full_request and _sha256(result) != node["target_sha256"]:
+                raise ValueError(f"DOMAIN_REF target SHA-256 mismatch at node {node_id}")
+            return result, transformed_shape
         if op == "split":
             axis = int(node["axis"])
             midpoint = int(node["midpoint"])
@@ -1117,6 +2863,9 @@ class RFSRecursiveFamilyReader:
         version: str,
         name: str,
         region: Sequence[slice] | None = None,
+        *,
+        max_output_bytes: int | None = None,
+        max_working_bytes: int | None = None,
     ) -> tuple[bytes, tuple[int, ...]]:
         if version not in self.versions:
             raise KeyError(f"Unknown version: {version}")
@@ -1124,9 +2873,36 @@ class RFSRecursiveFamilyReader:
             tensor = self.tensors[name]
         except KeyError as exc:
             raise KeyError(f"Unknown logical tensor: {name}") from exc
+        if (max_output_bytes is not None
+                and (isinstance(max_output_bytes, bool)
+                     or not isinstance(max_output_bytes, int)
+                     or max_output_bytes < 0)):
+            raise ValueError("max_output_bytes must be a non-negative integer or None")
+        if (max_working_bytes is not None
+                and (isinstance(max_working_bytes, bool)
+                     or not isinstance(max_working_bytes, int)
+                     or max_working_bytes < 0)):
+            raise ValueError("max_working_bytes must be a non-negative integer or None")
         shape = tuple(int(x) for x in tensor["shape"])
         bounds = self._normalize_region(shape, region)
         out_shape = tuple(stop - start for start, stop in bounds)
+        required_bytes = _numel(out_shape) * DTYPE_SIZES[tensor["dtype"]]
+        if max_output_bytes is not None and required_bytes > max_output_bytes:
+            raise MemoryError(
+                f"Requested region requires {required_bytes} output bytes; "
+                f"max_output_bytes={max_output_bytes}"
+            )
+        if max_working_bytes is not None:
+            estimated_working_bytes = self.estimate_region_working_bytes(
+                version, name, region
+            )
+            if estimated_working_bytes > max_working_bytes:
+                raise MemoryError(
+                    f"Region decode is estimated to require "
+                    f"{estimated_working_bytes} working bytes (including the "
+                    f"configured leaf-cache reservation); "
+                    f"max_working_bytes={max_working_bytes}"
+                )
         if any(dim == 0 for dim in out_shape):
             return b"", out_shape
         root = tensor["roots"][version]
@@ -1140,14 +2916,52 @@ class RFSRecursiveFamilyReader:
         version: str,
         name: str,
         region: Sequence[slice] | None = None,
+        *,
+        max_output_bytes: int | None = None,
+        max_working_bytes: int | None = None,
     ) -> np.ndarray:
-        raw, out_shape = self.read_region_bytes(version, name, region)
+        if (max_output_bytes is not None
+                and (isinstance(max_output_bytes, bool)
+                     or not isinstance(max_output_bytes, int)
+                     or max_output_bytes < 0)):
+            raise ValueError("max_output_bytes must be a non-negative integer or None")
+        if (max_working_bytes is not None
+                and (isinstance(max_working_bytes, bool)
+                     or not isinstance(max_working_bytes, int)
+                     or max_working_bytes < 0)):
+            raise ValueError("max_working_bytes must be a non-negative integer or None")
+        if max_working_bytes is not None:
+            estimated_working_bytes = self.estimate_region_working_bytes(
+                version, name, region, include_output_array=True
+            )
+            if estimated_working_bytes > max_working_bytes:
+                raise MemoryError(
+                    f"Region array read is estimated to require "
+                    f"{estimated_working_bytes} working bytes; "
+                    f"max_working_bytes={max_working_bytes}"
+                )
+        raw, out_shape = self.read_region_bytes(
+            version, name, region,
+            max_output_bytes=max_output_bytes,
+            max_working_bytes=max_working_bytes,
+        )
         dtype_name = self.tensors[name]["dtype"]
         dtype = _NP_DTYPE_BY_NAME[dtype_name]
         return np.frombuffer(raw, dtype=dtype).reshape(out_shape).copy()
 
-    def read_tensor(self, version: str, name: str) -> np.ndarray:
-        value = self.read_region(version, name, None)
+    def read_tensor(
+        self,
+        version: str,
+        name: str,
+        *,
+        max_output_bytes: int | None = None,
+        max_working_bytes: int | None = None,
+    ) -> np.ndarray:
+        value = self.read_region(
+            version, name, None,
+            max_output_bytes=max_output_bytes,
+            max_working_bytes=max_working_bytes,
+        )
         expected_hash = self.tensors[name]["sha256"][version]
         if _sha256(memoryview(value).cast("B")) != expected_hash:
             raise ValueError(f"Tensor SHA-256 mismatch for {name}/{version}")
@@ -1160,47 +2974,104 @@ class RFSRecursiveFamilyReader:
         *,
         max_block_bytes: int = 4 * 1024 * 1024,
         verify_tensor_hash: bool = True,
+        max_working_bytes: int | None = None,
     ) -> Iterator[bytes]:
-        if max_block_bytes <= 0:
-            raise ValueError("max_block_bytes must be positive")
-        tensor = self.tensors[name]
+        if (isinstance(max_block_bytes, bool) or not isinstance(max_block_bytes, int)
+                or max_block_bytes <= 0):
+            raise ValueError("max_block_bytes must be a positive integer")
+        if (max_working_bytes is not None
+                and (isinstance(max_working_bytes, bool)
+                     or not isinstance(max_working_bytes, int)
+                     or max_working_bytes < 0)):
+            raise ValueError("max_working_bytes must be a non-negative integer or None")
+        if version not in self.versions:
+            raise KeyError(f"Unknown version: {version}")
+        try:
+            tensor = self.tensors[name]
+        except KeyError as exc:
+            raise KeyError(f"Unknown logical tensor: {name}") from exc
         shape = tuple(int(x) for x in tensor["shape"])
         itemsize = DTYPE_SIZES[tensor["dtype"]]
+        if max_block_bytes < itemsize:
+            raise ValueError(
+                f"max_block_bytes={max_block_bytes} is smaller than one {tensor['dtype']} element"
+            )
         digest = hashlib.sha256()
+
         if not shape:
-            blocks = [self.read_region_bytes(version, name, None)[0]]
-        elif len(shape) == 1:
-            items_per_block = max(1, max_block_bytes // itemsize)
-            blocks = (
-                self.read_region_bytes(version, name, (slice(start, min(shape[0], start + items_per_block)),))[0]
-                for start in range(0, shape[0], items_per_block)
+            blocks: Iterable[bytes] = (
+                self.read_region_bytes(
+                    version, name, None, max_working_bytes=max_working_bytes
+                )[0],
             )
         else:
-            row_bytes = _numel(shape[1:]) * itemsize
-            rows_per_block = max(1, max_block_bytes // max(1, row_bytes))
-            def row_blocks() -> Iterator[bytes]:
-                for start in range(0, shape[0], rows_per_block):
-                    stop = min(shape[0], start + rows_per_block)
-                    region = (slice(start, stop),) + tuple(slice(None) for _ in shape[1:])
-                    yield self.read_region_bytes(version, name, region)[0]
-            blocks = row_blocks()
+            # Choose the earliest axis whose complete trailing suffix fits in a
+            # block. Split that axis and enumerate preceding coordinates. This
+            # emits contiguous C-order byte ranges even when one full row is
+            # larger than max_block_bytes.
+            axis = len(shape) - 1
+            for candidate_axis in range(len(shape)):
+                trailing_elements = math.prod(shape[candidate_axis + 1 :])
+                if trailing_elements * itemsize <= max_block_bytes:
+                    axis = candidate_axis
+                    break
+            trailing_elements = math.prod(shape[axis + 1 :])
+            trailing_bytes = trailing_elements * itemsize
+            elements_per_block = max(1, max_block_bytes // max(1, trailing_bytes))
+            prefix_shape = shape[:axis]
+            prefix_indices = (
+                np.ndindex(*prefix_shape) if prefix_shape else [()]
+            )
+            trailing_slices = tuple(slice(None) for _ in shape[axis + 1 :])
+
+            def tiled_blocks() -> Iterator[bytes]:
+                for prefix_index in prefix_indices:
+                    prefix_slices = tuple(
+                        slice(index, index + 1) for index in prefix_index
+                    )
+                    for start in range(0, shape[axis], elements_per_block):
+                        stop = min(shape[axis], start + elements_per_block)
+                        region = prefix_slices + (slice(start, stop),) + trailing_slices
+                        yield self.read_region_bytes(
+                            version, name, region,
+                            max_working_bytes=max_working_bytes,
+                        )[0]
+
+            blocks = tiled_blocks()
+
         total = 0
         for block in blocks:
             digest.update(block)
             total += len(block)
             yield block
         if total != int(tensor["nbytes"]):
-            raise ValueError(f"Tensor stream size mismatch for {name}/{version}: {total} != {tensor['nbytes']}")
+            raise ValueError(
+                f"Tensor stream size mismatch for {name}/{version}: "
+                f"{total} != {tensor['nbytes']}"
+            )
         if verify_tensor_hash and digest.hexdigest() != tensor["sha256"][version]:
             raise ValueError(f"Tensor stream SHA-256 mismatch for {name}/{version}")
 
-    def verify_all(self) -> dict[str, Any]:
+    def verify_all(
+        self,
+        *,
+        max_working_bytes: int | None = None,
+    ) -> dict[str, Any]:
+        if (max_working_bytes is not None
+                and (isinstance(max_working_bytes, bool)
+                     or not isinstance(max_working_bytes, int)
+                     or max_working_bytes < 0)):
+            raise ValueError("max_working_bytes must be a non-negative integer or None")
         version_reports: list[dict[str, Any]] = []
         for version in self.versions:
             checked = 0
             total_bytes = 0
             for name in self.tensors:
-                for block in self.iter_tensor_blocks(version, name, verify_tensor_hash=True):
+                for block in self.iter_tensor_blocks(
+                    version, name,
+                    verify_tensor_hash=True,
+                    max_working_bytes=max_working_bytes,
+                ):
                     total_bytes += len(block)
                 checked += 1
             version_reports.append({"version": version, "tensor_count": checked, "logical_bytes": total_bytes})
@@ -1213,6 +3084,7 @@ class RFSRecursiveFamilyReader:
             "payload_bytes": self.manifest["payload_bytes"],
             "footer_sha256_verified_on_open": self._footer_verified,
             "reader_stats": dict(self.stats),
+            "leaf_cache": self.cache_info(),
         }
 
     def reset_stats(self) -> None:
@@ -1220,6 +3092,7 @@ class RFSRecursiveFamilyReader:
             self.stats[key] = 0
 
     def close(self) -> None:
+        self.clear_cache()
         file_obj = getattr(self, "_file", None)
         if file_obj is not None and not file_obj.closed:
             file_obj.close()
@@ -1267,7 +3140,15 @@ class RFSRecursiveFamilyRuntime:
         inputs: Any,
         *,
         bias_name: str | None = None,
+        reader_max_working_bytes: int | None = None,
     ) -> tuple[Any, dict[str, Any]]:
+        if (reader_max_working_bytes is not None
+                and (isinstance(reader_max_working_bytes, bool)
+                     or not isinstance(reader_max_working_bytes, int)
+                     or reader_max_working_bytes < 0)):
+            raise ValueError(
+                "reader_max_working_bytes must be a non-negative integer or None"
+            )
         import torch
         from .runtime import _torch_dtype_map, stream_linear_from_chunks
 
@@ -1281,7 +3162,10 @@ class RFSRecursiveFamilyRuntime:
             if bias_desc["shape"] != [desc["shape"][0]]:
                 raise ValueError(f"Bias {bias_name} shape is incompatible with {weight_name}")
             raw_bias = bytearray()
-            for block in reader.iter_tensor_blocks(version, bias_name):
+            for block in reader.iter_tensor_blocks(
+                version, bias_name,
+                max_working_bytes=reader_max_working_bytes,
+            ):
                 raw_bias.extend(block)
             dtype_map = _torch_dtype_map(torch)
             if bias_desc["dtype"] not in dtype_map:
@@ -1289,7 +3173,10 @@ class RFSRecursiveFamilyRuntime:
             bias = torch.frombuffer(raw_bias, dtype=dtype_map[bias_desc["dtype"]]).clone()
 
         output, stream_stats = stream_linear_from_chunks(
-            reader.iter_tensor_blocks(version, weight_name),
+            reader.iter_tensor_blocks(
+                version, weight_name,
+                max_working_bytes=reader_max_working_bytes,
+            ),
             shape=desc["shape"], dtype=desc["dtype"], inputs=inputs, bias=bias,
         )
         return output, {
@@ -1299,6 +3186,8 @@ class RFSRecursiveFamilyRuntime:
             "weight": desc,
             "bias": bias_name,
             "graph_reader_stats": dict(reader.stats),
+            "graph_reader_cache": reader.cache_info(),
+            "reader_max_working_bytes_per_tile": reader_max_working_bytes,
             **stream_stats,
         }
 
@@ -1312,12 +3201,17 @@ def stream_recursive_family_linear(
     bias_name: str | None = None,
     verify_footer: bool = True,
     cache_bytes: int = 64 * 1024 * 1024,
+    reader_max_working_bytes: int | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """One-shot convenience wrapper; use RFSRecursiveFamilyRuntime for reuse."""
     with RFSRecursiveFamilyRuntime(
         archive_path, verify_footer=verify_footer, cache_bytes=cache_bytes
     ) as runtime:
-        return runtime.stream_linear(version, weight_name, inputs, bias_name=bias_name)
+        return runtime.stream_linear(
+            version, weight_name, inputs,
+            bias_name=bias_name,
+            reader_max_working_bytes=reader_max_working_bytes,
+        )
 
 
 def _build_cli(args: argparse.Namespace) -> int:
@@ -1327,6 +3221,26 @@ def _build_cli(args: argparse.Namespace) -> int:
         leaf_bytes=args.leaf_mib * 1024 * 1024, deflate_level=args.level,
         architecture=args.architecture, codec_search=args.codec_search,
         sample_bytes=args.sample_kib * 1024,
+    )
+    rendered = json.dumps(report, indent=2, ensure_ascii=False)
+    if args.report:
+        report_path = Path(args.report)
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(rendered + "\n", encoding="utf-8")
+    print(rendered)
+    return 0
+
+
+def _build_rfsrf2_cli(args: argparse.Namespace) -> int:
+    report = build_rfsrf2_from_safetensors(
+        args.source,
+        args.output,
+        object_id=args.object_id,
+        version=args.version,
+        leaf_bytes=args.leaf_mib * 1024 * 1024,
+        max_chunk_bytes=args.chunk_mib * 1024 * 1024,
+        deflate_level=args.level,
+        overwrite=args.force,
     )
     rendered = json.dumps(report, indent=2, ensure_ascii=False)
     if args.report:
@@ -1370,7 +3284,7 @@ def _inspect_cli(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="RFS W16.1 Recursive Family Graph")
+    parser = argparse.ArgumentParser(description="RFS Recursive Family Graph (RFSRF1/RFSRF2)")
     sub = parser.add_subparsers(dest="command", required=True)
     build = sub.add_parser("build", help="Build a recursive family from two Safetensors checkpoints")
     build.add_argument("--base", required=True)
@@ -1387,6 +3301,20 @@ def main(argv: list[str] | None = None) -> int:
                        help="sample size per tile for sampled codec search (default: 64 KiB)")
     build.add_argument("--report", help="Optional JSON report path")
     build.set_defaults(func=_build_cli)
+    build_fractal = sub.add_parser(
+        "build-rfsrf2",
+        help="Build a lossless fractal snapshot from one Safetensors checkpoint",
+    )
+    build_fractal.add_argument("--source", required=True)
+    build_fractal.add_argument("--output", required=True)
+    build_fractal.add_argument("--object-id")
+    build_fractal.add_argument("--version", default="base")
+    build_fractal.add_argument("--leaf-mib", type=int, default=8)
+    build_fractal.add_argument("--chunk-mib", type=int, default=4)
+    build_fractal.add_argument("--level", type=int, default=6)
+    build_fractal.add_argument("--force", action="store_true")
+    build_fractal.add_argument("--report", help="Optional JSON report path")
+    build_fractal.set_defaults(func=_build_rfsrf2_cli)
     verify = sub.add_parser("verify", help="Verify all tensors and versions in an archive")
     verify.add_argument("--archive", required=True)
     verify.add_argument("--skip-footer", action="store_true", help="Skip the sequential whole-file footer hash")

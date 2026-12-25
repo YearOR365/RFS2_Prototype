@@ -1,10 +1,10 @@
 # RFS2 — фрактальное представление весов и вычисления
 
 **Тип документа:** специализированная архитектурно-инженерная линия RFS2  
-**Статус:** F0 — начальная спецификация; архитектурные решения зафиксированы для дальнейшего уточнения  
-**Базовая ветка:** main  
-**Снимок исходников:** 6af6941e4a753ec3fa0f2e52eb8831043e27c746f08695d032cefdcfd28d7491  
-**Дата фиксации:** 2026-12-25
+**Статус:** каноническая дорожная карта F0–F7; прототипы имеются до F4 включительно, F5–F7 не завершены  
+**Рабочая ветка:** feature/fractal-pattern-discovery  
+**PR:** [#2 — W17-F: fractal discovery, RFSRF2 lossless and F4 CPU reference](https://github.com/YearOR365/RFS2_Prototype/pull/2) — Draft, не объединён  
+**Дата обновления:** 2026-12-25
 
 Связанные канонические документы:
 - [RFS2 Research Vision and Roadmap](RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md)
@@ -310,58 +310,51 @@ RFS2 должен явно показывать, какой уровень ис�
 
 ---
 
-## 7. Порядок разработки
+## 7. Канонический план разработки Fractal Core — F0–F7
 
-Работа разбита на девять фаз. Каждая фаза имеет собственный артефакт и критерий завершения. Следующую фазу не начинаем, пока не определены интерфейсы и ограничения предыдущей.
+Эта нумерация является основной для планирования проекта, статусов, PR и следующих инженерных задач. Каждый этап имеет самостоятельный артефакт и критерий выхода. Прототип в исходниках не считается завершённым этапом без предусмотренного evidence/acceptance.
 
-| Фаза | Работа | Основной артефакт | Условие перехода |
+| Этап | Работа | Основной артефакт | Критерий перехода |
 |---|---|---|---|
-| F0 | Математика и архитектурный контракт | Этот документ и утверждённые решения | Нет неоднозначности между exact/approx, REF/DOMAIN_REF, decode/compute |
-| F1 | Карта интеграции с текущим кодом | Source-to-design map | Для каждого нового узла определено место в Archive, graph, Reader и Runtime |
-| F2 | Pattern Discovery | Анализатор самоподобия и отчёт кандидатов | Понятны распределения сходства, стоимость поиска и реальные потенциальные savings |
-| F3 | Lossless Fractal Encoder | Exact graph encoder | Каждый блок либо точно представлен, либо сохранён обычным leaf; все зависимости адресуемы |
-| F4 | Controlled-Loss Encoder | Low-rank / sparse / quantized codec profiles | Каждый профиль содержит error contract и source provenance |
-| F5 | Recursive Region Decoder | Bounded selective decoder | Можно получить произвольную область без полной реконструкции тензора и с контролем памяти |
-| F6 | CPU Native Compute | Reference CPU operators | Операции используют структурные компоненты, а не скрытую полную распаковку |
-| F7 | GPU Native Compute | CUDA kernels и GPU planner | Есть ограниченный VRAM working set, корректный fallback и измеримая полная стоимость |
-| F8 | Model Runtime и Adaptive Planner | Интеграция с RFS2 Runtime/Executor | Representation выбирается с учётом bytes, error, memory, decode и compute |
+| **F0. Архитектура и математика** | Блоки, transforms, residuals, graph, exactness/error contracts и cost model | Утверждённая спецификация | Нет неоднозначности между lossless/controlled-loss, REF/DOMAIN_REF, restore/compute и их гарантиями |
+| **F1. Поиск самоподобия** | Поиск повторяющихся и похожих структур между блоками весов | Fractal Pattern Analyzer | Deterministic discovery report, известны стоимость поиска, ограничения индекса и потенциальные savings на репрезентативных checkpoint |
+| **F2. Фрактальное хранение** | Кодирование блоков через leaf, ссылки, обратимые transforms и exact residuals | Fractal Tensor Representation | Полная стоимость архива учитывает payload/metadata; graph provenance и schema валидируются; exact round-trip подтверждён evidence |
+| **F3. Рекурсивное восстановление** | Выборочное восстановление областей без полной распаковки модели | Region Decoder | Region/tile decode имеет явные лимиты результата и working set; correctness, read amplification и peak RAM подтверждены |
+| **F4. Вычисления без полной распаковки** | CPU operators непосредственно над поддерживаемыми компонентами представления | Fractal Compute CPU | Оператор не материализует полную target matrix; error/arithmetic contract, scratch и fallback явно определены |
+| **F5. GPU-вычисления** | GPU kernels, VRAM working-set planner и transfer policy | Fractal Compute GPU | Ограниченный VRAM, контроль CPU↔GPU traffic, корректный fallback и измеренная полная стоимость |
+| **F6. Интеграция в модель** | Подключение representation и операторов к RFS2 Runtime и адаптерам | Fractal Model Runtime | End-to-end model path выбирает и выполняет representation через существующие RFS2 API; fallback и lifecycle определены |
+| **F7. Адаптивное представление** | Выбор обычного, XOR, fractal, low-rank или sparse представления для каждого блока/группы | Adaptive RFS2 | Global planner сравнивает storage, metadata, decode/compute cost, error, memory, reuse lifetime и latency; выбор воспроизводим |
 
-### F0 — сейчас
+### Текущий статус по каноническим этапам
 
-Фиксируются математическая модель, термины и запреты на смешение гарантий. Результат — текущие разделы 1–6 и таблица решений в разделе 9.
+**F0 — спецификация существует, требуется поддерживать её в актуальном состоянии.** Математические режимы, графовые узлы и различие хранения/восстановления/compute описаны в разделах 1–6 и architecture docs. Открытая часть — численно обоснованный полный memory/workset contract и acceptance criteria для будущих backend.
 
-### F1 — следующий этап
+**F1 — Fractal Pattern Analyzer prototype существует.** `rfs2/fractal_discovery.py` реализует exact fingerprint lookup с byte confirmation, identity/transpose варианты, deterministic SimHash/LSH shortlist, exact XOR residual probe и предварительные affine/quantization оценки. Это analysis/discovery prototype; реальная эффективность на репрезентативных checkpoint и external-memory index не подтверждены.
 
-Статически сопоставить логические операции с текущими точками расширения:
-- rfs2/format.py, reader.py, writer.py и codecs.py;
-- rfs2/family.py и rfs2/recursive_family.py;
-- rfs2/w16_recursive_codec.py;
-- текущие runtime и GPU data paths.
+**F2 — RFSRF2 storage prototype существует.** `RFSRecursiveFamilyV2Writer` создаёт SPLIT/LEAF/REF/DOMAIN_REF, identity/transpose_2d и exact XOR residual; Safetensors path использует disk-backed mmap spool. Поддерживается один snapshot/version. Exact candidate-cost search имеет бюджет 100 000 probes / 4 GiB cumulative residual raw bytes на build, поэтому shortlist может быть усечён. Build report сверяет header + manifest + payload + footer. Код не проходил runtime acceptance.
 
-Результат — карта: существующий механизм, требуемое расширение, совместимость, влияние на manifest/index/payload, путь чтения и гарантии ошибки. На этом этапе не менять исходный код.
+**F3 — RFSRF2 Region Reader prototype существует; runtime acceptance остаётся открытым.** Reader поддерживает region decode, dependency/DAG validation, row-major tiles, LRU raw-byte cache, optional `max_output_bytes` и новый optional `max_working_bytes` preflight. `estimate_region_working_bytes()` консервативно моделирует explicit buffers для LEAF, XOR, DOMAIN_REF/transpose/residual и SPLIT; учитывает cache reservation и дополнительную NumPy output copy для array API. `verify_all(max_working_bytes=...)` применяет limit к каждому verify tile. Вставка LRU вытесняет до добавления; `clear_cache()` и `close()` освобождают retained leaves. RFSRF2 single-LEAF encoded/raw size ограничен `leaf_bytes`. `RFSRecursiveFamilyRuntime.stream_linear()` и one-shot wrapper передают `reader_max_working_bytes` в Reader по каждому weight/bias tile. Лимит не включает полный bias/Torch clone, model inputs/outputs и stream carry. Admission estimate — не process-wide RSS hard cap: Python/native allocator overhead и zlib/NumPy workspaces исключены. OS-level peak RAM и read amplification пока не измерялись.
 
-### F2 — поиск структур
+**F4 — CPU reference compute prototype существует изолированно.** `rfs2/fractal_approx.py` содержит descriptor/validator, fitters AFFINE_ONLY/LOW_RANK/SPARSE/QUANTIZED_DENSE, L1 decoder, L2 CPU reference operators, grouped source@X reuse и per-block selector. F4 не интегрирован с физическим RFSRF3 Reader/Writer; operator-error на calibration inputs и network-level propagation не закрыты. Это reference loops, не optimized CPU kernels.
 
-Сначала разработать алгоритм discovery и спецификацию отчёта. Исследовать отдельно:
-- intra-tensor similarity;
-- межтензорное сходство внутри слоя;
-- сходство между слоями одной модели;
-- сходство между checkpoint;
-- domain reuse, low-rank structure и sparse residual.
+**F5 — GPU compute не реализован.** До начала нужны принятые CPU numerical semantics, profile capability matrix, VRAM accounting, transfer policy и явный fallback.
 
-Обязательно учитывать стоимость индекса и времени поиска, иначе «найденное сжатие» может оказаться дороже хранения.
+**F6 — интеграция частичная.** Существующий Recursive Family Runtime имеет L1 streaming path через Reader tiles для RFSRF2. Нет end-to-end Fractal Model Runtime, который связывает representation-aware F4 operators, модельные адаптеры и lifecycle source/cache.
 
-### F3–F5 — сначала точная основа
+**F7 — адаптивный планировщик не реализован.** F4 `select_approximate_candidate()` — только per-block prototype для выбора между exact LEAF и переданными approximate candidates. Он не является глобальным graph planner и не решает cross-block source lifetime, совместный choice обычный/XOR/fractal/low-rank/sparse или полную latency optimization.
 
-Сначала вводится lossless source-reference graph, затем bounded region decoder. Только после корректной exact модели добавляются controlled-loss профили. Это исключает смешение исходной семантики и аппроксимации.
+### Связь со старыми метками engineering work packages
 
-### F6–F7 — вычисление
+В ранее созданных документах и кодовых комментариях сохранены исторические обозначения F2/F3/F4. Это названия первоначальных технических work packages, а не новая нумерация программы:
 
-Сначала формируется CPU reference contract. GPU — не отдельная математика, а backend того же операционного контракта. Если для конкретного узла native kernel отсутствует, применяется явный L1 fallback.
+- прежний **F2 Discovery** соответствует текущему **F1**;
+- прежний **F3 RFSRF2 Writer/Encoder** соответствует текущему **F2**;
+- прежние задачи **F3 Reader/Region Decode** соответствуют текущему **F3**;
+- прежний **F4 Controlled-Loss CPU Compute** соответствует текущему **F4**;
+- прежний F5 selective decoder уточняется как расширение текущего **F3** для approximate profiles;
+- прежние F6 CPU / F7 GPU / F8 Runtime+Adaptive разделяются на текущие **F4 / F5 / F6+F7** соответственно.
 
-### F8 — интеграция
-
-Fractal representation становится допустимым вариантом внутри общей политики RFS2 наряду с RAW/DEFLATE, FULL, XOR/DELTA, REF, low-rank и sparse. Выбор — по полной стоимости и контракту точности, а не по одному коэффициенту сжатия.
+Существующие имена файлов и API не переименовываются только ради нумерации. В новых задачах, PR и roadmap status используется исключительно канонический F0–F7.
 
 ---
 
@@ -371,12 +364,14 @@ RFS2 — архитектура. .rfs2, .rfsrf и .rfsrec — разные ар�
 
 По текущему исходнику RFS2 Reader требует manifest format_version 2.0. Поэтому нельзя предполагать, что произвольное добавление полей в manifest автоматически безопасно для старого Reader. RFSRF1 также имеет собственную версию и фиксированную семантику операций.
 
-Решение о физическом размещении фрактального graph должно быть принято в F1 после проверки:
-- можно ли выразить representation как расширение существующего graph без изменения смысла старых узлов;
-- какие feature/capability flags нужны;
-- как неподдерживаемые узлы отклоняются fail-closed;
-- как обеспечиваются atomicy, footer/hash integrity и region reads;
-- как graph компактизируется и мигрируется.
+Решение о физическом размещении принято по результатам F1/F3:
+- .rfs2 container и его manifest 2.0 остаются без изменений;
+- exact fractal graph развивается внутри Recursive Family как отдельная major physical/schema version RFSRF2;
+- старый Reader, который не знает RFSRF2 magic, должен fail closed;
+- новые capability flags и неизвестные required operations валидируются до чтения payload;
+- RFSRF2 сохраняет RFSRF1 SPLIT/LEAF/XOR/REF semantics и добавляет DOMAIN_REF;
+- approximate residuals не смешиваются с RFSRF2: для них предусмотрена отдельная major schema RFSRF3;
+- footer SHA-256, leaf checksums, graph provenance, DAG и region reads валидируются существующим Reader path.
 
 Принципы совместимости:
 
@@ -451,25 +446,24 @@ RFS2 — архитектура. .rfs2, .rfsrf и .rfsrec — разные ар�
 
 | Область | Статус |
 |---|---|
-| Общая RFS2 vision | Уже определена в каноническом Research Vision |
-| RFS2 Archive / chunks | Существуют |
-| Recursive Family Graph | Существующий exact recursive prototype |
-| Self-similar domain-to-range references | Требуемая новая семантика; в изученном graph не обнаружена |
-| Exact fractal residual contract | Определён на уровне F0 |
-| Approximate fractal codec contract | Определён концептуально; конкретные профили предстоит уточнить |
-| Native CPU operations | Исследовательская задача |
-| Native GPU operations | Исследовательская задача |
-| Adaptive representation selection | Целевая задача |
+| F0 Architecture & Mathematics | Спецификация и exact/approx contracts существуют; memory/acceptance contracts уточняются |
+| F1 Pattern Analyzer | Discovery prototype присутствует; benchmark-quality evidence и external-memory index отсутствуют |
+| F2 Fractal Tensor Representation | RFSRF2 Writer и graph schema prototype присутствуют; runtime acceptance не выполнен |
+| F3 Region Decoder | RFSRF2 Reader/region/tile path присутствует; process peak-RAM и read amplification не измерены |
+| F4 Fractal Compute CPU | Изолированный CPU reference decoder/operator и per-block selector присутствуют; физическая schema/runtime integration отсутствует |
+| F5 Fractal Compute GPU | Не реализован |
+| F6 Fractal Model Runtime | Есть L1 streaming integration point; полноценная representation-aware model integration отсутствует |
+| F7 Adaptive RFS2 | Есть per-block prototype selector; global adaptive planner отсутствует |
 
-### Ближайшие действия
+### Ближайшая последовательность
 
-1. **Закрыть F0:** зафиксировать этот документ как архитектурную основу линии.
-2. **Выполнить F1 статически:** составить точную карту текущих классов, функций и сериализационных границ для интеграции DOMAIN_REF / TRANSFORM / RESIDUAL.
-3. **Подготовить F2:** описать алгоритм поиска кандидатов, сигнатуры, фильтры, оценку стоимости и формат discovery report.
-4. **Только после F1/F2 определить** минимальный совместимый формат графа и интерфейсы encoder/decoder.
-5. **Не переходить к GPU**, пока CPU representation и operator semantics не определены.
+1. Продолжить закрытие **F3**: статически расширить cost model на межоперационные/параллельные reads и подтвердить, что admission estimate консервативен для всех поддерживаемых graph paths. Не называть его hard RSS cap.
+2. Подготовить acceptance plan для F3: exact region parity, read amplification, cache behavior и OS-level peak host RAM. Исполнение остаётся запрещённым до отдельного разрешения владельца проекта.
+3. Затем двигаться к **F4 integration**: связать CPU operators с физическим representation contract, не смешивая lossless RFSRF2 и controlled-loss RFSRF3.
+4. **F5 GPU** не начинать, пока CPU semantics, working-set accounting и fallback не будут определены.
+5. F6 и F7 строить поверх одного representation/capability/cost contract, без отдельной параллельной Fractal Engine.
 
-Этот план фиксирует архитектурную работу. Он не утверждает, что код уже изменён или что какие-либо runtime свойства подтверждены. Исходники в рамках подготовки документа только читались; тесты, импорты, запуски, сборки и benchmarks не выполнялись.
+Этот roadmap отражает текущее наличие прототипов и открытые acceptance gates; он не утверждает runtime-proven свойства. По действующему ограничению владельца тесты, импорты, запуски, сборки и benchmarks не выполняются.
 
 
 ---
@@ -565,3 +559,128 @@ RFS2 — архитектура. .rfs2, .rfsrf и .rfsrec — разные ар�
 7. Формат discovery report: не только compression ratio, но и доля блоков, для которых найден выгодный source, стоимость поиска и ожидаемая цена декодирования.
 
 F1 описывает интеграционные границы. Он не утверждает, что новая схема узлов уже реализована, что найдено полезное самоподобие в конкретной модели или что native compute уже существует.
+
+
+---
+
+## 13. F2 implementation update — feature/fractal-pattern-discovery
+
+**Status:** isolated first implementation and design document committed to a feature branch; not merged into main.
+
+Files:
+- rfs2/fractal_discovery.py — FractalBlock, DiscoveryConfig, FractalPatternDiscoverer, discover_fractal_patterns(), iter_tensor_blocks().
+- docs/architecture/RFS2_FRACTAL_DISCOVERY_F2_RU.md — F2 algorithm, API, caveats and acceptance gates.
+
+Implemented in this increment:
+- exact content fingerprint lookup for identity and transpose variants;
+- byte comparison after digest match;
+- deterministic SimHash/LSH shortlist for similar blocks, including negative affine correlation;
+- exact XOR residual size probe;
+- affine scalar fit and FP16/INT8 residual-size/error estimates;
+- explicit error-budget gate for approximate candidates;
+- per-block and per-search limits;
+- input-order topological rule for source candidates;
+- JSON-safe analysis report with savings estimates and limitations.
+
+Static review corrections made while authoring:
+- affine reconstruction and residual arrays use a consistent flattened shape;
+- unreviewed approximate candidates remain visible in the report but are not encoder-approved;
+- square-matrix transpose variants are included;
+- disabling approximate probes does not disable LOSSLESS XOR candidate discovery.
+
+F2 follow-up: baseline and exact residual estimates now call the existing W16 _best_leaf helper, which is also used by the current RFSRF leaf encoder. This closes the leaf-codec shortlist comparison, but not the complete archive-size comparison.
+
+Open F2 work:
+- define source anchor retention/lifetime and candidate-pool policy;
+- add a direct Reader-to-discovery adapter and external-memory LSH/index path;
+- finalize full manifest/index/write-size accounting and discovery report aggregation;
+- add a global graph-level candidate selection policy;
+- compare measured candidate quality against representative real checkpoints once project-approved evidence is available.
+
+No tests, imports, Python execution, builds, benchmarks or runtime checks were run. The code has only been inspected statically. F2 is a research prototype, not yet accepted as production or as a source of final encoder decisions.
+
+
+---
+
+## 14. F3 design update — RFSRF2 / DOMAIN_REF
+
+Спецификация: [RFS2_FRACTAL_LOSSLESS_ENCODER_F3_RU.md](../architecture/RFS2_FRACTAL_LOSSLESS_ENCODER_F3_RU.md).
+
+Зафиксировано для F3:
+- расширять существующий RFS Recursive Family Graph, не создавать отдельную Fractal Engine;
+- сохранить семантику RFSRF1 SPLIT/LEAF/XOR/REF;
+- добавить exact DOMAIN_REF как source node + разрешённый byte-preserving transform + exact XOR residual;
+- в первой версии разрешить identity и transpose_2d;
+- хранить source/residual dependencies в одном graph archive и поддерживать DAG;
+- использовать отдельную major schema/magic RFSRF2, чтобы старый reader fail closed;
+- F3 остаётся LOSSLESS; controlled-loss, low-rank and sparse codecs принадлежат F4.
+
+F3 implementation update: первый RFSRF2 prototype добавлен в rfs2/recursive_family.py в feature branch.
+
+Добавлено:
+- RFSRecursiveFamilyV2Writer — offline snapshot writer для NumPy tensor arrays;
+- RFSRecursiveFamilyReader dispatch между RFSRF1 и RFSRF2;
+- DOMAIN_REF с identity/transpose_2d и exact bytewise XOR residual;
+- source locator, object/version/tensor/region provenance;
+- source-region ↔ graph-node binding validation;
+- DAG, depth, root reachability, orphan, node-count, leaf-size и version-root validation;
+- выбор DOMAIN_REF только если предварительная полная стоимость node+residual ниже standalone best-leaf representation;
+- региональное чтение DOMAIN_REF, включая транспонированные координаты;
+- существующий Recursive Family Runtime использует общий Reader.
+
+Ограничения и hardening:
+- Direct Writer принимает NumPy arrays, фиксирует input SHA-256 snapshots, JSON-snapshots metadata и проверяет неизменность входа до discovery и до фиксации tensor roots. Это не заменяет caller-side synchronization с конкурентными записями.
+- Добавлен build_rfsrf2_from_safetensors / CLI build-rfsrf2: Safetensors читается блоками, данные пишутся в единый временный disk-backed mmap-spool, тензоры передаются как zero-copy views. Полная копия checkpoint в Python heap не создаётся.
+- Discovery сохраняет block views и exact/LSH indexes в RAM; это уменьшает память весов, но ещё не external-memory/fully bounded-RAM search.
+- Временный spool требует свободное дисковое место примерно под uncompressed tensor payload.
+- Discovery defaults: до 32 768 блоков и 16 GiB входа; hard caps 100 000 блоков и 1 TiB. Pair probing ограничен count/raw-byte budgets, общий отчёт — 100 000 candidates (hard cap 1 000 000) с явным search_truncated. Safetensors builder подбирает max_blocks/max_total_input_bytes по source checkpoint size и tensor count и предварительно вычисляет точное число tiles по shape-aware block layout.
+- Реализован один snapshot/version; append/branching и external archive refs пока отсутствуют.
+- Только identity и transpose_2d; controlled-loss, low-rank, sparse и quantized codec profiles остаются F4.
+- Native matrix compute не реализован: текущий runtime восстанавливает нужные bytes/tiles и вызывает обычный оператор.
+- Reader дополнительно проверяет точную coverage leaf payload без пересечений/пропусков, source locator → tensor/version/region root mapping, orphan nodes, node order, schema limits и exact root/version coverage. Поддержаны rank-0 scalar tensors без shape coercion.
+- Автоматический block layout выбирает near-proportional rectangular tiles в пределах leaf_bytes; Safetensors builder рассчитывает число tiles до создания mmap spool и отказывает до записи, если превышен hard cap 100 000 blocks.
+- RFSRF2 graph depth limit — 128; source DOMAIN_REF dependency chain conservatively capped at 64, оставляя запас для tensor-root SPLIT depth.
+- Reader.iter_tensor_blocks() выдаёт C-order tiles не больше max_block_bytes, включая oversized rows, которые режутся по внутренним осям; декодирование отдельной физической leaf ограничено leaf_bytes, а кэш — cache_bytes.
+- L1 stream_linear_from_chunks накапливает неполный row в carry buffer; peak этого consumer может достигать одной полной строки плюс входной tile, то есть для очень широких матриц превышать max_block_bytes, но не требует полной matrix materialization.
+- Публичные символы F2/RFSRF2 экспортируются из rfs2 лениво; обычное подключение RFS2 Archive не обязано импортировать Recursive Family / NumPy stack.
+- Final RFSRF2 report точно сверяет header + manifest + payload + footer с физическим размером архива; сообщает descriptor/fixed manifest bytes, payload/storage ratios и space savings относительно logical weights, а Safetensors path дополнительно сравнивает полный output с исходным Safetensors container.
+
+Это статически просмотренный prototype, не runtime-accepted результат. Код не исполнялся; exactness, RFSRF1 interoperability, archive output и memory behavior не подтверждались запуском. F3 остаётся IN PROGRESS до отдельного принятия по проектным evidence.
+
+
+---
+
+## 15. F4 design — Controlled-Loss Fractal Compute
+
+Спецификация: [RFS2_FRACTAL_APPROX_COMPUTE_F4_RU.md](../architecture/RFS2_FRACTAL_APPROX_COMPUTE_F4_RU.md).
+
+Зафиксированы следующие принципы:
+- F3 RFSRF2 остаётся строго LOSSLESS; approximate nodes не добавляются в RFSRF2.
+- F4 вводит отдельные residual profiles: AFFINE_ONLY, LOW_RANK, SPARSE, QUANTIZED_DENSE; hybrid-профили разрешаются только при однозначном порядке операций.
+- Каждый approximate node несёт версионированный error metric, explicit budget и quality gate.
+- F2 scalar affine fit остаётся analysis-only; F4 должен отдельно сериализовать coefficient granularity и broadcasting semantics (scalar offset против per-output-channel bias).
+- CPU reference арифметика фиксирует finite-input policy, accumulator dtype, rounding/saturation и порядок применения residual branches.
+- Weight error и operator error на calibration inputs учитываются раздельно; локальная ошибка должна агрегироваться по сети, а не только по блокам.
+- DOMAIN_REF и affine reuse сами по себе не уменьшают dense FLOPs.
+- Native L2 operator обязан вычислять source и residual branches без реконструкции полной dense matrix; иначе это L1 decode-to-tile fallback.
+- Для approximate schema вводится отдельный major format — предварительно RFSRF3 — с capability dispatch и fail-closed behavior.
+- CPU numerical semantics и reference decoder предшествуют GPU kernels.
+
+F4 implementation update — isolated CPU reference prototype:
+
+- **F4.0 descriptor v1:** rfs2/fractal_approx.py содержит RFSRF3_APPROX_BLOCK v1, strict schema validator, CPU_REFERENCE_V1, accumulator dtype, finite-only policy, canonical little-endian payload contract, source/target digests и explicit error budget.
+- **F4.1 L1 CPU decoder:** decode_approximate_block() восстанавливает AFFINE_ONLY, LOW_RANK, SPARSE COO и QUANTIZED_DENSE symmetric INT8 residual; один profile на block, HYBRID в v1 отвергается.
+- **F4.2–F4.4 single-candidate fitters:** fit_affine_only_approximation(), fit_low_rank_approximation(rank=...), fit_sparse_approximation(max_nnz=...) и fit_quantized_dense_approximation(group_axis/group_size) формируют descriptor/payloads, затем измеряют error после output rounding тем же reference decoder. При превышении заданного budget кандидат не возвращается.
+- LOW_RANK fitter использует truncated SVD и canonicalizes signs, но повторные/кратные singular values могут приводить к разным базисам на разных LAPACK backends; фактические payload hashes фиксируют конкретный результат. Автоматический rank search отсутствует.
+- SPARSE fitter выбирает до max_nnz крупнейших по модулю residual values с deterministic row-major tie-break; QUANTIZED_DENSE использует symmetric signed INT8 [-127,127], zero-point=0 и per-tensor/group-wise scales по axis 0/1.
+- **F4.5 L2 CPU reference operator:** apply_approximate_linear() поддерживает все четыре профиля при X layout [in_features,batch], не materialize target matrix. LOW_RANK считает U(V^T X), SPARSE COO аккумулирует ненулевые вклады по индексам, QUANTIZED_DENSE деквантует один output row за раз. Это reference loops, не optimized kernels.
+- **Explicit grouped L2 reuse:** apply_approximate_linear_group() для compatible target descriptors с общим source hash/shape/transform/dtype и одним X вычисляет source@X один раз и переиспользует результат; общая редукция sum(X) для affine offset также считается один раз. Scalar offset использует одну vector multiply на target и broadcast-add по строкам; output-channel offset требует multiply/add по каждой строке. Source matmul FLOPs savings оцениваются аналитически. Automatic grouping/cache и model-runtime integration остаются открытыми.
+- **F4.6 per-block selector:** select_approximate_candidate() сравнивает fitted profiles с exact LEAF по descriptor JSON, payloads, record/reference overhead и optional source_anchor_bytes; objective нормирует storage, FLOPs и scratch относительно exact baseline. Scratch включает source staging/accumulator, input X, shared source product, output и residual branch. При score >= exact baseline выбирается EXACT_LEAF. Это incremental per-block estimate, не global graph planner; full manifest/index/anchor lifetime и latency не входят.
+- L2 operator всё равно выполняет source dense matmul O(m*n*batch); QUANTIZED_DENSE residual также плотный по числу элементов. Это само по себе не доказывает снижения FLOPs или latency. Для нескольких targets с одним и тем же source@X explicit grouped API apply_approximate_linear_group() выполняет source matmul один раз; automatic group discovery/cache и полный runtime planner пока отсутствуют.
+- Fitters проверяют weight-level relative-L2 после output rounding. Layer/operator error e_op на calibration inputs и его накопление по сети пока не рассчитываются; поэтому weight error budget не является доказательством сохранения качества inference. L2 factorized expression вычисляется напрямую в accumulator dtype без per-element target-weight storage rounding, поэтому его результат не гарантированно равен decode_approximate_block(...) @ X; weight-level gate не задаёт operator equivalence.
+- BF16 передаётся как uint16 bit patterns, compute выполняется в FP32; F16/BF16/F32 результаты L2 выдаются в accumulator dtype F32, F64 — в F64.
+- Default input limits: fit source+target 128 MiB; output storage block 64 MiB; supplied payload arrays 128 MiB; L2 result limit 256 MiB; affine/low-rank/sparse/quantized row scratch limit 64 MiB. Это не строгая гарантия общего process peak RAM; SVD/BLAS workspace может требовать дополнительную память.
+- Все payload arrays требуют canonical little-endian и integrity verification будущим graph Reader; reference decoder проверяет source/reconstructed digests, но не заменяет physical leaf checks.
+- Fitters, apply_approximate_linear(), apply_approximate_linear_group(), select_approximate_candidate(), decode_approximate_block() и validator экспортируются лениво из rfs2.__init__; базовый RFS2 import path не должен eagerly загружать NumPy reference module.
+
+Это isolated numerical reference prototype. RFSRF3 physical Reader/Writer, graph integration, source-locator binding, automatic rank search, automatic group discovery/runtime source cache, global graph/profile planner, full archive accounting, measured latency model, optimized sparse/INT8 kernels и GPU kernels не добавлены. Explicit grouped L2 API требует, чтобы caller сам передал compatible targets с общим source. Per-block selector не включает полный manifest/index growth или cross-block source lifetime. Descriptor error metrics проверяются на внутреннюю согласованность, но не перемеряются decoder-ом без оригинального target. Никакие численные результаты, качество модели или ускорение пока не заявляются; runtime checks не выполнялись.
