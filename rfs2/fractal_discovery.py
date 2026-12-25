@@ -27,7 +27,7 @@ from .recursive_family import (
     _iter_recursive_leaf_regions,
     _raw_from_safetensors_region,
 )
-from .w16_recursive_codec import _best_leaf
+from .w16_recursive_codec import _best_leaf, lowrank_patch_probe
 
 
 Region = tuple[tuple[int, int], ...]
@@ -1344,6 +1344,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--max-blocks", type=int, default=32_768)
     parser.add_argument("--max-candidates", type=int, default=100_000)
     parser.add_argument("--max-candidates-per-target", type=int, default=24)
+    parser.add_argument(
+        "--lowrank-tensor", action="append", default=None,
+        help="Optional tensor name for the existing W16.0 patch-level low-rank probe; repeat as needed",
+    )
+    parser.add_argument("--lowrank-patch-size", type=int, default=256)
     parser.add_argument("--max-relative-l2", type=float, default=None)
     parser.add_argument("--compression-level", type=int, default=6)
     parser.add_argument("--groups-json", default=None, help="Optional JSON tensor-to-group mapping")
@@ -1376,11 +1381,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         if any(source.resolve() == groups_path.resolve() for source in sources):
             raise ValueError("Groups mapping path must be different from source checkpoints")
     if any(value <= 0 for value in (
-        args.leaf_mib, args.max_block_mib, args.max_input_mib, args.max_pair_raw_mib
+        args.leaf_mib, args.max_block_mib, args.max_input_mib, args.max_pair_raw_mib,
+        args.lowrank_patch_size,
     )):
-        raise ValueError("MiB limits must be positive integers")
+        raise ValueError("MiB limits and lowrank patch size must be positive integers")
 
     groups = _load_group_mapping(groups_path)
+    source_checkpoint_start = [
+        {
+            "version_id": version_id,
+            "file_name": source.name,
+            "file_bytes": source.stat().st_size,
+            "sha256": _checkpoint_sha256(source),
+        }
+        for source, version_id in zip(sources, versions)
+    ]
+    groups_metadata = (
+        {
+            "file_name": groups_path.name,
+            "sha256": _checkpoint_sha256(groups_path),
+        }
+        if groups_path is not None
+        else None
+    )
     mib = 1024 * 1024
     config = DiscoveryConfig(
         max_blocks=args.max_blocks,
@@ -1411,20 +1434,40 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
 
     report = discover_fractal_patterns(ordered_source_blocks(), config)
-    report["source_checkpoints"] = [
+    source_checkpoint_end = [
         {
             "version_id": version_id,
-            "file_name": source.name,
             "file_bytes": source.stat().st_size,
             "sha256": _checkpoint_sha256(source),
         }
         for source, version_id in zip(sources, versions)
     ]
+    for before, after in zip(source_checkpoint_start, source_checkpoint_end):
+        if (before["file_bytes"] != after["file_bytes"]
+                or before["sha256"] != after["sha256"]):
+            raise RuntimeError(
+                f"Source checkpoint changed during discovery: {before['file_name']}"
+            )
+    report["source_checkpoints"] = source_checkpoint_start
+    if args.lowrank_tensor:
+        report["w16_lowrank_patch_probes"] = [
+            {
+                "version_id": version_id,
+                "result": lowrank_patch_probe(
+                    str(source),
+                    tensor_names=list(args.lowrank_tensor),
+                    patch_size=args.lowrank_patch_size,
+                ),
+            }
+            for source, version_id in zip(sources, versions)
+        ]
     report["run"] = {
         "object_id": args.object_id,
         "version_order": versions,
         "leaf_bytes": args.leaf_mib * mib,
-        "groups_file_name": groups_path.name if groups_path else None,
+        "groups_file": groups_metadata,
+        "lowrank_probe_tensor_names": list(args.lowrank_tensor or []),
+        "lowrank_probe_patch_size": args.lowrank_patch_size if args.lowrank_tensor else None,
     }
 
     report_path.parent.mkdir(parents=True, exist_ok=True)
