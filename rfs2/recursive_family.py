@@ -1064,6 +1064,9 @@ class RFSRecursiveFamilyV2Writer:
         prospective_depth = max(source_depth, residual_depth) + 1
         if prospective_depth > MAX_GRAPH_DEPTH:
             raise ValueError("RFSRF2 DOMAIN_REF exceeds maximum graph depth")
+        required_nodes = 2 if any(residual_raw) else 1
+        if self._next_node + required_nodes > MAX_GRAPH_NODES:
+            raise ValueError(f"RFSRF2 node count would exceed {MAX_GRAPH_NODES}")
         if any(residual_raw):
             residual_node = self._store_leaf(
                 residual_raw, tuple(int(x) for x in target.values.shape), dtype, itemsize
@@ -1613,7 +1616,10 @@ class RFSRecursiveFamilyReader:
         payload_bytes = int(raw_payload_bytes)
         if payload_bytes < 0 or self.data_offset + payload_bytes + FOOTER_SIZE != self.path.stat().st_size:
             raise ValueError("Recursive Family size/manifest mismatch")
-        if not self.versions or not self.nodes:
+        if self.format_version == 2:
+            if not self.versions or not self.nodes or not self.tensors:
+                raise ValueError("RFSRF2 requires versions, graph nodes and tensor roots")
+        elif not self.versions or not self.nodes:
             if self.tensors:
                 raise ValueError("Recursive Family manifest is missing versions or graph nodes")
         for version, info in self.versions.items():
