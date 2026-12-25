@@ -2355,13 +2355,14 @@ class RFSRecursiveFamilyReader:
     def _validate_node_dag(self) -> None:
         state: dict[str, int] = {}
         longest_subpath: dict[str, int] = {}
+        longest_domain_chain: dict[str, int] = {}
 
-        def visit(node_id: str) -> int:
+        def visit(node_id: str) -> tuple[int, int]:
             mark = state.get(node_id, 0)
             if mark == 1:
                 raise ValueError(f"Cycle detected in graph at node {node_id}")
             if mark == 2:
-                return longest_subpath[node_id]
+                return longest_subpath[node_id], longest_domain_chain[node_id]
             state[node_id] = 1
             node = self.nodes[node_id]
             op = node["op"]
@@ -2376,13 +2377,28 @@ class RFSRecursiveFamilyReader:
                 children = [node["source_node"]]
                 if node.get("residual_node") is not None:
                     children.append(node["residual_node"])
-            child_depth = max((visit(child) for child in children), default=0)
+
+            child_results = [visit(child) for child in children]
+            child_depth = max((result[0] for result in child_results), default=0)
+            child_domain_depth = max((result[1] for result in child_results), default=0)
             depth = child_depth + 1
             if depth > MAX_GRAPH_DEPTH:
                 raise ValueError("Graph exceeds maximum dependency depth")
+
+            # SPLIT nodes define logical tensor geometry and are budgeted by
+            # MAX_GRAPH_DEPTH. The secondary metric counts only data-dependency
+            # nodes (LEAF/REF/XOR/DOMAIN_REF) along any source/residual path.
+            domain_depth = child_domain_depth + (0 if op == "split" else 1)
+            if (self.format_version == 2
+                    and domain_depth > MAX_RFSRF2_DEPENDENCY_DEPTH):
+                raise ValueError(
+                    "RFSRF2 source/residual dependency chain exceeds "
+                    f"{MAX_RFSRF2_DEPENDENCY_DEPTH} nodes"
+                )
             longest_subpath[node_id] = depth
+            longest_domain_chain[node_id] = domain_depth
             state[node_id] = 2
-            return depth
+            return depth, domain_depth
 
         for root in self.nodes:
             visit(root)
