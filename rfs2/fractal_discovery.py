@@ -347,6 +347,8 @@ def _make_candidate(
     reference_bytes: int,
     residual_payload_bytes: int,
     residual_metadata_bytes: int,
+    baseline_payload_bytes: int | None = None,
+    baseline_metadata_bytes: int | None = None,
     estimated_error: Mapping[str, Any],
     fingerprint_similarity: float | None,
     config: DiscoveryConfig,
@@ -382,6 +384,8 @@ def _make_candidate(
         "quantization_scale": quantization_scale,
         "fingerprint_similarity": fingerprint_similarity,
         "baseline_estimated_bytes": baseline_bytes,
+        "baseline_leaf_payload_estimated_bytes": baseline_payload_bytes,
+        "baseline_leaf_metadata_estimated_bytes": baseline_metadata_bytes,
         "reference_metadata_bytes": reference_bytes,
         "transform_metadata_bytes": transform_bytes,
         "coefficient_bytes": coefficient_bytes,
@@ -446,10 +450,11 @@ class FractalPatternDiscoverer:
 
         for target_index, target in enumerate(block_list):
             target_raw = _raw_bytes(target.values)
+            target_shape = tuple(int(dim) for dim in target.values.shape)
             baseline_bytes, baseline_payload_bytes, baseline_descriptor_bytes = (
                 _leaf_codec_estimate(
                     target_raw,
-                    target_shape := tuple(int(dim) for dim in target.values.shape),
+                    target_shape,
                     int(target.values.dtype.itemsize),
                     config,
                 )
@@ -479,6 +484,8 @@ class FractalPatternDiscoverer:
                     transform=entry.transform,
                     mode="LOSSLESS_DOMAIN_REF",
                     baseline_bytes=baseline_bytes,
+                    baseline_payload_bytes=baseline_payload_bytes,
+                    baseline_metadata_bytes=baseline_descriptor_bytes,
                     reference_bytes=reference_bytes,
                     residual_payload_bytes=0,
                     residual_metadata_bytes=0,
@@ -556,7 +563,7 @@ class FractalPatternDiscoverer:
                     entry.block.block_id, _reference_size(entry.block, config)
                 )
                 xor_delta = bytes(a ^ b for a, b in zip(source_raw, target_raw))
-                xor_total, xor_payload, xor_descriptor = _leaf_codec_estimate(
+                _, xor_payload, xor_descriptor = _leaf_codec_estimate(
                     xor_delta,
                     target_shape,
                     int(target.values.dtype.itemsize),
