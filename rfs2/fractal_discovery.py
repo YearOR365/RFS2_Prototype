@@ -338,7 +338,7 @@ def _quantized_residual_options(
         })
 
     max_abs = float(np.max(np.abs(residual))) if residual.size else 0.0
-    scale = max_abs / 127.0 if max_abs > 0.0 else 1.0
+    scale = max(max_abs / 127.0, float(np.finfo(np.float64).tiny)) if max_abs > 0.0 else 1.0
     quantized = np.clip(np.rint(residual / scale), -127, 127).astype(np.int8)
     int8_metrics = _metrics(
         reference, base + quantized.astype(np.float64) * scale
