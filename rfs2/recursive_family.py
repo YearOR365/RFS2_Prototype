@@ -1275,7 +1275,10 @@ class RFSRecursiveFamilyV2Writer:
             raise TypeError(f"Unsupported RFSRF2 dtype: {value.dtype}")
         if any(int(dim) <= 0 for dim in value.shape):
             raise ValueError("RFSRF2 does not yet support zero-length tensor dimensions")
-        if value.dtype.itemsize > 1 and value.dtype.byteorder == ">":
+        if value.dtype.itemsize > 1 and (
+            value.dtype.byteorder == ">"
+            or (value.dtype.byteorder == "=" and sys.byteorder == "big")
+        ):
             value = value.astype(value.dtype.newbyteorder("<"), copy=True)
         value = np.ascontiguousarray(value)
         itemsize = int(value.dtype.itemsize)
@@ -1314,6 +1317,8 @@ class RFSRecursiveFamilyV2Writer:
 
     def finalize(self) -> dict[str, Any]:
         self._ensure_open()
+        if not self._tensor_inputs:
+            raise ValueError("RFSRF2 requires at least one non-empty tensor")
         from .fractal_discovery import FractalPatternDiscoverer, iter_tensor_blocks
 
         blocks: list[Any] = []
