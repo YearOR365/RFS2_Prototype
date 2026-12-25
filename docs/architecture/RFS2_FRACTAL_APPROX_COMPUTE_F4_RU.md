@@ -246,7 +246,7 @@ RFSRF3 должен:
 ### CPU reference encoder, decoder and structured operator prototypes
 
 Добавлен `rfs2/fractal_approx.py`:
-- `validate_approximate_descriptor()` валидирует schema, shape/dtype, arithmetic profile, error budget и shape/dtype payload references;
+- `validate_approximate_descriptor()` валидирует schema, shape/dtype, arithmetic profile, error budget и shape/dtype payload references; неизвестные поля fail closed, payload keys должны точно соответствовать ссылкам descriptor, floating payloads проверяются на конечность;
 - `fit_affine_only_approximation()` строит AFFINE_ONLY candidate и возвращает его только при прохождении post-rounding error budget;
 - `fit_low_rank_approximation()` строит AFFINE + заданный-rank SVD residual descriptor для одного source/target pair; после факторизации вызывает тот же decoder, измеряет post-rounding error и возвращает descriptor только если заданный error budget пройден;
 - `fit_sparse_approximation()` выбирает до max_nnz наибольших по модулю affine residual values, с deterministic index tie-break, и сериализует sorted unique COO;
@@ -267,7 +267,7 @@ RFSRF3 должен:
 - source SHA-256 проверяется до вычисления; optional reconstructed SHA-256 — после output rounding;
 - decoder не принимает target block, поэтому не может заново измерить относительную ошибку; он только валидирует сериализованное quality attestation.
 
-Это reference implementation для дальнейшей статической интеграции, не RFSRF3 physical Reader/Writer и не performance kernel. L2 operator пока не уменьшает стоимость dense source matmul: он добавляет low-rank residual branch и устраняет необходимость materialize target weight. Выигрыш в FLOPs возможен лишь при дальнейшем reuse общего source@X результата между несколькими targets; такой reuse пока не реализован и не измерен. По умолчанию L1 decoder ограничивает output storage bytes 64 MiB и суммарные supplied payload arrays 128 MiB; L2 operator дополнительно ограничивает result bytes 256 MiB и affine/low-rank scratch budget 64 MiB. Это лимиты отдельных массивов/временных областей, не строгая верхняя граница общего process peak RAM: source casts/views, BLAS workspace и runtime overhead могут занимать дополнительную память. Пределы можно переопределить явно. BF16 на входе/выходе представлен uint16 bit patterns, а не несуществующим в NumPy native dtype.
+Это reference implementation для дальнейшей статической интеграции, не RFSRF3 physical Reader/Writer и не performance kernel. L2 operator пока не уменьшает стоимость dense source matmul: он добавляет low-rank residual branch и устраняет необходимость materialize target weight. Выигрыш в FLOPs возможен лишь при дальнейшем reuse общего source@X результата между несколькими targets; такой reuse пока не реализован и не измерен. По умолчанию L1 decoder ограничивает output storage bytes 64 MiB и суммарные supplied payload arrays 128 MiB; L2 operator дополнительно ограничивает result bytes 256 MiB и explicit affine/low-rank/sparse/quantized row scratch budget 64 MiB. Это лимиты отдельных массивов/временных областей, не строгая верхняя граница общего process peak RAM: source casts/views, BLAS workspace и runtime overhead могут занимать дополнительную память. Пределы можно переопределить явно. BF16 на входе/выходе представлен uint16 bit patterns, а не несуществующим в NumPy native dtype.
 ## 7. Порядок реализации F4
 
 1. **F4.0 — Numeric schema:** residual profile IDs, parameter encodings, error metadata и mode separation.
