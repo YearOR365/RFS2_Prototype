@@ -1778,6 +1778,8 @@ class RFSRecursiveFamilyReader:
                     if not isinstance(residual_node_id, str) or residual_node_id not in self.nodes:
                         raise ValueError(f"Missing DOMAIN_REF residual in node {node_id}")
                     residual_node = self.nodes[residual_node_id]
+                    if residual_node.get("op") not in ("leaf", "ref"):
+                        raise ValueError(f"DOMAIN_REF residual must be LEAF/REF in node {node_id}")
                     if (tuple(residual_node.get("shape", [])) != shape
                             or residual_node.get("dtype") != dtype):
                         raise ValueError(f"DOMAIN_REF residual schema mismatch in node {node_id}")
