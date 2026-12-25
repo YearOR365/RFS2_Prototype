@@ -64,12 +64,24 @@ class FractalBlock:
             raise ValueError("Fractal blocks support ranks up to 16")
         if array.dtype.kind not in "fiub" or array.dtype.itemsize not in (1, 2, 4, 8):
             raise TypeError(f"Unsupported discovery dtype: {array.dtype}")
+        # Match the existing Recursive Family Writer: model bytes are canonical
+        # little-endian before hashing, indexing or residual generation.
+        if array.dtype.itemsize > 1 and array.dtype.byteorder == ">":
+            array = array.astype(array.dtype.newbyteorder("<"), copy=True)
         dtype_name = self.dtype_name or _dtype_name_from_array(array)
+        expected_kind = {
+            "BOOL": "b",
+            "U8": "u", "I8": "i",
+            "U16": "u", "I16": "i", "F16": "f", "BF16": "u",
+            "U32": "u", "I32": "i", "F32": "f",
+            "U64": "u", "I64": "i", "F64": "f",
+        }
         if dtype_name not in DTYPE_SIZES:
             raise ValueError(f"Unsupported RFS2 dtype name: {dtype_name!r}")
-        if DTYPE_SIZES[dtype_name] != array.dtype.itemsize:
+        if (DTYPE_SIZES[dtype_name] != array.dtype.itemsize
+                or expected_kind[dtype_name] != array.dtype.kind):
             raise ValueError(
-                f"dtype_name {dtype_name} itemsize does not match array dtype {array.dtype}"
+                f"dtype_name {dtype_name} is incompatible with NumPy dtype {array.dtype}"
             )
         object.__setattr__(self, "dtype_name", dtype_name)
         object.__setattr__(self, "values", array)
@@ -100,6 +112,7 @@ class FractalBlock:
             "version_id": self.version_id,
             "tensor_name": self.tensor_name,
             "region": [list(axis) for axis in self.region],
+            "shape": [int(value) for value in self.values.shape],
             "block_id": self.block_id,
             "group": self.group,
             "dtype": self.dtype_name,
@@ -115,7 +128,7 @@ class DiscoveryConfig:
     """
 
     max_blocks: int = 32768
-    max_block_bytes: int = 64 * 1024 * 1024
+    max_block_bytes: int = 16 * 1024 * 1024
     max_total_input_bytes: int = 1024 * 1024 * 1024
     max_approximate_block_bytes: int = 8 * 1024 * 1024
     fingerprint_samples: int = 128
@@ -939,6 +952,7 @@ class FractalPatternDiscoverer:
             "summary": {
                 "block_count": len(block_list),
                 "total_input_raw_bytes": total_raw_bytes,
+                "retained_input_bytes_upper_bound": total_raw_bytes,
                 "candidate_count": len(candidates),
                 "eligible_candidate_count": eligible_count,
                 "lossless_candidate_count": lossless_count,
@@ -957,6 +971,8 @@ class FractalPatternDiscoverer:
                 "Sparse residual density and estimated COO bytes are diagnostics only; no sparse payload is encoded. Low-rank analysis remains the separate W16.0 lowrank_patch_probe path.",
                 "A DOMAIN_REF relation does not by itself reduce matrix FLOPs or inference latency.",
                 "Fingerprint search is approximate and may miss candidates; configured limits are reported.",
+                "All discovery source blocks remain addressable until the pass completes; max_total_input_bytes bounds this retained input, not process RSS.",
+                "The W16.0 lowrank_patch_probe remains a separate analysis command and is not automatically run by FractalPatternDiscoverer.",
             ],
         }
 
