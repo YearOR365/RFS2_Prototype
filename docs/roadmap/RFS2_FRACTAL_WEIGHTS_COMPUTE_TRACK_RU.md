@@ -623,10 +623,10 @@ F2 не реализует заново уже готовые операции:
 - размер source reference и transform metadata;
 - payload и descriptor exact residual;
 - полные оценочные bytes candidate и savings;
-- число source dependency reads, estimated decoded bytes и explicit peak buffers;
-- поиск/shortlist counters и флаг исчерпания бюджета.
+- число логических source dependencies и raw bytes выбранного source variant;
+- поиск/shortlist counters, размеры exact/LSH index и флаги исчерпания budgets.
 
-Размер полного будущего manifest/index/archive пока оценивается отдельно: F2 не должен выдавать оценку пары блоков за окончательный размер готового .rfsrf. Аналогично, decode latency не выводится из числа bytes — это будущая измеряемая метрика F3/F5. Все входные блоки остаются адресуемыми до завершения прохода; поэтому `max_total_input_bytes` одновременно ограничивает удерживаемые исходные данные (default 1 GiB, hard cap 16 GiB), а не только объём сканирования. Это не гарантия process RSS.
+Размер полного будущего manifest/index/archive пока оценивается отдельно: F2 не должен выдавать оценку пары блоков за окончательный размер готового .rfsrf. Аналогично, decode latency не выводится из числа bytes — это будущая измеряемая метрика F3/F5. Все входные блоки остаются адресуемыми до завершения прохода; поэтому `max_total_input_bytes` одновременно ограничивает удерживаемые исходные данные (default 1 GiB, hard cap 16 GiB), а не только объём сканирования. При достижении `max_blocks` или `max_total_input_bytes` проход детерминированно обрывается до следующего блока, а отчёт получает `input_truncated=true`, reason и `search_truncated=true`. Это не гарантия process RSS.
 
 ### 13.5. Бюджеты поиска
 
@@ -648,11 +648,11 @@ JSON report версии 1 должен включать:
 - checkpoint file digests/run metadata должны прикладываться вызывающей стороной: текущий анализатор получает blocks и сам не вычисляет digest исходного checkpoint файла;
 - число блоков, tensors, groups и входных raw bytes;
 - exact hits, shortlist candidates, evaluated pairs и число пропущенных/отсечённых кандидатов;
-- для каждого candidate: target/source logical identity, pool, transform, mode, baseline/candidate bytes, savings, residual bytes и quality metrics;
+- для каждого candidate: target/source logical identity, pool, transform, mode, один logical source dependency, source-variant raw bytes, baseline/candidate bytes, savings, residual bytes и quality metrics;
 - `eligible_for_encoder` только для exact кандидатов с положительной оценочной экономией; approximate candidates остаются unapproved без явно заданного domain error budget;
 - отрицательные результаты, search truncation и известные ограничения.
 
-Статус отчёта — `ANALYSIS_ONLY`. Он является рекомендацией для F3, а не сериализуемым graph fragment.
+F2 не вычисляет физические Reader I/O counts, decoder peak-working-set или process RSS: это не результат работы анализатора и остаётся предметом F3/F5. Статус отчёта — `ANALYSIS_ONLY`. Он является рекомендацией для F3, а не сериализуемым graph fragment. Controlled-loss кандидаты сохраняют свои error diagnostics, но всегда имеют `eligible_for_encoder=false`: наличие discovery error budget ещё не означает, что F4 codec и encoder готовы.
 
 ### 13.7. F2 acceptance
 
@@ -665,7 +665,7 @@ F2 можно закрыть только после того, как:
 6. Сохранены report и отрицательные результаты по представительным tensors/checkpoints.
 7. Подтверждена полезность поиска по нескольким candidate pools; единичный удачный tensor не считается доказательством для всей модели.
 
-**CLI:** `python -m rfs2.fractal_discovery --source base.safetensors --version-id base --source target.safetensors --version-id target --report discovery.json --object-id model-a`. Повторяющиеся `--source` и `--version-id` передаются парами и в нужном source-before-target порядке. Optional `--groups-json` maps tensor names to search groups; `--cross-group-search` widens the pool only inside that object. `--max-relative-l2` is required before controlled-loss candidates can be marked quality-approved.
+**CLI:** `python -m rfs2.fractal_discovery --source base.safetensors --version-id base --source target.safetensors --version-id target --report discovery.json --object-id model-a`. Повторяющиеся `--source` и `--version-id` передаются парами и в нужном source-before-target порядке. Optional `--groups-json` maps tensor names to search groups; `--cross-group-search` widens the pool only inside that object. `--max-relative-l2` opens only the discovery quality gate; controlled-loss candidates remain encoder-ineligible. `--max-index-entries` bounds exact/LSH index growth.
 
 **Следующий шаг:** получить пользовательский read-only report на представительных checkpoint/tensor groups и сохранить также отрицательные результаты. До evidence не менять `.rfs2`, RFSRF1 schema, graph Writer/Reader dispatch, W16 Runtime или GPU kernels.
 
@@ -680,6 +680,6 @@ F2 можно закрыть только после того, как:
 
 Discovery не пишет .rfsrf или .rfs2, не изменяет tensor data, не меняет RFSRF1 manifest/ops и не вызывает Runtime. По умолчанию поиск ограничен одним object_id и точной group label; cross_group_search расширяет scope только внутри того же object. Контролируемо-потерянные AFFINE probes остаются непринятыми без явного max_relative_l2.
 
-Статическая граница F2: analyzer materializes block descriptors and retains source block arrays/views for the duration of a discovery pass; default input budget is 1 GiB. Returned report is JSON-serializable. The module now includes `python -m rfs2.fractal_discovery` to write the report and attach the source checkpoint filename, byte size and SHA-256. The lower-level `discover_fractal_patterns()` API still returns a report without file-level provenance; callers supply that metadata themselves. No real-checkpoint report is yet accepted.
+Статическая граница F2: analyzer materializes block descriptors and retains source block arrays/views for the duration of a discovery pass; default input budget is 1 GiB. It bounds entry count for the in-memory exact/LSH index, but does not estimate actual Python object overhead or process RSS. Max-block/max-input admission returns a deterministic partial report with `input_truncated` and `search_truncated`; an individually oversized block is rejected. Returned report is JSON-serializable. The module includes a multi-checkpoint CLI that writes the report and attaches source checkpoint filenames, byte sizes and SHA-256. The lower-level `discover_fractal_patterns()` API still returns a report without file-level provenance; callers supply that metadata themselves. No real-checkpoint report is yet accepted.
 
 Поэтому текущий статус — кодовый prototype присутствует, F2 acceptance не закрыт. Не выполнялись Python imports/execution, tests, builds, benchmarks или runtime checks; результаты остаются не подтверждёнными исполнением.
