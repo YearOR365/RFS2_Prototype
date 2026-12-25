@@ -16,6 +16,8 @@ from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 import numpy as np
 
+from .w16_recursive_codec import _best_leaf
+
 
 Region = tuple[tuple[int, int], ...]
 
@@ -156,6 +158,25 @@ def _compress_size(raw: bytes, level: int) -> int:
     if not raw:
         return 0
     return min(len(raw), len(zlib.compress(raw, level)))
+
+
+def _leaf_codec_estimate(
+    raw: bytes,
+    shape: tuple[int, ...],
+    itemsize: int,
+    config: DiscoveryConfig,
+) -> tuple[int, int, int]:
+    """Estimate payload and descriptor using the current W16 best-leaf codec."""
+    encoded, descriptor = _best_leaf(
+        raw, shape, itemsize, config.compression_level
+    )
+    descriptor_bytes = (
+        config.leaf_descriptor_bytes
+        + len(json.dumps(
+            descriptor, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8"))
+    )
+    return len(encoded) + descriptor_bytes, len(encoded), descriptor_bytes
 
 
 def _source_variants(block: FractalBlock, allow_transpose: bool) -> Iterator[tuple[str, np.ndarray]]:
@@ -425,12 +446,15 @@ class FractalPatternDiscoverer:
 
         for target_index, target in enumerate(block_list):
             target_raw = _raw_bytes(target.values)
-            baseline_bytes = (
-                _compress_size(target_raw, config.compression_level)
-                + config.leaf_descriptor_bytes
+            baseline_bytes, baseline_payload_bytes, baseline_descriptor_bytes = (
+                _leaf_codec_estimate(
+                    target_raw,
+                    target_shape := tuple(int(dim) for dim in target.values.shape),
+                    int(target.values.dtype.itemsize),
+                    config,
+                )
             )
             dtype_key = target.values.dtype.str
-            target_shape = tuple(int(dim) for dim in target.values.shape)
             target_digest = _sha256(target_raw)
             reference_cache: dict[str, int] = {}
 
@@ -532,7 +556,12 @@ class FractalPatternDiscoverer:
                     entry.block.block_id, _reference_size(entry.block, config)
                 )
                 xor_delta = bytes(a ^ b for a, b in zip(source_raw, target_raw))
-                xor_payload = _compress_size(xor_delta, config.compression_level)
+                xor_total, xor_payload, xor_descriptor = _leaf_codec_estimate(
+                    xor_delta,
+                    target_shape,
+                    int(target.values.dtype.itemsize),
+                    config,
+                )
                 exact_candidate = _make_candidate(
                     target=target,
                     source=entry.block,
@@ -543,7 +572,7 @@ class FractalPatternDiscoverer:
                     baseline_bytes=baseline_bytes,
                     reference_bytes=reference_bytes,
                     residual_payload_bytes=xor_payload,
-                    residual_metadata_bytes=8,
+                    residual_metadata_bytes=xor_descriptor,
                     estimated_error={
                         "relative_l2": 0.0,
                         "max_abs_error": 0.0,
@@ -682,6 +711,7 @@ class FractalPatternDiscoverer:
                 "max_pair_evaluations": config.max_pair_evaluations,
                 "max_relative_l2": config.max_relative_l2,
                 "compression_level": config.compression_level,
+                "baseline_leaf_codec": "rfs2.w16_recursive_codec._best_leaf",
                 "domain_ref_overhead_bytes": config.domain_ref_overhead_bytes,
                 "leaf_descriptor_bytes": config.leaf_descriptor_bytes,
                 "allow_transpose": config.allow_transpose,
