@@ -176,7 +176,7 @@ Source block может сам быть SPLIT, REF, XOR или DOMAIN_REF. Эт�
 
 ## 6. Encoder: порядок решения
 
-F3 encoder не доверяет предварительному размеру F2. Для каждого target block он сравнивает фактические candidate encodings.
+F3 encoder не доверяет предварительному размеру F2. Для каждого target block он сравнивает фактические candidate encodings, но число дорогих codec probes ограничено отдельным encoder budget.
 
 ### 6.1. Baseline
 
@@ -186,7 +186,7 @@ F3 encoder не доверяет предварительному размеру
 
 ### 6.2. DOMAIN_REF candidate
 
-Для каждого F2 candidate, чей source node уже создан:
+Для каждого F2 candidate, чей source node уже создан и на который хватает encoder cost-probe budget:
 
 1. Разрешить source node из map block_id → graph node ID.
 2. Прочитать исходный source block в canonical bytes.
@@ -196,6 +196,8 @@ F3 encoder не доверяет предварительному размеру
 6. Иначе закодировать residual через действующий exact leaf codec.
 7. Подсчитать DOMAIN_REF node metadata и полную стоимость residual.
 8. Сравнить с standalone target leaf.
+
+Encoder cost-probe budget на одну сборку: не более 100 000 кандидатов и не более 4 GiB суммарных residual raw bytes, переданных на точную codec-оценку. При исчерпании бюджета оставшиеся кандидаты пропускаются; Writer записывает число проверенных/пропущенных кандидатов и флаг `encoder_candidate_cost_probe_budget_exhausted`. Это ограничивает объём raw codec inputs, но не является точной оценкой CPU времени: один residual проходит несколько transform/compression вариантов.
 
 ### 6.3. Выбор
 
@@ -291,7 +293,7 @@ F3 оценивается отдельно по четырём направле�
 | Компонент | Фактическое состояние prototype |
 |---|---|
 | rfs2/fractal_discovery.py | F2 candidate discovery; analysis-only report |
-| RFSRecursiveFamilyV2Writer в rfs2/recursive_family.py | принимает NumPy tensors, разбивает на блоки, discovers candidates, сравнивает LEAF и DOMAIN_REF cost, пишет RFSRF2 |
+| RFSRecursiveFamilyV2Writer в rfs2/recursive_family.py | принимает NumPy tensors, разбивает на блоки, discovers candidates, сравнивает LEAF и DOMAIN_REF cost в пределах encoder budget, пишет RFSRF2 |
 | RFSRecursiveFamilyReader | dispatch RFSRF1/RFSRF2, schema validation, DAG/reachability, source locator validation, region decode |
 | RFSRecursiveFamilyRuntime | использует общий Reader; может читать RFSRF2 и отдавать decoded blocks существующему streaming linear path |
 | F2 adapter | передаёт кандидатов в writer; writer повторно проверяет dtype/shape/order и стоимость |
@@ -306,7 +308,7 @@ RFSRF1 writer/reader semantics сохранены в том же модуле. �
 - [x] RFSRF2 snapshot writer с узлами SPLIT/LEAF/REF/DOMAIN_REF.
 - [x] Exact bytewise XOR residual; zero residual represented by null.
 - [x] identity и transpose_2d byte-preserving transforms.
-- [x] Candidate cost повторно пересчитывается через текущий W16 _best_leaf; сравнивается фактический residual/leaf payload и сериализованный marginal JSON-entry cost новых узлов. Fixed manifest fields и уже записанные source nodes общие для сравниваемых вариантов; глобальный graph optimizer не выполняется.
+- [x] Для каждого кандидата, прошедшего bounded encoder budget, cost повторно пересчитывается через текущий W16 _best_leaf; сравнивается фактический residual/leaf payload и сериализованный marginal JSON-entry cost новых узлов. Fixed manifest fields и уже записанные source nodes общие для сравниваемых вариантов; глобальный graph optimizer не выполняется. При исчерпании бюджета shortlist может быть рассмотрен не полностью.
 - [x] Final build report выполняет точный file-size reconciliation: header + manifest + payload + footer = физический file size. Отдельно сообщает header_bytes, manifest_bytes, node_descriptor_bytes, fixed_manifest_bytes, payload_bytes, footer_bytes, container_overhead_bytes, logical_tensor_bytes, payload_ratio, storage_ratio и space_savings относительно исходных logical tensor bytes; при Safetensors import дополнительно source_container_ratio и source_container_savings.
 - [x] Reader validates source/residual nodes, dtype/shape, declared/known capabilities, canonical block_id derived from object/version/tensor/region, tensor roots, source locator to exact tensor/version/region node mapping, DAG depth, node order, reachability and orphan nodes.
 - [x] Reader.iter_tensor_blocks() emits row-major C-contiguous tiles bounded by max_block_bytes, splitting oversized rows along an inner axis.
@@ -325,7 +327,7 @@ RFSRF1 writer/reader semantics сохранены в том же модуле. �
 - Runtime Reader stream делит reconstructed tensors на row-major tiles по max_block_bytes; произвольный read_region по-прежнему материализует запрошенную область. Decode одной физической leaf ограничен leaf_bytes, а число закэшированных leaf — cache_bytes.
 - CPU stream_linear_from_chunks собирает неполные строки в carry buffer. Это не полная матрица, но память может достигать размера одной строки плюс входной tile; для очень широкой матрицы это может быть больше max_block_bytes и является отдельной границей L1 runtime.
 - При add_tensor фиксируется SHA-256 исходного массива; finalize проверяет неизменность входа до discovery и перед записью roots. Metadata копируется через JSON snapshot. Число ожидаемых tiles, максимальный tile bytes и суммарный input byte budget проверяются при add_tensor до регистрации массива. Вызывающая сторона обязана не модифицировать input arrays во время finalize; hash checks не заменяют синхронизацию с конкурентной записью в массивы.
-- F2 discovery ограничивает блоки (по умолчанию 32 768), общий вход (16 GiB; hard cap 1 TiB), число candidate pairs, candidate scan bytes и число кандидатов на блок. Safetensors builder динамически масштабирует лимиты блоков/байтов по размеру source. При этом block list и hash/LSH indexes остаются in-memory.
+- F2 discovery ограничивает блоки (по умолчанию 32 768), общий вход (16 GiB; hard cap 1 TiB), число candidate pairs, candidate scan bytes и число кандидатов на блок. Отдельно RFSRF2 encoder ограничивает точные candidate-cost probes: 100 000 кандидатов / 4 GiB residual raw bytes на сборку. При исчерпании бюджета остальные shortlist entries пропускаются, это отражается в build_stats. Safetensors builder динамически масштабирует лимиты блоков/байтов по размеру source. При этом block list и hash/LSH indexes остаются in-memory.
 - Default block layout shape-aware: выбирается максимально крупный near-proportional rectangular tile в рамках leaf_bytes. Safetensors builder заранее вычисляет точное количество tiles из shape/block_shape; hard limit — 100 000 blocks.
 - Первая версия создаёт один snapshot/version; append versions, branching, cross-archive source refs и external anchors не реализованы.
 - Разрешены только identity и transpose_2d. Нет affine floating-point transforms, low-rank/SVD, sparse residuals или quantized residuals.
