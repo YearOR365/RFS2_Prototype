@@ -2034,18 +2034,39 @@ def apply_approximate_linear_group(
         if affine["bias_mode"] in ("scalar", "output_channel"):
             needs_input_sum = True
             affine_ops_total += columns * batch + 2 * rows * batch
-        branch_scratch = 0
+        branch_scratch = (
+            batch * compute_itemsize
+            if affine["bias_mode"] in ("scalar", "output_channel") else 0
+        )
         residual = descriptor["residual"]
         if profile == "LOW_RANK":
+            expected_factor_dtype = "F64" if dtype_name == "F64" else "F32"
+            if residual["factor_dtype"] != expected_factor_dtype:
+                raise ValueError(
+                    "Grouped L2 reference requires low-rank factor dtype "
+                    f"{expected_factor_dtype}"
+                )
             rank = int(residual["rank"])
             branch_scratch = (
                 rank * batch * compute_itemsize + batch * compute_itemsize
             )
             residual_flops_total += 2 * rank * (rows + columns) * batch
         elif profile == "SPARSE":
-            branch_scratch = batch * compute_itemsize
+            expected_value_dtype = "F64" if dtype_name == "F64" else "F32"
+            if residual["value_dtype"] != expected_value_dtype:
+                raise ValueError(
+                    "Grouped L2 reference requires sparse value dtype "
+                    f"{expected_value_dtype}"
+                )
+            branch_scratch = max(branch_scratch, batch * compute_itemsize)
             residual_flops_total += 2 * int(residual["nnz"]) * batch
         elif profile == "QUANTIZED_DENSE":
+            expected_scale_dtype = "F64" if dtype_name == "F64" else "F32"
+            if residual["scale_dtype"] != expected_scale_dtype:
+                raise ValueError(
+                    "Grouped L2 reference requires quantized scale dtype "
+                    f"{expected_scale_dtype}"
+                )
             scales = payloads[residual["scales_key"]]
             branch_scratch = (
                 columns * compute_itemsize
