@@ -1340,6 +1340,9 @@ class RFSRecursiveFamilyV2Writer:
             self.close()
             raise ValueError(f"RFSRF2 manifest exceeds {MAX_MANIFEST_BYTES} bytes")
 
+        if self.output_path.exists() and not self.overwrite:
+            self.close()
+            raise FileExistsError(f"Refusing to overwrite existing archive: {self.output_path}")
         fd, temp_name = tempfile.mkstemp(
             prefix=f".{self.output_path.name}.rfsrf2-build-",
             suffix=".tmp",
@@ -1347,8 +1350,6 @@ class RFSRecursiveFamilyV2Writer:
         )
         temp_path = Path(temp_name)
         try:
-            if self.output_path.exists() and not self.overwrite:
-                raise FileExistsError(f"Refusing to overwrite existing archive: {self.output_path}")
             digest = hashlib.sha256()
             with os.fdopen(fd, "wb") as output:
                 header = HEADER.pack(RFSRF2_MAGIC, len(manifest_bytes))
