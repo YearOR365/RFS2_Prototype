@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import sys
 import math
+from contextlib import redirect_stdout
 import zlib
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -1442,14 +1444,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.lowrank_tensor:
         report["w16_lowrank_patch_probes"] = []
         for source, version_id in zip(sources, versions):
-            lowrank_result = lowrank_patch_probe(
-                str(source),
-                tensor_names=list(args.lowrank_tensor),
-                patch_size=args.lowrank_patch_size,
-            )
+            probe_log = io.StringIO()
+            with redirect_stdout(probe_log):
+                lowrank_result = lowrank_patch_probe(
+                    str(source),
+                    tensor_names=list(args.lowrank_tensor),
+                    patch_size=args.lowrank_patch_size,
+                )
             # Existing W16 probe emits the input path; retain provenance without
             # embedding a possibly sensitive absolute local path in the report.
             lowrank_result["source"] = source.name
+            lowrank_result["progress_log"] = probe_log.getvalue().splitlines()
             report["w16_lowrank_patch_probes"].append(
                 {"version_id": version_id, "result": lowrank_result}
             )
