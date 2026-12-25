@@ -112,7 +112,7 @@ class DiscoveryConfig:
 
     max_blocks: int = 32768
     max_block_bytes: int = 64 * 1024 * 1024
-    max_total_input_bytes: int = 16 * 1024 * 1024 * 1024
+    max_total_input_bytes: int = 1024 * 1024 * 1024
     max_approximate_block_bytes: int = 8 * 1024 * 1024
     fingerprint_samples: int = 128
     projection_bits: int = 64
@@ -151,7 +151,7 @@ class DiscoveryConfig:
         hard_limits = {
             "max_blocks": 100_000,
             "max_block_bytes": 64 * 1024 * 1024,
-            "max_total_input_bytes": 1024 * 1024 * 1024 * 1024,
+            "max_total_input_bytes": 16 * 1024 * 1024 * 1024,
             "max_approximate_block_bytes": 64 * 1024 * 1024,
             "fingerprint_samples": 4096,
             "projection_bits": 256,
@@ -931,103 +931,128 @@ def discover_fractal_patterns(
     return FractalPatternDiscoverer(config).discover(blocks)
 
 
+def _fixed_region_bounds(
+    shape: Sequence[int],
+    tile_shape: Sequence[int],
+) -> Iterator[Region]:
+    clean_shape = tuple(int(value) for value in shape)
+    clean_tile = tuple(tile_shape)
+    if len(clean_shape) != len(clean_tile):
+        raise ValueError("block_shape rank must match tensor rank")
+    if any(isinstance(value, bool) or not isinstance(value, int) or value <= 0
+           for value in clean_tile):
+        raise ValueError("block_shape dimensions must be positive integers")
+    if any(value <= 0 for value in clean_shape):
+        return
+    grid_shape = tuple(
+        (dim + tile - 1) // tile
+        for dim, tile in zip(clean_shape, clean_tile)
+    )
+    for grid_index in np.ndindex(*grid_shape):
+        bounds: list[tuple[int, int]] = []
+        for index, tile, dim in zip(grid_index, clean_tile, clean_shape):
+            start = int(index) * tile
+            bounds.append((start, min(start + tile, dim)))
+        yield tuple(bounds)
+
+
 def iter_tensor_blocks(
     tensors: Mapping[str, np.ndarray],
     *,
-    block_shape: Sequence[int],
     object_id: str,
     version_id: str,
+    block_shape: int | Sequence[int] | None = None,
+    leaf_bytes: int = 1024 * 1024,
     group: str = "",
     groups: Mapping[str, str] | None = None,
     dtype_names: Mapping[str, str] | None = None,
 ) -> Iterator[FractalBlock]:
-    """Yield non-copying, non-overlapping views over a mapping of tensors.
+    """Yield tensor regions using the existing RFSRF1 recursive leaf partition.
 
-    Caller iteration order is significant: only preceding blocks can become
-    DOMAIN_REF sources, guaranteeing a topologically ordered suggestion set.
+    An explicit block_shape is available for controlled experiments. The
+    default follows RFSRecursiveFamilyWriter's longest-axis, leaf_bytes split.
+    Array slices are views; discovery retains source blocks until the pass ends.
     """
     if not isinstance(object_id, str) or not object_id:
         raise ValueError("object_id must be a non-empty string")
     if not isinstance(version_id, str) or not version_id:
         raise ValueError("version_id must be a non-empty string")
-    block_shape_tuple = tuple(block_shape)
-    for value in block_shape_tuple:
-        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            raise ValueError("block_shape dimensions must be positive integers")
+    if (isinstance(leaf_bytes, bool) or not isinstance(leaf_bytes, int)
+            or leaf_bytes <= 0):
+        raise ValueError("leaf_bytes must be a positive integer")
+    if isinstance(block_shape, bool):
+        raise ValueError("block_shape must be a positive integer, sequence or None")
+    if isinstance(block_shape, int) and block_shape <= 0:
+        raise ValueError("block_shape must be positive")
 
     for tensor_name, tensor_value in tensors.items():
         if not isinstance(tensor_name, str) or not tensor_name:
             raise ValueError("Tensor names must be non-empty strings")
         array = np.asarray(tensor_value)
-        if array.ndim == 0:
-            if block_shape_tuple:
-                raise ValueError("Scalar tensors require block_shape=()")
-            block_id = f"{object_id}/{version_id}/{tensor_name}@"
-            yield FractalBlock(
-                block_id=block_id,
-                values=array,
-                object_id=object_id,
-                version_id=version_id,
-                tensor_name=tensor_name,
-                region=(),
-                group=(groups or {}).get(tensor_name, group or tensor_name),
-                dtype_name=(dtype_names or {}).get(tensor_name),
-            )
-            continue
-        if not block_shape_tuple:
-            raise ValueError("Non-scalar tensors require a non-empty block_shape")
-        if array.ndim != len(block_shape_tuple):
-            raise ValueError(
-                f"block_shape rank {len(block_shape_tuple)} does not match "
-                f"tensor {tensor_name!r} rank {array.ndim}"
-            )
+        dtype_name = (dtype_names or {}).get(tensor_name) or _dtype_name_from_array(array)
         if array.dtype.kind not in "fiub" or array.dtype.itemsize not in (1, 2, 4, 8):
             raise TypeError(f"Unsupported tensor dtype for {tensor_name}: {array.dtype}")
-        if any(int(dim) <= 0 for dim in array.shape):
+        if dtype_name not in DTYPE_SIZES or DTYPE_SIZES[dtype_name] != array.dtype.itemsize:
+            raise ValueError(f"Invalid RFS2 dtype mapping for tensor {tensor_name!r}")
+        if array.ndim > 16:
+            raise ValueError(f"Tensor {tensor_name!r} rank exceeds 16")
+        if array.ndim and any(int(dim) <= 0 for dim in array.shape):
             continue
-        grid_shape = tuple(
-            (int(dim) + block_dim - 1) // block_dim
-            for dim, block_dim in zip(array.shape, block_shape_tuple)
-        )
-        for grid_index in np.ndindex(*grid_shape):
-            bounds: list[tuple[int, int]] = []
-            slices: list[slice] = []
-            for index, block_dim, dim in zip(grid_index, block_shape_tuple, array.shape):
-                start = int(index) * block_dim
-                stop = min(start + block_dim, int(dim))
-                bounds.append((start, stop))
-                slices.append(slice(start, stop))
-            region = tuple(bounds)
-            region_id = ",".join(
-                f"{start}-{stop}" for start, stop in region
+
+        if block_shape is None:
+            regions = _iter_recursive_leaf_regions(
+                array.shape, array.dtype.itemsize, leaf_bytes
             )
+        else:
+            tile_shape = (
+                (block_shape,) * array.ndim
+                if isinstance(block_shape, int)
+                else tuple(block_shape)
+            )
+            if array.ndim == 0:
+                if tile_shape:
+                    raise ValueError("Scalar tensors require block_shape=()")
+                regions = iter(((),))
+            else:
+                regions = _fixed_region_bounds(array.shape, tile_shape)
+
+        for bounds in regions:
+            if array.ndim == 0:
+                values = array
+                region_id = ""
+            else:
+                slices = tuple(slice(start, stop) for start, stop in bounds)
+                values = array[slices]
+                region_id = ",".join(
+                    f"{start}-{stop}" for start, stop in bounds
+                )
             block_id = f"{object_id}/{version_id}/{tensor_name}@{region_id}"
             yield FractalBlock(
                 block_id=block_id,
-                values=array[tuple(slices)],
+                values=values,
                 object_id=object_id,
                 version_id=version_id,
                 tensor_name=tensor_name,
-                region=region,
+                region=bounds,
                 group=(groups or {}).get(tensor_name, group or tensor_name),
-                dtype_name=(dtype_names or {}).get(tensor_name),
+                dtype_name=dtype_name,
             )
-
 
 
 def iter_safetensors_blocks(
     source_path: str | Path,
     *,
-    block_shape: int | Sequence[int] = 256,
     object_id: str,
     version_id: str,
+    block_shape: int | Sequence[int] | None = None,
+    leaf_bytes: int = 1024 * 1024,
     groups: Mapping[str, str] | None = None,
 ) -> Iterator[FractalBlock]:
-    """Stream bounded, row-major regions from an existing Safetensors checkpoint.
+    """Yield bounded Safetensors regions through RFS2's existing region reader.
 
-    The helper reuses the repository's byte-preserving Safetensors region path.
-    BF16 is exposed internally as its uint16 bit pattern but retains dtype_name
-    so it can never be confused with ordinary U16 tensors or numeric float data.
+    The default partition is exactly the longest-axis leaf geometry used by
+    RFSRecursiveFamilyWriter. A custom block_shape is only for explicit probes.
+    BF16 keeps its logical dtype_name while its bytes are viewed as uint16.
     """
     try:
         from safetensors import safe_open
@@ -1040,8 +1065,11 @@ def iter_safetensors_blocks(
         raise ValueError("object_id must be a non-empty string")
     if not isinstance(version_id, str) or not version_id:
         raise ValueError("version_id must be a non-empty string")
+    if (isinstance(leaf_bytes, bool) or not isinstance(leaf_bytes, int)
+            or leaf_bytes <= 0):
+        raise ValueError("leaf_bytes must be a positive integer")
     if isinstance(block_shape, bool):
-        raise ValueError("block_shape must be a positive integer or a sequence")
+        raise ValueError("block_shape must be a positive integer, sequence or None")
     if isinstance(block_shape, int) and block_shape <= 0:
         raise ValueError("block_shape must be positive")
 
@@ -1057,54 +1085,27 @@ def iter_safetensors_blocks(
             if len(shape) > 16 or any(value < 0 for value in shape):
                 raise ValueError(f"Invalid tensor shape for {tensor_name!r}: {shape}")
             pool = (groups or {}).get(tensor_name, tensor_name)
-
             if not shape:
-                bounds: tuple[tuple[int, int], ...] = ()
-                raw = _raw_from_safetensors_region(
-                    safe_file, tensor_name, tensor_slice, bounds, shape
-                )
-                values = np.frombuffer(raw, dtype=_NP_DTYPE_BY_NAME[dtype_name]).reshape(())
-                yield FractalBlock(
-                    block_id=f"{object_id}/{version_id}/{tensor_name}@",
-                    values=values,
-                    object_id=object_id,
-                    version_id=version_id,
-                    tensor_name=tensor_name,
-                    region=(),
-                    group=pool,
-                    dtype_name=dtype_name,
-                )
+                regions: Iterable[Region] = ((),)
+            elif any(value == 0 for value in shape):
                 continue
-
-            if any(value == 0 for value in shape):
-                continue
-            if isinstance(block_shape, int):
-                tile_shape = (block_shape,) * len(shape)
+            elif block_shape is None:
+                regions = _iter_recursive_leaf_regions(
+                    shape, DTYPE_SIZES[dtype_name], leaf_bytes
+                )
             else:
-                tile_shape = tuple(block_shape)
-                if (len(tile_shape) != len(shape)
-                        or any(isinstance(value, bool)
-                               or not isinstance(value, int) or value <= 0
-                               for value in tile_shape)):
-                    raise ValueError(
-                        f"block_shape must contain {len(shape)} positive dimensions"
-                    )
+                tile_shape = (
+                    (block_shape,) * len(shape)
+                    if isinstance(block_shape, int)
+                    else tuple(block_shape)
+                )
+                regions = _fixed_region_bounds(shape, tile_shape)
 
-            grid_shape = tuple(
-                (dim + tile - 1) // tile
-                for dim, tile in zip(shape, tile_shape)
-            )
-            for grid_index in np.ndindex(*grid_shape):
-                bounds_list: list[tuple[int, int]] = []
-                for index, tile, dim in zip(grid_index, tile_shape, shape):
-                    start = int(index) * tile
-                    stop = min(start + tile, dim)
-                    bounds_list.append((start, stop))
-                bounds = tuple(bounds_list)
-                local_shape = tuple(stop - start for start, stop in bounds)
+            for bounds in regions:
                 raw = _raw_from_safetensors_region(
                     safe_file, tensor_name, tensor_slice, bounds, shape
                 )
+                local_shape = tuple(stop - start for start, stop in bounds)
                 values = np.frombuffer(
                     raw, dtype=_NP_DTYPE_BY_NAME[dtype_name]
                 ).reshape(local_shape)
@@ -1112,9 +1113,7 @@ def iter_safetensors_blocks(
                     f"{start}-{stop}" for start, stop in bounds
                 )
                 yield FractalBlock(
-                    block_id=(
-                        f"{object_id}/{version_id}/{tensor_name}@{region_id}"
-                    ),
+                    block_id=f"{object_id}/{version_id}/{tensor_name}@{region_id}",
                     values=values,
                     object_id=object_id,
                     version_id=version_id,
