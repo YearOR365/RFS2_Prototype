@@ -1530,6 +1530,164 @@ class RFSRecursiveFamilyV2Writer:
             self.close()
 
 
+def build_rfsrf2_from_safetensors(
+    source_path: str | os.PathLike[str],
+    output_path: str | os.PathLike[str],
+    *,
+    object_id: str | None = None,
+    version: str = "base",
+    leaf_bytes: int = 1024 * 1024,
+    max_chunk_bytes: int = 4 * 1024 * 1024,
+    deflate_level: int = 6,
+    overwrite: bool = False,
+    model_metadata: dict[str, Any] | None = None,
+    discovery_config: Any | None = None,
+) -> dict[str, Any]:
+    """Build an RFSRF2 archive from Safetensors using disk-backed tensor maps.
+
+    Each source tensor is copied sequentially into a temporary NumPy memmap.
+    Discovery then reads bounded block views from those maps instead of keeping
+    the complete checkpoint in process RAM. Temporary uncompressed spool size
+    is approximately the source tensor payload size and requires disk capacity.
+    """
+    try:
+        from safetensors import safe_open
+    except ImportError as exc:
+        raise RuntimeError(
+            "RFSRF2 Safetensors import requires the 'safetensors' package"
+        ) from exc
+
+    source = Path(source_path)
+    output = Path(output_path)
+    if not source.is_file():
+        raise FileNotFoundError(f"Safetensors source not found: {source}")
+    if source.resolve() == output.resolve():
+        raise ValueError("Safetensors source and RFSRF2 output paths must differ")
+    if (isinstance(max_chunk_bytes, bool) or not isinstance(max_chunk_bytes, int)
+            or max_chunk_bytes <= 0):
+        raise ValueError("max_chunk_bytes must be a positive integer")
+    if not isinstance(overwrite, bool):
+        raise TypeError("overwrite must be a boolean")
+    if output.exists() and not overwrite:
+        raise FileExistsError(f"Refusing to overwrite existing archive: {output}")
+    if model_metadata is not None and not isinstance(model_metadata, dict):
+        raise TypeError("model_metadata must be a dictionary")
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    metadata = {} if model_metadata is None else dict(model_metadata)
+    mapped_files: list[tuple[np.memmap, Path]] = []
+    writer: RFSRecursiveFamilyV2Writer | None = None
+    build_report: dict[str, Any] | None = None
+    try:
+        with safe_open(str(source), framework="pt", device="cpu") as safe_file:
+            source_metadata = safe_file.metadata() or {}
+            metadata.update({
+                "source_format": "safetensors",
+                "source_file_name": source.name,
+                "source_file_bytes": source.stat().st_size,
+                "safetensors_metadata": source_metadata,
+            })
+            names = list(safe_file.keys())
+            if not names:
+                raise ValueError("Safetensors source contains no tensors")
+
+            with RFSRecursiveFamilyV2Writer(
+                output,
+                version=version,
+                object_id=object_id or source.name,
+                model_metadata=metadata,
+                leaf_bytes=leaf_bytes,
+                deflate_level=deflate_level,
+                overwrite=overwrite,
+                discovery_config=discovery_config,
+            ) as active_writer:
+                writer = active_writer
+                for name in names:
+                    tensor_slice = safe_file.get_slice(name)
+                    dtype_name = str(tensor_slice.get_dtype()).upper()
+                    if dtype_name not in _NP_DTYPE_BY_NAME or dtype_name not in DTYPE_SIZES:
+                        raise ValueError(
+                            f"Safetensors dtype {dtype_name!r} is not supported by RFSRF2"
+                        )
+                    shape = tuple(int(dim) for dim in tensor_slice.get_shape())
+                    if len(shape) > 16 or any(dim <= 0 for dim in shape):
+                        if shape and any(dim == 0 for dim in shape):
+                            raise ValueError(
+                                f"RFSRF2 does not support zero-length dimensions: {name}"
+                            )
+                        raise ValueError(f"Unsupported Safetensors tensor shape for {name}: {shape}")
+                    nbytes = math.prod(shape) * DTYPE_SIZES[dtype_name]
+                    if nbytes <= 0:
+                        raise ValueError(f"Empty Safetensors tensor is not supported: {name}")
+
+                    fd, temp_name = tempfile.mkstemp(
+                        prefix=f".{output.name}.rfsrf2-input-",
+                        suffix=".mmap",
+                        dir=str(output.parent),
+                    )
+                    os.close(fd)
+                    temp_path = Path(temp_name)
+                    storage_shape = shape if shape else (1,)
+                    mapped = np.memmap(
+                        temp_path,
+                        dtype=_NP_DTYPE_BY_NAME[dtype_name],
+                        mode="w+",
+                        shape=storage_shape,
+                        order="C",
+                    )
+                    mapped_files.append((mapped, temp_path))
+                    destination = mapped.view(np.uint8).reshape(-1)
+                    written = 0
+                    for chunk in _iter_tensor_blocks(
+                        safe_file,
+                        name,
+                        tensor_slice,
+                        list(shape),
+                        dtype_name,
+                        max_chunk_bytes,
+                    ):
+                        chunk_view = np.frombuffer(chunk, dtype=np.uint8)
+                        end = written + len(chunk_view)
+                        if end > nbytes:
+                            raise ValueError(
+                                f"Safetensors stream exceeded declared size for {name}"
+                            )
+                        destination[written:end] = chunk_view
+                        written = end
+                    if written != nbytes:
+                        raise ValueError(
+                            f"Safetensors stream size mismatch for {name}: "
+                            f"{written} != {nbytes}"
+                        )
+                    mapped.flush()
+                    tensor_array = mapped.reshape(()) if not shape else mapped
+                    active_writer.add_tensor(name, tensor_array, dtype=dtype_name)
+                    del tensor_array
+                    del destination
+
+                build_report = active_writer.finalize()
+                # Release writer-held ndarray views before closing their mmaps.
+                active_writer._tensor_inputs.clear()
+
+        if build_report is None:
+            raise RuntimeError("RFSRF2 Safetensors build did not produce a report")
+        return build_report
+    finally:
+        if writer is not None:
+            writer._tensor_inputs.clear()
+        for mapped, temp_path in mapped_files:
+            try:
+                mapped.flush()
+            except Exception:
+                pass
+            try:
+                mmap_handle = getattr(mapped, "_mmap", None)
+                if mmap_handle is not None and not mmap_handle.closed:
+                    mmap_handle.close()
+            finally:
+                temp_path.unlink(missing_ok=True)
+
+
 class RFSRecursiveFamilyReader:
     """Random-access reader for RFS Recursive Family Graph archives."""
 
