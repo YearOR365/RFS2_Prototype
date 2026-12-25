@@ -1222,16 +1222,14 @@ class RFSRecursiveFamilyV2Writer:
                 continue
             transform_name = candidate.get("transform")
             if transform_name == "identity":
-                transformed_array = np.asarray(source.values)
-                if transformed_array.ndim:
-                    transformed_array = np.ascontiguousarray(transformed_array)
                 transform = "identity"
+                source_shape = tuple(int(dim) for dim in source.values.shape)
             elif transform_name == "transpose" and source.values.ndim == 2:
-                transformed_array = np.ascontiguousarray(source.values.T)
                 transform = "transpose_2d"
+                source_shape = tuple(reversed(source.values.shape))
             else:
                 continue
-            if tuple(transformed_array.shape) != shape or transformed_array.dtype != array.dtype:
+            if source_shape != shape or source.values.dtype != array.dtype:
                 continue
 
             probe_bytes = len(target_raw)
@@ -1248,6 +1246,10 @@ class RFSRecursiveFamilyV2Writer:
             source_array = np.asarray(source.values)
             if source_array.ndim:
                 source_array = np.ascontiguousarray(source_array)
+            if transform == "identity":
+                transformed_array = source_array
+            else:
+                transformed_array = np.ascontiguousarray(source_array.T)
             source_raw = memoryview(source_array).cast("B").tobytes()
             transformed_raw = memoryview(transformed_array).cast("B").tobytes()
             residual_raw = bytes(a ^ b for a, b in zip(transformed_raw, target_raw))
