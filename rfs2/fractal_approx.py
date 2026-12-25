@@ -562,12 +562,7 @@ def decode_approximate_block(
     elif residual_kind == "sparse_coo":
         rows = _payload(payloads, residual["rows_key"], "residual.rows_key").astype(np.intp, copy=False)
         cols = _payload(payloads, residual["cols_key"], "residual.cols_key").astype(np.intp, copy=False)
-        values = np.asarray(
-            _payload(payloads, residual["values_key"], "residual.values_key"),
-            dtype=compute_dtype,
-        )
-        if not np.isfinite(values).all():
-            raise ValueError("Sparse residual values contain non-finite values")
+        values = _payload(payloads, residual["values_key"], "residual.values_key")
         if values.size:
             reconstructed[rows, cols] += values
     elif residual_kind == "quantized_dense":
@@ -580,17 +575,21 @@ def decode_approximate_block(
             raise FloatingPointError(
                 "Quantized scales are not representable in the accumulator dtype"
             )
-        q_values = q.astype(compute_dtype)
         group_axis = residual.get("group_axis")
-        if group_axis is None:
-            q_values *= float(scales.reshape(-1)[0])
-        else:
-            group_size = int(residual["group_size"])
-            scale_map = np.repeat(scales, group_size)[:shape[group_axis]]
-            scale_shape = [1, 1]
-            scale_shape[group_axis] = shape[group_axis]
-            q_values *= scale_map.reshape(scale_shape)
-        reconstructed += q_values
+        group_size = residual.get("group_size")
+        for row_index in range(shape[0]):
+            q_row = q[row_index].astype(compute_dtype)
+            if group_axis is None:
+                q_row *= scales.reshape(-1)[0]
+            elif group_axis == 0:
+                q_row *= scales[row_index // int(group_size)]
+            else:
+                for group_index, group_scale in enumerate(scales):
+                    start = group_index * int(group_size)
+                    stop = min(shape[1], start + int(group_size))
+                    q_row[start:stop] *= group_scale
+            reconstructed[row_index] += q_row
+            del q_row
 
     if reconstructed.shape != shape:
         raise ValueError("Decoded approximate matrix shape mismatch")
@@ -644,6 +643,7 @@ def apply_approximate_linear(
         raise ValueError(f"Unsupported approximate output dtype: {dtype_name!r}")
     compute_dtype = np.float64 if dtype_name == "F64" else np.float32
     compute_itemsize = 8 if dtype_name == "F64" else 4
+    storage_itemsize = {"F16": 2, "BF16": 2, "F32": 4, "F64": 8}[dtype_name]
 
     input_array = np.asarray(inputs)
     if input_array.ndim != 2 or input_array.shape[0] != shape[1] or input_array.shape[1] <= 0:
@@ -715,7 +715,7 @@ def apply_approximate_linear(
         shape[0] * shape[1] * compute_itemsize
         if dtype_name in ("F16", "BF16") else 0
     )
-    source_staging_bytes = shape[0] * shape[1] * itemsize
+    source_staging_bytes = shape[0] * shape[1] * storage_itemsize
     input_compute_bytes = shape[1] * batch * compute_itemsize
     branch_scratch_preflight = max(
         affine_scratch_preflight, residual_scratch_preflight
@@ -770,10 +770,7 @@ def apply_approximate_linear(
                 np.multiply(scalar_bias, input_sum, out=row_contribution)
                 output[row_index] += row_contribution
         else:
-            bias = _payload(payloads, affine["bias_key"], "affine.bias_key")
-            bias_values = np.asarray(bias, dtype=compute_dtype)
-            if not np.isfinite(bias_values).all():
-                raise ValueError("Output-channel bias contains non-finite values")
+            bias_values = _payload(payloads, affine["bias_key"], "affine.bias_key")
             for row_index in range(shape[0]):
                 np.multiply(bias_values[row_index], input_sum, out=row_contribution)
                 output[row_index] += row_contribution
