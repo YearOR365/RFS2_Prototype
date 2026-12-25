@@ -243,13 +243,15 @@ RFSRF3 должен:
 
 В schema v1 **нет HYBRID profile**. Комбинации нескольких residual branches требуют отдельной schema version с фиксированным execution order и отдельным payload cost model.
 
-### CPU reference decoder and structured operator prototypes
+### CPU reference encoder, decoder and structured operator prototypes
 
 Добавлен `rfs2/fractal_approx.py`:
 - `validate_approximate_descriptor()` валидирует schema, shape/dtype, arithmetic profile, error budget и shape/dtype payload references;
+- `fit_low_rank_approximation()` строит AFFINE + заданный-rank SVD residual descriptor для одного source/target pair; после факторизации вызывает тот же decoder, измеряет post-rounding error и возвращает descriptor только если заданный error budget пройден;
 - `decode_approximate_block()` выполняет affine base + один residual branch на CPU;
 - `apply_approximate_linear()` вычисляет L2 operator для AFFINE_ONLY и LOW_RANK при X layout [in_features, batch]; source matmul и low-rank ветвь выполняются отдельно, полная target matrix не восстанавливается. Per-output-channel weight offset в операторе даёт вклад b(1_n^T X), scalar offset даёт c 1_m(1_n^T X).
 - L2 result возвращается в accumulator dtype (F32 для F16/BF16/F32 storage, F64 для F64); обычный layer bias и последующее output cast — отдельные операции.
+- LOW_RANK fitter принимает rank от вызывающей стороны; автоматический rank search, сравнение storage cost с leaf/quantized/sparse вариантами и global profile selection не реализованы.
 - SPARSE и QUANTIZED_DENSE пока доступны только через L1 decoder fallback, не через L2 operator.
 - Все descriptor/payload arrays в v1 используют canonical little-endian representation; payloads должны быть integrity-verified будущим graph Reader до передачи decoder-у. Текущий reference decoder не заменяет physical leaf digest verification.
 - BF16 передаётся как uint16 bit patterns, compute выполняется в FP32, а output BF16 округляется round-to-nearest-even;
@@ -278,4 +280,4 @@ RFSRF3 должен:
 - Полностью bounded RAM только за счёт disk-backed tensor spool.
 - GPU acceleration до появления structured CPU operator contract.
 
-**Статус F4:** descriptor v1, CPU reference decoder и частичный L2 CPU reference operator уже есть в изолированном модуле. RFSRF3 physical Reader/Writer, graph integration, approximate encoder/fitting pipeline, sparse/quantized L2 kernels, cost planner и GPU kernels ещё не добавлены. Runtime-проверок и измерений нет.
+**Статус F4:** descriptor v1, low-rank candidate fitter, CPU reference decoder и частичный L2 CPU reference operator уже есть в изолированном модуле. RFSRF3 physical Reader/Writer, graph integration, approximate encoder/fitting pipeline, sparse/quantized L2 kernels, cost planner и GPU kernels ещё не добавлены. Runtime-проверок и измерений нет.
