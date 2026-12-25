@@ -41,6 +41,7 @@ HEL не является синонимом RFS2. INT4 и CUDA в HEL — оп�
   - [Research Vision и roadmap](RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md)
   - [Master Roadmap](../roadmap/RFS2_MASTER_ROADMAP_RU.md)
   - [Development Plan](../roadmap/RFS2_DEVELOPMENT_PLAN_RU.md)
+  - [Fractal Core F0–F8 roadmap](../roadmap/RFS2_FRACTAL_WEIGHTS_COMPUTE_TRACK_RU.md) — специализированная линия F2 Discovery, подчинённая общей RFS2 vision
   - [Гигиена репозитория](../governance/RFS2_REPOSITORY_HYGIENE_RU.md)
   - [Security policy](../../security/SECURITY_RU.md)
 
@@ -53,7 +54,8 @@ HEL не является синонимом RFS2. INT4 и CUDA в HEL — оп�
 | rfs2/reader.py | Чтение, валидация структуры и проверка целостности |
 | rfs2/codecs.py | Базовые RAW и DEFLATE |
 | rfs2/family.py | Shared Base + bytewise XOR Delta для пары версий |
-| rfs2/recursive_family.py | Прототип RFS Recursive Family Graph |
+| rfs2/recursive_family.py | Прототип RFS Recursive Family Graph и общий recursive leaf partition helper |
+| rfs2/fractal_discovery.py | Read-only F2 Pattern Discovery prototype, переиспользующий готовые RFS2/W16 helpers |
 | rfs2/runtime.py | Экспериментальные потоковые CPU-примитивы |
 | rfs2/w15_*, rfs2/w16_* | Эволюция Reader/Runtime, CPU/GPU data path и integrity |
 | rfs2/cuda/ | CUDA-компонент chunk SHA-256 |
@@ -84,6 +86,19 @@ HEL не является синонимом RFS2. INT4 и CUDA в HEL — оп�
 - Текущий базовый builder требует одинаковых tensor names, dtype и shape у Base и Target. Это ограничение, а не универсальная поддержка произвольных изменений схемы.
 - rfs2/recursive_family.py — отдельный экспериментальный формат графа с рекурсивным разбиением и leaf-узлами, XOR и повторным использованием одинаковых блоков (REF); в архитектурных материалах также описан FULL.
 - Настоящее N-version семейство с несколькими версиями и ветвями, общим builder, schema evolution и завершённым production graph runtime ещё не следует считать готовым.
+
+
+### Fractal Core F2 — read-only Discovery prototype (main, 2026-12-25)
+
+- Канонический план: `docs/roadmap/RFS2_FRACTAL_WEIGHTS_COMPUTE_TRACK_RU.md`; это специализированная линия внутри общей RFS2 roadmap, не отдельный engine.
+- `rfs2/fractal_discovery.py` — analysis-only модуль: exact hash/byte confirmation, sampled SimHash/LSH shortlist, exact XOR residual cost, affine FP16/INT8 probes, candidate report.
+- Переиспользует `rfs2/w16_recursive_codec.py::_best_leaf`, `rfs2/family.py::_xor_block`, `rfs2/recursive_family.py::_raw_from_safetensors_region` и `_NP_DTYPE_BY_NAME`.
+- Partition общий с текущим RFSRF1 Writer: `_split_recursive_region` / `_iter_recursive_leaf_regions` используются и `RFSRecursiveFamilyWriter._build_pair_region`, и Discovery iterators.
+- `iter_safetensors_blocks()` читает существующим Safetensors region path и сохраняет BF16 identity. `rfs2.__init__` exposes Discovery symbols lazily, so normal Archive imports remain light.
+- Scope is restricted to one `object_id`; default search stays within exact group label; optional `cross_group_search` widens only inside that object. Input block order controls source-before-target DAG policy.
+- Discovery does not write `.rfs2`/`.rfsrf`, does not modify weights, and does not call Runtime. Report is `ANALYSIS_ONLY`; estimated pair storage is not full archive size.
+- Default retained input budget is 1 GiB; the pass keeps source block arrays/views addressable until completion. This is not a process-RSS hard cap. Low-rank analysis remains the separate W16.0 `lowrank_patch_probe`; it is not automatically invoked.
+- F2 acceptance remains open pending deterministic execution evidence and reports on representative checkpoints. No imports, tests, Python execution, builds, benchmarks, CI or runtime checks were run during this static implementation pass.
 
 ### Runtime и модельное исполнение
 
