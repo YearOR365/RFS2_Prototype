@@ -567,6 +567,9 @@ class FractalPatternDiscoverer:
         block_iterator = iter(blocks)
         try:
             for block in block_iterator:
+                if len(block_list) >= config.max_blocks:
+                    input_truncated_reason = "max_blocks"
+                    break
                 if not isinstance(block, FractalBlock):
                     raise TypeError("Discovery input items must be FractalBlock instances")
                 raw_size = int(block.values.nbytes)
@@ -577,9 +580,6 @@ class FractalPatternDiscoverer:
                         f"Block {block.block_id} exceeds max_block_bytes="
                         f"{config.max_block_bytes}"
                     )
-                if len(block_list) >= config.max_blocks:
-                    input_truncated_reason = "max_blocks"
-                    break
                 if total_raw_bytes + raw_size > config.max_total_input_bytes:
                     input_truncated_reason = "max_total_input_bytes"
                     break
@@ -1367,6 +1367,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise ValueError("Supply exactly one --version-id for every --source")
     if len(set(versions)) != len(versions):
         raise ValueError("version-id labels must be unique within one discovery run")
+    for version_id in versions:
+        _validate_family_version_label(version_id)
     for source in sources:
         if not source.is_file():
             raise FileNotFoundError(f"Safetensors checkpoint not found: {source}")
@@ -1388,6 +1390,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     )):
         raise ValueError("MiB limits and lowrank patch size must be positive integers")
 
+    mib = 1024 * 1024
+    config = DiscoveryConfig(
+        max_blocks=args.max_blocks,
+        max_block_bytes=args.max_block_mib * mib,
+        max_total_input_bytes=args.max_input_mib * mib,
+        max_pair_raw_bytes=args.max_pair_raw_mib * mib,
+        max_pair_evaluations=args.max_pairs,
+        max_index_entries=args.max_index_entries,
+        max_total_candidates=args.max_candidates,
+        max_candidates_per_target=args.max_candidates_per_target,
+        max_relative_l2=args.max_relative_l2,
+        compression_level=args.compression_level,
+        allow_transpose=not args.no_transpose,
+        allow_approximate=not args.disable_approximate,
+        include_non_saving=args.include_non_saving,
+        cross_group_search=args.cross_group_search,
+    )
     groups_metadata_start = (
         {
             "file_name": groups_path.name,
@@ -1406,23 +1425,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             "sha256": _checkpoint_sha256(source),
         }
         for source, version_id in zip(sources, versions)
-    )
-    mib = 1024 * 1024
-    config = DiscoveryConfig(
-        max_blocks=args.max_blocks,
-        max_block_bytes=args.max_block_mib * mib,
-        max_total_input_bytes=args.max_input_mib * mib,
-        max_pair_raw_bytes=args.max_pair_raw_mib * mib,
-        max_pair_evaluations=args.max_pairs,
-        max_index_entries=args.max_index_entries,
-        max_total_candidates=args.max_candidates,
-        max_candidates_per_target=args.max_candidates_per_target,
-        max_relative_l2=args.max_relative_l2,
-        compression_level=args.compression_level,
-        allow_transpose=not args.no_transpose,
-        allow_approximate=not args.disable_approximate,
-        include_non_saving=args.include_non_saving,
-        cross_group_search=args.cross_group_search,
     )
 
     def ordered_source_blocks() -> Iterator[FractalBlock]:
