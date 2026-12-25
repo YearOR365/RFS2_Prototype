@@ -515,3 +515,151 @@ def decode_approximate_block(
         if output_digest != expected_digest:
             raise ValueError("Approximate reconstructed SHA-256 mismatch")
     return output
+
+
+def apply_approximate_linear(
+    source: np.ndarray,
+    descriptor: Mapping[str, Any],
+    payloads: Mapping[str, np.ndarray],
+    inputs: np.ndarray,
+    *,
+    max_result_bytes: int = 256 * 1024 * 1024,
+    max_payload_bytes: int = 128 * 1024 * 1024,
+    max_scratch_bytes: int = 64 * 1024 * 1024,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Apply one approximate matrix block without reconstructing its target.
+
+    Inputs use column-batch layout X=[in_features, batch]. The CPU reference
+    supports AFFINE_ONLY and LOW_RANK profiles. SPARSE and QUANTIZED_DENSE are
+    currently available through decode_approximate_block() as L1 fallbacks,
+    not as L2 structured operators.
+    """
+    for limit_name, limit in (
+        ("max_result_bytes", max_result_bytes),
+        ("max_payload_bytes", max_payload_bytes),
+        ("max_scratch_bytes", max_scratch_bytes),
+    ):
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError(f"{limit_name} must be a positive integer")
+
+    descriptor_mapping = _require_mapping(descriptor, "descriptor")
+    shape = _shape(descriptor_mapping.get("shape"), "shape")
+    dtype_name = descriptor_mapping.get("dtype")
+    if dtype_name not in _OUTPUT_DTYPES:
+        raise ValueError(f"Unsupported approximate output dtype: {dtype_name!r}")
+    compute_dtype = np.float64 if dtype_name == "F64" else np.float32
+    compute_itemsize = 8 if dtype_name == "F64" else 4
+
+    input_array = np.asarray(inputs)
+    if input_array.ndim != 2 or input_array.shape[0] != shape[1] or input_array.shape[1] <= 0:
+        raise ValueError(
+            f"inputs must have shape [in_features, batch] with "
+            f"in_features={shape[1]} and non-zero batch"
+        )
+    if input_array.dtype.kind != "f":
+        raise TypeError("inputs must use a floating-point dtype")
+    batch = int(input_array.shape[1])
+    result_bytes = shape[0] * batch * compute_itemsize
+    if result_bytes > max_result_bytes:
+        raise MemoryError(
+            f"Linear result requires {result_bytes} bytes; "
+            f"max_result_bytes={max_result_bytes}"
+        )
+
+    shape, dtype_name = validate_approximate_descriptor(
+        descriptor_mapping, payloads, max_payload_bytes=max_payload_bytes
+    )
+    profile = descriptor_mapping["profile"]
+    if profile not in ("AFFINE_ONLY", "LOW_RANK"):
+        raise NotImplementedError(
+            f"L2 CPU reference does not yet support {profile}; "
+            "use decode_approximate_block() as an L1 fallback"
+        )
+
+    source_meta = descriptor_mapping["source"]
+    source_array = np.asarray(source)
+    if tuple(source_array.shape) != tuple(source_meta["shape"]):
+        raise ValueError("Source array shape does not match approximate descriptor")
+    canonical_source = _canonical_source(source_array, dtype_name)
+    source_digest = hashlib.sha256(
+        memoryview(canonical_source).cast("B")
+    ).hexdigest()
+    if source_digest != source_meta["sha256"]:
+        raise ValueError("Approximate source SHA-256 mismatch")
+
+    x = np.ascontiguousarray(input_array.astype(compute_dtype, copy=False))
+    if not np.isfinite(x).all():
+        raise ValueError("Linear inputs must contain only finite values")
+    source_values = _to_compute(canonical_source, dtype_name)
+    if not np.isfinite(source_values).all():
+        raise ValueError("F4 reference operator requires finite source values")
+
+    base = source_values.T if source_meta["transform"] == "transpose_2d" else source_values
+    output = np.asarray(base @ x, dtype=compute_dtype)
+    affine = descriptor_mapping["affine"]
+    scale = compute_dtype(_finite_number(affine["scale"], "affine.scale"))
+    output *= scale
+
+    bias_mode = affine["bias_mode"]
+    if bias_mode == "scalar":
+        scalar_bias = compute_dtype(_finite_number(affine["bias"], "affine.bias"))
+        output += scalar_bias * np.sum(x, axis=0, dtype=compute_dtype).reshape(1, batch)
+    elif bias_mode == "output_channel":
+        bias = _payload(payloads, affine["bias_key"], "affine.bias_key")
+        bias_values = np.asarray(bias, dtype=compute_dtype)
+        if not np.isfinite(bias_values).all():
+            raise ValueError("Output-channel bias contains non-finite values")
+        output += bias_values.reshape(shape[0], 1)
+
+    scratch_peak_bytes = 0
+    if profile == "LOW_RANK":
+        residual = descriptor_mapping["residual"]
+        expected_factor_dtype = "F64" if dtype_name == "F64" else "F32"
+        if residual["factor_dtype"] != expected_factor_dtype:
+            raise ValueError(
+                "L2 reference requires low-rank factors in accumulator dtype "
+                f"{expected_factor_dtype}"
+            )
+        u = _payload(payloads, residual["u_key"], "residual.u_key")
+        v = _payload(payloads, residual["v_key"], "residual.v_key")
+        rank = int(residual["rank"])
+        intermediate_bytes = rank * batch * compute_itemsize
+        minimum_row_bytes = batch * compute_itemsize
+        if intermediate_bytes + minimum_row_bytes > max_scratch_bytes:
+            raise MemoryError(
+                "Low-rank intermediate and one output row exceed max_scratch_bytes"
+            )
+        low_rank_intermediate = v.T @ x
+        scratch_peak_bytes = intermediate_bytes
+        rows_per_tile = max(
+            1,
+            (max_scratch_bytes - intermediate_bytes) // minimum_row_bytes,
+        )
+        for row_start in range(0, shape[0], rows_per_tile):
+            row_stop = min(shape[0], row_start + rows_per_tile)
+            contribution = u[row_start:row_stop] @ low_rank_intermediate
+            output[row_start:row_stop] += contribution
+            scratch_peak_bytes = max(
+                scratch_peak_bytes,
+                intermediate_bytes + contribution.nbytes,
+            )
+            del contribution
+        del low_rank_intermediate
+
+    if not np.isfinite(output).all():
+        raise FloatingPointError("Structured linear output became non-finite")
+    return output, {
+        "profile": profile,
+        "execution": "L2_CPU_REFERENCE",
+        "full_target_weight_materialized": False,
+        "output_shape": [shape[0], batch],
+        "compute_dtype": "F64" if dtype_name == "F64" else "F32",
+        "source_matmul_flops_estimate": 2 * shape[0] * shape[1] * batch,
+        "low_rank_flops_estimate": (
+            2 * rank * (shape[0] + shape[1]) * batch
+            if profile == "LOW_RANK" else 0
+        ),
+        "result_bytes": result_bytes,
+        "scratch_budget_bytes": max_scratch_bytes,
+        "scratch_peak_estimate_bytes": scratch_peak_bytes,
+    }
