@@ -1018,6 +1018,17 @@ def _prepare_fit_inputs(
     else:
         raise ValueError(f"Unsupported source transform: {transform!r}")
 
+    declared_input_bytes = int(source_array.nbytes + target_array.nbytes)
+    if declared_input_bytes > max_input_bytes:
+        raise MemoryError(
+            f"Source and target blocks require {declared_input_bytes} bytes; "
+            f"max_input_bytes={max_input_bytes}"
+        )
+    if int(target_array.nbytes) > max_output_bytes:
+        raise MemoryError(
+            f"Target block requires {int(target_array.nbytes)} bytes; "
+            f"max_output_bytes={max_output_bytes}"
+        )
     canonical_source = _canonical_source(source_array, dtype_name)
     canonical_target = _canonical_source(target_array, dtype_name)
     input_bytes = int(canonical_source.nbytes + canonical_target.nbytes)
