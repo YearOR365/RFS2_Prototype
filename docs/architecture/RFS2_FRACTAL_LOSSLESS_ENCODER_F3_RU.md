@@ -1,0 +1,315 @@
+# RFS2 — F3 Lossless Fractal Encoder: архитектурный контракт
+
+**Родительская линия:** [RFS2 Fractal Weights & Compute Track](../roadmap/RFS2_FRACTAL_WEIGHTS_COMPUTE_TRACK_RU.md)  
+**Предыдущая фаза:** [F2 Pattern Discovery](RFS2_FRACTAL_DISCOVERY_F2_RU.md)  
+**Текущий graph prototype:** rfs2/recursive_family.py  
+**Статус:** проектирование F3; кодирование RFSRF2 ещё не реализовано  
+**Рабочая ветка:** feature/fractal-pattern-discovery
+
+---
+
+## 1. Цель F3
+
+F3 превращает подтверждённого кандидата F2 в точное, адресуемое и восстанавливаемое выражение графа.
+
+Первый encoder поддерживает только LOSSLESS FRACTAL:
+
+\[
+B_i = T^{byte}_i(B_j) \oplus \Delta_i
+\]
+
+Где:
+
+- \(B_j\) — ранее созданный блок-источник в том же family graph;
+- \(T^{byte}_i\) — ограниченное обратимое преобразование;
+- \(\Delta_i\) — точный bytewise XOR residual;
+- \(B_i\) — исходный target block.
+
+При восстановлении обязаны совпадать исходные bytes, dtype, shape и заявленный порядок элементов. Никаких affine floating-point коэффициентов, quantization, sparse thresholding или SVD approximation в F3 нет. Это область F4.
+
+## 2. Почему F3 развивается из RFSRF
+
+В текущем RFSRF1 уже присутствуют:
+- рекурсивное разбиение SPLIT;
+- самостоятельные LEAF с физическими RAW/DEFLATE/transformed payloads;
+- точный XOR для Base/Target области;
+- REF для повторного использования идентичного leaf;
+- region reads;
+- node DAG validation и максимальная глубина.
+
+F3 сохраняет все эти операции без изменения смысла.
+
+Единственная новая операция — DOMAIN_REF. Она описывает зависимость одного логического блока от другого блока, который не обязан быть идентичным target:
+
+\[
+target = transform(source) \oplus residual
+\]
+
+REF и DOMAIN_REF не взаимозаменяемы:
+
+| Узел | Семантика |
+|---|---|
+| REF | Переиспользовать уже существующий идентичный объект/leaf |
+| XOR | Восстановить exact target из Base bytes XOR Delta bytes |
+| DOMAIN_REF | Преобразовать другой source block и применить exact residual |
+| LEAF | Самостоятельно сохранить raw block через действующий codec |
+| SPLIT | Рекурсивно разбить область на child nodes |
+
+Это расширение графовой модели, а не новый параллельный компрессор.
+
+## 3. Формат и совместимость
+
+### 3.1. Версионирование
+
+Решение F3:
+
+- существующий RFSRF1 остаётся неизменным;
+- фрактальный graph с DOMAIN_REF сериализуется как major version 2 семейства .rfsrf;
+- физическая magic v2: RFSRF2 CRLF;
+- header/footer layout и integrity envelope могут сохранить общую структуру, если все offsets/limits остаются валидными;
+- .rfs2 container не меняется;
+- отдельное расширение файла для fractal representation не вводится.
+
+Новый Reader должен явно dispatch-ить RFSRF1 и RFSRF2. Старый Reader, знающий только RFSRF1, увидит неизвестную magic и откажется открыть новый файл. Это намеренный fail-closed behavior.
+
+Нельзя оставлять magic RFSRF1 и лишь менять manifest version: это создаст неоднозначность между physical format version и node schema version.
+
+### 3.2. Принцип совместимости
+
+1. RFSRF1 archives остаются читаемы без миграции.
+2. RFSRF2 имеет явную версию schema и required capabilities.
+3. Старый Reader не интерпретирует неизвестный узел как LEAF или REF.
+4. Unknown required op/capability вызывает отказ до выдачи данных.
+5. Новый Reader обязан сохранить точную семантику старых SPLIT/LEAF/XOR/REF.
+6. RFS2 .rfs2 tensor archive продолжает работать прежним путём.
+
+## 4. Узел DOMAIN_REF
+
+Минимальная логическая схема:
+
+~~~~json
+{
+  "op": "domain_ref",
+  "shape": [128, 128],
+  "dtype": "F16",
+  "itemsize": 2,
+  "source_node": "n000000017",
+  "source_locator": {
+    "object_id": "checkpoint-A",
+    "version_id": "base",
+    "tensor_name": "layer.0.weight",
+    "region": [[0, 128], [0, 128]]
+  },
+  "transform": "transpose_2d",
+  "residual_node": "n000000023",
+  "source_sha256": "<64 lowercase hex>",
+  "target_sha256": "<64 lowercase hex>"
+}
+~~~~
+
+Поля:
+
+- op — фиксированное имя операции;
+- shape/dtype/itemsize — логическая схема target block;
+- source_node — ID другого узла внутри этого же graph archive;
+- source_locator — provenance/логическое происхождение source, не физический offset;
+- transform — enum из разрешённых transform operations;
+- residual_node — ID LEAF с exact XOR residual либо null, если residual равен нулю;
+- source_sha256 — digest полной canonical source region до transform;
+- target_sha256 — digest восстановленного target block.
+
+Физические offsets не входят в source_locator. DOMAIN_REF должен оставаться корректным при переупаковке payload и изменении файловых offsets.
+
+### 4.1. Разрешённые transform operations
+
+Первая версия:
+
+| Transform | Условие | Результат |
+|---|---|---|
+| identity | source shape == target shape | элементы сохраняют исходный порядок |
+| transpose_2d | source rank == 2 и target shape == reversed source shape | перестановка двух осей |
+
+Transforms работают на уровне перестановки элементов и сохраняют байтовое представление каждого элемента. Никакой floating-point арифметики.
+
+Будущие channel maps, arbitrary permutations, reshape и tiled gather требуют отдельных schema contracts и оценки стоимости metadata; в F3 они запрещены.
+
+### 4.2. Residual
+
+Если residual_node задан:
+
+\[
+residual = bytes(target) \oplus bytes(transform(source))
+\]
+
+Residual LEAF имеет target shape/dtype/itemsize и raw_size, равный target nbytes. Декодер обязан проверить его собственный raw SHA-256 и CRC32 через существующий leaf path.
+
+Если residual_node = null, decoded source после transform должен быть побайтно равен target.
+
+Для нулевого XOR остатка нельзя создавать пустой payload leaf. Это снижает metadata и не усложняет восстановление.
+
+### 4.3. Digest semantics
+
+- source_sha256 — хеш canonical contiguous bytes исходной source region до transform;
+- residual leaf digest — хеш raw XOR residual;
+- target_sha256 — хеш canonical contiguous bytes результата DOMAIN_REF.
+
+Полное чтение DOMAIN_REF node проверяет target_sha256. Region read проверяет целостность прочитанных physical leaves и dependencies, но не заявляет полную проверку target block SHA, если вся область узла не была прочитана. Это та же граница между selective read и full object verification, что и у существующего Reader.
+
+## 5. Графовые ограничения
+
+F3 использует конечный ориентированный ациклический граф.
+
+1. source_node и residual_node обязаны существовать.
+2. source_node должен предшествовать DOMAIN_REF node в топологическом порядке записи.
+3. self-reference запрещён.
+4. Все node dependencies входят в один RFSRF2 archive; external archive references пока не поддерживаются.
+5. source dtype должен совпадать с target dtype.
+6. Для identity source shape обязан равняться target shape.
+7. Для transpose_2d source shape обязан быть обратным target shape.
+8. residual node, если указан, обязан иметь target shape/dtype/itemsize.
+9. source_sha256 и target_sha256 должны быть корректными 64-символьными lower-case hex digests.
+10. Глубина графа, количество узлов, число зависимостей, manifest size и leaf payload имеют явные hard limits.
+11. Каждый node, на который ссылается DOMAIN_REF, должен быть достижим из tensor/version root. Orphan source nodes не принимаются как скрытое хранилище.
+12. GC/compaction сохраняет все source dependencies, достижимые из оставшихся roots.
+
+Source block может сам быть SPLIT, REF, XOR или DOMAIN_REF. Это позволяет строить рекурсивное reuse-дерево, но DAG depth остаётся ограниченной.
+
+## 6. Encoder: порядок решения
+
+F3 encoder не доверяет предварительному размеру F2. Для каждого target block он сравнивает фактические candidate encodings.
+
+### 6.1. Baseline
+
+1. Получить canonical raw target bytes.
+2. Вычислить current best standalone leaf encoding через допустимый действующий leaf-codec portfolio.
+3. Учесть raw/deflate transform descriptor, node metadata и payload overhead.
+
+### 6.2. DOMAIN_REF candidate
+
+Для каждого F2 candidate, чей source node уже создан:
+
+1. Разрешить source node из map block_id → graph node ID.
+2. Прочитать исходный source block в canonical bytes.
+3. Применить допустимый exact transform.
+4. Вычислить XOR residual.
+5. Если residual весь нулевой — записать residual_node=null.
+6. Иначе закодировать residual через действующий exact leaf codec.
+7. Подсчитать DOMAIN_REF node metadata и полную стоимость residual.
+8. Сравнить с standalone target leaf.
+
+### 6.3. Выбор
+
+Выбирается минимальная фактическая стоимость:
+
+\[
+C_{candidate} =
+C_{domain\_node} +
+C_{residual\_leaf} +
+C_{new\_metadata}
+\]
+
+В сравнение входят только дополнительные байты: source node уже обязан быть сохранён как доступный root/subtree и учитывается один раз в общей стоимости graph.
+
+Правила:
+- candidate принимается только если фактический размер строго меньше baseline;
+- равная стоимость выбирает standalone LEAF, чтобы минимизировать graph complexity;
+- при равной стоимости нескольких DOMAIN_REF выбирается кандидат с меньшей dependency depth, затем с меньшим source order;
+- если ни один candidate не выигрывает, используется обычный LEAF;
+- F2 candidate с approximate mode игнорируется F3;
+- source node ID назначается только после того, как его payload/выражение создано и проверено на уровне encoder contract.
+
+Это локальный deterministic policy. Глобальная оптимизация shared source DAG может быть отдельным улучшением, но не должна усложнять первую точную версию.
+
+## 7. Reader и region decode
+
+Новая операция добавляется в dispatch существующего recursive region reader.
+
+### identity
+
+Запрошенные target bounds передаются source node без изменения. Residual читается по тем же bounds. Результат — bytewise XOR.
+
+### transpose_2d
+
+Для source shape [rows, columns] и target shape [columns, rows] область target:
+
+\[
+[(r_0,r_1),(c_0,c_1)]
+\]
+
+соответствует source области:
+
+\[
+[(c_0,c_1),(r_0,r_1)]
+\]
+
+Reader читает только эту source region, транспонирует полученный tile, читает соответствующую residual region и применяет XOR.
+
+### Ограничения
+
+- Region decoder не должен материализовать весь source tensor при запросе маленькой target region.
+- Temporary tile size ограничивается исходным region request и существующими decode limits.
+- Source cache использует node identity и корректный accounting.
+- Compound seek/read/cache operations должны быть безопасны либо Reader используется изолированно в одном контексте.
+- Неизвестный transform отклоняется до обращения к payload.
+- Ошибка source/residual не должна возвращать частично восстановленные bytes.
+
+## 8. Метрики и acceptance
+
+F3 оценивается отдельно по четырём направлениям.
+
+### Exactness
+- полный target tensor SHA-256;
+- byte parity для каждого reconstructed block;
+- dtype/shape preservation;
+- correct transpose and partial region mapping.
+
+### Storage
+- target standalone leaf bytes;
+- DOMAIN_REF + residual bytes;
+- source storage counted once;
+- manifest/index/footer overhead;
+- total RFSRF2 size против RFSRF1 и независимых checkpoint baseline.
+
+### Read path
+- bytes прочитано и decoded;
+- число source dependency traversals;
+- region amplification;
+- decode cache hits;
+- peak host RAM.
+
+### Graph validity
+- DAG/cycle constraints;
+- source/residual existence;
+- root reachability and orphan detection;
+- dependency depth and node limits;
+- version compatibility and corruption behavior.
+
+## 9. Кодовая декомпозиция
+
+Предполагаемые новые компоненты:
+
+| Компонент | Ответственность |
+|---|---|
+| rfs2/fractal_encoder.py | выбор standalone leaf или exact DOMAIN_REF |
+| RFSRF2 schema helpers | validate node fields, transforms and dependencies |
+| RFSRF2 writer | физическая запись manifest/payload/footer |
+| RFSRF2 reader | version dispatch, validation, region decode |
+| Fractal source resolver | map logical block ID to already-created node ID |
+| F2 adapter | feed discovery candidates into encoder; never trust candidates blindly |
+
+Не менять semantics или behavior existing rfs2/recursive_family.py для RFSRF1 без отдельной необходимости. Предпочтительно сохранить RFSRF1 reader/writer как regression-free legacy path и добавить версионированный RFSRF2 path рядом в том же RFS family subsystem.
+
+## 10. Выход F3
+
+Фаза завершена, когда:
+
+- RFSRF2 schema и writer/reader реализованы;
+- F2 candidates повторно оцениваются фактическим leaf codec;
+- encoder корректно выбирает LEAF либо DOMAIN_REF;
+- полный restore возвращает исходные bytes;
+- region reads работают без полной materialization source tensor;
+- RFSRF1 продолжает читаться прежним путём;
+- unknown nodes и corrupted dependency graph fail closed;
+- reports разделяют estimated savings и фактические archive bytes.
+
+До этого момента схема остаётся архитектурным контрактом. Код F3 ещё не добавлен, никакая физическая совместимость не подтверждена запуском или тестом.
