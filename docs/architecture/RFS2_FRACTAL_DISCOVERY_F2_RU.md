@@ -169,7 +169,7 @@ report = FractalPatternDiscoverer(
 1. Источники ограничены теми блоками, которые поданы до target.
 2. Fingerprint LSH может пропускать подходящие блоки; отсутствие кандидата не доказывает отсутствие самоподобия.
 3. Реализованы identity и transpose; нет произвольных permutations, channel maps и block rotations.
-4. Affine fit использует одну пару scalar alpha/bias на блок.
+4. Affine fit использует одну пару scalar alpha/bias на flattened block; это предварительная analysis estimate, не сериализуемый codec contract.
 5. FP16/INT8 оценки не являются готовым сериализуемым codec contract.
 6. Low-rank SVD, sparse residual fitting, group-wise quantization и blockwise affine пока не реализованы.
 7. Нет глобального графового optimizer: локальная экономия одного блока может быть неоптимальной для всей модели.
