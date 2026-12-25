@@ -1174,6 +1174,7 @@ def fit_affine_only_approximation(
     error_budget = _finite_number(error_budget, "error_budget")
     if error_budget < 0:
         raise ValueError("error_budget must be non-negative")
+    _positive_int(max_payload_bytes, "max_payload_bytes")
     (
         dtype_name, canonical_source, canonical_target, shape, base,
         target_compute, factor_dtype, _factor_numpy_dtype,
@@ -1228,6 +1229,7 @@ def fit_sparse_approximation(
     error_budget = _finite_number(error_budget, "error_budget")
     if error_budget < 0:
         raise ValueError("error_budget must be non-negative")
+    _positive_int(max_payload_bytes, "max_payload_bytes")
     (
         dtype_name, canonical_source, canonical_target, shape, base,
         target_compute, factor_dtype, factor_numpy_dtype,
@@ -1327,6 +1329,7 @@ def fit_quantized_dense_approximation(
     error_budget = _finite_number(error_budget, "error_budget")
     if error_budget < 0:
         raise ValueError("error_budget must be non-negative")
+    _positive_int(max_payload_bytes, "max_payload_bytes")
     if group_axis is None:
         if group_size is not None:
             raise ValueError("group_size must be None for per-tensor quantization")
@@ -1361,7 +1364,8 @@ def fit_quantized_dense_approximation(
         scales = np.asarray([scale_value], dtype=scale_numpy_dtype)
         scale_map: np.ndarray | float = compute_dtype(scales[0])
     else:
-        assert group_size is not None
+        if group_size is None:
+            raise ValueError("group_size is required for group-wise quantization")
         group_count = math.ceil(shape[group_axis] / group_size)
         scales = np.empty((group_count,), dtype=scale_numpy_dtype)
         for group_index in range(group_count):
