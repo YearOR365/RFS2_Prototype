@@ -20,7 +20,11 @@ from pathlib import Path
 
 from .family import _xor_block
 from .format import DTYPE_SIZES
-from .recursive_family import _NP_DTYPE_BY_NAME, _raw_from_safetensors_region
+from .recursive_family import (
+    _NP_DTYPE_BY_NAME,
+    _iter_recursive_leaf_regions,
+    _raw_from_safetensors_region,
+)
 from .w16_recursive_codec import _best_leaf
 
 
