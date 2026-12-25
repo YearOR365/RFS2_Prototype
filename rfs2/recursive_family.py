@@ -1557,6 +1557,7 @@ class RFSRecursiveFamilyReader:
             if parent is not None and parent not in self.versions:
                 raise ValueError(f"Unknown parent version {parent!r} for {version}")
         self._validate_version_graph()
+        domain_ref_descriptors: list[tuple[str, dict[str, Any], tuple[int, ...], str]] = []
 
         for node_id, node in self.nodes.items():
             if not isinstance(node_id, str) or not isinstance(node, dict):
@@ -1663,6 +1664,7 @@ class RFSRecursiveFamilyReader:
                     if (tuple(residual_node.get("shape", [])) != shape
                             or residual_node.get("dtype") != dtype):
                         raise ValueError(f"DOMAIN_REF residual schema mismatch in node {node_id}")
+                domain_ref_descriptors.append((node_id, node, shape, dtype))
             else:
                 raise ValueError(f"Unknown graph operation {op!r} in node {node_id}")
 
@@ -1688,6 +1690,60 @@ class RFSRecursiveFamilyReader:
 
         self._validate_node_dag()
         if self.format_version == 2:
+            # Resolve each logical source locator to the exact node occupying
+            # that tensor/version region in the archive's root partition.
+            node_region_map: dict[
+                tuple[str, str, tuple[tuple[int, int], ...]], str
+            ] = {}
+
+            def map_tensor_regions(
+                version: str,
+                tensor_name: str,
+                node_id: str,
+                bounds: tuple[tuple[int, int], ...],
+            ) -> None:
+                node = self.nodes[node_id]
+                if node["op"] == "split":
+                    axis = int(node["axis"])
+                    midpoint_global = bounds[axis][0] + int(node["midpoint"])
+                    left_bounds = list(bounds)
+                    right_bounds = list(bounds)
+                    left_bounds[axis] = (bounds[axis][0], midpoint_global)
+                    right_bounds[axis] = (midpoint_global, bounds[axis][1])
+                    map_tensor_regions(version, tensor_name, node["left"], tuple(left_bounds))
+                    map_tensor_regions(version, tensor_name, node["right"], tuple(right_bounds))
+                    return
+                key = (version, tensor_name, bounds)
+                if key in node_region_map and node_region_map[key] != node_id:
+                    raise ValueError("RFSRF2 tensor root maps one region to multiple nodes")
+                node_region_map[key] = node_id
+
+            for tensor_name, tensor in self.tensors.items():
+                tensor_shape = _validate_shape(tensor.get("shape", []))
+                full_bounds = tuple((0, int(dim)) for dim in tensor_shape)
+                for version, root in tensor.get("roots", {}).items():
+                    map_tensor_regions(version, tensor_name, root, full_bounds)
+
+            for node_id, node, target_shape, target_dtype in domain_ref_descriptors:
+                locator = node["source_locator"]
+                source_tensor = self.tensors.get(locator["tensor_name"])
+                if source_tensor is None:
+                    raise ValueError(f"DOMAIN_REF source tensor is unknown in node {node_id}")
+                if source_tensor.get("dtype") != target_dtype:
+                    raise ValueError(f"DOMAIN_REF source tensor dtype mismatch in node {node_id}")
+                source_tensor_shape = _validate_shape(source_tensor.get("shape", []))
+                source_region = tuple(tuple(pair) for pair in locator["region"])
+                if len(source_region) != len(source_tensor_shape):
+                    raise ValueError(f"DOMAIN_REF source tensor rank mismatch in node {node_id}")
+                for (start, stop), dimension in zip(source_region, source_tensor_shape):
+                    if start < 0 or stop > dimension or stop <= start:
+                        raise ValueError(f"DOMAIN_REF source tensor bounds invalid in node {node_id}")
+                source_key = (locator["version_id"], locator["tensor_name"], source_region)
+                if node_region_map.get(source_key) != node["source_node"]:
+                    raise ValueError(
+                        f"DOMAIN_REF source locator does not identify source node in {node_id}"
+                    )
+
             node_order = {node_id: index for index, node_id in enumerate(self.nodes)}
             reachable: set[str] = set()
 
