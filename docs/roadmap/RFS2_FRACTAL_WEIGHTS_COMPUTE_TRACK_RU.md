@@ -643,6 +643,7 @@ F3 implementation update: первый RFSRF2 prototype добавлен в rfs2
 - Reader дополнительно проверяет точную coverage leaf payload без пересечений/пропусков, source locator → tensor/version/region root mapping, orphan nodes, node order, schema limits и exact root/version coverage. Поддержаны rank-0 scalar tensors без shape coercion.
 - Автоматический block layout выбирает near-proportional rectangular tiles в пределах leaf_bytes; Safetensors builder рассчитывает число tiles до создания mmap spool и отказывает до записи, если превышен hard cap 100 000 blocks.
 - RFSRF2 graph depth limit — 128; source DOMAIN_REF dependency chain conservatively capped at 64, оставляя запас для tensor-root SPLIT depth.
+- Reader.iter_tensor_blocks() выдаёт C-order tiles не больше max_block_bytes, включая oversized rows, которые режутся по внутренним осям; декодирование отдельной физической leaf ограничено leaf_bytes, а кэш — cache_bytes.
 - Публичные символы F2/RFSRF2 экспортируются из rfs2 лениво; обычное подключение RFS2 Archive не обязано импортировать Recursive Family / NumPy stack.
 - Полный manifest/index/write-size accounting и global graph planner остаются открытыми.
 
