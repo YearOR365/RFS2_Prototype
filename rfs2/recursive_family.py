@@ -1690,6 +1690,16 @@ def build_rfsrf2_from_safetensors(
                 "source_file_bytes": source.stat().st_size,
                 "safetensors_metadata": source_metadata,
             })
+            try:
+                metadata = json.loads(json.dumps(
+                    metadata, ensure_ascii=False, allow_nan=False
+                ))
+            except (TypeError, ValueError) as exc:
+                raise TypeError(
+                    "model_metadata and Safetensors metadata must be JSON-compatible"
+                ) from exc
+            if not isinstance(metadata, dict):
+                raise TypeError("Combined RFSRF2 metadata must be a JSON object")
             descriptors: list[tuple[str, Any, str, tuple[int, ...], int]] = []
             total_tensor_bytes = 0
             for name in sorted(safe_file.keys()):
