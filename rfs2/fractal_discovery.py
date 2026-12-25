@@ -1206,13 +1206,9 @@ def iter_tensor_blocks(
                 )
             if array.ndim == 0:
                 values = array
-                region_id = ""
             else:
                 slices = tuple(slice(start, stop) for start, stop in bounds)
                 values = array[slices]
-                region_id = ",".join(
-                    f"{start}-{stop}" for start, stop in bounds
-                )
             block_id = _logical_block_id(
                 object_id, version_id, tensor_name, bounds
             )
