@@ -36,6 +36,15 @@ def _require_mapping(value: Any, label: str) -> Mapping[str, Any]:
     return value
 
 
+def _reject_unknown_fields(
+    value: Mapping[str, Any], allowed: set[str], label: str
+) -> None:
+    unknown = set(value) - allowed
+    if unknown:
+        rendered = ", ".join(sorted(str(key) for key in unknown))
+        raise ValueError(f"Unknown {label} fields: {rendered}")
+
+
 def _positive_int(value: Any, label: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError(f"{label} must be a positive integer")
@@ -141,6 +150,14 @@ def _payload(
 
 def _validate_error_contract(error: Any) -> None:
     fields = _require_mapping(error, "error")
+    _reject_unknown_fields(
+        fields,
+        {
+            "metric_id", "relative_l2", "max_abs_error", "rmse",
+            "cosine_similarity", "error_budget", "quality_gate",
+        },
+        "error",
+    )
     if fields.get("metric_id") != _ERROR_METRIC_ID:
         raise ValueError(f"Unsupported error metric: {fields.get('metric_id')!r}")
     relative_l2 = _finite_number(fields.get("relative_l2"), "error.relative_l2")
@@ -173,6 +190,7 @@ def validate_approximate_descriptor(
     if (isinstance(max_payload_bytes, bool)
             or not isinstance(max_payload_bytes, int) or max_payload_bytes <= 0):
         raise ValueError("max_payload_bytes must be a positive integer")
+    payload_mapping: Mapping[str, np.ndarray] | None = None
     if payloads is not None:
         payload_mapping = _require_mapping(payloads, "payloads")
         supplied_payload_bytes = 0
@@ -188,6 +206,16 @@ def validate_approximate_descriptor(
                 )
 
     item = _require_mapping(descriptor, "descriptor")
+    _reject_unknown_fields(
+        item,
+        {
+            "schema", "schema_version", "shape", "dtype",
+            "arithmetic_profile", "accumulator_dtype", "rounding_mode",
+            "nonfinite_policy", "profile", "source", "target_sha256",
+            "affine", "residual", "error", "reconstructed_sha256",
+        },
+        "descriptor",
+    )
     if item.get("schema") != APPROX_SCHEMA:
         raise ValueError(f"Unsupported approximate schema: {item.get('schema')!r}")
     schema_version = item.get("schema_version")
@@ -216,6 +244,7 @@ def validate_approximate_descriptor(
         raise ValueError(f"Unsupported approximate profile: {profile!r}")
 
     source = _require_mapping(item.get("source"), "source")
+    _reject_unknown_fields(source, {"shape", "transform", "sha256"}, "source")
     source_shape = _shape(source.get("shape"), "source.shape")
     transform = source.get("transform")
     if transform == "identity":
@@ -237,6 +266,15 @@ def validate_approximate_descriptor(
     _finite_number(affine.get("scale"), "affine.scale")
     bias_mode = affine.get("bias_mode")
     if bias_mode == "none":
+        allowed_affine_fields = {"scale", "bias_mode"}
+    elif bias_mode == "scalar":
+        allowed_affine_fields = {"scale", "bias_mode", "bias"}
+    elif bias_mode == "output_channel":
+        allowed_affine_fields = {"scale", "bias_mode", "bias_key", "bias_dtype"}
+    else:
+        allowed_affine_fields = {"scale", "bias_mode"}
+    _reject_unknown_fields(affine, allowed_affine_fields, "affine")
+    if bias_mode == "none":
         if "bias" in affine or "bias_key" in affine:
             raise ValueError("bias fields are forbidden when bias_mode='none'")
     elif bias_mode == "scalar":
@@ -257,6 +295,23 @@ def validate_approximate_descriptor(
 
     residual = _require_mapping(item.get("residual"), "residual")
     residual_kind = residual.get("kind")
+    allowed_residual_fields = {
+        "none": {"kind"},
+        "low_rank": {"kind", "rank", "factor_dtype", "u_key", "v_key"},
+        "sparse_coo": {
+            "kind", "nnz", "rows_key", "cols_key", "values_key",
+            "index_dtype", "value_dtype",
+        },
+        "quantized_dense": {
+            "kind", "bits", "signed", "zero_point", "values_key",
+            "scales_key", "scale_dtype", "group_axis", "group_size",
+        },
+    }
+    if residual_kind not in allowed_residual_fields:
+        raise ValueError(f"Unsupported residual kind: {residual_kind!r}")
+    _reject_unknown_fields(
+        residual, allowed_residual_fields[residual_kind], "residual"
+    )
     if residual_kind != _PROFILE_TO_RESIDUAL[profile]:
         raise ValueError(
             f"Profile {profile!r} requires residual kind "
@@ -310,7 +365,25 @@ def validate_approximate_descriptor(
 
     _validate_error_contract(item.get("error"))
 
-    if payloads is not None:
+    if payload_mapping is not None:
+        expected_payload_keys: set[str] = set()
+        if bias_mode == "output_channel":
+            expected_payload_keys.add(affine["bias_key"])
+        if residual_kind == "low_rank":
+            expected_payload_keys.update((residual["u_key"], residual["v_key"]))
+        elif residual_kind == "sparse_coo":
+            expected_payload_keys.update((
+                residual["rows_key"], residual["cols_key"], residual["values_key"]
+            ))
+        elif residual_kind == "quantized_dense":
+            expected_payload_keys.update((residual["values_key"], residual["scales_key"]))
+        actual_payload_keys = set(payload_mapping)
+        if actual_payload_keys != expected_payload_keys:
+            missing = sorted(expected_payload_keys - actual_payload_keys)
+            extra = sorted(actual_payload_keys - expected_payload_keys)
+            raise ValueError(
+                f"Approximate payload key mismatch: missing={missing}, extra={extra}"
+            )
         if bias_mode == "output_channel":
             bias = _payload(payloads, affine.get("bias_key"), "affine.bias_key")
             expected_bias_itemsize = 4 if affine["bias_dtype"] == "F32" else 8
@@ -318,6 +391,8 @@ def validate_approximate_descriptor(
                     or bias.dtype.itemsize != expected_bias_itemsize
                     or not _is_little_endian(bias.dtype)):
                 raise ValueError("output-channel bias payload dtype/shape mismatch")
+            if not np.isfinite(bias).all():
+                raise ValueError("Output-channel bias payload contains non-finite values")
         if residual_kind == "low_rank":
             u = _payload(payloads, residual.get("u_key"), "residual.u_key")
             v = _payload(payloads, residual.get("v_key"), "residual.v_key")
@@ -331,6 +406,8 @@ def validate_approximate_descriptor(
                     or not _is_little_endian(u.dtype)
                     or not _is_little_endian(v.dtype)):
                 raise TypeError("Low-rank factor payload dtype/shape mismatch")
+            if not np.isfinite(u).all() or not np.isfinite(v).all():
+                raise ValueError("Low-rank factor payloads must be finite")
         elif residual_kind == "sparse_coo":
             rows = _payload(payloads, residual.get("rows_key"), "residual.rows_key")
             cols = _payload(payloads, residual.get("cols_key"), "residual.cols_key")
@@ -349,6 +426,8 @@ def validate_approximate_descriptor(
             if (values.dtype.kind != "f" or values.dtype.itemsize != expected_value_itemsize
                     or not _is_little_endian(values.dtype)):
                 raise TypeError("Sparse COO value payload dtype mismatch")
+            if not np.isfinite(values).all():
+                raise ValueError("Sparse COO values must be finite")
             if nnz:
                 if int(rows.min()) < 0 or int(rows.max()) >= shape[0]:
                     raise ValueError("Sparse COO row index is out of bounds")
