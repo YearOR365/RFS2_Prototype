@@ -2,7 +2,7 @@
 
 **Предыдущая фаза:** F3 Lossless Fractal Encoder  
 **Общая линия:** RFS2 Fractal Weights & Compute Track  
-**Статус:** проектирование F4; numerical codec и native operator ещё не реализованы.
+**Статус:** архитектурная спецификация + изолированный CPU reference prototype; physical RFSRF3 archive/runtime ещё не реализованы.
 
 ---
 
@@ -301,7 +301,7 @@ w_M\frac{M_c}{M_{exact}}
 
 Выбор детерминирован: objective score, затем total storage bytes, FLOPs, profile и candidate_id. Approximate candidate выбирается только если score строго меньше exact baseline; при равенстве или проигрыше остаётся EXACT_LEAF.
 
-Это **per-block selector**, не global graph optimizer. Он не включает полный RFSRF3 manifest/index growth, cross-block shared-source lifetime, dedup/compaction или grouped source@X reuse. Для идентичного source group API apply_approximate_linear_group() может переиспользовать source@X, но автоматический поиск/формирование таких групп ещё не реализован. Caller должен передать точные/оценённые exact-leaf bytes и bytes нового source anchor. Scratch estimate не включает BLAS workspace и весь process overhead. Latency model помечается NOT_ESTIMATED; score нельзя трактовать как прогноз времени инференса.
+Это **per-block selector**, не global graph optimizer. Он не включает полный RFSRF3 manifest/index growth, cross-block shared-source lifetime, dedup/compaction или automatic group discovery. Отдельный explicit API apply_approximate_linear_group() переиспользует source@X, когда caller уже передал совместимую группу. Caller должен передать точные/оценённые exact-leaf bytes и bytes нового source anchor. Scratch estimate не включает BLAS workspace и весь process overhead. Latency model помечается NOT_ESTIMATED; score нельзя трактовать как прогноз времени инференса.
 
 ## 7. Порядок реализации F4
 
@@ -324,4 +324,4 @@ w_M\frac{M_c}{M_{exact}}
 - Полностью bounded RAM только за счёт disk-backed tensor spool.
 - GPU acceleration до появления structured CPU operator contract.
 
-**Статус F4:** descriptor v1, single-candidate fitters AFFINE_ONLY/LOW_RANK/SPARSE/QUANTIZED_DENSE, CPU reference decoder и L2 CPU reference operator для всех четырёх профилей уже есть в изолированном модуле. RFSRF3 physical Reader/Writer, graph/source-locator integration, automatic rank search, global graph/profile planner, full archive accounting, measured latency model, optimized sparse/INT8 kernels, automatic grouping/source-lifetime planner, global graph optimizer и GPU kernels ещё не добавлены; есть только explicit grouped L2 API и per-block objective selector. Runtime-проверок и измерений нет.
+**Статус F4:** descriptor v1, single-candidate fitters AFFINE_ONLY/LOW_RANK/SPARSE/QUANTIZED_DENSE, CPU reference decoder и L2 CPU reference operator для всех четырёх профилей уже есть в изолированном модуле. RFSRF3 physical Reader/Writer, graph/source-locator integration, automatic rank search, global graph/profile planner, full archive accounting, measured latency model, optimized sparse/INT8 kernels, automatic group discovery/source-lifetime planner, global graph optimizer и GPU kernels ещё не добавлены; имеется explicit grouped L2 API и per-block objective selector. Runtime-проверок и измерений нет.
