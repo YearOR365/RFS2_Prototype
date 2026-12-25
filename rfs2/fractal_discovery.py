@@ -1337,7 +1337,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(
         json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
-        + "\\n",
+        + "\n",
         encoding="utf-8",
     )
     summary = report["summary"]
@@ -1355,7 +1355,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             ensure_ascii=False,
             sort_keys=True,
         )
-        + "\\n"
+        + "\n"
     )
     return 0
 
