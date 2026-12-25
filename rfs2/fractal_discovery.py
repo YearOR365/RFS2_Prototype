@@ -628,6 +628,9 @@ class FractalPatternDiscoverer:
                 if not (np.isfinite(source_float).all() and np.isfinite(target_float).all()):
                     continue
                 alpha, bias, residual = _affine_fit(source_values, target.values)
+                if (not math.isfinite(alpha) or not math.isfinite(bias)
+                        or not np.isfinite(residual).all()):
+                    continue
                 options = _quantized_residual_options(
                     residual, target.values, alpha, bias, source_values, config
                 )
