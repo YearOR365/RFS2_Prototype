@@ -269,18 +269,18 @@ Reader предоставляет `estimate_region_working_bytes(version, name, 
 - destination array, child byte results и final serialization в SPLIT;
 - configured `cache_limit` как консервативный reserve, а для `read_region()` — также итоговую NumPy array copy.
 
-Пусть (R) — output bytes текущего region, (S) — physical LEAF stored bytes, (L) — full raw LEAF bytes, (L_{left}) — размер результата левой ветви SPLIT. Код использует следующие conservative recurrences для явных live buffers (все пики включают возвращаемые child bytes):
+Пусть `R` — output bytes текущего region, `S` — physical LEAF stored bytes, `L` — full raw LEAF bytes, `L_left` — размер результата левой ветви SPLIT. Код использует следующие conservative recurrences для явных live buffers (все пики включают возвращаемые child bytes):
 
 | Node | Conservative peak |
 |---|---|
-| REF | (P(target)) |
-| LEAF | (\max(S+4L,;L+2R)) |
-| XOR | (\max(P(base),;R+P(delta),;4R)) |
-| DOMAIN_REF без residual | (\max(P(source),;T)) |
-| DOMAIN_REF с residual | (\max(P(source),;T,;H+P(residual),;H+3R)) |
-| SPLIT | (\max(2R,;R+P(left),;R+R_{left}+P(right),;3R)) |
+| REF | `P(target)` |
+| LEAF | `max(S + 4*L, L + 2*R)` |
+| XOR | `max(P(base), R + P(delta), 4*R)` |
+| DOMAIN_REF без residual | `max(P(source), T)` |
+| DOMAIN_REF с residual | `max(P(source), T, H + P(residual), H + 3*R)` |
+| SPLIT | `max(2*R, R + P(left), R + L_left + P(right), 3*R)` |
 
-Для DOMAIN_REF identity (H=R,T=R); для transpose (H=2R,T=3R). (T) покрывает source bytes, transpose ndarray и serialized transpose bytes. Множитель (4L) для LEAF покрывает composite byte-unshuffle + inverse-predictor path с одновременно живыми transformed/unshuffled/result buffers. Финальная оценка равна (cache\_limit + P(root)), плюс (R) для array-returning API.
+Для DOMAIN_REF identity `H=R, T=R`; для transpose `H=2*R, T=3*R`. `T` покрывает source bytes, transpose ndarray и serialized transpose bytes. Множитель `4*L` для LEAF покрывает composite byte-unshuffle + inverse-predictor path с одновременно живыми transformed/unshuffled/result buffers. Финальная оценка равна `cache_limit + P(root)`, плюс `R` для array-returning API.
 
 `read_region_bytes()`, `read_region()`, `read_tensor()` и `iter_tensor_blocks()` принимают необязательный `max_working_bytes`; проверка выполняется до traversal конкретной области/tile. Для streaming лимит применяется к каждому выдаваемому tile, а не суммируется между последовательными tiles. `verify_all(max_working_bytes=...)` также передаёт admission limit каждому проверяемому tile. Для array API учитывается дополнительная копия результата. `RFSRecursiveFamilyRuntime.stream_linear()` и `stream_recursive_family_linear()` принимают `reader_max_working_bytes` и передают его в Reader отдельно для weight/bias tiles.
 
