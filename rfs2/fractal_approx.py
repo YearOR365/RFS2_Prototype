@@ -156,6 +156,8 @@ def _validate_error_contract(error: Any) -> None:
 def validate_approximate_descriptor(
     descriptor: Mapping[str, Any],
     payloads: Mapping[str, np.ndarray] | None = None,
+    *,
+    max_payload_bytes: int = 128 * 1024 * 1024,
 ) -> tuple[tuple[int, int], str]:
     """Validate the version-1 JSON descriptor and referenced array contracts.
 
@@ -163,6 +165,23 @@ def validate_approximate_descriptor(
     independently prove target error metrics because the original target block
     is intentionally not required by the decoder.
     """
+    if (isinstance(max_payload_bytes, bool)
+            or not isinstance(max_payload_bytes, int) or max_payload_bytes <= 0):
+        raise ValueError("max_payload_bytes must be a positive integer")
+    if payloads is not None:
+        payload_mapping = _require_mapping(payloads, "payloads")
+        supplied_payload_bytes = 0
+        for key, value in payload_mapping.items():
+            if not isinstance(key, str) or not key:
+                raise ValueError("Approximate payload keys must be non-empty strings")
+            if not isinstance(value, np.ndarray):
+                raise TypeError(f"Approximate payload {key!r} must be a NumPy array")
+            supplied_payload_bytes += int(value.nbytes)
+            if supplied_payload_bytes > max_payload_bytes:
+                raise MemoryError(
+                    f"Approximate payload arrays exceed max_payload_bytes={max_payload_bytes}"
+                )
+
     item = _require_mapping(descriptor, "descriptor")
     if item.get("schema") != APPROX_SCHEMA:
         raise ValueError(f"Unsupported approximate schema: {item.get('schema')!r}")
@@ -287,7 +306,6 @@ def validate_approximate_descriptor(
     _validate_error_contract(item.get("error"))
 
     if payloads is not None:
-        _require_mapping(payloads, "payloads")
         if bias_mode == "output_channel":
             bias = _payload(payloads, affine.get("bias_key"), "affine.bias_key")
             expected_bias_itemsize = 4 if affine["bias_dtype"] == "F32" else 8
@@ -374,7 +392,9 @@ def decode_approximate_block(
     ):
         if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
             raise ValueError(f"{limit_name} must be a positive integer")
-    shape, dtype_name = validate_approximate_descriptor(descriptor, payloads)
+    shape, dtype_name = validate_approximate_descriptor(
+        descriptor, payloads, max_payload_bytes=max_payload_bytes
+    )
     itemsize = {"F16": 2, "BF16": 2, "F32": 4, "F64": 8}[dtype_name]
     output_bytes = math.prod(shape) * itemsize
     if output_bytes > max_output_bytes:
@@ -396,23 +416,6 @@ def decode_approximate_block(
 
     affine = descriptor["affine"]
     residual = descriptor["residual"]
-    referenced_keys: set[str] = set()
-    if affine["bias_mode"] == "output_channel":
-        referenced_keys.add(affine["bias_key"])
-    if residual["kind"] == "low_rank":
-        referenced_keys.update((residual["u_key"], residual["v_key"]))
-    elif residual["kind"] == "sparse_coo":
-        referenced_keys.update((
-            residual["rows_key"], residual["cols_key"], residual["values_key"]
-        ))
-    elif residual["kind"] == "quantized_dense":
-        referenced_keys.update((residual["values_key"], residual["scales_key"]))
-    payload_total_bytes = sum(int(payloads[key].nbytes) for key in referenced_keys)
-    if payload_total_bytes > max_payload_bytes:
-        raise MemoryError(
-            f"Approximate residual payload requires {payload_total_bytes} bytes; "
-            f"max_payload_bytes={max_payload_bytes}"
-        )
 
     compute_dtype = np.float64 if dtype_name == "F64" else np.float32
     source_values = _to_compute(canonical_source, dtype_name)
