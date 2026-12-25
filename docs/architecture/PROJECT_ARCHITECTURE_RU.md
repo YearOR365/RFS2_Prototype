@@ -45,6 +45,7 @@ HEL — отдельный модельный Executor / прикладной с
 | Archive | `rfs2/format.py`, `writer.py`, `reader.py` | Формат, запись и чтение single-model archive. |
 | Codec | `rfs2/codecs.py`, `w16_recursive_codec.py` | Базовые codecs и recursive matrix experiment. |
 | Family Graph | `rfs2/family.py`, `recursive_family.py` | Shared data, version graph, recursive tree/delta structures; границы builder/N-version нужно сверять с тестами. |
+| Pattern Discovery | `rfs2/fractal_discovery.py` | Read-only F2 analyzer; reuses existing RFSRF1 partition, W16 `_best_leaf`, Family `_xor_block` and Safetensors region path. Static prototype; no archive writes or runtime acceptance. |
 | Tensor adapter | `rfs2/safetensors_adapter.py` | Адаптация model tensor storage. |
 | Reader / Runtime | `rfs2/runtime.py`, `reader.py`, `w15_*`, `w16_*` | Selective read, delta apply, transfer, GPU-resident и integrity workstreams. |
 | CUDA integrity | `rfs2/cuda/sha256_chunks.cpp`, `sha256_chunks.cu` | CUDA SHA-256 chunk component; acceptance относится только к точному commit/config. |
