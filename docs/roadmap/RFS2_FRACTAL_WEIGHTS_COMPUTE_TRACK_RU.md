@@ -632,8 +632,8 @@ F2 не реализует заново уже готовые операции:
 
 Обязательные независимые hard limits:
 - максимальное число блоков и максимальный размер одного блока;
-- общий объём просмотренных входных bytes;
-- размер exact index и LSH buckets;
+- общий объём удерживаемых входных raw bytes;
+- максимальное число exact/LSH index entries (`max_index_entries`) и число bucket entries, просматриваемых на target;
 - число candidate entries на target и общее число candidates;
 - число exact pair evaluations;
 - суммарный объём raw bytes, участвовавших в pairwise residual evaluation.
@@ -665,7 +665,7 @@ F2 можно закрыть только после того, как:
 6. Сохранены report и отрицательные результаты по представительным tensors/checkpoints.
 7. Подтверждена полезность поиска по нескольким candidate pools; единичный удачный tensor не считается доказательством для всей модели.
 
-**CLI:** `python -m rfs2.fractal_discovery --source model.safetensors --report discovery.json --object-id model-a --version-id base`. Optional `--groups-json` maps tensor names to search groups; `--cross-group-search` widens the pool only inside that object. `--max-relative-l2` is required before controlled-loss candidates can be marked quality-approved.
+**CLI:** `python -m rfs2.fractal_discovery --source base.safetensors --version-id base --source target.safetensors --version-id target --report discovery.json --object-id model-a`. Повторяющиеся `--source` и `--version-id` передаются парами и в нужном source-before-target порядке. Optional `--groups-json` maps tensor names to search groups; `--cross-group-search` widens the pool only inside that object. `--max-relative-l2` is required before controlled-loss candidates can be marked quality-approved.
 
 **Следующий шаг:** получить пользовательский read-only report на представительных checkpoint/tensor groups и сохранить также отрицательные результаты. До evidence не менять `.rfs2`, RFSRF1 schema, graph Writer/Reader dispatch, W16 Runtime или GPU kernels.
 
