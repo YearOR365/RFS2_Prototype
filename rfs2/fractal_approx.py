@@ -1250,6 +1250,16 @@ def fit_low_rank_approximation(
     affine, residual_for_svd, payloads = _fit_affine_base(
         base, target_compute, dtype_name, bias_mode
     )
+    factor_itemsize = 8 if dtype_name == "F64" else 4
+    projected_low_rank_payload = (
+        sum(int(value.nbytes) for value in payloads.values())
+        + (target_shape[0] + target_shape[1]) * rank * factor_itemsize
+    )
+    if projected_low_rank_payload > max_payload_bytes:
+        raise MemoryError(
+            f"Low-rank payload requires at least {projected_low_rank_payload} bytes; "
+            f"max_payload_bytes={max_payload_bytes}"
+        )
     if not np.isfinite(residual_for_svd).all():
         raise FloatingPointError("Low-rank residual is not finite")
     residual_scale = float(np.max(np.abs(residual_for_svd)))
@@ -1427,6 +1437,17 @@ def fit_sparse_approximation(
 
     flat_residual = residual.reshape(-1)
     nonzero_indices = np.flatnonzero(flat_residual != 0.0)
+    index_itemsize = 4 if max(shape[0] - 1, shape[1] - 1) <= np.iinfo(np.int32).max else 8
+    projected_nnz = min(int(nonzero_indices.size), max_nnz)
+    projected_sparse_payload = (
+        sum(int(value.nbytes) for value in payloads.values())
+        + projected_nnz * (2 * index_itemsize + (8 if dtype_name == "F64" else 4))
+    )
+    if projected_sparse_payload > max_payload_bytes:
+        raise MemoryError(
+            f"Sparse payload requires at least {projected_sparse_payload} bytes; "
+            f"max_payload_bytes={max_payload_bytes}"
+        )
     if nonzero_indices.size > max_nnz:
         ranked = np.lexsort((
             nonzero_indices,
@@ -1530,6 +1551,21 @@ def fit_quantized_dense_approximation(
     affine, residual, payloads = _fit_affine_base(
         base, target_compute, dtype_name, bias_mode
     )
+    scale_itemsize = 8 if dtype_name == "F64" else 4
+    if group_axis is None:
+        projected_scale_count = 1
+    else:
+        projected_scale_count = math.ceil(shape[group_axis] / int(group_size))
+    projected_quant_payload = (
+        sum(int(value.nbytes) for value in payloads.values())
+        + math.prod(shape)
+        + projected_scale_count * scale_itemsize
+    )
+    if projected_quant_payload > max_payload_bytes:
+        raise MemoryError(
+            f"Quantized residual payload requires at least {projected_quant_payload} bytes; "
+            f"max_payload_bytes={max_payload_bytes}"
+        )
     compute_dtype = np.float64 if dtype_name == "F64" else np.float32
     residual_values = np.asarray(residual, dtype=compute_dtype)
     if not np.isfinite(residual_values).all():
