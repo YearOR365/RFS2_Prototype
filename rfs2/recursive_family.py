@@ -1603,6 +1603,7 @@ def build_rfsrf2_from_safetensors(
             max_relative_l2=None,
         )
     mapped_files: list[tuple[np.memmap, Path]] = []
+    temp_paths: list[Path] = []
     writer: RFSRecursiveFamilyV2Writer | None = None
     build_report: dict[str, Any] | None = None
     try:
@@ -1654,6 +1655,7 @@ def build_rfsrf2_from_safetensors(
                     )
                     os.close(fd)
                     temp_path = Path(temp_name)
+                    temp_paths.append(temp_path)
                     storage_shape = shape if shape else (1,)
                     mapped = np.memmap(
                         temp_path,
@@ -1665,32 +1667,36 @@ def build_rfsrf2_from_safetensors(
                     mapped_files.append((mapped, temp_path))
                     destination = mapped.view(np.uint8).reshape(-1)
                     written = 0
-                    for chunk in _iter_tensor_blocks(
-                        safe_file,
-                        name,
-                        tensor_slice,
-                        list(shape),
-                        dtype_name,
-                        max_chunk_bytes,
-                    ):
-                        chunk_view = np.frombuffer(chunk, dtype=np.uint8)
-                        end = written + len(chunk_view)
-                        if end > nbytes:
+                    try:
+                        for chunk in _iter_tensor_blocks(
+                            safe_file,
+                            name,
+                            tensor_slice,
+                            list(shape),
+                            dtype_name,
+                            max_chunk_bytes,
+                        ):
+                            chunk_view = np.frombuffer(chunk, dtype=np.uint8)
+                            end = written + len(chunk_view)
+                            if end > nbytes:
+                                raise ValueError(
+                                    f"Safetensors stream exceeded declared size for {name}"
+                                )
+                            destination[written:end] = chunk_view
+                            written = end
+                        if written != nbytes:
                             raise ValueError(
-                                f"Safetensors stream exceeded declared size for {name}"
+                                f"Safetensors stream size mismatch for {name}: "
+                                f"{written} != {nbytes}"
                             )
-                        destination[written:end] = chunk_view
-                        written = end
-                    if written != nbytes:
-                        raise ValueError(
-                            f"Safetensors stream size mismatch for {name}: "
-                            f"{written} != {nbytes}"
-                        )
+                    finally:
+                        del destination
                     mapped.flush()
                     tensor_array = mapped.reshape(()) if not shape else mapped
-                    active_writer.add_tensor(name, tensor_array, dtype=dtype_name)
-                    del tensor_array
-                    del destination
+                    try:
+                        active_writer.add_tensor(name, tensor_array, dtype=dtype_name)
+                    finally:
+                        del tensor_array
 
                 build_report = active_writer.finalize()
                 # Release writer-held ndarray views before closing their mmaps.
@@ -1702,7 +1708,7 @@ def build_rfsrf2_from_safetensors(
     finally:
         if writer is not None:
             writer._tensor_inputs.clear()
-        for mapped, temp_path in mapped_files:
+        for mapped, _temp_path in mapped_files:
             try:
                 mapped.flush()
             except Exception:
@@ -1711,8 +1717,13 @@ def build_rfsrf2_from_safetensors(
                 mmap_handle = getattr(mapped, "_mmap", None)
                 if mmap_handle is not None and not mmap_handle.closed:
                     mmap_handle.close()
-            finally:
+            except Exception:
+                pass
+        for temp_path in temp_paths:
+            try:
                 temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 class RFSRecursiveFamilyReader:
