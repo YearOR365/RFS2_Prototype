@@ -80,7 +80,9 @@ def _canonical_source(source: np.ndarray, dtype_name: str) -> tuple[np.ndarray, 
 
 def _to_compute(array: np.ndarray, dtype_name: str) -> np.ndarray:
     if dtype_name == "BF16":
-        bits = np.asarray(array, dtype=np.dtype("<u2")).astype(np.uint32)
+        bits = np.ascontiguousarray(
+            np.asarray(array, dtype=np.dtype("<u2")).astype(np.uint32)
+        )
         return (bits << 16).view(np.float32)
     if dtype_name in ("F16", "F32"):
         return np.asarray(array, dtype=np.float32)
@@ -105,7 +107,7 @@ def _from_compute(array: np.ndarray, dtype_name: str) -> np.ndarray:
         return result
 
     # IEEE round-to-nearest, ties-to-even for BF16 conversion.
-    value = np.asarray(array, dtype=np.float32)
+    value = np.ascontiguousarray(np.asarray(array, dtype=np.float32))
     if not np.isfinite(value).all():
         raise FloatingPointError("BF16 reconstruction became non-finite")
     bits = value.view(np.uint32)
@@ -382,12 +384,13 @@ def decode_approximate_block(
         base = source_values
     base = np.asarray(base, dtype=compute_dtype)
     affine = descriptor["affine"]
-    scale = _finite_number(affine["scale"], "affine.scale")
+    scale = compute_dtype(_finite_number(affine["scale"], "affine.scale"))
     reconstructed = np.asarray(base * scale, dtype=compute_dtype).copy()
 
     bias_mode = affine["bias_mode"]
     if bias_mode == "scalar":
-        reconstructed += _finite_number(affine["bias"], "affine.bias")
+        scalar_bias = compute_dtype(_finite_number(affine["bias"], "affine.bias"))
+        reconstructed += scalar_bias
     elif bias_mode == "output_channel":
         bias = _payload(payloads, affine["bias_key"], "affine.bias_key")
         bias_values = np.asarray(bias, dtype=compute_dtype)
