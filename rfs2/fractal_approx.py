@@ -167,7 +167,8 @@ def validate_approximate_descriptor(
     if item.get("schema") != APPROX_SCHEMA:
         raise ValueError(f"Unsupported approximate schema: {item.get('schema')!r}")
     schema_version = item.get("schema_version")
-    if (isinstance(schema_version, bool) or schema_version != APPROX_SCHEMA_VERSION):
+    if (isinstance(schema_version, bool) or not isinstance(schema_version, int)
+            or schema_version != APPROX_SCHEMA_VERSION):
         raise ValueError(f"Unsupported approximate schema version: {schema_version!r}")
 
     shape = _shape(item.get("shape"), "shape")
@@ -255,11 +256,14 @@ def validate_approximate_descriptor(
         if residual.get("value_dtype") not in ("F32", "F64"):
             raise ValueError("sparse value_dtype must be F32 or F64")
     elif residual_kind == "quantized_dense":
-        if residual.get("bits") != 8 or residual.get("signed") is not True:
+        bits = residual.get("bits")
+        if (isinstance(bits, bool) or not isinstance(bits, int) or bits != 8
+                or residual.get("signed") is not True):
             raise ValueError("Version-1 quantized residual requires signed INT8")
-        if (isinstance(residual.get("zero_point"), bool)
-                or residual.get("zero_point") != 0):
-            raise ValueError("Version-1 symmetric INT8 residual requires zero_point=0")
+        zero_point = residual.get("zero_point")
+        if (isinstance(zero_point, bool) or not isinstance(zero_point, int)
+                or zero_point != 0):
+            raise ValueError("Version-1 symmetric INT8 residual requires integer zero_point=0")
         if residual.get("scale_dtype") not in ("F32", "F64"):
             raise ValueError("quantized scale_dtype must be F32 or F64")
         if not isinstance(residual.get("values_key"), str) or not residual["values_key"]:
@@ -272,7 +276,8 @@ def validate_approximate_descriptor(
             if group_size is not None:
                 raise ValueError("per-tensor quantization must not specify group_size")
         else:
-            if isinstance(group_axis, bool) or group_axis not in (0, 1):
+            if (isinstance(group_axis, bool) or not isinstance(group_axis, int)
+                    or group_axis not in (0, 1)):
                 raise ValueError("quantized group_axis must be null, 0 or 1")
             _positive_int(group_size, "residual.group_size")
 
@@ -306,10 +311,10 @@ def validate_approximate_descriptor(
                 raise ValueError("Sparse COO arrays must each have shape [nnz]")
             expected_index_itemsize = 4 if residual["index_dtype"] == "I32" else 8
             expected_value_itemsize = 4 if residual["value_dtype"] == "F32" else 8
-            if (rows.dtype.kind not in "iu" or cols.dtype.kind not in "iu"
+            if (rows.dtype.kind != "i" or cols.dtype.kind != "i"
                     or rows.dtype.itemsize != expected_index_itemsize
                     or cols.dtype.itemsize != expected_index_itemsize):
-                raise TypeError("Sparse COO index payload dtype mismatch")
+                raise TypeError("Sparse COO index payload must match declared signed integer dtype")
             if values.dtype.kind != "f" or values.dtype.itemsize != expected_value_itemsize:
                 raise TypeError("Sparse COO value payload dtype mismatch")
             if nnz:
