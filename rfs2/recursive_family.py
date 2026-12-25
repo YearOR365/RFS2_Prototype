@@ -50,6 +50,8 @@ MAX_GRAPH_NODES = 2_000_000
 MAX_RFSRF2_LEAF_BYTES = 64 * 1024 * 1024
 MAX_DISCOVERY_BLOCKS = 100_000
 MAX_DISCOVERY_INPUT_BYTES = 1024 * 1024 * 1024 * 1024
+MAX_RFSRF2_ENCODER_CANDIDATE_PROBES = 100_000
+MAX_RFSRF2_ENCODER_CANDIDATE_RAW_BYTES = 4 * 1024 * 1024 * 1024
 
 _UNSIGNED_BY_SIZE = {
     1: np.dtype("u1"),
@@ -913,8 +915,8 @@ class RFSRecursiveFamilyV2Writer:
             )
         if not isinstance(discovery_config, DiscoveryConfig):
             raise TypeError("discovery_config must be a DiscoveryConfig instance")
-        # F3 is strictly LOSSLESS: keep all shortlist candidates visible so
-        # exact candidate cost is recomputed below, and disable numeric probes.
+        # F3 is strictly LOSSLESS: keep the complete candidate shortlist visible
+        # to the encoder, which evaluates it under a separate bounded cost-probe budget.
         if not discovery_config.include_non_saving or discovery_config.allow_approximate:
             config_values = {
                 name: getattr(discovery_config, name)
@@ -946,6 +948,12 @@ class RFSRecursiveFamilyV2Writer:
             "tensor_count": 0,
             "block_count": 0,
             "discovery_candidate_count": 0,
+            "encoder_candidate_cost_probe_count": 0,
+            "encoder_candidate_cost_probe_raw_bytes": 0,
+            "encoder_candidate_cost_probe_skipped_count": 0,
+            "encoder_candidate_cost_probe_budget_exhausted": False,
+            "encoder_candidate_cost_probe_limit": MAX_RFSRF2_ENCODER_CANDIDATE_PROBES,
+            "encoder_candidate_cost_probe_raw_bytes_limit": MAX_RFSRF2_ENCODER_CANDIDATE_RAW_BYTES,
             "selected_domain_ref_count": 0,
             "zero_residual_domain_ref_count": 0,
             "exact_residual_domain_ref_count": 0,
@@ -1190,9 +1198,12 @@ class RFSRecursiveFamilyV2Writer:
         )
         best_choice: tuple[int, int, int, Any, str, bytes, bytes] | None = None
 
-        for candidate in candidates_by_target.get(block.block_id, ()):
-            if candidate.get("mode") != "LOSSLESS_DOMAIN_REF":
-                continue
+        lossless_candidates = [
+            candidate
+            for candidate in candidates_by_target.get(block.block_id, ())
+            if candidate.get("mode") == "LOSSLESS_DOMAIN_REF"
+        ]
+        for candidate_index, candidate in enumerate(lossless_candidates):
             source_ref = candidate.get("source")
             if not isinstance(source_ref, dict):
                 continue
@@ -1222,6 +1233,18 @@ class RFSRecursiveFamilyV2Writer:
                 continue
             if tuple(transformed_array.shape) != shape or transformed_array.dtype != array.dtype:
                 continue
+
+            probe_bytes = len(target_raw)
+            probes_used = int(self.stats["encoder_candidate_cost_probe_count"])
+            bytes_used = int(self.stats["encoder_candidate_cost_probe_raw_bytes"])
+            if (probes_used >= MAX_RFSRF2_ENCODER_CANDIDATE_PROBES
+                    or bytes_used + probe_bytes > MAX_RFSRF2_ENCODER_CANDIDATE_RAW_BYTES):
+                self.stats["encoder_candidate_cost_probe_skipped_count"] += (
+                    len(lossless_candidates) - candidate_index
+                )
+                self.stats["encoder_candidate_cost_probe_budget_exhausted"] = True
+                break
+
             source_array = np.asarray(source.values)
             if source_array.ndim:
                 source_array = np.ascontiguousarray(source_array)
@@ -1232,6 +1255,8 @@ class RFSRecursiveFamilyV2Writer:
                 block, source, source_node, transform, target_raw, source_raw,
                 residual_raw, dtype, itemsize,
             )
+            self.stats["encoder_candidate_cost_probe_count"] += 1
+            self.stats["encoder_candidate_cost_probe_raw_bytes"] += len(residual_raw)
             source_depth = self._node_depth[source_node]
             tie_key = (candidate_cost, source_depth, source_order)
             if candidate_cost < baseline_cost and (
