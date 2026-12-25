@@ -48,6 +48,8 @@ MAX_GRAPH_DEPTH = 128
 MAX_RFSRF2_DEPENDENCY_DEPTH = 64
 MAX_GRAPH_NODES = 2_000_000
 MAX_RFSRF2_LEAF_BYTES = 64 * 1024 * 1024
+MAX_DISCOVERY_BLOCKS = 100_000
+MAX_DISCOVERY_INPUT_BYTES = 1024 * 1024 * 1024 * 1024
 
 _UNSIGNED_BY_SIZE = {
     1: np.dtype("u1"),
@@ -1661,25 +1663,53 @@ def build_rfsrf2_from_safetensors(
             if not descriptors:
                 raise ValueError("Safetensors source contains no tensors")
 
+            estimated_blocks = 0
+            for _name, _tensor_slice, dtype_name, shape, _nbytes in descriptors:
+                itemsize = DTYPE_SIZES[dtype_name]
+                block_shape = _rfsrf2_default_block_shape(
+                    shape, itemsize, leaf_bytes
+                )
+                if shape:
+                    estimated_blocks += math.prod(
+                        (dim + block_dim - 1) // block_dim
+                        for dim, block_dim in zip(shape, block_shape)
+                    )
+                else:
+                    estimated_blocks += 1
+            if estimated_blocks > MAX_DISCOVERY_BLOCKS:
+                raise ValueError(
+                    f"Checkpoint requires {estimated_blocks} blocks; "
+                    f"RFSRF2 Discovery hard limit is {MAX_DISCOVERY_BLOCKS}. "
+                    "Increase leaf_bytes or use a coarser tensor block policy."
+                )
+            if total_tensor_bytes > MAX_DISCOVERY_INPUT_BYTES:
+                raise ValueError(
+                    f"Checkpoint tensor payload {total_tensor_bytes} bytes exceeds "
+                    f"RFSRF2 Discovery hard limit {MAX_DISCOVERY_INPUT_BYTES}."
+                )
+
             if discovery_config is None:
                 from .fractal_discovery import DiscoveryConfig
-                source_bytes = int(source.stat().st_size)
-                estimated_blocks = max(
-                    32768,
-                    2 * ((source_bytes + leaf_bytes - 1) // leaf_bytes),
-                    2 * len(descriptors),
-                )
                 discovery_config = DiscoveryConfig(
-                    max_blocks=min(100_000, estimated_blocks),
+                    max_blocks=max(32768, estimated_blocks),
                     max_block_bytes=min(MAX_RFSRF2_LEAF_BYTES, leaf_bytes),
-                    max_total_input_bytes=min(
-                        1024 * 1024 * 1024 * 1024,
-                        max(16 * 1024 * 1024 * 1024, 2 * total_tensor_bytes),
+                    max_total_input_bytes=max(
+                        16 * 1024 * 1024 * 1024, total_tensor_bytes
                     ),
                     max_approximate_block_bytes=min(8 * 1024 * 1024, leaf_bytes),
                     allow_approximate=False,
                     max_relative_l2=None,
                 )
+            else:
+                if discovery_config.max_blocks < estimated_blocks:
+                    raise ValueError(
+                        f"Discovery max_blocks={discovery_config.max_blocks} is below "
+                        f"the required block count {estimated_blocks}"
+                    )
+                if discovery_config.max_total_input_bytes < total_tensor_bytes:
+                    raise ValueError(
+                        "Discovery max_total_input_bytes is below the checkpoint tensor payload"
+                    )
 
             fd, temp_name = tempfile.mkstemp(
                 prefix=f".{output.name}.rfsrf2-input-",
