@@ -1782,10 +1782,17 @@ def select_approximate_candidate(
     rows, columns = matrix_shape
     logical_tensor_bytes = rows * columns * itemsize
     output_bytes = rows * batch_size * compute_itemsize
-    source_compute_bytes = rows * columns * compute_itemsize
+    input_compute_bytes = columns * batch_size * compute_itemsize
+    source_compute_bytes = (
+        rows * columns * compute_itemsize
+        if dtype_name in ("F16", "BF16") else 0
+    )
+    source_staging_bytes = logical_tensor_bytes
     baseline_flops = 2 * rows * columns * batch_size
     if baseline_scratch_bytes is None:
-        baseline_scratch_bytes = logical_tensor_bytes + output_bytes
+        baseline_scratch_bytes = (
+            logical_tensor_bytes + input_compute_bytes + output_bytes
+        )
     else:
         _positive_int(baseline_scratch_bytes, "baseline_scratch_bytes")
     baseline_score = (
@@ -1884,7 +1891,9 @@ def select_approximate_candidate(
                 else 0
             )
             scratch_bytes = (
-                source_compute_bytes
+                source_staging_bytes
+                + source_compute_bytes
+                + input_compute_bytes
                 + output_bytes
                 + max(affine_scratch_bytes, residual_scratch_bytes)
             )
