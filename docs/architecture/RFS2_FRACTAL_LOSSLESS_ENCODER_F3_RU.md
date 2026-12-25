@@ -168,7 +168,7 @@ F3 использует конечный ориентированный ацик
 7. Для transpose_2d source shape обязан быть обратным target shape.
 8. residual node, если указан, обязан иметь target shape/dtype/itemsize.
 9. source_sha256 и target_sha256 должны быть корректными 64-символьными lower-case hex digests.
-10. Глубина графа, количество узлов, число зависимостей, manifest size и leaf payload имеют явные hard limits.
+10. Глубина графа ограничена 128 узлами; число узлов — 2 000 000; manifest — 128 MiB; leaf bytes — 64 MiB максимум. Узлы имеют не более двух зависимостей. Payload ranges обязаны без пропусков и пересечений покрывать весь payload.
 11. Каждый node, на который ссылается DOMAIN_REF, должен быть достижим из tensor/version root. Orphan source nodes не принимаются как скрытое хранилище.
 12. GC/compaction сохраняет все source dependencies, достижимые из оставшихся roots.
 
@@ -298,8 +298,6 @@ F3 оценивается отдельно по четырём направле�
 
 RFSRF1 writer/reader semantics сохранены в том же модуле. Новый writer и reader добавлены в существующий Recursive Family subsystem; отдельный Fractal Engine/package не создаётся.
 
-## 10. Выход F3
-
 ## 10. Выход F3: prototype implementation status
 
 ### Добавлено в код
@@ -308,7 +306,7 @@ RFSRF1 writer/reader semantics сохранены в том же модуле. �
 - [x] RFSRF2 snapshot writer с узлами SPLIT/LEAF/REF/DOMAIN_REF.
 - [x] Exact bytewise XOR residual; zero residual represented by null.
 - [x] identity и transpose_2d byte-preserving transforms.
-- [x] Candidate cost повторно пересчитывается через текущий W16 _best_leaf; DOMAIN_REF выбирается только при меньшей предварительно сериализованной стоимости узлов/payload, чем standalone leaf.
+- [x] Candidate cost повторно пересчитывается через текущий W16 _best_leaf; сравнивается фактический leaf payload и предварительно сериализованный JSON-entry cost узлов. Полный manifest/index/write-size cost пока не рассчитывается.
 - [x] Reader validates source/residual nodes, dtype/shape, capabilities, tensor roots, source locator to exact tensor/version/region node mapping, DAG depth, node order, reachability and orphan nodes.
 - [x] Region reader dispatches DOMAIN_REF, including transpose region mapping.
 - [x] RFSRF1 remains a separate magic/version path in the same Reader.
@@ -317,11 +315,13 @@ RFSRF1 writer/reader semantics сохранены в том же модуле. �
 ### Ограничения prototype
 
 - Writer принимает готовые NumPy arrays и хранит ссылки/буферы до finalize; это **не bounded-memory streaming encoder**.
+- При add_tensor фиксируется SHA-256 исходного массива; finalize проверяет неизменность входа до построения и перед записью roots. Вызывающая сторона обязана не модифицировать input arrays во время finalize; защита не заменяет синхронизацию с конкурентной записью в массивы.
 - F2 discovery строит список block views и in-memory hash/LSH indexes; его RAM и build time пока не ограничены размером одного leaf.
 - Первая версия создаёт один snapshot/version; append versions, branching, cross-archive source refs и external anchors не реализованы.
 - Разрешены только identity и transpose_2d. Нет affine floating-point transforms, low-rank/SVD, sparse residuals или quantized residuals.
 - DOMAIN_REF пока не выполняет native matrix compute. Runtime восстанавливает нужные bytes/region и передаёт их обычному оператору.
 - Полный manifest/index/write-size accounting и глобальная оптимизация зависимостей остаются открытыми.
+- Writer создаёт временный payload spool и финальный archive atomically via replace, но процессный peak RAM не ограничивает; он зависит от исходных NumPy массивов, списка block views и discovery indexes.
 - CLI пока не имеет отдельной команды build-rfsrf2; writer доступен через Python API модуля recursive_family.
 
 ### API прототипа
