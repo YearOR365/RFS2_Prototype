@@ -1543,7 +1543,7 @@ def build_rfsrf2_from_safetensors(
     *,
     object_id: str | None = None,
     version: str = "base",
-    leaf_bytes: int = 1024 * 1024,
+    leaf_bytes: int = 8 * 1024 * 1024,
     max_chunk_bytes: int = 4 * 1024 * 1024,
     deflate_level: int = 6,
     overwrite: bool = False,
@@ -1570,6 +1570,11 @@ def build_rfsrf2_from_safetensors(
         raise FileNotFoundError(f"Safetensors source not found: {source}")
     if source.resolve() == output.resolve():
         raise ValueError("Safetensors source and RFSRF2 output paths must differ")
+    if (isinstance(leaf_bytes, bool) or not isinstance(leaf_bytes, int)
+            or not 0 < leaf_bytes <= MAX_RFSRF2_LEAF_BYTES):
+        raise ValueError(
+            f"leaf_bytes must be an integer in [1, {MAX_RFSRF2_LEAF_BYTES}]"
+        )
     if (isinstance(max_chunk_bytes, bool) or not isinstance(max_chunk_bytes, int)
             or max_chunk_bytes <= 0):
         raise ValueError("max_chunk_bytes must be a positive integer")
@@ -1582,6 +1587,21 @@ def build_rfsrf2_from_safetensors(
 
     output.parent.mkdir(parents=True, exist_ok=True)
     metadata = {} if model_metadata is None else dict(model_metadata)
+    if discovery_config is None:
+        from .fractal_discovery import DiscoveryConfig
+        source_bytes = int(source.stat().st_size)
+        estimated_blocks = max(32768, 2 * ((source_bytes + leaf_bytes - 1) // leaf_bytes))
+        discovery_config = DiscoveryConfig(
+            max_blocks=min(100_000, estimated_blocks),
+            max_block_bytes=min(MAX_RFSRF2_LEAF_BYTES, leaf_bytes),
+            max_total_input_bytes=min(
+                1024 * 1024 * 1024 * 1024,
+                max(16 * 1024 * 1024 * 1024, 2 * source_bytes),
+            ),
+            max_approximate_block_bytes=min(8 * 1024 * 1024, leaf_bytes),
+            allow_approximate=False,
+            max_relative_l2=None,
+        )
     mapped_files: list[tuple[np.memmap, Path]] = []
     writer: RFSRecursiveFamilyV2Writer | None = None
     build_report: dict[str, Any] | None = None
@@ -1601,7 +1621,7 @@ def build_rfsrf2_from_safetensors(
             with RFSRecursiveFamilyV2Writer(
                 output,
                 version=version,
-                object_id=object_id or source.name,
+                object_id=source.name if object_id is None else object_id,
                 model_metadata=metadata,
                 leaf_bytes=leaf_bytes,
                 deflate_level=deflate_level,
@@ -2690,7 +2710,7 @@ def main(argv: list[str] | None = None) -> int:
     build_fractal.add_argument("--output", required=True)
     build_fractal.add_argument("--object-id")
     build_fractal.add_argument("--version", default="base")
-    build_fractal.add_argument("--leaf-mib", type=int, default=1)
+    build_fractal.add_argument("--leaf-mib", type=int, default=8)
     build_fractal.add_argument("--chunk-mib", type=int, default=4)
     build_fractal.add_argument("--level", type=int, default=6)
     build_fractal.add_argument("--force", action="store_true")
