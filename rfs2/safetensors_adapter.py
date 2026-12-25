@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import tempfile
+from itertools import product
+from math import prod
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -36,32 +38,48 @@ def _iter_tensor_blocks(
     dtype: str,
     max_chunk_bytes: int,
 ) -> Iterator[bytes]:
+    """Yield row-major contiguous tiles whose size is bounded by the chunk budget."""
     itemsize = DTYPE_SIZES[dtype]
+    if max_chunk_bytes < itemsize:
+        raise ValueError(
+            f"max_chunk_bytes={max_chunk_bytes} is smaller than one {dtype} element"
+        )
     if not shape:
         yield _torch_tensor_to_bytes(safe_file.get_tensor(name))
         return
     if any(dim == 0 for dim in shape):
         return
 
-    if len(shape) == 1:
-        elements_per_block = max(1, max_chunk_bytes // itemsize)
-        for start in range(0, shape[0], elements_per_block):
-            yield _torch_tensor_to_bytes(
-                tensor_slice[start : min(shape[0], start + elements_per_block)]
-            )
-        return
+    # Find the earliest axis whose complete trailing suffix fits in one chunk.
+    # Split that axis into slices and enumerate all preceding coordinates.
+    # This preserves C-order byte layout while also handling a single row that
+    # would itself exceed max_chunk_bytes.
+    axis = len(shape) - 1
+    for candidate_axis in range(len(shape)):
+        trailing_elements = prod(shape[candidate_axis + 1 :])
+        if trailing_elements * itemsize <= max_chunk_bytes:
+            axis = candidate_axis
+            break
 
-    # Safetensors supports efficient slicing along the leading dimension.
-    # A single leading-dimension row is the maximum temporary tensor size;
-    # ordinary transformer matrices keep this far below the model size.
-    row_elements = 1
-    for dim in shape[1:]:
-        row_elements *= dim
-    row_bytes = row_elements * itemsize
-    rows_per_block = max(1, max_chunk_bytes // max(1, row_bytes))
-    for start in range(0, shape[0], rows_per_block):
-        stop = min(shape[0], start + rows_per_block)
-        yield _torch_tensor_to_bytes(tensor_slice[start:stop])
+    trailing_elements = prod(shape[axis + 1 :])
+    trailing_bytes = trailing_elements * itemsize
+    elements_per_chunk = max(1, max_chunk_bytes // max(1, trailing_bytes))
+    prefix_shape = shape[:axis]
+    prefix_indices = (
+        product(*(range(dim) for dim in prefix_shape))
+        if prefix_shape
+        else [()]
+    )
+    trailing_slices = tuple(slice(None) for _ in shape[axis + 1 :])
+
+    for prefix_index in prefix_indices:
+        prefix_slices = tuple(
+            slice(index, index + 1) for index in prefix_index
+        )
+        for start in range(0, shape[axis], elements_per_chunk):
+            stop = min(shape[axis], start + elements_per_chunk)
+            index = prefix_slices + (slice(start, stop),) + trailing_slices
+            yield _torch_tensor_to_bytes(tensor_slice[index])
 
 
 def import_safetensors_to_rfs2(
