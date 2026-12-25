@@ -1590,7 +1590,12 @@ class RFSRecursiveFamilyReader:
             raise ValueError("Recursive Family footer SHA-256 mismatch")
 
     def _validate_manifest(self) -> None:
-        payload_bytes = int(self.manifest.get("payload_bytes", -1))
+        raw_payload_bytes = self.manifest.get("payload_bytes", -1)
+        if self.format_version == 2 and (
+            isinstance(raw_payload_bytes, bool) or not isinstance(raw_payload_bytes, int)
+        ):
+            raise ValueError("RFSRF2 payload_bytes must be an integer")
+        payload_bytes = int(raw_payload_bytes)
         if payload_bytes < 0 or self.data_offset + payload_bytes + FOOTER_SIZE != self.path.stat().st_size:
             raise ValueError("Recursive Family size/manifest mismatch")
         if not self.versions or not self.nodes:
@@ -1604,16 +1609,25 @@ class RFSRecursiveFamilyReader:
                 raise ValueError(f"Unknown parent version {parent!r} for {version}")
         self._validate_version_graph()
         domain_ref_descriptors: list[tuple[str, dict[str, Any], tuple[int, ...], str]] = []
+        leaf_payload_ranges: list[tuple[int, int, str]] = []
 
         for node_id, node in self.nodes.items():
-            if not isinstance(node_id, str) or not isinstance(node, dict):
+            if not isinstance(node_id, str) or not node_id or not isinstance(node, dict):
                 raise ValueError("Invalid graph node entry")
             op = node.get("op")
-            shape = _validate_shape(node.get("shape", []))
+            if self.format_version == 2:
+                shape = _validate_rfsrf2_shape(node.get("shape"), f"node {node_id} shape")
+            else:
+                shape = _validate_shape(node.get("shape", []))
             dtype = node.get("dtype")
             if dtype not in DTYPE_SIZES:
                 raise ValueError(f"Unknown dtype in node {node_id}: {dtype!r}")
-            itemsize = int(node.get("itemsize", DTYPE_SIZES[dtype]))
+            raw_itemsize = node.get("itemsize", DTYPE_SIZES[dtype])
+            if self.format_version == 2 and (
+                isinstance(raw_itemsize, bool) or not isinstance(raw_itemsize, int)
+            ):
+                raise ValueError(f"RFSRF2 itemsize must be an integer in node {node_id}")
+            itemsize = int(raw_itemsize)
             if itemsize != DTYPE_SIZES[dtype]:
                 raise ValueError(f"Itemsize mismatch in node {node_id}")
             if op == "leaf":
