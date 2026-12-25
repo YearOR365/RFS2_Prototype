@@ -805,7 +805,9 @@ class RFSRecursiveFamilyV2Writer:
         if self.output_path.exists() and not overwrite:
             raise FileExistsError(f"Refusing to overwrite existing archive: {self.output_path}")
         self.version = _validate_version_label(version)
-        self.object_id = _validate_version_label(object_id)
+        if not isinstance(object_id, str) or not object_id or len(object_id) > 256:
+            raise ValueError("object_id must be a non-empty string of at most 256 characters")
+        self.object_id = object_id
         self.model_metadata = {} if model_metadata is None else dict(model_metadata)
         json.dumps(self.model_metadata, ensure_ascii=False, allow_nan=False)
         self.leaf_bytes = int(leaf_bytes)
@@ -1057,7 +1059,7 @@ class RFSRecursiveFamilyV2Writer:
         baseline_node, baseline_encoded, baseline_cost = self._preview_leaf(
             target_raw, shape, dtype, itemsize
         )
-        best_choice: tuple[int, int, str, Any, str, bytes, bytes] | None = None
+        best_choice: tuple[int, int, int, Any, str, bytes, bytes] | None = None
 
         for candidate in candidates_by_target.get(block.block_id, ()):
             if candidate.get("mode") != "LOSSLESS_DOMAIN_REF":
@@ -1435,8 +1437,9 @@ class RFSRecursiveFamilyReader:
         if len(header) != HEADER.size:
             self.close(); raise ValueError("Truncated Recursive Family header")
         magic, manifest_size = HEADER.unpack(header)
-        if magic != MAGIC:
+        if magic not in (MAGIC, RFSRF2_MAGIC):
             self.close(); raise ValueError("Not an RFS Recursive Family Graph archive")
+        self.format_version = 1 if magic == MAGIC else 2
         if manifest_size > MAX_MANIFEST_BYTES:
             self.close(); raise ValueError("Recursive Family manifest exceeds size limit")
         self._footer_verified = False
@@ -1454,8 +1457,15 @@ class RFSRecursiveFamilyReader:
             self.manifest = json.loads(manifest_bytes.decode("utf-8"))
         except Exception as exc:
             self.close(); raise ValueError("Invalid Recursive Family JSON manifest") from exc
-        if self.manifest.get("format") != "RFS-RECURSIVE-FAMILY" or self.manifest.get("version") != FORMAT_VERSION:
+        if not isinstance(self.manifest, dict) or self.manifest.get("format") != "RFS-RECURSIVE-FAMILY":
+            self.close(); raise ValueError("Invalid Recursive Family manifest format")
+        expected_version = FORMAT_VERSION if self.format_version == 1 else RFSRF2_VERSION
+        if self.manifest.get("version") != expected_version:
             self.close(); raise ValueError("Unsupported Recursive Family format/version")
+        if self.format_version == 2:
+            capabilities = self.manifest.get("format_capabilities")
+            if not isinstance(capabilities, list) or "DOMAIN_REF" not in capabilities:
+                self.close(); raise ValueError("RFSRF2 required capabilities are missing")
         self.data_offset = HEADER.size + manifest_size
         self.nodes: dict[str, dict[str, Any]] = self.manifest.get("nodes", {})
         self.versions: dict[str, dict[str, Any]] = self.manifest.get("versions", {})
@@ -1554,6 +1564,51 @@ class RFSRecursiveFamilyReader:
                 child = self.nodes[node["target"]]
                 if tuple(child.get("shape", [])) != shape or child.get("dtype") != dtype:
                     raise ValueError(f"REF target shape/dtype mismatch in node {node_id}")
+            elif op == "domain_ref" and self.format_version == 2:
+                source_node_id = node.get("source_node")
+                if source_node_id not in self.nodes:
+                    raise ValueError(f"Missing DOMAIN_REF source in node {node_id}")
+                source_node = self.nodes[source_node_id]
+                source_shape = _validate_shape(source_node.get("shape", []))
+                if source_node.get("dtype") != dtype:
+                    raise ValueError(f"DOMAIN_REF source dtype mismatch in node {node_id}")
+                transform = node.get("transform")
+                if transform == "identity":
+                    if source_shape != shape:
+                        raise ValueError(f"DOMAIN_REF identity shape mismatch in node {node_id}")
+                elif transform == "transpose_2d":
+                    if len(shape) != 2 or source_shape != (shape[1], shape[0]):
+                        raise ValueError(f"DOMAIN_REF transpose shape mismatch in node {node_id}")
+                else:
+                    raise ValueError(f"Unsupported DOMAIN_REF transform in node {node_id}")
+                locator = node.get("source_locator")
+                if not isinstance(locator, dict):
+                    raise ValueError(f"DOMAIN_REF source locator is invalid in node {node_id}")
+                for key in ("object_id", "version_id", "tensor_name", "block_id"):
+                    if not isinstance(locator.get(key), str) or not locator[key]:
+                        raise ValueError(f"DOMAIN_REF source locator missing {key} in node {node_id}")
+                locator_region = locator.get("region")
+                if not isinstance(locator_region, list) or len(locator_region) != len(source_shape):
+                    raise ValueError(f"DOMAIN_REF source region rank mismatch in node {node_id}")
+                for axis, pair in enumerate(locator_region):
+                    if (not isinstance(pair, list) or len(pair) != 2
+                            or any(isinstance(v, bool) or not isinstance(v, int) for v in pair)
+                            or pair[0] < 0 or pair[1] < pair[0]
+                            or pair[1] - pair[0] != source_shape[axis]):
+                        raise ValueError(f"DOMAIN_REF source region is invalid in node {node_id}")
+                for digest_key in ("source_sha256", "target_sha256"):
+                    digest_value = node.get(digest_key)
+                    if (not isinstance(digest_value, str) or len(digest_value) != 64
+                            or any(ch not in "0123456789abcdef" for ch in digest_value)):
+                        raise ValueError(f"DOMAIN_REF {digest_key} is invalid in node {node_id}")
+                residual_node_id = node.get("residual_node")
+                if residual_node_id is not None:
+                    if residual_node_id not in self.nodes:
+                        raise ValueError(f"Missing DOMAIN_REF residual in node {node_id}")
+                    residual_node = self.nodes[residual_node_id]
+                    if (tuple(residual_node.get("shape", [])) != shape
+                            or residual_node.get("dtype") != dtype):
+                        raise ValueError(f"DOMAIN_REF residual schema mismatch in node {node_id}")
             else:
                 raise ValueError(f"Unknown graph operation {op!r} in node {node_id}")
 
@@ -1611,6 +1666,10 @@ class RFSRecursiveFamilyReader:
                 children = [node["base"], node["delta"]]
             elif op == "ref":
                 children = [node["target"]]
+            elif op == "domain_ref":
+                children = [node["source_node"]]
+                if node.get("residual_node") is not None:
+                    children.append(node["residual_node"])
             for child in children:
                 visit(child, depth + 1)
             state[node_id] = 2
@@ -1699,6 +1758,48 @@ class RFSRecursiveFamilyReader:
             result = np.bitwise_xor(np.frombuffer(base_raw, dtype=np.uint8),
                                     np.frombuffer(delta_raw, dtype=np.uint8)).tobytes()
             return result, base_shape
+        if op == "domain_ref":
+            transform = node["transform"]
+            full_request = all(
+                start == 0 and stop == dim
+                for (start, stop), dim in zip(clipped, shape)
+            )
+            if transform == "identity":
+                source_bounds = clipped
+            elif transform == "transpose_2d":
+                source_bounds = (clipped[1], clipped[0])
+            else:
+                raise ValueError(f"Unsupported DOMAIN_REF transform in node {node_id}")
+            source_raw, source_region_shape = self._read_node_bytes(
+                node["source_node"], source_bounds
+            )
+            if full_request and _sha256(source_raw) != node["source_sha256"]:
+                raise ValueError(f"DOMAIN_REF source SHA-256 mismatch at node {node_id}")
+            if transform == "identity":
+                transformed_raw = source_raw
+                transformed_shape = source_region_shape
+            else:
+                unsigned = _UNSIGNED_BY_SIZE[int(node["itemsize"])]
+                source_array = np.frombuffer(source_raw, dtype=unsigned).reshape(source_region_shape)
+                transformed = np.ascontiguousarray(source_array.T)
+                transformed_raw = transformed.tobytes(order="C")
+                transformed_shape = tuple(int(x) for x in transformed.shape)
+            if transformed_shape != tuple(stop - start for start, stop in clipped):
+                raise ValueError(f"DOMAIN_REF transformed region shape mismatch at node {node_id}")
+            residual_node_id = node.get("residual_node")
+            if residual_node_id is not None:
+                residual_raw, residual_shape = self._read_node_bytes(residual_node_id, clipped)
+                if residual_shape != transformed_shape or len(residual_raw) != len(transformed_raw):
+                    raise ValueError(f"DOMAIN_REF residual region mismatch at node {node_id}")
+                result = np.bitwise_xor(
+                    np.frombuffer(transformed_raw, dtype=np.uint8),
+                    np.frombuffer(residual_raw, dtype=np.uint8),
+                ).tobytes()
+            else:
+                result = transformed_raw
+            if full_request and _sha256(result) != node["target_sha256"]:
+                raise ValueError(f"DOMAIN_REF target SHA-256 mismatch at node {node_id}")
+            return result, transformed_shape
         if op == "split":
             axis = int(node["axis"])
             midpoint = int(node["midpoint"])
