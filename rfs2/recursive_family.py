@@ -70,6 +70,19 @@ def _sha256(data: bytes | bytearray | memoryview) -> str:
     return h.hexdigest()
 
 
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON object key: {key!r}")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"Non-standard JSON numeric constant: {value}")
+
+
 def _numpy_dtype_name(dtype: np.dtype) -> str:
     dt = np.dtype(dtype)
     if dt.kind == "b":
@@ -1550,7 +1563,13 @@ class RFSRecursiveFamilyReader:
         if len(manifest_bytes) != manifest_size:
             self.close(); raise ValueError("Truncated Recursive Family manifest")
         try:
-            self.manifest = json.loads(manifest_bytes.decode("utf-8"))
+            json_options: dict[str, Any] = {}
+            if self.format_version == 2:
+                json_options["object_pairs_hook"] = _unique_json_object
+                json_options["parse_constant"] = _reject_json_constant
+            self.manifest = json.loads(
+                manifest_bytes.decode("utf-8"), **json_options
+            )
         except Exception as exc:
             self.close(); raise ValueError("Invalid Recursive Family JSON manifest") from exc
         if not isinstance(self.manifest, dict) or self.manifest.get("format") != "RFS-RECURSIVE-FAMILY":
