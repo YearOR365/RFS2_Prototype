@@ -51,6 +51,11 @@ def _finite_number(value: Any, label: str) -> float:
     return result
 
 
+def _is_little_endian(dtype: np.dtype) -> bool:
+    byteorder = np.dtype(dtype).byteorder
+    return byteorder in ("<", "|") or (byteorder == "=" and np.little_endian)
+
+
 def _shape(value: Any, label: str) -> tuple[int, int]:
     if (not isinstance(value, (list, tuple)) or len(value) != 2
             or any(isinstance(dim, bool) or not isinstance(dim, int) or dim <= 0
@@ -310,7 +315,8 @@ def validate_approximate_descriptor(
             bias = _payload(payloads, affine.get("bias_key"), "affine.bias_key")
             expected_bias_itemsize = 4 if affine["bias_dtype"] == "F32" else 8
             if (bias.shape != (shape[0],) or bias.dtype.kind != "f"
-                    or bias.dtype.itemsize != expected_bias_itemsize):
+                    or bias.dtype.itemsize != expected_bias_itemsize
+                    or not _is_little_endian(bias.dtype)):
                 raise ValueError("output-channel bias payload dtype/shape mismatch")
         if residual_kind == "low_rank":
             u = _payload(payloads, residual.get("u_key"), "residual.u_key")
@@ -321,7 +327,9 @@ def validate_approximate_descriptor(
                 raise ValueError("Low-rank factors have incompatible shapes")
             if (u.dtype.kind != "f" or v.dtype.kind != "f"
                     or u.dtype.itemsize != expected_factor_itemsize
-                    or v.dtype.itemsize != expected_factor_itemsize):
+                    or v.dtype.itemsize != expected_factor_itemsize
+                    or not _is_little_endian(u.dtype)
+                    or not _is_little_endian(v.dtype)):
                 raise TypeError("Low-rank factor payload dtype/shape mismatch")
         elif residual_kind == "sparse_coo":
             rows = _payload(payloads, residual.get("rows_key"), "residual.rows_key")
@@ -334,9 +342,12 @@ def validate_approximate_descriptor(
             expected_value_itemsize = 4 if residual["value_dtype"] == "F32" else 8
             if (rows.dtype.kind != "i" or cols.dtype.kind != "i"
                     or rows.dtype.itemsize != expected_index_itemsize
-                    or cols.dtype.itemsize != expected_index_itemsize):
+                    or cols.dtype.itemsize != expected_index_itemsize
+                    or not _is_little_endian(rows.dtype)
+                    or not _is_little_endian(cols.dtype)):
                 raise TypeError("Sparse COO index payload must match declared signed integer dtype")
-            if values.dtype.kind != "f" or values.dtype.itemsize != expected_value_itemsize:
+            if (values.dtype.kind != "f" or values.dtype.itemsize != expected_value_itemsize
+                    or not _is_little_endian(values.dtype)):
                 raise TypeError("Sparse COO value payload dtype mismatch")
             if nnz:
                 if int(rows.min()) < 0 or int(rows.max()) >= shape[0]:
@@ -354,7 +365,8 @@ def validate_approximate_descriptor(
             if np.any(q < -127):
                 raise ValueError("Symmetric INT8 residual values must be in [-127, 127]")
             expected_scale_itemsize = 4 if residual["scale_dtype"] == "F32" else 8
-            if scales.dtype.kind != "f" or scales.dtype.itemsize != expected_scale_itemsize:
+            if (scales.dtype.kind != "f" or scales.dtype.itemsize != expected_scale_itemsize
+                    or not _is_little_endian(scales.dtype)):
                 raise TypeError("Quantized residual scale payload dtype mismatch")
             group_axis = residual.get("group_axis")
             if group_axis is None:
