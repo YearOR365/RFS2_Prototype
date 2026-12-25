@@ -89,8 +89,8 @@ source\_order < target\_order
 
 Оцениваются:
 
-- baseline target: min(raw bytes, zlib bytes) + leaf descriptor estimate;
-- candidate: source reference metadata + transform metadata + exact XOR residual size + residual descriptor estimate.
+- baseline target: фактический лучший payload из текущего RFS2/W16 helper _best_leaf, плюс descriptor estimate;
+- candidate: source reference metadata + transform metadata + exact XOR residual, закодированный тем же _best_leaf, плюс residual descriptor estimate.
 
 Этот путь сохраняет точные исходные байты, если encoder сериализует тот же transform и весь XOR residual. Он не эквивалентен floating-point subtraction.
 
@@ -125,9 +125,9 @@ W_i \approx \alpha D_j + b
 - quality gate;
 - source/target logical identities и порядок.
 
-Размеры являются screening estimates. В частности, baseline использует zlib size estimate и фиксированный descriptor overhead; он **не является финальной стоимостью действующего W16 _best_leaf portfolio**. Поэтому eligible_for_encoder означает только предварительное прохождение discovery screen, а не разрешение на production encoding.
+Размеры являются screening estimates, а не финальным writer output. Baseline и exact XOR residual используют текущий W16 _best_leaf helper, общий с текущим RFSRF leaf encoder; quantized FP16/INT8 residual пока оцениваются zlib size. Полный RFSRF2 manifest/index overhead, root descriptors и фактическая сериализация DOMAIN_REF остаются оценочными.
 
-Перед F3 решение должно сравниваться с фактическим результатом лучшего допустимого текущего leaf codec, полным manifest/index overhead и реальным source retention cost.
+Поэтому eligible_for_encoder означает только прохождение discovery screen, а не разрешение на production encoding. F3 обязан сравнить реально сериализованный candidate с реально сериализованным standalone leaf и учесть source retention cost.
 
 DOMAIN_REF сам по себе не уменьшает FLOPs. Ни один F2 candidate не разрешает заявлять ускорение inference. Для compute gains потребуются отдельные низкоранговые/разреженные структуры и native operators.
 
