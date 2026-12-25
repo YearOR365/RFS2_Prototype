@@ -1761,6 +1761,17 @@ class RFSRecursiveFamilyReader:
             else:
                 raise ValueError(f"Unknown graph operation {op!r} in node {node_id}")
 
+        if self.format_version == 2:
+            cursor = 0
+            for start, stop, node_id in sorted(leaf_payload_ranges):
+                if start != cursor:
+                    raise ValueError(
+                        f"RFSRF2 leaf payload ranges overlap or leave a gap before node {node_id}"
+                    )
+                cursor = stop
+            if cursor != payload_bytes:
+                raise ValueError("RFSRF2 leaf ranges do not cover the declared payload exactly")
+
         for name, tensor in self.tensors.items():
             dtype = tensor.get("dtype")
             if dtype not in DTYPE_SIZES:
