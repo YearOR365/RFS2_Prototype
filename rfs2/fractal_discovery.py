@@ -44,8 +44,8 @@ class FractalBlock:
         if not isinstance(self.tensor_name, str):
             raise TypeError("tensor_name must be a string")
         array = np.asarray(self.values)
-        if array.ndim < 1:
-            raise ValueError("Fractal blocks must have at least one dimension")
+        if array.ndim > 16:
+            raise ValueError("Fractal blocks support ranks up to 16")
         if array.dtype.kind not in "fiub" or array.dtype.itemsize not in (1, 2, 4, 8):
             raise TypeError(f"Unsupported discovery dtype: {array.dtype}")
         object.__setattr__(self, "values", array)
@@ -890,8 +890,6 @@ def iter_tensor_blocks(
     if not isinstance(version_id, str) or not version_id:
         raise ValueError("version_id must be a non-empty string")
     block_shape_tuple = tuple(block_shape)
-    if not block_shape_tuple:
-        raise ValueError("block_shape must contain at least one dimension")
     for value in block_shape_tuple:
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ValueError("block_shape dimensions must be positive integers")
@@ -900,6 +898,22 @@ def iter_tensor_blocks(
         if not isinstance(tensor_name, str) or not tensor_name:
             raise ValueError("Tensor names must be non-empty strings")
         array = np.asarray(tensor_value)
+        if array.ndim == 0:
+            if block_shape_tuple:
+                raise ValueError("Scalar tensors require block_shape=()")
+            block_id = f"{object_id}/{version_id}/{tensor_name}@"
+            yield FractalBlock(
+                block_id=block_id,
+                values=array,
+                object_id=object_id,
+                version_id=version_id,
+                tensor_name=tensor_name,
+                region=(),
+                group=group or tensor_name,
+            )
+            continue
+        if not block_shape_tuple:
+            raise ValueError("Non-scalar tensors require a non-empty block_shape")
         if array.ndim != len(block_shape_tuple):
             raise ValueError(
                 f"block_shape rank {len(block_shape_tuple)} does not match "
