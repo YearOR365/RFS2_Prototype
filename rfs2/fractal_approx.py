@@ -207,6 +207,9 @@ def validate_approximate_descriptor(
     source_digest = source.get("sha256")
     if not isinstance(source_digest, str) or not _HEX_SHA256.fullmatch(source_digest):
         raise ValueError("source.sha256 must be a lowercase SHA-256 digest")
+    target_digest = item.get("target_sha256")
+    if not isinstance(target_digest, str) or not _HEX_SHA256.fullmatch(target_digest):
+        raise ValueError("target_sha256 must be a lowercase SHA-256 digest")
 
     affine = _require_mapping(item.get("affine"), "affine")
     _finite_number(affine.get("scale"), "affine.scale")
