@@ -703,6 +703,9 @@ class FractalPatternDiscoverer:
                     residual, target.values, alpha, bias, source_values, config
                 )
                 for option in options:
+                    if len(candidates) >= config.max_total_candidates:
+                        search_truncated = True
+                        break
                     if target_candidates_emitted >= config.max_candidates_per_target:
                         search_truncated = True
                         break
