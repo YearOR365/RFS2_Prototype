@@ -2030,6 +2030,13 @@ def apply_approximate_linear_group(
         if affine["bias_mode"] in ("scalar", "output_channel"):
             needs_input_sum = True
             affine_ops_total += columns * batch + 2 * rows * batch
+            if affine["bias_mode"] == "output_channel":
+                expected_bias_dtype = "F64" if dtype_name == "F64" else "F32"
+                if affine["bias_dtype"] != expected_bias_dtype:
+                    raise ValueError(
+                        "Grouped L2 reference requires output-channel bias dtype "
+                        f"{expected_bias_dtype}"
+                    )
         branch_scratch = (
             batch * compute_itemsize
             if affine["bias_mode"] in ("scalar", "output_channel") else 0
@@ -2129,8 +2136,9 @@ def apply_approximate_linear_group(
             low_rank_intermediate = v.T @ x
             rows_per_tile = max(
                 1,
-                (max_scratch_bytes - shared_product_bytes - input_sum_bytes
-                 - low_rank_intermediate.nbytes) // max(1, batch * compute_itemsize),
+                (max_scratch_bytes - source_compute_bytes - shared_product_bytes
+                 - input_sum_bytes - low_rank_intermediate.nbytes)
+                // max(1, batch * compute_itemsize),
             )
             if rows_per_tile < 1:
                 raise MemoryError("Grouped low-rank scratch budget is insufficient")
