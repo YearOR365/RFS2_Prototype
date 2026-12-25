@@ -179,7 +179,7 @@ report = FractalPatternDiscoverer(
 11. Поиск предназначен для offline analysis. Его стоимость не включается в inference latency и должна отдельно учитываться в полном build lifecycle.
 12. LSH bucket scan ограничен max_bucket_entries_per_target; memory footprint всё равно зависит от числа уже индексированных block variants и остаётся in-memory.
 13. Суммарный объём обрабатываемых блоков ограничен max_total_input_bytes; текущий default — 16 GiB, hard cap — 1 TiB. Лимит max_blocks по умолчанию — 32 768 (hard cap 100 000); Safetensors builder масштабирует эти два defaults по размеру source checkpoint и числу тензоров, чтобы F2 не отсеивал типичные многогигабайтные checkpoints из-за числа 1 MiB tiles.
-14. Все candidate byte comparisons ограничены max_pair_evaluations и max_pair_raw_bytes (default 4 GiB, hard cap 16 GiB): бюджет учитывает exact hash-equality byte confirmations и чтение source/target для XOR/affine pair probes. Summary выводит pair_raw_bytes_processed_estimate.
+14. Все candidate byte comparisons ограничены общим max_pair_evaluations и max_pair_raw_bytes (default 4 GiB, hard cap 16 GiB): единый pair counter учитывает exact hash-equality byte confirmations и LSH-derived source/target comparisons для XOR/affine probes. Pair byte estimate учитывает bytes, участвующие в этих проверках; summary выводит pair_raw_bytes_processed_estimate.
 15. Общий discovery report ограничен max_total_candidates (default 100 000, hard cap 1 000 000); при достижении cap выдаётся search_truncated=true.
 16. iter_tensor_blocks() создаёт views, а discover() удерживает ограниченный список блоков и in-memory exact/LSH indexes; это не streaming/bounded-RAM discovery pipeline.
 
