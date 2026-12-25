@@ -333,7 +333,7 @@ RFS2 должен явно показывать, какой уровень ис�
 
 **F2 — RFSRF2 storage prototype существует.** `RFSRecursiveFamilyV2Writer` создаёт SPLIT/LEAF/REF/DOMAIN_REF, identity/transpose_2d и exact XOR residual; Safetensors path использует disk-backed mmap spool. Поддерживается один snapshot/version. Exact candidate-cost search имеет бюджет 100 000 probes / 4 GiB cumulative residual raw bytes на build, поэтому shortlist может быть усечён. Build report сверяет header + manifest + payload + footer. Код не проходил runtime acceptance.
 
-**F3 — RFSRF2 Region Reader prototype существует; bounded working set ещё не доказан.** Reader поддерживает region decode, dependency/DAG validation, row-major tiles, LRU raw-byte cache и optional `max_output_bytes` preflight для `read_region_bytes()`, `read_region()` и `read_tensor()`. RFSRF2 single-LEAF encoded/raw size ограничен `leaf_bytes`; LRU ограничивает только retained decoded LEAF bytes. Это не process-wide peak-RAM cap: in-flight inflate/transform buffers и graph intermediates учитываются отдельно. Peak memory и read amplification ещё не измерялись.
+**F3 — RFSRF2 Region Reader prototype существует; runtime acceptance остаётся открытым.** Reader поддерживает region decode, dependency/DAG validation, row-major tiles, LRU raw-byte cache, optional `max_output_bytes` и новый optional `max_working_bytes` preflight. `estimate_region_working_bytes()` консервативно моделирует explicit buffers для LEAF, XOR, DOMAIN_REF/transpose/residual и SPLIT; учитывает cache reservation и дополнительную NumPy output copy для array API. Вставка LRU вытесняет до добавления; `clear_cache()` и `close()` освобождают retained leaves. RFSRF2 single-LEAF encoded/raw size ограничен `leaf_bytes`. Admission estimate — не process-wide RSS hard cap: Python/native allocator overhead и zlib/NumPy workspaces исключены. OS-level peak RAM и read amplification пока не измерялись.
 
 **F4 — CPU reference compute prototype существует изолированно.** `rfs2/fractal_approx.py` содержит descriptor/validator, fitters AFFINE_ONLY/LOW_RANK/SPARSE/QUANTIZED_DENSE, L1 decoder, L2 CPU reference operators, grouped source@X reuse и per-block selector. F4 не интегрирован с физическим RFSRF3 Reader/Writer; operator-error на calibration inputs и network-level propagation не закрыты. Это reference loops, не optimized CPU kernels.
 
@@ -457,8 +457,8 @@ RFS2 — архитектура. .rfs2, .rfsrf и .rfsrec — разные ар�
 
 ### Ближайшая последовательность
 
-1. Продолжить закрытие **F3**: статически определить и ограничить временные allocations при nested DOMAIN_REF / XOR / transpose / SPLIT decode; сохранить раздельные бюджеты cache, output region и in-flight workset.
-2. После завершения статического memory contract подготовить отдельный acceptance plan для F3: exact region parity, read amplification, cache behavior и peak host RAM. Исполнение остаётся запрещённым до отдельного разрешения владельца проекта.
+1. Продолжить закрытие **F3**: статически расширить cost model на межоперационные/параллельные reads и подтвердить, что admission estimate консервативен для всех поддерживаемых graph paths. Не называть его hard RSS cap.
+2. Подготовить acceptance plan для F3: exact region parity, read amplification, cache behavior и OS-level peak host RAM. Исполнение остаётся запрещённым до отдельного разрешения владельца проекта.
 3. Затем двигаться к **F4 integration**: связать CPU operators с физическим representation contract, не смешивая lossless RFSRF2 и controlled-loss RFSRF3.
 4. **F5 GPU** не начинать, пока CPU semantics, working-set accounting и fallback не будут определены.
 5. F6 и F7 строить поверх одного representation/capability/cost contract, без отдельной параллельной Fractal Engine.
