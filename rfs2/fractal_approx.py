@@ -7,9 +7,10 @@ All numeric payloads are supplied as arrays resolved by the future graph reader.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -1670,3 +1671,217 @@ def fit_quantized_dense_approximation(
         max_payload_bytes=max_payload_bytes,
     )
     return descriptor, payloads
+
+
+def select_approximate_candidate(
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    shape: Sequence[int],
+    dtype: str,
+    exact_leaf_total_bytes: int,
+    batch_size: int = 1,
+    storage_weight: float = 1.0,
+    flops_weight: float = 0.0,
+    scratch_weight: float = 0.0,
+    baseline_scratch_bytes: int | None = None,
+    graph_reference_overhead_bytes: int = 96,
+    payload_record_overhead_bytes: int = 16,
+    max_payload_bytes: int = 128 * 1024 * 1024,
+    max_relative_l2: float | None = None,
+) -> dict[str, Any]:
+    """Select one approved F4 candidate against an exact-LEAF fallback.
+
+    Each candidate is a mapping:
+      {"candidate_id": str, "descriptor": Mapping, "payloads": Mapping,
+       "source_anchor_bytes": int = 0}
+
+    The estimate includes descriptor JSON, referenced payload bytes, record
+    overhead and any newly materialized source anchor. It is an incremental
+    per-block estimate, not a full RFSRF3 archive-size calculation: shared
+    graph metadata, index growth and global source lifetimes are not modeled.
+    FLOPs are analytical estimates; latency is deliberately not estimated.
+    """
+    matrix_shape = _shape(shape, "shape")
+    dtype_name = str(dtype).upper()
+    if dtype_name not in _OUTPUT_DTYPES:
+        raise ValueError(f"Unsupported planner dtype: {dtype!r}")
+    _positive_int(exact_leaf_total_bytes, "exact_leaf_total_bytes")
+    _positive_int(batch_size, "batch_size")
+    _positive_int(graph_reference_overhead_bytes, "graph_reference_overhead_bytes")
+    _positive_int(payload_record_overhead_bytes, "payload_record_overhead_bytes")
+    _positive_int(max_payload_bytes, "max_payload_bytes")
+
+    weights = {
+        "storage": _finite_number(storage_weight, "storage_weight"),
+        "flops": _finite_number(flops_weight, "flops_weight"),
+        "scratch": _finite_number(scratch_weight, "scratch_weight"),
+    }
+    if any(value < 0 for value in weights.values()) or not any(weights.values()):
+        raise ValueError("Planner objective weights must be non-negative and not all zero")
+    if max_relative_l2 is not None:
+        max_relative_l2 = _finite_number(max_relative_l2, "max_relative_l2")
+        if max_relative_l2 < 0:
+            raise ValueError("max_relative_l2 must be non-negative")
+
+    itemsize = {"F16": 2, "BF16": 2, "F32": 4, "F64": 8}[dtype_name]
+    compute_itemsize = 8 if dtype_name == "F64" else 4
+    rows, columns = matrix_shape
+    logical_tensor_bytes = rows * columns * itemsize
+    output_bytes = rows * batch_size * compute_itemsize
+    source_compute_bytes = rows * columns * compute_itemsize
+    baseline_flops = 2 * rows * columns * batch_size
+    if baseline_scratch_bytes is None:
+        baseline_scratch_bytes = logical_tensor_bytes + output_bytes
+    else:
+        _positive_int(baseline_scratch_bytes, "baseline_scratch_bytes")
+    baseline_score = (
+        weights["storage"]
+        + weights["flops"]
+        + weights["scratch"]
+    )
+
+    reports: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for candidate in candidates:
+        candidate_map = _require_mapping(candidate, "candidate")
+        candidate_id = candidate_map.get("candidate_id")
+        if not isinstance(candidate_id, str) or not candidate_id:
+            raise ValueError("Each candidate requires a non-empty candidate_id")
+        if candidate_id in seen_ids:
+            raise ValueError(f"Duplicate candidate_id: {candidate_id!r}")
+        seen_ids.add(candidate_id)
+
+        descriptor = _require_mapping(candidate_map.get("descriptor"), "candidate.descriptor")
+        payloads = _require_mapping(candidate_map.get("payloads"), "candidate.payloads")
+        raw_anchor_bytes = candidate_map.get("source_anchor_bytes", 0)
+        if (isinstance(raw_anchor_bytes, bool) or not isinstance(raw_anchor_bytes, int)
+                or raw_anchor_bytes < 0):
+            raise ValueError("source_anchor_bytes must be a non-negative integer")
+
+        try:
+            candidate_shape, candidate_dtype = validate_approximate_descriptor(
+                descriptor, payloads, max_payload_bytes=max_payload_bytes
+            )
+            if candidate_shape != matrix_shape or candidate_dtype != dtype_name:
+                raise ValueError("Candidate shape/dtype does not match planner target")
+            relative_l2 = float(descriptor["error"]["relative_l2"])
+            if max_relative_l2 is not None and relative_l2 > max_relative_l2:
+                raise ValueError(
+                    f"relative_l2 {relative_l2} exceeds planner max_relative_l2={max_relative_l2}"
+                )
+
+            descriptor_bytes = len(json.dumps(
+                dict(descriptor),
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+                allow_nan=False,
+            ).encode("utf-8"))
+            payload_bytes = sum(int(value.nbytes) for value in payloads.values())
+            payload_record_bytes = len(payloads) * payload_record_overhead_bytes
+            total_storage_bytes = (
+                descriptor_bytes
+                + payload_bytes
+                + payload_record_bytes
+                + graph_reference_overhead_bytes
+                + raw_anchor_bytes
+            )
+
+            profile = str(descriptor["profile"])
+            residual = descriptor["residual"]
+            residual_flops = 0
+            dequant_ops = 0
+            residual_scratch_bytes = 0
+            if profile == "LOW_RANK":
+                rank = int(residual["rank"])
+                residual_flops = 2 * rank * (rows + columns) * batch_size
+                residual_scratch_bytes = (
+                    rank * batch_size * compute_itemsize
+                    + batch_size * compute_itemsize
+                )
+            elif profile == "SPARSE":
+                nnz = int(residual["nnz"])
+                residual_flops = 2 * nnz * batch_size
+                residual_scratch_bytes = batch_size * compute_itemsize
+            elif profile == "QUANTIZED_DENSE":
+                residual_flops = 2 * rows * columns * batch_size
+                dequant_ops = rows * columns
+                residual_scratch_bytes = (
+                    columns * compute_itemsize
+                    + batch_size * compute_itemsize
+                    + int(payloads[residual["scales_key"]].nbytes)
+                )
+            elif profile != "AFFINE_ONLY":
+                raise ValueError(f"Unsupported planner profile: {profile!r}")
+
+            affine_scratch_bytes = (
+                2 * batch_size * compute_itemsize
+                if descriptor["affine"]["bias_mode"] in ("scalar", "output_channel")
+                else 0
+            )
+            scratch_bytes = (
+                source_compute_bytes
+                + output_bytes
+                + max(affine_scratch_bytes, residual_scratch_bytes)
+            )
+            total_flops = baseline_flops + residual_flops
+            score_components = {
+                "storage": weights["storage"] * total_storage_bytes / exact_leaf_total_bytes,
+                "flops": weights["flops"] * total_flops / baseline_flops,
+                "scratch": weights["scratch"] * scratch_bytes / baseline_scratch_bytes,
+            }
+            score = sum(score_components.values())
+            reports.append({
+                "candidate_id": candidate_id,
+                "profile": profile,
+                "accepted": True,
+                "descriptor_json_bytes": descriptor_bytes,
+                "payload_bytes": payload_bytes,
+                "payload_record_bytes": payload_record_bytes,
+                "graph_reference_overhead_bytes": graph_reference_overhead_bytes,
+                "source_anchor_bytes": raw_anchor_bytes,
+                "estimated_total_storage_bytes": total_storage_bytes,
+                "storage_savings_vs_exact_bytes": exact_leaf_total_bytes - total_storage_bytes,
+                "relative_l2": relative_l2,
+                "source_matmul_flops_estimate": baseline_flops,
+                "residual_flops_estimate": residual_flops,
+                "dequant_multiply_ops_estimate": dequant_ops,
+                "total_flops_estimate": total_flops,
+                "scratch_bytes_estimate": scratch_bytes,
+                "normalized_score_components": score_components,
+                "objective_score": score,
+            })
+        except (ValueError, TypeError, KeyError, MemoryError, OverflowError) as exc:
+            reports.append({
+                "candidate_id": candidate_id,
+                "accepted": False,
+                "rejection_reason": str(exc),
+            })
+
+    eligible = [report for report in reports if report["accepted"]]
+    eligible.sort(key=lambda report: (
+        report["objective_score"],
+        report["estimated_total_storage_bytes"],
+        report["total_flops_estimate"],
+        report["profile"],
+        report["candidate_id"],
+    ))
+    selected = eligible[0] if eligible and eligible[0]["objective_score"] < baseline_score else None
+    return {
+        "schema": "RFSRF3_BLOCK_PLAN_V1",
+        "selection": "APPROXIMATE" if selected is not None else "EXACT_LEAF",
+        "selected_candidate_id": selected["candidate_id"] if selected is not None else None,
+        "baseline": {
+            "profile": "EXACT_LEAF",
+            "total_storage_bytes": exact_leaf_total_bytes,
+            "logical_tensor_bytes": logical_tensor_bytes,
+            "flops_estimate": baseline_flops,
+            "scratch_bytes_estimate": baseline_scratch_bytes,
+            "objective_score": baseline_score,
+        },
+        "objective_weights": weights,
+        "batch_size": batch_size,
+        "latency_model": "NOT_ESTIMATED",
+        "global_graph_costs": "NOT_INCLUDED",
+        "candidates": reports,
+    }
