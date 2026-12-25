@@ -59,23 +59,21 @@ def _shape(value: Any, label: str) -> tuple[int, int]:
     return int(value[0]), int(value[1])
 
 
-def _canonical_source(source: np.ndarray, dtype_name: str) -> tuple[np.ndarray, bytes]:
+def _canonical_source(source: np.ndarray, dtype_name: str) -> np.ndarray:
     value = np.asarray(source)
     if dtype_name == "BF16":
         if value.dtype.kind != "u" or value.dtype.itemsize != 2:
             raise TypeError("BF16 source must be supplied as uint16 bit patterns")
-        canonical = np.ascontiguousarray(value.astype(np.dtype("<u2"), copy=False))
-    else:
-        dtype_map = {
-            "F16": np.dtype("<f2"),
-            "F32": np.dtype("<f4"),
-            "F64": np.dtype("<f8"),
-        }
-        expected = dtype_map[dtype_name]
-        if value.dtype.kind != "f" or value.dtype.itemsize != expected.itemsize:
-            raise TypeError(f"{dtype_name} source must use a {expected.itemsize}-byte floating dtype")
-        canonical = np.ascontiguousarray(value.astype(expected, copy=False))
-    return canonical, canonical.tobytes(order="C")
+        return np.ascontiguousarray(value.astype(np.dtype("<u2"), copy=False))
+    dtype_map = {
+        "F16": np.dtype("<f2"),
+        "F32": np.dtype("<f4"),
+        "F64": np.dtype("<f8"),
+    }
+    expected = dtype_map[dtype_name]
+    if value.dtype.kind != "f" or value.dtype.itemsize != expected.itemsize:
+        raise TypeError(f"{dtype_name} source must use a {expected.itemsize}-byte floating dtype")
+    return np.ascontiguousarray(value.astype(expected, copy=False))
 
 
 def _to_compute(array: np.ndarray, dtype_name: str) -> np.ndarray:
@@ -359,6 +357,9 @@ def decode_approximate_block(
     source: np.ndarray,
     descriptor: Mapping[str, Any],
     payloads: Mapping[str, np.ndarray],
+    *,
+    max_output_bytes: int = 64 * 1024 * 1024,
+    max_payload_bytes: int = 128 * 1024 * 1024,
 ) -> np.ndarray:
     """Decode one approved RFSRF3 approximate matrix block on CPU.
 
@@ -367,14 +368,51 @@ def decode_approximate_block(
     not needed and is not reconstructed. The error metadata is checked for
     internal consistency but cannot be independently re-measured here.
     """
+    for limit_name, limit in (
+        ("max_output_bytes", max_output_bytes),
+        ("max_payload_bytes", max_payload_bytes),
+    ):
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError(f"{limit_name} must be a positive integer")
     shape, dtype_name = validate_approximate_descriptor(descriptor, payloads)
+    itemsize = {"F16": 2, "BF16": 2, "F32": 4, "F64": 8}[dtype_name]
+    output_bytes = math.prod(shape) * itemsize
+    if output_bytes > max_output_bytes:
+        raise MemoryError(
+            f"Approximate output block requires {output_bytes} bytes; "
+            f"max_output_bytes={max_output_bytes}"
+        )
+
     source_meta = descriptor["source"]
     source_array = np.asarray(source)
     if tuple(source_array.shape) != tuple(source_meta["shape"]):
         raise ValueError("Source array shape does not match approximate descriptor")
-    canonical_source, source_bytes = _canonical_source(source_array, dtype_name)
-    if hashlib.sha256(source_bytes).hexdigest() != source_meta["sha256"]:
+    canonical_source = _canonical_source(source_array, dtype_name)
+    source_digest = hashlib.sha256(
+        memoryview(canonical_source).cast("B")
+    ).hexdigest()
+    if source_digest != source_meta["sha256"]:
         raise ValueError("Approximate source SHA-256 mismatch")
+
+    affine = descriptor["affine"]
+    residual = descriptor["residual"]
+    referenced_keys: set[str] = set()
+    if affine["bias_mode"] == "output_channel":
+        referenced_keys.add(affine["bias_key"])
+    if residual["kind"] == "low_rank":
+        referenced_keys.update((residual["u_key"], residual["v_key"]))
+    elif residual["kind"] == "sparse_coo":
+        referenced_keys.update((
+            residual["rows_key"], residual["cols_key"], residual["values_key"]
+        ))
+    elif residual["kind"] == "quantized_dense":
+        referenced_keys.update((residual["values_key"], residual["scales_key"]))
+    payload_total_bytes = sum(int(payloads[key].nbytes) for key in referenced_keys)
+    if payload_total_bytes > max_payload_bytes:
+        raise MemoryError(
+            f"Approximate residual payload requires {payload_total_bytes} bytes; "
+            f"max_payload_bytes={max_payload_bytes}"
+        )
 
     compute_dtype = np.float64 if dtype_name == "F64" else np.float32
     source_values = _to_compute(canonical_source, dtype_name)
@@ -386,7 +424,6 @@ def decode_approximate_block(
     else:
         base = source_values
     base = np.asarray(base, dtype=compute_dtype)
-    affine = descriptor["affine"]
     scale = compute_dtype(_finite_number(affine["scale"], "affine.scale"))
     reconstructed = np.asarray(base * scale, dtype=compute_dtype).copy()
 
@@ -401,7 +438,6 @@ def decode_approximate_block(
             raise ValueError("Output-channel bias contains non-finite values")
         reconstructed += bias_values.reshape(shape[0], 1)
 
-    residual = descriptor["residual"]
     residual_kind = residual["kind"]
     if residual_kind == "low_rank":
         u = np.asarray(_payload(payloads, residual["u_key"], "residual.u_key"), dtype=compute_dtype)
@@ -449,6 +485,9 @@ def decode_approximate_block(
         if not isinstance(expected_digest, str) or not _HEX_SHA256.fullmatch(expected_digest):
             raise ValueError("reconstructed_sha256 must be a lowercase SHA-256 digest")
         canonical_output = np.ascontiguousarray(output)
-        if hashlib.sha256(canonical_output.tobytes(order="C")).hexdigest() != expected_digest:
+        output_digest = hashlib.sha256(
+            memoryview(canonical_output).cast("B")
+        ).hexdigest()
+        if output_digest != expected_digest:
             raise ValueError("Approximate reconstructed SHA-256 mismatch")
     return output
