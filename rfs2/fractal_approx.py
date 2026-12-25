@@ -1156,3 +1156,295 @@ def fit_low_rank_approximation(
         max_payload_bytes=max_payload_bytes,
     )
     return descriptor, payloads
+
+
+def fit_affine_only_approximation(
+    source: np.ndarray,
+    target: np.ndarray,
+    *,
+    dtype: str,
+    transform: str = "identity",
+    bias_mode: str = "output_channel",
+    error_budget: float = 0.01,
+    max_input_bytes: int = 128 * 1024 * 1024,
+    max_output_bytes: int = 64 * 1024 * 1024,
+    max_payload_bytes: int = 128 * 1024 * 1024,
+) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    """Fit one affine-only candidate; reject it unless post-rounding error passes."""
+    error_budget = _finite_number(error_budget, "error_budget")
+    if error_budget < 0:
+        raise ValueError("error_budget must be non-negative")
+    (
+        dtype_name, canonical_source, canonical_target, shape, base,
+        target_compute, factor_dtype, _factor_numpy_dtype,
+    ) = _prepare_fit_inputs(
+        source, target, dtype, transform, max_input_bytes, max_output_bytes
+    )
+    affine, residual, payloads = _fit_affine_base(
+        base, target_compute, dtype_name, bias_mode
+    )
+    descriptor = _new_approximate_descriptor(
+        dtype_name,
+        shape,
+        canonical_source,
+        canonical_target,
+        transform,
+        affine,
+        {"kind": "none"},
+        error_budget,
+        "AFFINE_ONLY",
+    )
+    if sum(int(value.nbytes) for value in payloads.values()) > max_payload_bytes:
+        raise MemoryError("AFFINE_ONLY payloads exceed max_payload_bytes")
+    descriptor = _complete_approximate_candidate(
+        descriptor,
+        payloads,
+        canonical_source,
+        canonical_target,
+        dtype_name,
+        error_budget,
+        max_output_bytes=max_output_bytes,
+        max_payload_bytes=max_payload_bytes,
+    )
+    return descriptor, payloads
+
+
+def fit_sparse_approximation(
+    source: np.ndarray,
+    target: np.ndarray,
+    max_nnz: int,
+    *,
+    dtype: str,
+    transform: str = "identity",
+    bias_mode: str = "output_channel",
+    error_budget: float = 0.01,
+    max_input_bytes: int = 128 * 1024 * 1024,
+    max_output_bytes: int = 64 * 1024 * 1024,
+    max_payload_bytes: int = 128 * 1024 * 1024,
+) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    """Fit an affine-plus-sparse-COO candidate with a caller-supplied nnz cap."""
+    if isinstance(max_nnz, bool) or not isinstance(max_nnz, int) or max_nnz < 0:
+        raise ValueError("max_nnz must be a non-negative integer")
+    error_budget = _finite_number(error_budget, "error_budget")
+    if error_budget < 0:
+        raise ValueError("error_budget must be non-negative")
+    (
+        dtype_name, canonical_source, canonical_target, shape, base,
+        target_compute, factor_dtype, factor_numpy_dtype,
+    ) = _prepare_fit_inputs(
+        source, target, dtype, transform, max_input_bytes, max_output_bytes
+    )
+    element_count = math.prod(shape)
+    if max_nnz > element_count:
+        raise ValueError("max_nnz must not exceed the number of target elements")
+    affine, residual, payloads = _fit_affine_base(
+        base, target_compute, dtype_name, bias_mode
+    )
+
+    flat_residual = residual.reshape(-1)
+    nonzero_indices = np.flatnonzero(flat_residual != 0.0)
+    if nonzero_indices.size > max_nnz:
+        ranked = np.lexsort((
+            nonzero_indices,
+            -np.abs(flat_residual[nonzero_indices]),
+        ))
+        selected = nonzero_indices[ranked[:max_nnz]]
+    else:
+        selected = nonzero_indices
+    selected = np.sort(selected)
+
+    values = np.asarray(flat_residual[selected], dtype=factor_numpy_dtype)
+    if not np.isfinite(values).all():
+        raise FloatingPointError("Sparse residual values are not finite in storage dtype")
+    nonzero_after_cast = values != 0
+    selected = selected[nonzero_after_cast]
+    values = np.ascontiguousarray(values[nonzero_after_cast])
+
+    max_index = max(shape[0] - 1, shape[1] - 1)
+    index_dtype = "I32" if max_index <= np.iinfo(np.int32).max else "I64"
+    index_numpy_dtype = np.dtype("<i4" if index_dtype == "I32" else "<i8")
+    rows = np.ascontiguousarray(selected // shape[1], dtype=index_numpy_dtype)
+    cols = np.ascontiguousarray(selected % shape[1], dtype=index_numpy_dtype)
+    payloads.update({
+        "rows": rows,
+        "cols": cols,
+        "values": values,
+    })
+    payload_total_bytes = sum(int(value.nbytes) for value in payloads.values())
+    if payload_total_bytes > max_payload_bytes:
+        raise MemoryError(
+            f"SPARSE payloads require {payload_total_bytes} bytes; "
+            f"max_payload_bytes={max_payload_bytes}"
+        )
+
+    descriptor = _new_approximate_descriptor(
+        dtype_name,
+        shape,
+        canonical_source,
+        canonical_target,
+        transform,
+        affine,
+        {
+            "kind": "sparse_coo",
+            "nnz": int(values.size),
+            "rows_key": "rows",
+            "cols_key": "cols",
+            "values_key": "values",
+            "index_dtype": index_dtype,
+            "value_dtype": factor_dtype,
+        },
+        error_budget,
+        "SPARSE",
+    )
+    descriptor = _complete_approximate_candidate(
+        descriptor,
+        payloads,
+        canonical_source,
+        canonical_target,
+        dtype_name,
+        error_budget,
+        max_output_bytes=max_output_bytes,
+        max_payload_bytes=max_payload_bytes,
+    )
+    return descriptor, payloads
+
+
+def fit_quantized_dense_approximation(
+    source: np.ndarray,
+    target: np.ndarray,
+    *,
+    dtype: str,
+    transform: str = "identity",
+    bias_mode: str = "output_channel",
+    group_axis: int | None = None,
+    group_size: int | None = None,
+    error_budget: float = 0.01,
+    max_input_bytes: int = 128 * 1024 * 1024,
+    max_output_bytes: int = 64 * 1024 * 1024,
+    max_payload_bytes: int = 128 * 1024 * 1024,
+) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    """Fit an affine-plus-symmetric-INT8 dense residual candidate."""
+    error_budget = _finite_number(error_budget, "error_budget")
+    if error_budget < 0:
+        raise ValueError("error_budget must be non-negative")
+    if group_axis is None:
+        if group_size is not None:
+            raise ValueError("group_size must be None for per-tensor quantization")
+    else:
+        if (isinstance(group_axis, bool) or not isinstance(group_axis, int)
+                or group_axis not in (0, 1)):
+            raise ValueError("group_axis must be null, 0 or 1")
+        _positive_int(group_size, "group_size")
+
+    (
+        dtype_name, canonical_source, canonical_target, shape, base,
+        target_compute, factor_dtype, factor_numpy_dtype,
+    ) = _prepare_fit_inputs(
+        source, target, dtype, transform, max_input_bytes, max_output_bytes
+    )
+    affine, residual, payloads = _fit_affine_base(
+        base, target_compute, dtype_name, bias_mode
+    )
+    compute_dtype = np.float64 if dtype_name == "F64" else np.float32
+    residual_values = np.asarray(residual, dtype=compute_dtype)
+    if not np.isfinite(residual_values).all():
+        raise FloatingPointError("Quantized residual is not finite in accumulator dtype")
+
+    scale_dtype = factor_dtype
+    scale_numpy_dtype = factor_numpy_dtype
+    if group_axis is None:
+        max_abs = float(np.max(np.abs(residual_values)))
+        scale_value = max(
+            max_abs / 127.0 if max_abs > 0.0 else 1.0,
+            float(np.finfo(scale_numpy_dtype).tiny),
+        )
+        scales = np.asarray([scale_value], dtype=scale_numpy_dtype)
+        scale_map: np.ndarray | float = compute_dtype(scales[0])
+    else:
+        assert group_size is not None
+        group_count = math.ceil(shape[group_axis] / group_size)
+        scales = np.empty((group_count,), dtype=scale_numpy_dtype)
+        for group_index in range(group_count):
+            start = group_index * group_size
+            stop = min(shape[group_axis], start + group_size)
+            if group_axis == 0:
+                group_values = residual_values[start:stop, :]
+            else:
+                group_values = residual_values[:, start:stop]
+            max_abs = float(np.max(np.abs(group_values)))
+            scale_value = max(
+                max_abs / 127.0 if max_abs > 0.0 else 1.0,
+                float(np.finfo(scale_numpy_dtype).tiny),
+            )
+            scales[group_index] = scale_value
+        if not np.isfinite(scales).all() or np.any(scales <= 0):
+            raise FloatingPointError("Quantization scales are not representable")
+        scale_values = scales.astype(compute_dtype)
+        if not np.isfinite(scale_values).all() or np.any(scale_values <= 0):
+            raise FloatingPointError("Quantization scales are not representable in accumulator dtype")
+        scale_map = np.repeat(scale_values, group_size)[:shape[group_axis]]
+        if group_axis == 0:
+            scale_map = scale_map.reshape(shape[0], 1)
+        else:
+            scale_map = scale_map.reshape(1, shape[1])
+
+    if group_axis is None:
+        if not np.isfinite(scales).all() or np.any(scales <= 0):
+            raise FloatingPointError("Quantization scale is not representable")
+        scale_values = scales.astype(compute_dtype)
+        if not np.isfinite(scale_values).all() or np.any(scale_values <= 0):
+            raise FloatingPointError("Quantization scale is not representable in accumulator dtype")
+        quant_scale: np.ndarray | float = compute_dtype(scale_values[0])
+    else:
+        quant_scale = scale_map
+
+    quantized = np.clip(
+        np.rint(residual_values / quant_scale),
+        -127,
+        127,
+    ).astype(np.int8)
+    scales = np.ascontiguousarray(scales, dtype=scale_numpy_dtype)
+    payloads.update({
+        "q": np.ascontiguousarray(quantized),
+        "scales": scales,
+    })
+    payload_total_bytes = sum(int(value.nbytes) for value in payloads.values())
+    if payload_total_bytes > max_payload_bytes:
+        raise MemoryError(
+            f"QUANTIZED_DENSE payloads require {payload_total_bytes} bytes; "
+            f"max_payload_bytes={max_payload_bytes}"
+        )
+
+    residual_descriptor: dict[str, Any] = {
+        "kind": "quantized_dense",
+        "bits": 8,
+        "signed": True,
+        "zero_point": 0,
+        "values_key": "q",
+        "scales_key": "scales",
+        "scale_dtype": scale_dtype,
+        "group_axis": group_axis,
+        "group_size": group_size,
+    }
+    descriptor = _new_approximate_descriptor(
+        dtype_name,
+        shape,
+        canonical_source,
+        canonical_target,
+        transform,
+        affine,
+        residual_descriptor,
+        error_budget,
+        "QUANTIZED_DENSE",
+    )
+    descriptor = _complete_approximate_candidate(
+        descriptor,
+        payloads,
+        canonical_source,
+        canonical_target,
+        dtype_name,
+        error_budget,
+        max_output_bytes=max_output_bytes,
+        max_payload_bytes=max_payload_bytes,
+    )
+    return descriptor, payloads
