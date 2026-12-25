@@ -30,7 +30,6 @@ _DISCOVERY_EXPORTS = {
 _APPROX_EXPORTS = {
     "apply_approximate_linear",
     "apply_approximate_linear_group",
-    "apply_approximate_linear_group",
     "fit_affine_only_approximation",
     "fit_low_rank_approximation",
     "fit_quantized_dense_approximation",
@@ -81,6 +80,7 @@ __all__ = [
     "select_approximate_candidate",
     "decode_approximate_block",
     "validate_approximate_descriptor",
+    "apply_approximate_linear_group",
 ]
 
 __version__ = "2.0.6-w15.6-transformers-parity"
