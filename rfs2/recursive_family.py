@@ -2176,6 +2176,11 @@ class RFSRecursiveFamilyReader:
                     raise ValueError(f"Invalid leaf CRC32 in node {node_id}")
                 if storage == "raw" and stored != raw_size:
                     raise ValueError(f"Raw leaf stored_size mismatch in node {node_id}")
+                if (self.format_version == 2 and storage == "deflate"
+                        and stored >= raw_size):
+                    raise ValueError(
+                        f"RFSRF2 deflate leaf must be smaller than raw_size in node {node_id}"
+                    )
                 if self.format_version == 2:
                     leaf_payload_ranges.append((offset, offset + stored, node_id))
             elif op == "split":
@@ -2544,6 +2549,19 @@ class RFSRecursiveFamilyReader:
                 self._cache_size -= len(evicted)
         return raw
 
+    def cache_info(self) -> dict[str, int | str]:
+        """Return exact LRU accounting for retained decoded LEAF raw bytes.
+
+        This excludes Python object overhead, in-flight encoded/decoded buffers,
+        region/intermediate arrays, manifest objects and process/runtime memory.
+        """
+        return {
+            "policy": "decoded_leaf_raw_bytes",
+            "limit_bytes": self.cache_limit,
+            "current_bytes": self._cache_size,
+            "entries": len(self._cache),
+        }
+
     @staticmethod
     def _clip_bounds(
         bounds: tuple[tuple[int, int], ...], shape: tuple[int, ...]
@@ -2811,6 +2829,7 @@ class RFSRecursiveFamilyReader:
             "payload_bytes": self.manifest["payload_bytes"],
             "footer_sha256_verified_on_open": self._footer_verified,
             "reader_stats": dict(self.stats),
+            "leaf_cache": self.cache_info(),
         }
 
     def reset_stats(self) -> None:
@@ -2897,6 +2916,7 @@ class RFSRecursiveFamilyRuntime:
             "weight": desc,
             "bias": bias_name,
             "graph_reader_stats": dict(reader.stats),
+            "graph_reader_cache": reader.cache_info(),
             **stream_stats,
         }
 
