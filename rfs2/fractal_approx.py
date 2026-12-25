@@ -878,6 +878,10 @@ def apply_approximate_linear(
 
     if not np.isfinite(output).all():
         raise FloatingPointError("Structured linear output became non-finite")
+    affine_offset_ops = (
+        shape[1] * batch + 2 * shape[0] * batch
+        if affine["bias_mode"] in ("scalar", "output_channel") else 0
+    )
     return output, {
         "profile": profile,
         "execution": "L2_CPU_REFERENCE",
@@ -885,6 +889,7 @@ def apply_approximate_linear(
         "output_shape": [shape[0], batch],
         "compute_dtype": "F64" if dtype_name == "F64" else "F32",
         "source_matmul_flops_estimate": 2 * shape[0] * shape[1] * batch,
+        "affine_offset_ops_estimate": affine_offset_ops,
         "low_rank_flops_estimate": (
             2 * rank * (shape[0] + shape[1]) * batch
             if profile == "LOW_RANK" else 0
@@ -897,6 +902,16 @@ def apply_approximate_linear(
             if profile == "QUANTIZED_DENSE" else 0
         ),
         "quantized_dequant_multiply_ops_estimate": quantized_dequant_ops,
+        "total_arithmetic_ops_estimate": (
+            2 * shape[0] * shape[1] * batch
+            + affine_offset_ops
+            + (
+                2 * rank * (shape[0] + shape[1]) * batch
+                if profile == "LOW_RANK" else
+                2 * sparse_nnz * batch if profile == "SPARSE" else
+                2 * shape[0] * shape[1] * batch if profile == "QUANTIZED_DENSE" else 0
+            )
+        ),
         "result_bytes": result_bytes,
         "scratch_budget_bytes": max_scratch_bytes,
         "scratch_peak_estimate_bytes": scratch_peak_bytes,
@@ -1803,6 +1818,11 @@ def select_approximate_candidate(
             residual_flops = 0
             dequant_ops = 0
             residual_scratch_bytes = 0
+            affine_offset_ops = (
+                columns * batch_size + 2 * rows * batch_size
+                if descriptor["affine"]["bias_mode"] in ("scalar", "output_channel")
+                else 0
+            )
             if profile == "LOW_RANK":
                 rank = int(residual["rank"])
                 residual_flops = 2 * rank * (rows + columns) * batch_size
@@ -1835,7 +1855,7 @@ def select_approximate_candidate(
                 + output_bytes
                 + max(affine_scratch_bytes, residual_scratch_bytes)
             )
-            total_flops = baseline_flops + residual_flops
+            total_flops = baseline_flops + affine_offset_ops + residual_flops
             score_components = {
                 "storage": weights["storage"] * total_storage_bytes / exact_leaf_total_bytes,
                 "flops": weights["flops"] * total_flops / baseline_flops,
@@ -1855,6 +1875,7 @@ def select_approximate_candidate(
                 "storage_savings_vs_exact_bytes": exact_leaf_total_bytes - total_storage_bytes,
                 "relative_l2": relative_l2,
                 "source_matmul_flops_estimate": baseline_flops,
+                "affine_offset_ops_estimate": affine_offset_ops,
                 "residual_flops_estimate": residual_flops,
                 "dequant_multiply_ops_estimate": dequant_ops,
                 "total_flops_estimate": total_flops,
