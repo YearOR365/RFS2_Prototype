@@ -1692,6 +1692,14 @@ class RFSRecursiveFamilyReader:
                 raise ValueError(f"Tensor byte-size mismatch in manifest for {name}")
             roots = tensor.get("roots", {})
             hashes = tensor.get("sha256", {})
+            if not isinstance(roots, dict) or not isinstance(hashes, dict):
+                raise ValueError(f"Tensor roots/SHA descriptors must be objects for {name}")
+            if self.format_version == 2:
+                expected_versions = set(self.versions)
+                if set(roots) != expected_versions or set(hashes) != expected_versions:
+                    raise ValueError(
+                        f"RFSRF2 tensor roots and hashes must exactly cover versions for {name}"
+                    )
             for version in self.versions:
                 root = roots.get(version)
                 if root not in self.nodes:
