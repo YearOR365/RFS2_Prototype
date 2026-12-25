@@ -226,7 +226,7 @@ RFSRF3 должен:
 | `nonfinite_policy` | `REJECT` |
 | `profile` | один из AFFINE_ONLY / LOW_RANK / SPARSE / QUANTIZED_DENSE |
 
-`source` содержит `shape`, `transform` (identity/transpose_2d) и lowercase `sha256` исходных canonical little-endian bytes. Верхнеуровневый `target_sha256` фиксирует bytes оригинального target, по которому encoder получил error metrics; decoder не может проверить его без оригинального target. `affine` содержит finite scalar `scale` и `bias_mode`:
+`source` содержит `shape`, `transform` (identity/transpose_2d) и lowercase `sha256` исходных canonical little-endian bytes. В schema v1 source и target обязаны иметь один dtype, объявленный полем `dtype`. Верхнеуровневый `target_sha256` фиксирует bytes оригинального target, по которому encoder получил error metrics; decoder не может проверить его без оригинального target. `affine` содержит finite scalar `scale` и `bias_mode`:
 - `none` — без bias;
 - `scalar` — один scalar offset для всех элементов блока;
 - `output_channel` — payload vector `[m]`, broadcasting по input columns.
@@ -252,7 +252,7 @@ RFSRF3 должен:
 - source SHA-256 проверяется до вычисления; optional reconstructed SHA-256 — после output rounding;
 - decoder не принимает target block, поэтому не может заново измерить относительную ошибку; он только валидирует сериализованное quality attestation.
 
-Это reference implementation для дальнейшей статической интеграции, не RFSRF3 physical Reader/Writer и не performance kernel.
+Это reference implementation для дальнейшей статической интеграции, не RFSRF3 physical Reader/Writer и не performance kernel. По умолчанию decoder ограничивает output block 64 MiB, referenced residual payloads — 128 MiB; пределы можно переопределить явно. BF16 на входе/выходе представлен uint16 bit patterns, а не несуществующим в NumPy native dtype.
 ## 7. Порядок реализации F4
 
 1. **F4.0 — Numeric schema:** residual profile IDs, parameter encodings, error metadata и mode separation.
