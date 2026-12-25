@@ -667,9 +667,10 @@ class FractalPatternDiscoverer:
                 if len(candidates) >= config.max_total_candidates:
                     search_truncated = True
                     break
-                reference_bytes = reference_cache.setdefault(
-                    entry.block.block_id, _reference_size(entry.block, config)
-                )
+                reference_bytes = reference_cache.get(entry.block.block_id)
+                if reference_bytes is None:
+                    reference_bytes = _reference_size(entry.block, config)
+                    reference_cache[entry.block.block_id] = reference_bytes
                 candidate = _make_candidate(
                     target=target,
                     source=entry.block,
@@ -790,9 +791,10 @@ class FractalPatternDiscoverer:
                 if source_raw == target_raw:
                     continue
 
-                reference_bytes = reference_cache.setdefault(
-                    entry.block.block_id, _reference_size(entry.block, config)
-                )
+                reference_bytes = reference_cache.get(entry.block.block_id)
+                if reference_bytes is None:
+                    reference_bytes = _reference_size(entry.block, config)
+                    reference_cache[entry.block.block_id] = reference_bytes
                 xor_delta = _xor_block(np, source_raw, target_raw)
                 _, xor_payload, xor_descriptor = _leaf_codec_estimate(
                     xor_delta,
@@ -1063,10 +1065,10 @@ class FractalPatternDiscoverer:
             "limitations": [
                 "Discovery suggestions are not an encoded graph and must be revalidated by the encoder.",
                 "Input block ordering is a topological source policy; sources must precede targets.",
-                "Approximate candidates are encoder-ineligible until an explicit error budget is supplied.",
+                "Controlled-loss candidates always remain encoder-ineligible in F2; max_relative_l2 controls only their diagnostic quality gate.",
                 "Exact leaf and XOR residual sizes use the current W16 best-leaf helper; approximate FP16/INT8 residuals use zlib estimates, and full archive/index overhead remains estimated.",
                 "Sparse residual density and estimated COO bytes are diagnostics only; no sparse payload is encoded.",
-                "The W16.0 lowrank_patch_probe remains a separate analysis command and is not automatically run by FractalPatternDiscoverer.",
+                "The Discovery API does not invoke W16.0 lowrank_patch_probe; the CLI optionally invokes the existing probe when --lowrank-tensor is supplied.",
                 "A DOMAIN_REF relation does not by itself reduce matrix FLOPs or inference latency.",
                 "Fingerprint search is approximate and may miss candidates; configured limits are reported.",
                 "All discovery source blocks remain addressable until the pass completes; max_total_input_bytes bounds this retained input, not process RSS.",
