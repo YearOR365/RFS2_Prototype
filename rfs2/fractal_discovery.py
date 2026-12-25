@@ -1303,14 +1303,25 @@ def _load_group_mapping(path: Path | None) -> dict[str, str] | None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run read-only Safetensors discovery and persist its JSON report."""
+    """Run read-only multi-checkpoint Safetensors discovery and save its JSON report."""
     parser = argparse.ArgumentParser(
         description="Read-only RFS2 Fractal Core Pattern Discovery"
     )
-    parser.add_argument("--source", required=True, help="Input Safetensors checkpoint")
-    parser.add_argument("--report", required=True, help="JSON report output path")
-    parser.add_argument("--object-id", required=True, help="Stable logical model/object identifier")
-    parser.add_argument("--version-id", required=True, help="Logical source checkpoint version")
+    parser.add_argument(
+        "--source", required=True, action="append",
+        help="Input Safetensors checkpoint; repeat in source-before-target order",
+    )
+    parser.add_argument(
+        "--report", required=True, help="JSON report output path"
+    )
+    parser.add_argument(
+        "--object-id", required=True,
+        help="Stable logical model/object identifier shared by all sources",
+    )
+    parser.add_argument(
+        "--version-id", required=True, action="append",
+        help="Logical version label corresponding to each --source, in the same order",
+    )
     parser.add_argument("--leaf-mib", type=int, default=1)
     parser.add_argument("--max-block-mib", type=int, default=16)
     parser.add_argument("--max-input-mib", type=int, default=1024)
@@ -1330,17 +1341,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--force", action="store_true", help="Replace an existing report")
     args = parser.parse_args(argv)
 
-    source = Path(args.source)
+    sources = [Path(value) for value in args.source]
+    versions = list(args.version_id)
+    if len(sources) != len(versions):
+        raise ValueError("Supply exactly one --version-id for every --source")
+    if len(set(versions)) != len(versions):
+        raise ValueError("version-id labels must be unique within one discovery run")
+    for source in sources:
+        if not source.is_file():
+            raise FileNotFoundError(f"Safetensors checkpoint not found: {source}")
+
     report_path = Path(args.report)
-    if not source.is_file():
-        raise FileNotFoundError(f"Safetensors checkpoint not found: {source}")
-    if source.resolve() == report_path.resolve():
-        raise ValueError("Report path must be different from the source checkpoint")
+    if any(source.resolve() == report_path.resolve() for source in sources):
+        raise ValueError("Report path must be different from every source checkpoint")
     if report_path.exists() and not args.force:
         raise FileExistsError(f"Refusing to overwrite discovery report: {report_path}")
     groups_path = Path(args.groups_json) if args.groups_json else None
-    if groups_path is not None and report_path.resolve() == groups_path.resolve():
-        raise ValueError("Report path must be different from the groups mapping")
+    if groups_path is not None:
+        if report_path.resolve() == groups_path.resolve():
+            raise ValueError("Report path must be different from the groups mapping")
+        if any(source.resolve() == groups_path.resolve() for source in sources):
+            raise ValueError("Groups mapping path must be different from source checkpoints")
     if any(value <= 0 for value in (
         args.leaf_mib, args.max_block_mib, args.max_input_mib, args.max_pair_raw_mib
     )):
@@ -1364,25 +1385,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         include_non_saving=args.include_non_saving,
         cross_group_search=args.cross_group_search,
     )
-    report = discover_fractal_patterns(
-        iter_safetensors_blocks(
-            source,
-            object_id=args.object_id,
-            version_id=args.version_id,
-            leaf_bytes=args.leaf_mib * mib,
-            max_block_bytes=config.max_block_bytes,
-            groups=groups,
-        ),
-        config,
-    )
-    report["source_checkpoint"] = {
-        "file_name": source.name,
-        "file_bytes": source.stat().st_size,
-        "sha256": _checkpoint_sha256(source),
-    }
+
+    def ordered_source_blocks() -> Iterator[FractalBlock]:
+        for source, version_id in zip(sources, versions):
+            yield from iter_safetensors_blocks(
+                source,
+                object_id=args.object_id,
+                version_id=version_id,
+                leaf_bytes=args.leaf_mib * mib,
+                max_block_bytes=config.max_block_bytes,
+                groups=groups,
+            )
+
+    report = discover_fractal_patterns(ordered_source_blocks(), config)
+    report["source_checkpoints"] = [
+        {
+            "version_id": version_id,
+            "file_name": source.name,
+            "file_bytes": source.stat().st_size,
+            "sha256": _checkpoint_sha256(source),
+        }
+        for source, version_id in zip(sources, versions)
+    ]
     report["run"] = {
         "object_id": args.object_id,
-        "version_id": args.version_id,
+        "version_order": versions,
         "leaf_bytes": args.leaf_mib * mib,
         "groups_file_name": groups_path.name if groups_path else None,
     }
