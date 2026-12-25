@@ -93,6 +93,8 @@ class FractalBlock:
         object.__setattr__(self, "values", array)
         if not self.tensor_name:
             object.__setattr__(self, "tensor_name", self.block_id)
+        if not self.group:
+            object.__setattr__(self, "group", self.tensor_name)
         clean_region: list[tuple[int, int]] = []
         raw_region = self.region
         if not raw_region and array.ndim:
@@ -257,6 +259,26 @@ def _raw_bytes(values: np.ndarray) -> bytes:
 
 def _sha256(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
+
+
+def _logical_block_id(
+    object_id: str,
+    version_id: str,
+    tensor_name: str,
+    region: Region,
+) -> str:
+    """Hash a canonical logical identity so arbitrary tensor names cannot collide."""
+    identity = json.dumps(
+        [
+            object_id,
+            version_id,
+            tensor_name,
+            [list(axis) for axis in region],
+        ],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return "rfs-block-" + hashlib.sha256(identity).hexdigest()
 
 
 def _compress_size(raw: bytes, level: int) -> int:
@@ -1127,10 +1149,11 @@ def iter_tensor_blocks(
     default follows RFSRecursiveFamilyWriter's longest-axis, leaf_bytes split.
     Array slices are views; discovery retains source blocks until the pass ends.
     """
-    if not isinstance(object_id, str) or not object_id:
-        raise ValueError("object_id must be a non-empty string")
+    if not isinstance(object_id, str) or not object_id or len(object_id) > 1024:
+        raise ValueError("object_id must be a non-empty string up to 1024 characters")
     if not isinstance(version_id, str) or not version_id:
         raise ValueError("version_id must be a non-empty string")
+    _validate_family_version_label(version_id)
     if (isinstance(leaf_bytes, bool) or not isinstance(leaf_bytes, int)
             or leaf_bytes <= 0):
         raise ValueError("leaf_bytes must be a positive integer")
@@ -1190,7 +1213,9 @@ def iter_tensor_blocks(
                 region_id = ",".join(
                     f"{start}-{stop}" for start, stop in bounds
                 )
-            block_id = f"{object_id}/{version_id}/{tensor_name}@{region_id}"
+            block_id = _logical_block_id(
+                object_id, version_id, tensor_name, bounds
+            )
             yield FractalBlock(
                 block_id=block_id,
                 values=values,
@@ -1226,10 +1251,11 @@ def iter_safetensors_blocks(
             "Fractal discovery from Safetensors requires the 'safetensors' package"
         ) from exc
 
-    if not isinstance(object_id, str) or not object_id:
-        raise ValueError("object_id must be a non-empty string")
+    if not isinstance(object_id, str) or not object_id or len(object_id) > 1024:
+        raise ValueError("object_id must be a non-empty string up to 1024 characters")
     if not isinstance(version_id, str) or not version_id:
         raise ValueError("version_id must be a non-empty string")
+    _validate_family_version_label(version_id)
     if (isinstance(leaf_bytes, bool) or not isinstance(leaf_bytes, int)
             or leaf_bytes <= 0):
         raise ValueError("leaf_bytes must be a positive integer")
@@ -1283,11 +1309,11 @@ def iter_safetensors_blocks(
                 values = np.frombuffer(
                     raw, dtype=_NP_DTYPE_BY_NAME[dtype_name]
                 ).reshape(local_shape)
-                region_id = ",".join(
-                    f"{start}-{stop}" for start, stop in bounds
+                block_id = _logical_block_id(
+                    object_id, version_id, tensor_name, bounds
                 )
                 yield FractalBlock(
-                    block_id=f"{object_id}/{version_id}/{tensor_name}@{region_id}",
+                    block_id=block_id,
                     values=values,
                     object_id=object_id,
                     version_id=version_id,
