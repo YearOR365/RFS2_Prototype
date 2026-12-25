@@ -3,7 +3,7 @@
 **Родительская линия:** [RFS2 Fractal Weights & Compute Track](../roadmap/RFS2_FRACTAL_WEIGHTS_COMPUTE_TRACK_RU.md)  
 **Предыдущая фаза:** [F2 Pattern Discovery](RFS2_FRACTAL_DISCOVERY_F2_RU.md)  
 **Текущий graph prototype:** rfs2/recursive_family.py  
-**Статус:** проектирование F3; кодирование RFSRF2 ещё не реализовано  
+**Статус:** RFSRF2 writer/reader prototype added; static review only, no runtime validation  
 **Рабочая ветка:** feature/fractal-pattern-discovery
 
 ---
@@ -288,28 +288,78 @@ F3 оценивается отдельно по четырём направле�
 
 Предполагаемые новые компоненты:
 
-| Компонент | Ответственность |
+| Компонент | Фактическое состояние prototype |
 |---|---|
-| rfs2/fractal_encoder.py | выбор standalone leaf или exact DOMAIN_REF |
-| RFSRF2 schema helpers | validate node fields, transforms and dependencies |
-| RFSRF2 writer | физическая запись manifest/payload/footer |
-| RFSRF2 reader | version dispatch, validation, region decode |
-| Fractal source resolver | map logical block ID to already-created node ID |
-| F2 adapter | feed discovery candidates into encoder; never trust candidates blindly |
+| rfs2/fractal_discovery.py | F2 candidate discovery; analysis-only report |
+| RFSRecursiveFamilyV2Writer в rfs2/recursive_family.py | принимает NumPy tensors, разбивает на блоки, discovers candidates, сравнивает LEAF и DOMAIN_REF cost, пишет RFSRF2 |
+| RFSRecursiveFamilyReader | dispatch RFSRF1/RFSRF2, schema validation, DAG/reachability, source locator validation, region decode |
+| RFSRecursiveFamilyRuntime | использует общий Reader; может читать RFSRF2 и отдавать decoded blocks существующему streaming linear path |
+| F2 adapter | передаёт кандидатов в writer; writer повторно проверяет dtype/shape/order и стоимость |
 
-Не менять semantics или behavior existing rfs2/recursive_family.py для RFSRF1 без отдельной необходимости. Предпочтительно сохранить RFSRF1 reader/writer как regression-free legacy path и добавить версионированный RFSRF2 path рядом в том же RFS family subsystem.
+RFSRF1 writer/reader semantics сохранены в том же модуле. Новый writer и reader добавлены в существующий Recursive Family subsystem; отдельный Fractal Engine/package не создаётся.
 
 ## 10. Выход F3
 
-Фаза завершена, когда:
+## 10. Выход F3: prototype implementation status
 
-- RFSRF2 schema и writer/reader реализованы;
-- F2 candidates повторно оцениваются фактическим leaf codec;
-- encoder корректно выбирает LEAF либо DOMAIN_REF;
-- полный restore возвращает исходные bytes;
-- region reads работают без полной materialization source tensor;
-- RFSRF1 продолжает читаться прежним путём;
-- unknown nodes и corrupted dependency graph fail closed;
-- reports разделяют estimated savings и фактические archive bytes.
+### Добавлено в код
 
-До этого момента схема остаётся архитектурным контрактом. Код F3 ещё не добавлен, никакая физическая совместимость не подтверждена запуском или тестом.
+- [x] RFSRF2 physical magic and manifest version dispatch.
+- [x] RFSRF2 snapshot writer с узлами SPLIT/LEAF/REF/DOMAIN_REF.
+- [x] Exact bytewise XOR residual; zero residual represented by null.
+- [x] identity и transpose_2d byte-preserving transforms.
+- [x] Candidate cost повторно пересчитывается через текущий W16 _best_leaf; DOMAIN_REF выбирается только при меньшей предварительно сериализованной стоимости узлов/payload, чем standalone leaf.
+- [x] Reader validates source/residual nodes, dtype/shape, capabilities, tensor roots, source locator to exact tensor/version/region node mapping, DAG depth, node order, reachability and orphan nodes.
+- [x] Region reader dispatches DOMAIN_REF, including transpose region mapping.
+- [x] RFSRF1 remains a separate magic/version path in the same Reader.
+- [x] Existing Recursive Family Runtime uses the unified Reader and therefore has an L1 decoded-block path for RFSRF2.
+
+### Ограничения prototype
+
+- Writer принимает готовые NumPy arrays и хранит ссылки/буферы до finalize; это **не bounded-memory streaming encoder**.
+- F2 discovery строит список block views и in-memory hash/LSH indexes; его RAM и build time пока не ограничены размером одного leaf.
+- Первая версия создаёт один snapshot/version; append versions, branching, cross-archive source refs и external anchors не реализованы.
+- Разрешены только identity и transpose_2d. Нет affine floating-point transforms, low-rank/SVD, sparse residuals или quantized residuals.
+- DOMAIN_REF пока не выполняет native matrix compute. Runtime восстанавливает нужные bytes/region и передаёт их обычному оператору.
+- Полный manifest/index/write-size accounting и глобальная оптимизация зависимостей остаются открытыми.
+- CLI пока не имеет отдельной команды build-rfsrf2; writer доступен через Python API модуля recursive_family.
+
+### API прототипа
+
+Пример ниже — только интерфейсный образец; он не запускался:
+
+~~~~python
+from rfs2.recursive_family import (
+    RFSRecursiveFamilyV2Writer,
+    RFSRecursiveFamilyReader,
+)
+
+with RFSRecursiveFamilyV2Writer(
+    "model.rfsrf",
+    version="base",
+    object_id="checkpoint-A",
+    leaf_bytes=1024 * 1024,
+) as writer:
+    writer.add_tensor(
+        "layer.0.weight",
+        weight_array,
+        block_shape=(128, 128),
+    )
+    build_report = writer.finalize()
+
+with RFSRecursiveFamilyReader("model.rfsrf") as reader:
+    restored = reader.read_tensor("base", "layer.0.weight")
+~~~~
+
+Для BF16 можно передать 16-битный integer array с исходными bit patterns и dtype="BF16"; числовое преобразование значений не выполняется.
+
+### Evidence boundary
+
+Код и документация статически прочитаны после внесения изменений. **Не выполнялись** импорты, исполнение Python, тесты, сериализация/десериализация на реальном файле, сборки, benchmarks или GPU checks. Поэтому:
+
+- exactness, writer/reader interoperability и RFSRF1 compatibility описаны как кодовые контракты, но не как runtime-proven PASS;
+- экономия размеров пока не измерена;
+- bounded RAM/VRAM не заявляется;
+- native compute не реализован.
+
+F3 prototype implementation начата, но фаза **не принята** до разрешённой владельцем проекта проверки и последующего закрытия оставшихся границ.
