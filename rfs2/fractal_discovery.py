@@ -144,6 +144,7 @@ class DiscoveryConfig:
     max_candidates_per_target: int = 24
     max_total_candidates: int = 100_000
     max_bucket_entries_per_target: int = 4096
+    max_index_entries: int = 1_200_000
     max_pair_evaluations: int = 100_000
     max_pair_raw_bytes: int = 4 * 1024 * 1024 * 1024
     max_relative_l2: float | None = None
@@ -162,7 +163,7 @@ class DiscoveryConfig:
             "max_approximate_block_bytes",
             "fingerprint_samples", "projection_bits", "lsh_bands", "band_bits",
             "max_candidates_per_target", "max_total_candidates",
-            "max_bucket_entries_per_target",
+            "max_bucket_entries_per_target", "max_index_entries",
             "max_pair_evaluations", "max_pair_raw_bytes",
             "domain_ref_overhead_bytes", "leaf_descriptor_bytes",
         )
@@ -182,6 +183,7 @@ class DiscoveryConfig:
             "max_candidates_per_target": 4096,
             "max_total_candidates": 1_000_000,
             "max_bucket_entries_per_target": 100_000,
+            "max_index_entries": 8_000_000,
             "max_pair_evaluations": 10_000_000,
             "max_pair_raw_bytes": 16 * 1024 * 1024 * 1024,
         }
@@ -589,6 +591,7 @@ class FractalPatternDiscoverer:
         candidates: list[dict[str, Any]] = []
         pair_evaluations = 0
         pair_raw_bytes = 0
+        index_entries = 0
         exact_index_entries_scanned = 0
         exact_byte_matches = 0
         shortlist_entries_unique = 0
@@ -639,6 +642,9 @@ class FractalPatternDiscoverer:
             ]
             exact_byte_matches += len(exact_matches)
             exact_matches.sort(key=lambda entry: (entry.source_index, entry.transform))
+            exact_match_keys = {
+                (entry.source_index, entry.transform) for entry in exact_matches
+            }
             remaining_exact_slots = config.max_candidates_per_target - target_candidates_emitted
             if len(exact_matches) > remaining_exact_slots:
                 search_truncated = True
@@ -730,7 +736,10 @@ class FractalPatternDiscoverer:
 
             shortlist_entries_unique += len(shortlisted)
             ranked = sorted(
-                shortlisted.values(),
+                (
+                    item for key, item in shortlisted.items()
+                    if key not in exact_match_keys
+                ),
                 key=lambda item: (-item[1], item[0].source_index, item[0].transform),
             )
             ranked = [
@@ -892,6 +901,7 @@ class FractalPatternDiscoverer:
             # Only now is the current block indexed as a future source. This
             # enforces source_order < target_order for every discovered edge.
             seen_variant_keys: set[tuple[tuple[int, ...], str]] = set()
+            prepared_entries: list[_Variant] = []
             for transform, values in _source_variants(target, config.allow_transpose):
                 shape = tuple(int(dim) for dim in values.shape)
                 raw = _raw_bytes(values)
@@ -901,25 +911,38 @@ class FractalPatternDiscoverer:
                     continue
                 seen_variant_keys.add(variant_key)
                 signature = _fingerprint(values, config, projections)
-                entry = _Variant(
-                    source_index=target_index,
-                    block=target,
-                    transform=transform,
-                    values=values,
-                    shape=shape,
-                    dtype_key=str(target.dtype_name),
-                    raw_sha256=digest,
-                    signature=signature,
+                prepared_entries.append(
+                    _Variant(
+                        source_index=target_index,
+                        block=target,
+                        transform=transform,
+                        values=values,
+                        shape=shape,
+                        dtype_key=str(target.dtype_name),
+                        raw_sha256=digest,
+                        signature=signature,
+                    )
                 )
-                entry_pool_key = "*" if config.cross_group_search else target.group
+
+            required_index_entries = sum(
+                1 + (2 * config.lsh_bands if entry.signature is not None else 0)
+                for entry in prepared_entries
+            )
+            if index_entries + required_index_entries > config.max_index_entries:
+                search_truncated = True
+                break
+
+            entry_pool_key = "*" if config.cross_group_search else target.group
+            for entry in prepared_entries:
                 exact_index[
                     (
                         target.object_id, entry_pool_key, entry.dtype_key,
                         entry.shape, entry.raw_sha256,
                     )
                 ].append(entry)
-                if signature is not None:
-                    for signature_value in (signature, (~signature) & mask):
+                index_entries += 1
+                if entry.signature is not None:
+                    for signature_value in (entry.signature, (~entry.signature) & mask):
                         for band in range(config.lsh_bands):
                             shift = band * config.band_bits
                             band_value = (signature_value >> shift) & band_mask
@@ -929,6 +952,7 @@ class FractalPatternDiscoverer:
                                     entry.shape, band, band_value,
                                 )
                             ].append(entry)
+                            index_entries += 1
 
         candidates.sort(
             key=lambda item: (
@@ -969,6 +993,7 @@ class FractalPatternDiscoverer:
                 "max_candidates_per_target": config.max_candidates_per_target,
                 "max_total_candidates": config.max_total_candidates,
                 "max_bucket_entries_per_target": config.max_bucket_entries_per_target,
+                "max_index_entries": config.max_index_entries,
                 "max_pair_evaluations": config.max_pair_evaluations,
                 "max_pair_raw_bytes": config.max_pair_raw_bytes,
                 "max_relative_l2": config.max_relative_l2,
@@ -1007,6 +1032,8 @@ class FractalPatternDiscoverer:
                 "eligible_candidate_count": eligible_count,
                 "lossless_candidate_count": lossless_count,
                 "controlled_loss_candidate_count": controlled_loss_count,
+                "index_entries": index_entries,
+                "max_index_entries": config.max_index_entries,
                 "exact_index_entries_scanned": exact_index_entries_scanned,
                 "exact_byte_matches": exact_byte_matches,
                 "shortlist_entries_unique": shortlist_entries_unique,
@@ -1289,6 +1316,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--max-input-mib", type=int, default=1024)
     parser.add_argument("--max-pair-raw-mib", type=int, default=4096)
     parser.add_argument("--max-pairs", type=int, default=100_000)
+    parser.add_argument("--max-index-entries", type=int, default=1_200_000)
     parser.add_argument("--max-blocks", type=int, default=32_768)
     parser.add_argument("--max-candidates", type=int, default=100_000)
     parser.add_argument("--max-candidates-per-target", type=int, default=24)
@@ -1326,6 +1354,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         max_total_input_bytes=args.max_input_mib * mib,
         max_pair_raw_bytes=args.max_pair_raw_mib * mib,
         max_pair_evaluations=args.max_pairs,
+        max_index_entries=args.max_index_entries,
         max_total_candidates=args.max_candidates,
         max_candidates_per_target=args.max_candidates_per_target,
         max_relative_l2=args.max_relative_l2,
