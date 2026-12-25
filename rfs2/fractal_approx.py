@@ -532,9 +532,9 @@ def apply_approximate_linear(
     """Apply one approximate matrix block without reconstructing its target.
 
     Inputs use column-batch layout X=[in_features, batch]. The CPU reference
-    supports AFFINE_ONLY and LOW_RANK profiles. SPARSE and QUANTIZED_DENSE are
-    currently available through decode_approximate_block() as L1 fallbacks,
-    not as L2 structured operators. The returned array uses the accumulator
+    supports AFFINE_ONLY, LOW_RANK, SPARSE and QUANTIZED_DENSE. Sparse COO is
+    accumulated by nonzero entry; quantized dense residuals are dequantized and
+    multiplied one output row at a time. The returned array uses the accumulator
     dtype (F32 for F16/BF16/F32 storage, F64 for F64 storage).
     """
     for limit_name, limit in (
@@ -573,11 +573,8 @@ def apply_approximate_linear(
         descriptor_mapping, payloads, max_payload_bytes=max_payload_bytes
     )
     profile = descriptor_mapping["profile"]
-    if profile not in ("AFFINE_ONLY", "LOW_RANK"):
-        raise NotImplementedError(
-            f"L2 CPU reference does not yet support {profile}; "
-            "use decode_approximate_block() as an L1 fallback"
-        )
+    if profile not in ("AFFINE_ONLY", "LOW_RANK", "SPARSE", "QUANTIZED_DENSE"):
+        raise NotImplementedError(f"L2 CPU reference does not support {profile}")
 
     source_meta = descriptor_mapping["source"]
     source_array = np.asarray(source)
@@ -631,6 +628,9 @@ def apply_approximate_linear(
         scratch_peak_bytes = required_bias_scratch
         del row_contribution
         del input_sum
+    rank = 0
+    sparse_nnz = 0
+    quantized_dequant_ops = 0
     if profile == "LOW_RANK":
         residual = descriptor_mapping["residual"]
         expected_factor_dtype = "F64" if dtype_name == "F64" else "F32"
@@ -642,6 +642,8 @@ def apply_approximate_linear(
         u = _payload(payloads, residual["u_key"], "residual.u_key")
         v = _payload(payloads, residual["v_key"], "residual.v_key")
         rank = int(residual["rank"])
+        if not np.isfinite(u).all() or not np.isfinite(v).all():
+            raise ValueError("Low-rank factors contain non-finite values")
         intermediate_bytes = rank * batch * compute_itemsize
         minimum_row_bytes = batch * compute_itemsize
         if intermediate_bytes + minimum_row_bytes > max_scratch_bytes:
@@ -665,6 +667,83 @@ def apply_approximate_linear(
             del contribution
         del low_rank_intermediate
 
+    elif profile == "SPARSE":
+        residual = descriptor_mapping["residual"]
+        expected_value_dtype = "F64" if dtype_name == "F64" else "F32"
+        if residual["value_dtype"] != expected_value_dtype:
+            raise ValueError(
+                "L2 reference requires sparse values in accumulator dtype "
+                f"{expected_value_dtype}"
+            )
+        rows = _payload(payloads, residual["rows_key"], "residual.rows_key")
+        cols = _payload(payloads, residual["cols_key"], "residual.cols_key")
+        values = np.asarray(
+            _payload(payloads, residual["values_key"], "residual.values_key"),
+            dtype=compute_dtype,
+        )
+        if not np.isfinite(values).all():
+            raise ValueError("Sparse residual values contain non-finite values")
+        row_scratch_bytes = batch * compute_itemsize
+        if row_scratch_bytes > max_scratch_bytes:
+            raise MemoryError("One sparse output-row contribution exceeds max_scratch_bytes")
+        contribution = np.empty((batch,), dtype=compute_dtype)
+        sparse_nnz = int(values.size)
+        for index in range(sparse_nnz):
+            np.multiply(
+                values[index],
+                x[int(cols[index])],
+                out=contribution,
+            )
+            output[int(rows[index])] += contribution
+        scratch_peak_bytes = max(scratch_peak_bytes, row_scratch_bytes)
+        del contribution
+
+    elif profile == "QUANTIZED_DENSE":
+        residual = descriptor_mapping["residual"]
+        expected_scale_dtype = "F64" if dtype_name == "F64" else "F32"
+        if residual["scale_dtype"] != expected_scale_dtype:
+            raise ValueError(
+                "L2 reference requires quantized scales in accumulator dtype "
+                f"{expected_scale_dtype}"
+            )
+        quantized = _payload(payloads, residual["values_key"], "residual.values_key")
+        scales_payload = _payload(payloads, residual["scales_key"], "residual.scales_key")
+        scales = np.asarray(scales_payload, dtype=compute_dtype)
+        if not np.isfinite(scales).all() or np.any(scales <= 0):
+            raise ValueError("Quantized residual scales are not finite and positive")
+        group_axis = residual.get("group_axis")
+        group_size = residual.get("group_size")
+        scale_copy_bytes = (
+            scales.nbytes if not np.shares_memory(scales, scales_payload) else 0
+        )
+        row_scratch_bytes = (
+            shape[1] * compute_itemsize
+            + batch * compute_itemsize
+            + scale_copy_bytes
+        )
+        if row_scratch_bytes > max_scratch_bytes:
+            raise MemoryError(
+                "One dequantized row, scale data and output contribution exceed "
+                "max_scratch_bytes"
+            )
+        quantized_dequant_ops = shape[0] * shape[1]
+        for row_index in range(shape[0]):
+            residual_row = quantized[row_index].astype(compute_dtype)
+            if group_axis is None:
+                residual_row *= scales.reshape(-1)[0]
+            elif group_axis == 0:
+                residual_row *= scales[row_index // int(group_size)]
+            else:
+                for group_index, group_scale in enumerate(scales):
+                    start = group_index * int(group_size)
+                    stop = min(shape[1], start + int(group_size))
+                    residual_row[start:stop] *= group_scale
+            contribution = residual_row @ x
+            output[row_index] += contribution
+            del residual_row
+            del contribution
+        scratch_peak_bytes = max(scratch_peak_bytes, row_scratch_bytes)
+
     if not np.isfinite(output).all():
         raise FloatingPointError("Structured linear output became non-finite")
     return output, {
@@ -678,6 +757,14 @@ def apply_approximate_linear(
             2 * rank * (shape[0] + shape[1]) * batch
             if profile == "LOW_RANK" else 0
         ),
+        "sparse_residual_flops_estimate": (
+            2 * sparse_nnz * batch if profile == "SPARSE" else 0
+        ),
+        "quantized_residual_matmul_flops_estimate": (
+            2 * shape[0] * shape[1] * batch
+            if profile == "QUANTIZED_DENSE" else 0
+        ),
+        "quantized_dequant_multiply_ops_estimate": quantized_dequant_ops,
         "result_bytes": result_bytes,
         "scratch_budget_bytes": max_scratch_bytes,
         "scratch_peak_estimate_bytes": scratch_peak_bytes,
