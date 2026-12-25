@@ -932,9 +932,12 @@ class RFSRecursiveFamilyV2Writer:
             raise ValueError("RFSRF2 does not store empty leaf payloads")
         raw_hash = _sha256(raw)
         key = (dtype, shape, raw_hash)
-        node_id = self._new_id()
         existing = self._leaf_dedup.get(key)
         if existing is not None:
+            depth = self._node_depth[existing] + 1
+            if depth > MAX_GRAPH_DEPTH:
+                raise ValueError("RFSRF2 REF exceeds maximum graph depth")
+            node_id = self._new_id()
             self.nodes[node_id] = {
                 "op": "ref",
                 "shape": list(shape),
@@ -942,12 +945,11 @@ class RFSRecursiveFamilyV2Writer:
                 "itemsize": itemsize,
                 "target": existing,
             }
-            self._node_depth[node_id] = self._node_depth[existing] + 1
+            self._node_depth[node_id] = depth
             self.stats["ref_node_count"] += 1
-            if self._node_depth[node_id] > MAX_GRAPH_DEPTH:
-                raise ValueError("RFSRF2 REF exceeds maximum graph depth")
             return node_id
 
+        node_id = self._new_id()
         encoded, descriptor = _best_leaf(raw, shape, itemsize, self.deflate_level)
         decoded = _decode_encoded_leaf(encoded, descriptor, shape, itemsize)
         if decoded != raw:
@@ -1023,6 +1025,22 @@ class RFSRecursiveFamilyV2Writer:
         itemsize: int,
     ) -> str:
         residual_node = None
+        source_depth = self._node_depth[source_node]
+        residual_depth = 0
+        if any(residual_raw):
+            residual_key = (
+                dtype,
+                tuple(int(x) for x in target.values.shape),
+                _sha256(residual_raw),
+            )
+            existing_residual = self._leaf_dedup.get(residual_key)
+            residual_depth = (
+                self._node_depth[existing_residual] + 1
+                if existing_residual is not None else 1
+            )
+        prospective_depth = max(source_depth, residual_depth) + 1
+        if prospective_depth > MAX_GRAPH_DEPTH:
+            raise ValueError("RFSRF2 DOMAIN_REF exceeds maximum graph depth")
         if any(residual_raw):
             residual_node = self._store_leaf(
                 residual_raw, tuple(int(x) for x in target.values.shape), dtype, itemsize
@@ -1040,12 +1058,10 @@ class RFSRecursiveFamilyV2Writer:
             "source_sha256": _sha256(source_raw),
             "target_sha256": _sha256(target_raw),
         }
-        child_depths = [self._node_depth[source_node]]
-        if residual_node is not None:
-            child_depths.append(self._node_depth[residual_node])
-        depth = max(child_depths) + 1
-        if depth > MAX_GRAPH_DEPTH:
-            raise ValueError("RFSRF2 DOMAIN_REF exceeds maximum graph depth")
+        depth = max(
+            source_depth,
+            self._node_depth[residual_node] if residual_node is not None else 0,
+        ) + 1
         self.nodes[node_id] = node
         self._node_depth[node_id] = depth
         self.stats["selected_domain_ref_count"] += 1
@@ -1251,6 +1267,8 @@ class RFSRecursiveFamilyV2Writer:
             value = value.astype(value.dtype.newbyteorder("<"), copy=True)
         value = np.ascontiguousarray(value)
         itemsize = int(value.dtype.itemsize)
+        if itemsize > self.leaf_bytes:
+            raise ValueError("leaf_bytes must be at least one tensor element")
         inferred_dtype = _numpy_dtype_name(value.dtype)
         dtype_name = inferred_dtype if dtype is None else str(dtype).upper()
         if dtype_name not in DTYPE_SIZES or DTYPE_SIZES[dtype_name] != itemsize:
