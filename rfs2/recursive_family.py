@@ -1346,6 +1346,7 @@ class RFSRecursiveFamilyV2Writer:
             "format": "RFS-RECURSIVE-FAMILY",
             "version": RFSRF2_VERSION,
             "format_capabilities": ["DOMAIN_REF", "TRANSPOSE_2D"],
+            "object_id": self.object_id,
             "model": self.model_metadata,
             "versions": {
                 self.version: {"parent": None, "role": "model"}
@@ -1492,6 +1493,9 @@ class RFSRecursiveFamilyReader:
             capabilities = self.manifest.get("format_capabilities")
             if not isinstance(capabilities, list) or "DOMAIN_REF" not in capabilities:
                 self.close(); raise ValueError("RFSRF2 required capabilities are missing")
+            object_id = self.manifest.get("object_id")
+            if not isinstance(object_id, str) or not object_id:
+                self.close(); raise ValueError("RFSRF2 object_id is missing or invalid")
         self.data_offset = HEADER.size + manifest_size
         self.nodes: dict[str, dict[str, Any]] = self.manifest.get("nodes", {})
         self.versions: dict[str, dict[str, Any]] = self.manifest.get("versions", {})
@@ -1615,6 +1619,10 @@ class RFSRecursiveFamilyReader:
                 for key in ("object_id", "version_id", "tensor_name", "block_id"):
                     if not isinstance(locator.get(key), str) or not locator[key]:
                         raise ValueError(f"DOMAIN_REF source locator missing {key} in node {node_id}")
+                if locator["object_id"] != self.manifest.get("object_id"):
+                    raise ValueError(f"DOMAIN_REF source object_id mismatch in node {node_id}")
+                if locator["version_id"] not in self.versions:
+                    raise ValueError(f"DOMAIN_REF source version is unknown in node {node_id}")
                 locator_region = locator.get("region")
                 if not isinstance(locator_region, list) or len(locator_region) != len(source_shape):
                     raise ValueError(f"DOMAIN_REF source region rank mismatch in node {node_id}")
