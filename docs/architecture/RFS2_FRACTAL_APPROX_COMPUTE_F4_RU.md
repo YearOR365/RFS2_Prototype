@@ -256,10 +256,12 @@ RFSRF3 должен:
 - QUANTIZED_DENSE fitter использует round-to-nearest-even и scale в accumulator/storage-compatible dtype; group_axis=0 задаёт группы output rows, group_axis=1 — группы input columns.
 - Fitter имеет input/output/payload byte limits, но SVD workspace зависит от NumPy/LAPACK backend и не является строго bounded-RAM.
 - `decode_approximate_block()` выполняет affine base + один residual branch на CPU;
-- `apply_approximate_linear()` вычисляет L2 operator для AFFINE_ONLY и LOW_RANK при X layout [in_features, batch]; source matmul и low-rank ветвь выполняются отдельно, полная target matrix не восстанавливается. Per-output-channel weight offset в операторе даёт вклад b(1_n^T X), scalar offset даёт c 1_m(1_n^T X).
+- `apply_approximate_linear()` вычисляет L2 operator для всех четырёх профилей при X layout [in_features, batch]; source matmul и residual branches выполняются отдельно, полная target matrix не восстанавливается.
+- LOW_RANK считает U(V^T X) с row-tiled output contribution; SPARSE COO аккумулирует ненулевые вклады по индексам; QUANTIZED_DENSE деквантует один output row и сразу умножает его на X.
+- Per-output-channel weight offset в операторе даёт вклад b(1_n^T X), scalar offset даёт c 1_m(1_n^T X).
 - L2 result возвращается в accumulator dtype (F32 для F16/BF16/F32 storage, F64 для F64); обычный layer bias и последующее output cast — отдельные операции.
 - LOW_RANK fitter принимает rank от вызывающей стороны; автоматический rank search, сравнение storage cost с leaf/quantized/sparse вариантами и global profile selection не реализованы. На сегодня это один rank candidate builder с post-rounding quality gate.
-- SPARSE и QUANTIZED_DENSE пока доступны только через L1 decoder fallback, не через L2 operator.
+- L2 SPARSE/QUANTIZED_DENSE — reference CPU loops, не optimized sparse/INT8 kernels и не доказательство ускорения. Quantized residual остаётся плотным по числу элементов, хотя не собирается в отдельную dense FP matrix.
 - Все descriptor/payload arrays в v1 используют canonical little-endian representation; payloads должны быть integrity-verified будущим graph Reader до передачи decoder-у. Текущий reference decoder не заменяет physical leaf digest verification.
 - BF16 передаётся как uint16 bit patterns, compute выполняется в FP32, а output BF16 округляется round-to-nearest-even;
 - source SHA-256 проверяется до вычисления; optional reconstructed SHA-256 — после output rounding;
@@ -273,7 +275,7 @@ RFSRF3 должен:
 3. **F4.2 — Low-rank profile:** rank search, factors и exact shape/dtype contract.
 4. **F4.3 — Sparse profile:** индексный формат, duplicate/order semantics и bounded region decode.
 5. **F4.4 — Quantized residual:** group/block quantization и accumulator contract.
-6. **F4.5 — CPU structured linear operator:** вычисление ветвей без сборки полной dense matrix. Частичный reference prototype уже есть только для AFFINE_ONLY/LOW_RANK; SPARSE/QUANTIZED_DENSE L2 kernels и reuse cache не реализованы.
+6. **F4.5 — CPU structured linear operator:** вычисление ветвей без сборки полной dense matrix. Reference prototype добавлен для всех четырёх профилей; optimized kernels и shared-source result reuse не реализованы.
 7. **F4.6 — Cost-aware planner:** выбор source/residual/operator с учётом storage, memory, FLOPs, latency и error.
 8. **F4.7 — GPU kernels:** только после фиксации CPU semantics и соответствующих backend contracts.
 
@@ -287,4 +289,4 @@ RFSRF3 должен:
 - Полностью bounded RAM только за счёт disk-backed tensor spool.
 - GPU acceleration до появления structured CPU operator contract.
 
-**Статус F4:** descriptor v1, single-candidate fitters AFFINE_ONLY/LOW_RANK/SPARSE/QUANTIZED_DENSE, CPU reference decoder и частичный L2 CPU reference operator уже есть в изолированном модуле. RFSRF3 physical Reader/Writer, graph/source-locator integration, automatic rank search, global profile/storage planner, sparse/quantized L2 kernels, shared-source reuse и GPU kernels ещё не добавлены. Runtime-проверок и измерений нет.
+**Статус F4:** descriptor v1, single-candidate fitters AFFINE_ONLY/LOW_RANK/SPARSE/QUANTIZED_DENSE, CPU reference decoder и L2 CPU reference operator для всех четырёх профилей уже есть в изолированном модуле. RFSRF3 physical Reader/Writer, graph/source-locator integration, automatic rank search, global profile/storage planner, optimized sparse/INT8 kernels, shared-source reuse и GPU kernels ещё не добавлены. Runtime-проверок и измерений нет.
