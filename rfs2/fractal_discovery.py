@@ -371,10 +371,21 @@ def _quantized_residual_options(
     if np.isfinite(residual_fp16).all():
         fp16_metrics = _metrics(reference, base + residual_fp16.astype(np.float64))
         fp16_raw = memoryview(np.ascontiguousarray(residual_fp16)).cast("B").tobytes()
+        fp16_nnz = int(np.count_nonzero(residual_fp16))
+        fp16_sparse_bytes = (
+            fp16_nnz * (target.ndim * 4 + np.dtype(np.float16).itemsize)
+            + target.ndim * 8
+        )
         options.append({
             "residual_format": "fp16",
             "payload_bytes": _compress_size(fp16_raw, config.compression_level),
             "metadata_bytes": 8,
+            "residual_nonzero_count": fp16_nnz,
+            "residual_element_count": int(residual_fp16.size),
+            "residual_nonzero_fraction": (
+                fp16_nnz / float(residual_fp16.size) if residual_fp16.size else 0.0
+            ),
+            "estimated_sparse_coo_bytes": fp16_sparse_bytes,
             "relative_l2": fp16_metrics["relative_l2"],
             "max_abs_error": fp16_metrics["max_abs_error"],
             "rmse": fp16_metrics["rmse"],
@@ -390,10 +401,21 @@ def _quantized_residual_options(
         reference, base + quantized.astype(np.float64) * scale
     )
     int8_raw = memoryview(np.ascontiguousarray(quantized)).cast("B").tobytes()
+    int8_nnz = int(np.count_nonzero(quantized))
+    int8_sparse_bytes = (
+        int8_nnz * (target.ndim * 4 + np.dtype(np.int8).itemsize)
+        + target.ndim * 8
+    )
     options.append({
         "residual_format": "int8_symmetric",
         "payload_bytes": _compress_size(int8_raw, config.compression_level),
         "metadata_bytes": 4,
+        "residual_nonzero_count": int8_nnz,
+        "residual_element_count": int(quantized.size),
+        "residual_nonzero_fraction": (
+            int8_nnz / float(quantized.size) if quantized.size else 0.0
+        ),
+        "estimated_sparse_coo_bytes": int8_sparse_bytes,
         "relative_l2": int8_metrics["relative_l2"],
         "max_abs_error": int8_metrics["max_abs_error"],
         "rmse": int8_metrics["rmse"],
@@ -804,6 +826,18 @@ class FractalPatternDiscoverer:
                     )
                     candidate["exact_byte_match"] = False
                     candidate["raw_residual_bytes"] = int(option["raw_residual_bytes"])
+                    candidate["residual_nonzero_count"] = int(
+                        option["residual_nonzero_count"]
+                    )
+                    candidate["residual_element_count"] = int(
+                        option["residual_element_count"]
+                    )
+                    candidate["residual_nonzero_fraction"] = float(
+                        option["residual_nonzero_fraction"]
+                    )
+                    candidate["estimated_sparse_coo_bytes"] = int(
+                        option["estimated_sparse_coo_bytes"]
+                    )
                     candidate["error_budget"] = option["error_budget"]
                     # Keep positive-storage-saving probes visible even when
                     # the quality budget is not yet set or the probe exceeds it.
@@ -920,7 +954,7 @@ class FractalPatternDiscoverer:
                 "Input block ordering is a topological source policy; sources must precede targets.",
                 "Approximate candidates are encoder-ineligible until an explicit error budget is supplied.",
                 "Exact leaf and XOR residual sizes use the current W16 best-leaf helper; approximate FP16/INT8 residuals use zlib estimates, and full archive/index overhead remains estimated.",
-                "Low-rank and sparse residual fitting are deferred to later codec/profile work.",
+                "Sparse residual density and estimated COO bytes are diagnostics only; no sparse payload is encoded. Low-rank analysis remains the separate W16.0 lowrank_patch_probe path.",
                 "A DOMAIN_REF relation does not by itself reduce matrix FLOPs or inference latency.",
                 "Fingerprint search is approximate and may miss candidates; configured limits are reported.",
             ],
