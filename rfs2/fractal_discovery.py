@@ -441,6 +441,8 @@ class FractalPatternDiscoverer:
                 if _raw_bytes(entry.values) == target_raw
             ]
             exact_matches.sort(key=lambda entry: (entry.source_index, entry.transform))
+            if len(exact_matches) > config.max_candidates_per_target:
+                search_truncated = True
             for entry in exact_matches[:config.max_candidates_per_target]:
                 reference_bytes = reference_cache.setdefault(
                     entry.block.block_id, _reference_size(entry.block, config)
@@ -680,6 +682,11 @@ class FractalPatternDiscoverer:
                 "max_pair_evaluations": config.max_pair_evaluations,
                 "max_relative_l2": config.max_relative_l2,
                 "compression_level": config.compression_level,
+                "domain_ref_overhead_bytes": config.domain_ref_overhead_bytes,
+                "leaf_descriptor_bytes": config.leaf_descriptor_bytes,
+                "allow_transpose": config.allow_transpose,
+                "allow_approximate": config.allow_approximate,
+                "include_non_saving": config.include_non_saving,
                 "seed": config.seed,
             },
             "summary": {
