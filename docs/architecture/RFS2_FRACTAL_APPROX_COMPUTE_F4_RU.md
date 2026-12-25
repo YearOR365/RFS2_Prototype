@@ -257,7 +257,7 @@ RFSRF3 должен:
 - Fitter имеет input/output/payload byte limits, но SVD workspace зависит от NumPy/LAPACK backend и не является строго bounded-RAM.
 - `decode_approximate_block()` выполняет affine base + один residual branch на CPU;
 - `apply_approximate_linear()` вычисляет L2 operator для всех четырёх профилей при X layout [in_features, batch]; source matmul и residual branches выполняются отдельно, полная target matrix не восстанавливается.
-- `apply_approximate_linear_group()` принимает несколько descriptors с одним source SHA-256, source shape, transform, dtype и одним X; выполняет общий source@X один раз, затем отдельные affine/residual branches для каждого target. Отчёт показывает source matmul FLOPs, которые были бы повторены при independent calls, и оценку сэкономленных FLOPs.
+- `apply_approximate_linear_group()` принимает несколько descriptors с одним source SHA-256, source shape, transform, dtype и одним X; выполняет общий source@X один раз, затем отдельные affine/residual branches для каждого target. Редукция `sum(X)` для affine weight-offset также общая и учитывается один раз; per-target multiply/add остаются отдельными. Отчёт показывает source matmul FLOPs, которые были бы повторены при independent calls, и оценку сэкономленных FLOPs.
 - LOW_RANK считает U(V^T X) с row-tiled output contribution; SPARSE COO аккумулирует ненулевые вклады по индексам; QUANTIZED_DENSE деквантует один output row и сразу умножает его на X.
 - Per-output-channel weight offset в операторе даёт вклад b(1_n^T X), scalar offset даёт c 1_m(1_n^T X).
 - L2 result возвращается в accumulator dtype (F32 для F16/BF16/F32 storage, F64 для F64); обычный layer bias и последующее output cast — отдельные операции.
