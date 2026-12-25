@@ -1603,7 +1603,7 @@ def build_rfsrf2_from_safetensors(
             })
             descriptors: list[tuple[str, Any, str, tuple[int, ...], int]] = []
             total_tensor_bytes = 0
-            for name in safe_file.keys():
+            for name in sorted(safe_file.keys()):
                 tensor_slice = safe_file.get_slice(name)
                 dtype_name = str(tensor_slice.get_dtype()).upper()
                 if dtype_name not in _NP_DTYPE_BY_NAME or dtype_name not in DTYPE_SIZES:
