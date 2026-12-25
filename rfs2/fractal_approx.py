@@ -773,8 +773,8 @@ def apply_approximate_linear(
         row_contribution = np.empty((batch,), dtype=compute_dtype)
         if bias_mode == "scalar":
             scalar_bias = compute_dtype(_finite_number(affine["bias"], "affine.bias"))
+            np.multiply(scalar_bias, input_sum, out=row_contribution)
             for row_index in range(shape[0]):
-                np.multiply(scalar_bias, input_sum, out=row_contribution)
                 output[row_index] += row_contribution
         else:
             bias_values = _payload(payloads, affine["bias_key"], "affine.bias_key")
@@ -917,10 +917,12 @@ def apply_approximate_linear(
 
     if not np.isfinite(output).all():
         raise FloatingPointError("Structured linear output became non-finite")
-    affine_offset_ops = (
-        shape[1] * batch + 2 * shape[0] * batch
-        if affine["bias_mode"] in ("scalar", "output_channel") else 0
-    )
+    if affine["bias_mode"] == "scalar":
+        affine_offset_ops = shape[1] * batch + (shape[0] + 1) * batch
+    elif affine["bias_mode"] == "output_channel":
+        affine_offset_ops = shape[1] * batch + 2 * shape[0] * batch
+    else:
+        affine_offset_ops = 0
     return output, {
         "profile": profile,
         "execution": "L2_CPU_REFERENCE",
@@ -1880,11 +1882,13 @@ def select_approximate_candidate(
             residual_flops = 0
             dequant_ops = 0
             residual_scratch_bytes = 0
-            affine_offset_ops = (
-                columns * batch_size + 2 * rows * batch_size
-                if descriptor["affine"]["bias_mode"] in ("scalar", "output_channel")
-                else 0
-            )
+            bias_mode = descriptor["affine"]["bias_mode"]
+            if bias_mode == "scalar":
+                affine_offset_ops = columns * batch_size + (rows + 1) * batch_size
+            elif bias_mode == "output_channel":
+                affine_offset_ops = columns * batch_size + 2 * rows * batch_size
+            else:
+                affine_offset_ops = 0
             if profile == "LOW_RANK":
                 rank = int(residual["rank"])
                 residual_flops = 2 * rank * (rows + columns) * batch_size
@@ -2090,10 +2094,13 @@ def apply_approximate_linear_group(
     dequant_ops_total = 0
     for descriptor, payloads, profile in zip(descriptors, validated_payloads, profiles):
         affine = descriptor["affine"]
-        if affine["bias_mode"] in ("scalar", "output_channel"):
+        if affine["bias_mode"] == "scalar":
+            needs_input_sum = True
+            affine_ops_total += (rows + 1) * batch
+        elif affine["bias_mode"] == "output_channel":
             needs_input_sum = True
             affine_ops_total += 2 * rows * batch
-            if affine["bias_mode"] == "output_channel":
+        if affine["bias_mode"] == "output_channel":
                 expected_bias_dtype = "F64" if dtype_name == "F64" else "F32"
                 if affine["bias_dtype"] != expected_bias_dtype:
                     raise ValueError(
