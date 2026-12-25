@@ -95,8 +95,8 @@ def import_safetensors_to_rfs2(
     """Stream a Safetensors checkpoint into RFS2 without loading it all at once.
 
     Original source file is opened read-only. Existing output is not replaced
-    unless ``overwrite=True``. Peak tensor buffer is bounded by an RFS2 chunk
-    plus one leading-dimension row (for rank >= 2 tensors).
+    unless ``overwrite=True``. Source slices are emitted as row-major contiguous
+    tiles bounded by max_chunk_bytes (at least one tensor element).
     """
     try:
         from safetensors import safe_open
