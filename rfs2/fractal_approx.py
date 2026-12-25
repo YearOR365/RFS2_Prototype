@@ -364,6 +364,12 @@ def validate_approximate_descriptor(
             _positive_int(group_size, "residual.group_size")
 
     _validate_error_contract(item.get("error"))
+    reconstructed_digest = item.get("reconstructed_sha256")
+    if reconstructed_digest is not None and (
+        not isinstance(reconstructed_digest, str)
+        or not _HEX_SHA256.fullmatch(reconstructed_digest)
+    ):
+        raise ValueError("reconstructed_sha256 must be a lowercase SHA-256 digest")
 
     if payload_mapping is not None:
         expected_payload_keys: set[str] = set()
@@ -672,6 +678,46 @@ def apply_approximate_linear(
     source_values = _to_compute(canonical_source, dtype_name)
     if not np.isfinite(source_values).all():
         raise ValueError("F4 reference operator requires finite source values")
+
+    affine = descriptor_mapping["affine"]
+    affine_scratch_preflight = (
+        2 * batch * compute_itemsize
+        if affine["bias_mode"] in ("scalar", "output_channel") else 0
+    )
+    residual_scratch_preflight = 0
+    if profile == "LOW_RANK":
+        rank_preflight = int(descriptor_mapping["residual"]["rank"])
+        residual_scratch_preflight = (
+            rank_preflight * batch * compute_itemsize
+            + batch * compute_itemsize
+        )
+    elif profile == "SPARSE":
+        residual_scratch_preflight = batch * compute_itemsize
+    elif profile == "QUANTIZED_DENSE":
+        qscale_payload = _payload(
+            payloads, descriptor_mapping["residual"]["scales_key"],
+            "residual.scales_key",
+        )
+        expected_scale_numpy_dtype = np.dtype(
+            "<f8" if compute_itemsize == 8 else "<f4"
+        )
+        qscale_copy_bytes = (
+            int(qscale_payload.nbytes)
+            if qscale_payload.dtype != expected_scale_numpy_dtype else 0
+        )
+        residual_scratch_preflight = (
+            shape[1] * compute_itemsize
+            + batch * compute_itemsize
+            + qscale_copy_bytes
+        )
+    scratch_preflight = max(
+        affine_scratch_preflight, residual_scratch_preflight
+    )
+    if scratch_preflight > max_scratch_bytes:
+        raise MemoryError(
+            f"{profile} requires at least {scratch_preflight} scratch bytes; "
+            f"max_scratch_bytes={max_scratch_bytes}"
+        )
 
     base = source_values.T if source_meta["transform"] == "transpose_2d" else source_values
     output = np.asarray(base @ x, dtype=compute_dtype)
