@@ -565,3 +565,39 @@ RFS2 — архитектура. .rfs2, .rfsrf и .rfsrec — разные ар�
 7. Формат discovery report: не только compression ratio, но и доля блоков, для которых найден выгодный source, стоимость поиска и ожидаемая цена декодирования.
 
 F1 описывает интеграционные границы. Он не утверждает, что новая схема узлов уже реализована, что найдено полезное самоподобие в конкретной модели или что native compute уже существует.
+
+
+---
+
+## 13. F2 implementation update — feature/fractal-pattern-discovery
+
+**Status:** isolated first implementation and design document committed to a feature branch; not merged into main.
+
+Files:
+- rfs2/fractal_discovery.py — FractalBlock, DiscoveryConfig, FractalPatternDiscoverer, discover_fractal_patterns(), iter_tensor_blocks().
+- docs/architecture/RFS2_FRACTAL_DISCOVERY_F2_RU.md — F2 algorithm, API, caveats and acceptance gates.
+
+Implemented in this increment:
+- exact content fingerprint lookup for identity and transpose variants;
+- byte comparison after digest match;
+- deterministic SimHash/LSH shortlist for similar blocks, including negative affine correlation;
+- exact XOR residual size probe;
+- affine scalar fit and FP16/INT8 residual-size/error estimates;
+- explicit error-budget gate for approximate candidates;
+- per-block and per-search limits;
+- input-order topological rule for source candidates;
+- JSON-safe analysis report with savings estimates and limitations.
+
+Static review corrections made while authoring:
+- affine reconstruction and residual arrays use a consistent flattened shape;
+- unreviewed approximate candidates remain visible in the report but are not encoder-approved;
+- square-matrix transpose variants are included;
+- disabling approximate probes does not disable LOSSLESS XOR candidate discovery.
+
+Open F2 work:
+- compare baseline estimates against the actual best current W16 leaf-codec choice;
+- define source anchor retention/lifetime and candidate-pool policy;
+- design bounded streaming block adapters from the existing Reader/Safetensors paths;
+- finalize memory/time accounting and discovery report aggregation.
+
+No tests, imports, Python execution, builds, benchmarks or runtime checks were run. The code has only been inspected statically. F2 is a research prototype, not yet accepted as production or as a source of final encoder decisions.
