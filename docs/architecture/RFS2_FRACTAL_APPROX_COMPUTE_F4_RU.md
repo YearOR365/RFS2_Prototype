@@ -270,7 +270,7 @@ RFSRF3 должен:
 Это reference implementation для дальнейшей статической интеграции, не RFSRF3 physical Reader/Writer и не performance kernel. L2 operator пока не уменьшает стоимость dense source matmul: он добавляет low-rank residual branch и устраняет необходимость materialize target weight. Выигрыш в FLOPs возможен лишь при дальнейшем reuse общего source@X результата между несколькими targets; такой reuse пока не реализован и не измерен. По умолчанию L1 decoder ограничивает output storage bytes 64 MiB и суммарные supplied payload arrays 128 MiB; L2 operator дополнительно ограничивает result bytes 256 MiB и explicit affine/low-rank/sparse/quantized row scratch budget 64 MiB. Это лимиты отдельных массивов/временных областей, не строгая верхняя граница общего process peak RAM: source casts/views, BLAS workspace и runtime overhead могут занимать дополнительную память. Пределы можно переопределить явно. BF16 на входе/выходе представлен uint16 bit patterns, а не несуществующим в NumPy native dtype.
 ## 6.2. Per-block cost selector prototype
 
-Добавлен `select_approximate_candidate()` для выбора среди уже fitted candidates одного блока и exact LEAF fallback.
+Добавлен `select_approximate_candidate()` для выбора среди уже fitted candidates одного блока и exact LEAF fallback. Он также учитывает affine offset operations и отдельные INT8 dequant multiply operations в арифметической оценке.
 
 Вход включает:
 - candidate_id, descriptor и payload arrays для каждого кандидата;
@@ -287,9 +287,19 @@ RFSRF3 должен:
 - explicit CPU workspace estimate для source compute buffer, output и residual branch scratch;
 - normalized objective score относительно exact LEAF baseline.
 
-Выбор детерминирован: objective score, затем total storage bytes, FLOPs, profile и candidate_id. Approximate candidate выбирается только если score строго меньше exact baseline; при равенстве или проигрыше остаётся EXACT_LEAF. По умолчанию вес storage равен 1, а FLOPs/scratch weights — 0, то есть default режим storage-oriented.
+Нормированная objective:
 
-Это **per-block selector**, не global graph optimizer. Он не включает полный RFSRF3 manifest/index growth, cross-block shared-source lifetime, dedup/compaction, shared source@X reuse и measured latency. Caller должен передать точные/оценённые exact-leaf bytes и bytes нового source anchor. Latency model помечается NOT_ESTIMATED; score нельзя трактовать как прогноз времени инференса.
+\[
+J(c)=w_B\frac{B_c}{B_{exact}}+
+w_F\frac{F_c}{F_{exact}}+
+w_M\frac{M_c}{M_{exact}}
+\]
+
+где (B) включает descriptor/payload/reference/source-anchor bytes, (F) — source matmul + affine offset + residual/dequant operations, (M) — explicit source compute buffer + output + branch scratch estimate. Веса задаются вызывающей стороной; по умолчанию (w_B=1,w_F=0,w_M=0).
+
+Выбор детерминирован: objective score, затем total storage bytes, FLOPs, profile и candidate_id. Approximate candidate выбирается только если score строго меньше exact baseline; при равенстве или проигрыше остаётся EXACT_LEAF.
+
+Это **per-block selector**, не global graph optimizer. Он не включает полный RFSRF3 manifest/index growth, cross-block shared-source lifetime, dedup/compaction или shared source@X reuse. Caller должен передать точные/оценённые exact-leaf bytes и bytes нового source anchor. Scratch estimate не включает BLAS workspace и весь process overhead. Latency model помечается NOT_ESTIMATED; score нельзя трактовать как прогноз времени инференса.
 
 ## 7. Порядок реализации F4
 
@@ -312,4 +322,4 @@ RFSRF3 должен:
 - Полностью bounded RAM только за счёт disk-backed tensor spool.
 - GPU acceleration до появления structured CPU operator contract.
 
-**Статус F4:** descriptor v1, single-candidate fitters AFFINE_ONLY/LOW_RANK/SPARSE/QUANTIZED_DENSE, CPU reference decoder и L2 CPU reference operator для всех четырёх профилей уже есть в изолированном модуле. RFSRF3 physical Reader/Writer, graph/source-locator integration, automatic rank search, global graph/profile planner, full archive accounting, measured latency model, optimized sparse/INT8 kernels, shared-source result reuse и GPU kernels ещё не добавлены. Runtime-проверок и измерений нет.
+**Статус F4:** descriptor v1, single-candidate fitters AFFINE_ONLY/LOW_RANK/SPARSE/QUANTIZED_DENSE, CPU reference decoder и L2 CPU reference operator для всех четырёх профилей уже есть в изолированном модуле. RFSRF3 physical Reader/Writer, graph/source-locator integration, automatic rank search, global graph/profile planner, full archive accounting, measured latency model, optimized sparse/INT8 kernels, shared-source result reuse и GPU kernels ещё не добавлены; есть только per-block objective selector. Runtime-проверок и измерений нет.
