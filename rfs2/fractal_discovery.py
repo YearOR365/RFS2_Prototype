@@ -717,6 +717,8 @@ class FractalPatternDiscoverer:
                     residual_format="none",
                 )
                 candidate["exact_byte_match"] = True
+                candidate["raw_residual_bytes"] = 0
+                candidate["residual_raw_sha256"] = None
                 candidate["target_raw_sha256"] = target_digest
                 candidate["source_variant_sha256"] = entry.raw_sha256
                 candidate["quality_gate"] = "BYTE_EXACT"
@@ -848,6 +850,8 @@ class FractalPatternDiscoverer:
                     residual_format="exact_xor",
                 )
                 exact_candidate["exact_byte_match"] = False
+                exact_candidate["raw_residual_bytes"] = len(xor_delta)
+                exact_candidate["residual_raw_sha256"] = _sha256(xor_delta)
                 exact_candidate["target_raw_sha256"] = target_digest
                 exact_candidate["source_variant_sha256"] = entry.raw_sha256
                 exact_candidate["quality_gate"] = "BYTE_EXACT"
