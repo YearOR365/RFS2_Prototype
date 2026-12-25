@@ -2612,6 +2612,26 @@ def _build_cli(args: argparse.Namespace) -> int:
     return 0
 
 
+def _build_rfsrf2_cli(args: argparse.Namespace) -> int:
+    report = build_rfsrf2_from_safetensors(
+        args.source,
+        args.output,
+        object_id=args.object_id,
+        version=args.version,
+        leaf_bytes=args.leaf_mib * 1024 * 1024,
+        max_chunk_bytes=args.chunk_mib * 1024 * 1024,
+        deflate_level=args.level,
+        overwrite=args.force,
+    )
+    rendered = json.dumps(report, indent=2, ensure_ascii=False)
+    if args.report:
+        report_path = Path(args.report)
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(rendered + "\\n", encoding="utf-8")
+    print(rendered)
+    return 0
+
+
 def _verify_cli(args: argparse.Namespace) -> int:
     with RFSRecursiveFamilyReader(args.archive, verify_footer=not args.skip_footer) as reader:
         report = reader.verify_all()
@@ -2662,6 +2682,20 @@ def main(argv: list[str] | None = None) -> int:
                        help="sample size per tile for sampled codec search (default: 64 KiB)")
     build.add_argument("--report", help="Optional JSON report path")
     build.set_defaults(func=_build_cli)
+    build_fractal = sub.add_parser(
+        "build-rfsrf2",
+        help="Build a lossless fractal snapshot from one Safetensors checkpoint",
+    )
+    build_fractal.add_argument("--source", required=True)
+    build_fractal.add_argument("--output", required=True)
+    build_fractal.add_argument("--object-id")
+    build_fractal.add_argument("--version", default="base")
+    build_fractal.add_argument("--leaf-mib", type=int, default=1)
+    build_fractal.add_argument("--chunk-mib", type=int, default=4)
+    build_fractal.add_argument("--level", type=int, default=6)
+    build_fractal.add_argument("--force", action="store_true")
+    build_fractal.add_argument("--report", help="Optional JSON report path")
+    build_fractal.set_defaults(func=_build_rfsrf2_cli)
     verify = sub.add_parser("verify", help="Verify all tensors and versions in an archive")
     verify.add_argument("--archive", required=True)
     verify.add_argument("--skip-footer", action="store_true", help="Skip the sequential whole-file footer hash")
