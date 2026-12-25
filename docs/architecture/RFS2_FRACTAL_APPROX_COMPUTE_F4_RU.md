@@ -208,6 +208,51 @@ RFSRF3 должен:
 
 Старый RFSRF1/RFSRF2 Reader не должен принимать RFSRF3 по совпадению manifest fields. Для approximate node требуется новая magic/schema dispatch.
 
+## 6.1. RFSRF3 approximate-block descriptor v1
+
+Первый CPU reference descriptor имеет schema id `RFSRF3_APPROX_BLOCK` и `schema_version=1`. Это контракт одного двумерного блока, не физический manifest всего RFSRF3 archive.
+
+Обязательные поля верхнего уровня:
+
+| Поле | Контракт |
+|---|---|
+| `schema` | `RFSRF3_APPROX_BLOCK` |
+| `schema_version` | integer `1` |
+| `shape` | две положительные размерности `[m,n]` |
+| `dtype` | `F16/BF16/F32/F64` |
+| `arithmetic_profile` | `CPU_REFERENCE_V1` |
+| `accumulator_dtype` | `F32` для F16/BF16/F32, `F64` для F64 |
+| `rounding_mode` | `ROUND_TO_NEAREST_EVEN` |
+| `nonfinite_policy` | `REJECT` |
+| `profile` | один из AFFINE_ONLY / LOW_RANK / SPARSE / QUANTIZED_DENSE |
+
+`source` содержит `shape`, `transform` (identity/transpose_2d) и lowercase `sha256` исходных canonical little-endian bytes. `affine` содержит finite scalar `scale` и `bias_mode`:
+- `none` — без bias;
+- `scalar` — один scalar offset для всех элементов блока;
+- `output_channel` — payload vector `[m]`, broadcasting по input columns.
+
+`residual.kind` обязан соответствовать profile:
+- AFFINE_ONLY → `none`;
+- LOW_RANK → `low_rank`, payload U `[m,r]`, V `[n,r]`, explicit rank и factor_dtype F32/F64;
+- SPARSE → `sparse_coo`, signed rows/cols I32/I64 и values F32/F64; индексы строго row-major sorted, unique и in bounds;
+- QUANTIZED_DENSE → `quantized_dense`, signed INT8 matrix, `zero_point=0`, values в `[-127,127]`, scale dtype F32/F64 и per-tensor или group-wise scale mapping через group_axis/group_size.
+
+`error` содержит `metric_id=RELATIVE_FROBENIUS_L2_V1`, relative_l2, max_abs_error, rmse, cosine_similarity, error_budget и `quality_gate=APPROVED`. Descriptor validator проверяет конечность чисел и `relative_l2 <= error_budget`, но это не доказывает заявленную ошибку: исходный target отсутствует на decode path. Это обязательство encoder/calibration pipeline.
+
+Опциональный `reconstructed_sha256` — digest canonical output bytes после output dtype rounding. Он проверяет воспроизводимость decoder, но не заменяет error metrics.
+
+В schema v1 **нет HYBRID profile**. Комбинации нескольких residual branches требуют отдельной schema version с фиксированным execution order и отдельным payload cost model.
+
+### CPU reference decoder prototype
+
+Добавлен `rfs2/fractal_approx.py`:
+- `validate_approximate_descriptor()` валидирует schema, shape/dtype, arithmetic profile, error budget и shape/dtype payload references;
+- `decode_approximate_block()` выполняет affine base + один residual branch на CPU;
+- BF16 передаётся как uint16 bit patterns, compute выполняется в FP32, а output BF16 округляется round-to-nearest-even;
+- source SHA-256 проверяется до вычисления; optional reconstructed SHA-256 — после output rounding;
+- decoder не принимает target block, поэтому не может заново измерить относительную ошибку; он только валидирует сериализованное quality attestation.
+
+Это reference implementation для дальнейшей статической интеграции, не RFSRF3 physical Reader/Writer и не performance kernel.
 ## 7. Порядок реализации F4
 
 1. **F4.0 — Numeric schema:** residual profile IDs, parameter encodings, error metadata и mode separation.
