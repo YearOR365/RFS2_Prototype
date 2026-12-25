@@ -86,6 +86,65 @@ def _numel(shape: Sequence[int]) -> int:
     return math.prod(int(x) for x in shape)
 
 
+def _split_recursive_region(
+    bounds: tuple[tuple[int, int], ...],
+) -> tuple[
+    int,
+    int,
+    tuple[tuple[int, int], ...],
+    tuple[tuple[int, int], ...],
+]:
+    """Return the same deterministic longest-axis split used by the graph writer."""
+    region_shape = tuple(stop - start for start, stop in bounds)
+    if not region_shape:
+        raise ValueError("Scalar regions cannot be split")
+    axis = max(range(len(region_shape)), key=lambda index: region_shape[index])
+    midpoint = region_shape[axis] // 2
+    if midpoint <= 0 or midpoint >= region_shape[axis]:
+        raise ValueError("Cannot split recursive tensor region further")
+    left_bounds = list(bounds)
+    right_bounds = list(bounds)
+    axis_start, axis_stop = bounds[axis]
+    left_bounds[axis] = (axis_start, axis_start + midpoint)
+    right_bounds[axis] = (axis_start + midpoint, axis_stop)
+    return axis, midpoint, tuple(left_bounds), tuple(right_bounds)
+
+
+def _iter_recursive_leaf_regions(
+    shape: Sequence[int],
+    itemsize: int,
+    leaf_bytes: int,
+    *,
+    max_depth: int = MAX_GRAPH_DEPTH,
+) -> Iterator[tuple[tuple[int, int], ...]]:
+    """Yield leaf bounds using the exact longest-axis partition policy of RFSRF1."""
+    clean_shape = tuple(int(value) for value in shape)
+    if (isinstance(itemsize, bool) or not isinstance(itemsize, int) or itemsize <= 0
+            or isinstance(leaf_bytes, bool) or not isinstance(leaf_bytes, int)
+            or leaf_bytes <= 0):
+        raise ValueError("itemsize and leaf_bytes must be positive integers")
+    if len(clean_shape) > 16 or any(value < 0 for value in clean_shape):
+        raise ValueError(f"Invalid recursive tensor shape: {clean_shape}")
+    initial = tuple((0, value) for value in clean_shape)
+
+    def visit(
+        bounds: tuple[tuple[int, int], ...],
+        depth: int,
+    ) -> Iterator[tuple[tuple[int, int], ...]]:
+        if depth > max_depth:
+            raise ValueError("Recursive partition exceeded maximum graph depth")
+        region_shape = tuple(stop - start for start, stop in bounds)
+        raw_size = _numel(region_shape) * itemsize
+        if raw_size > leaf_bytes and region_shape:
+            _, _, left_bounds, right_bounds = _split_recursive_region(bounds)
+            yield from visit(left_bounds, depth + 1)
+            yield from visit(right_bounds, depth + 1)
+            return
+        yield bounds
+
+    yield from visit(initial, 0)
+
+
 def _validate_version_label(label: str) -> str:
     if not isinstance(label, str) or not label or len(label) > 80:
         raise ValueError("Version labels must be non-empty strings of at most 80 characters")
@@ -361,15 +420,7 @@ class RFSRecursiveFamilyWriter:
         raw_size = _numel(region_shape) * itemsize
 
         if raw_size > self.leaf_bytes and region_shape:
-            axis = max(range(len(region_shape)), key=lambda index: region_shape[index])
-            midpoint = region_shape[axis] // 2
-            if midpoint <= 0 or midpoint >= region_shape[axis]:
-                raise ValueError("Cannot split recursive tensor region further")
-            left_bounds = list(bounds)
-            right_bounds = list(bounds)
-            axis_start, axis_stop = bounds[axis]
-            left_bounds[axis] = (axis_start, axis_start + midpoint)
-            right_bounds[axis] = (axis_start + midpoint, axis_stop)
+            axis, midpoint, left_bounds, right_bounds = _split_recursive_region(bounds)
             base_left, target_left = self._build_pair_region(
                 base_getter, target_getter, full_shape, tuple(left_bounds), dtype, itemsize, depth=depth + 1
             )
