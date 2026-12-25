@@ -603,3 +603,21 @@ Open F2 work:
 - add a global graph-level candidate selection policy before F3 uses discovery output.
 
 No tests, imports, Python execution, builds, benchmarks or runtime checks were run. The code has only been inspected statically. F2 is a research prototype, not yet accepted as production or as a source of final encoder decisions.
+
+
+---
+
+## 14. F3 design update — RFSRF2 / DOMAIN_REF
+
+Спецификация: [RFS2_FRACTAL_LOSSLESS_ENCODER_F3_RU.md](../architecture/RFS2_FRACTAL_LOSSLESS_ENCODER_F3_RU.md).
+
+Зафиксировано для F3:
+- расширять существующий RFS Recursive Family Graph, не создавать отдельную Fractal Engine;
+- сохранить семантику RFSRF1 SPLIT/LEAF/XOR/REF;
+- добавить exact DOMAIN_REF как source node + разрешённый byte-preserving transform + exact XOR residual;
+- в первой версии разрешить identity и transpose_2d;
+- хранить source/residual dependencies в одном graph archive и поддерживать DAG;
+- использовать отдельную major schema/magic RFSRF2, чтобы старый reader fail closed;
+- F3 остаётся LOSSLESS; controlled-loss, low-rank and sparse codecs принадлежат F4.
+
+Физические writer/reader изменения RFSRF2 ещё не внесены. Сначала F3 implementation должен обеспечить логический graph builder, фактическое сравнение candidate encoding с текущим W16 best-leaf payload, region decode и полную валидацию dependencies. Новый schema нельзя считать реализованным только по этому документу.
