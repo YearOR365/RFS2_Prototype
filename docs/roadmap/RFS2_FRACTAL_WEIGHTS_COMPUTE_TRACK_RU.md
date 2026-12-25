@@ -470,3 +470,98 @@ RFS2 — архитектура. .rfs2, .rfsrf и .rfsrec — разные ар�
 5. **Не переходить к GPU**, пока CPU representation и operator semantics не определены.
 
 Этот план фиксирует архитектурную работу. Он не утверждает, что код уже изменён или что какие-либо runtime свойства подтверждены. Исходники в рамках подготовки документа только читались; тесты, импорты, запуски, сборки и benchmarks не выполнялись.
+
+
+---
+
+## 12. F1 — статическая карта точек интеграции
+
+**Статус:** первичная карта ядра выполнена по текущему main.  
+**Метод:** чтение исходников и сопоставление функций с целевой моделью. Исполнение кода не проводилось.
+
+### 12.1. Recursive Family Graph
+
+Файл: rfs2/recursive_family.py
+
+| Текущий участок | Фактическая роль | Что использовать / чего не хватает |
+|---|---|---|
+| RFSRecursiveFamilyWriter._build_pair_region | Рекурсивно делит область по наибольшей оси, читает Base/Target region, строит XOR Delta и выбирает XOR или полный leaf | Переиспользовать разбиение и получение region bytes. Добавить отдельную стадию поиска source-domain кандидата |
+| RFSRecursiveFamilyWriter._store_leaf | Кодирует leaf, сохраняет digest/CRC и создаёт REF при идентичном dtype/shape/content hash | Сохранить как exact dedup. Не перегружать REF семантикой преобразованного source block |
+| RFSRecursiveFamilyWriter._encode_leaf | Вызывает существующий lossless leaf codec и ведёт статистику transforms | Переиспользовать для физического кодирования exact residual и независимых leaves |
+| RFSRecursiveFamilyReader._validate_manifest | Проверяет типы узлов, размеры, зависимости и schema | Расширить валидатор новыми op только через новую versioned schema/capability; unknown op должен fail closed |
+| RFSRecursiveFamilyReader._validate_node_dag | Проверяет графовые циклы и предельную глубину | Использовать как основу для проверки DOMAIN_REF dependencies и достижимости |
+| RFSRecursiveFamilyReader._read_node_bytes | Делает region-aware dispatch для REF, LEAF, XOR, SPLIT | Естественная точка расширения для DOMAIN_REF/TRANSFORM/RESIDUAL |
+| read_region_bytes / read_region | Публичный выборочный доступ к области тензора | Сохранить региональную семантику: source region должен запрашиваться только в объёме, нужном transform |
+| iter_tensor_blocks | Потоковая выдача восстановленных блоков | Использовать для L1 on-demand path и ограниченного CPU working set |
+| RFSRecursiveFamilyRuntime.stream_linear | Передаёт iter_tensor_blocks в stream_linear_from_chunks | Это существующий L1 путь: данные декодируются в tiles и подаются обычному линейному оператору. Это ещё не L2 native compute |
+
+### 12.2. Recursive codec
+
+Файл: rfs2/w16_recursive_codec.py
+
+- _encode_tree делит 1D/2D массив по наибольшей оси, пока размер региона не станет меньше leaf_bytes.
+- _candidate_transforms формирует преобразования внутри leaf: identity, byte shuffle, flat/row/column XOR predictors.
+- _best_leaf выбирает lossless storage/transform для одного raw leaf.
+- _decode_node_array сначала восстанавливает leaf, затем объединяет split children.
+
+Вывод: текущий W16.0 codec даёт готовую основу для recursive partition и lossless leaf coding. Он не содержит межблочного source dictionary, DOMAIN_REF, affine mapping или остатка между двумя независимо адресуемыми матричными блоками.
+
+### 12.3. Базовый Archive
+
+Файлы: rfs2/format.py, rfs2/reader.py, rfs2/writer.py, rfs2/codecs.py
+
+| Текущий участок | Роль | Граница для Fractal Core |
+|---|---|---|
+| RFS2Writer._store_piece | Хранит chunks и deduplicates идентичные raw content по digest и codec | Полезен для физического хранения residuals и source payloads |
+| add_tensor_stream | Принимает tensor bytes потоковыми блоками и переупаковывает в bounded chunks | Может принимать сериализованные блоки, но пока не сохраняет их семантические зависимости |
+| RFS2Writer.finalize | Формирует manifest версии 2.0 и chunk index | Текущая schema описывает tensor→chunks; она не описывает граф выражений над тензорами |
+| RFS2Reader._load_metadata | Строго проверяет manifest format_version 2.0, tensor descriptors и chunk references | Нельзя предполагать, что новые graph-поля автоматически совместимы со старым Reader |
+| read_chunk / iter_tensor_chunks | Декодирует и выдаёт физические chunks | Физический data path для leaf/residual; семантический graph resolver должен быть отдельным уровнем |
+| read_tensor | Собирает полный tensor в bytes | Не использовать как основной path для больших фрактальных объектов |
+| verify_integrity / verify_all | Проверяет archive body и восстанавливаемые tensor bytes | Для approximate mode потребуется отдельная семантика provenance и reconstruction integrity |
+| codecs.py | RAW/DEFLATE codecs | Можно сохранить как базовые физические codecs для leaf/residual payloads |
+
+### 12.4. Family и Runtime
+
+- rfs2/family.py реализует точную bytewise Base XOR Delta модель для пары версий. Она остаётся механизмом version delta, а не становится numeric fractal transform.
+- rfs2/runtime.py содержит потоковую линейную операцию поверх chunks.
+- RFSRecursiveFamilyRuntime.stream_linear в recursive_family.py строит тот же путь поверх iter_tensor_blocks.
+- Оба runtime пути уже отделяют чтение блоков от линейного оператора. Это полезный интерфейсный зазор для дальнейшего выбора между L1 decode-to-tile и L2 structured operator.
+
+### 12.5. Вывод F1
+
+Текущая архитектура предоставляет четыре пригодных опорных механизма:
+
+1. Recursive partition и region addressing.
+2. Lossless leaf codecs и chunk storage.
+3. Exact deduplication и Base/Target XOR.
+4. Streaming handoff от Reader к CPU operator.
+
+Недостающая часть — отдельный **expression graph для матричных блоков**, который может разрешать source-domain dependency, transform и residual, а затем передавать эти компоненты оператору.
+
+### 12.6. Конкретные границы расширения
+
+Предварительное разделение ответственности:
+
+- **Archive / Writer:** физически хранит новые payloads и metadata, не принимает решений о математической пригодности source block.
+- **Pattern Discovery:** находит и ранжирует кандидаты, но не декодирует и не изменяет runtime representation.
+- **Fractal Encoder:** выбирает выражение блока и строит узлы нового graph schema.
+- **Fractal Reader:** проверяет schema/dependencies и восстанавливает region.
+- **Operator Planner:** решает, доступен ли L2 native kernel или нужен L1 decode fallback.
+- **CPU/GPU Backend:** выполняет только операции, для которых schema задаёт однозначную математику.
+
+Нельзя помещать поиск кандидатов в RFS2Writer._store_piece: эта функция работает на уровне физических байтов/chunks, не знает о матричной геометрии, слоях, rank или error budget.
+
+### 12.7. Следующий предмет работы — F2
+
+Следующая спецификация должна описать Pattern Discovery до реализации encoder:
+
+1. Иерархию размеров блоков и стратегию разбиения.
+2. Набор совместимых candidate pools: внутри тензора, внутри слоя, между слоями, между версиями.
+3. Fingerprints и дешёвые фильтры для отбрасывания неподходящих кандидатов.
+4. Метрики сходства, пригодные отдельно для lossless и controlled-loss поиска.
+5. Расчёт точного размера metadata + transform + residual.
+6. Ограничения времени поиска, размера индекса и памяти.
+7. Формат discovery report: не только compression ratio, но и доля блоков, для которых найден выгодный source, стоимость поиска и ожидаемая цена декодирования.
+
+F1 описывает интеграционные границы. Он не утверждает, что новая схема узлов уже реализована, что найдено полезное самоподобие в конкретной модели или что native compute уже существует.
