@@ -3052,13 +3052,26 @@ class RFSRecursiveFamilyReader:
         if verify_tensor_hash and digest.hexdigest() != tensor["sha256"][version]:
             raise ValueError(f"Tensor stream SHA-256 mismatch for {name}/{version}")
 
-    def verify_all(self) -> dict[str, Any]:
+    def verify_all(
+        self,
+        *,
+        max_working_bytes: int | None = None,
+    ) -> dict[str, Any]:
+        if (max_working_bytes is not None
+                and (isinstance(max_working_bytes, bool)
+                     or not isinstance(max_working_bytes, int)
+                     or max_working_bytes < 0)):
+            raise ValueError("max_working_bytes must be a non-negative integer or None")
         version_reports: list[dict[str, Any]] = []
         for version in self.versions:
             checked = 0
             total_bytes = 0
             for name in self.tensors:
-                for block in self.iter_tensor_blocks(version, name, verify_tensor_hash=True):
+                for block in self.iter_tensor_blocks(
+                    version, name,
+                    verify_tensor_hash=True,
+                    max_working_bytes=max_working_bytes,
+                ):
                     total_bytes += len(block)
                 checked += 1
             version_reports.append({"version": version, "tensor_count": checked, "logical_bytes": total_bytes})
