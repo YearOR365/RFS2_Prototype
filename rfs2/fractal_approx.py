@@ -1233,64 +1233,23 @@ def fit_low_rank_approximation(
     the post-output-rounding error. It does not choose ranks globally or compare
     the final descriptor against every alternative storage profile.
     """
-    dtype_name = str(dtype).upper()
-    if dtype_name not in _OUTPUT_DTYPES:
-        raise ValueError(f"Unsupported low-rank target dtype: {dtype!r}")
     rank = _positive_int(rank, "rank")
     error_budget = _finite_number(error_budget, "error_budget")
     if error_budget < 0:
         raise ValueError("error_budget must be non-negative")
-    for limit_name, limit in (
-        ("max_input_bytes", max_input_bytes),
-        ("max_output_bytes", max_output_bytes),
-        ("max_payload_bytes", max_payload_bytes),
-    ):
-        _positive_int(limit, limit_name)
-
-    source_array = np.asarray(source)
-    target_array = np.asarray(target)
-    target_shape = _shape(target_array.shape, "target.shape")
-    if transform == "identity":
-        if tuple(source_array.shape) != target_shape:
-            raise ValueError("identity source and target shapes must match")
-    elif transform == "transpose_2d":
-        if tuple(source_array.shape) != (target_shape[1], target_shape[0]):
-            raise ValueError("transpose_2d source shape must reverse target shape")
-    else:
-        raise ValueError(f"Unsupported source transform: {transform!r}")
+    _positive_int(max_payload_bytes, "max_payload_bytes")
+    (
+        dtype_name, canonical_source, canonical_target, target_shape, base,
+        target_compute, factor_dtype, factor_numpy_dtype,
+    ) = _prepare_fit_inputs(
+        source, target, dtype, transform, max_input_bytes, max_output_bytes
+    )
     if rank > min(target_shape):
         raise ValueError("rank must not exceed the smallest target dimension")
-
-    canonical_source = _canonical_source(source_array, dtype_name)
-    canonical_target = _canonical_source(target_array, dtype_name)
-    if canonical_target.shape != target_shape:
-        raise ValueError("Canonical target shape changed unexpectedly")
-    input_bytes = int(canonical_source.nbytes + canonical_target.nbytes)
-    if input_bytes > max_input_bytes:
-        raise MemoryError(
-            f"Source and target blocks require {input_bytes} bytes; "
-            f"max_input_bytes={max_input_bytes}"
-        )
-    if canonical_target.nbytes > max_output_bytes:
-        raise MemoryError(
-            f"Target block requires {canonical_target.nbytes} bytes; "
-            f"max_output_bytes={max_output_bytes}"
-        )
-
-    source_compute = _to_compute(canonical_source, dtype_name).astype(np.float64)
-    target_compute = _to_compute(canonical_target, dtype_name).astype(np.float64)
-    if not np.isfinite(source_compute).all() or not np.isfinite(target_compute).all():
-        raise ValueError("F4 low-rank fitting requires finite source and target values")
-    base = source_compute.T if transform == "transpose_2d" else source_compute
-    if base.shape != target_shape:
-        raise ValueError("Transformed source shape does not match target")
 
     affine, residual_for_svd, payloads = _fit_affine_base(
         base, target_compute, dtype_name, bias_mode
     )
-    factor_dtype = "F64" if dtype_name == "F64" else "F32"
-    factor_numpy_dtype = np.dtype("<f8" if factor_dtype == "F64" else "<f4")
-
     if not np.isfinite(residual_for_svd).all():
         raise FloatingPointError("Low-rank residual is not finite")
     residual_scale = float(np.max(np.abs(residual_for_svd)))
