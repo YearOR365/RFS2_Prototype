@@ -174,7 +174,7 @@ report = FractalPatternDiscoverer(
 6. Low-rank SVD, sparse residual fitting, group-wise quantization и blockwise affine пока не реализованы.
 7. Нет глобального графового optimizer: локальная экономия одного блока может быть неоптимальной для всей модели.
 8. Payload baseline и exact residual уже оцениваются через действующий W16 _best_leaf; полный archive/index/write-size accounting ещё не закрыт.
-9. Discovery принимает массивы блоков; извлечение из safetensors/Reader как bounded stream adapter остаётся следующим интеграционным шагом.
+9. Discovery принимает массивы блоков. RFSRF2 Safetensors builder подаёт ему disk-backed NumPy views через единый mmap-spool; adapter от существующего RFS2/Recursive Family Reader и полноценный external-memory LSH index остаются открытыми.
 10. group — descriptive metadata; в текущей версии оно не ограничивает candidate pools.
 11. Поиск предназначен для offline analysis. Его стоимость не включается в inference latency и должна отдельно учитываться в полном build lifecycle.
 12. LSH bucket scan ограничен max_bucket_entries_per_target; memory footprint всё равно зависит от числа уже индексированных block variants и остаётся in-memory.
@@ -197,7 +197,8 @@ F2 считается архитектурно завершённым после
 - [x] baseline payload и exact residual сопоставлены с текущим W16 _best_leaf portfolio;
 - [ ] полный RFSRF2 manifest/index/write-size overhead включён в сравнение;
 - [ ] source pools и anchor lifetime согласованы с будущим encoder;
-- [ ] bounded streaming adapter для текущих Reader/Safetensors источников спроектирован.
+- [x] disk-backed Safetensors adapter добавлен в RFSRF2 builder;
+- [ ] direct Reader-to-discovery adapter и external-memory LSH index остаются открытыми.
 
 Пункты без отметки остаются незавершёнными. F2 не считается подтверждённым по качеству или производительности до получения разрешённых проектом evidence; текущая работа ограничена статическим чтением и review.
 
