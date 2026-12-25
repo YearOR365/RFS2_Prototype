@@ -1550,12 +1550,13 @@ def build_rfsrf2_from_safetensors(
     model_metadata: dict[str, Any] | None = None,
     discovery_config: Any | None = None,
 ) -> dict[str, Any]:
-    """Build an RFSRF2 archive from Safetensors using disk-backed tensor maps.
+    """Build an RFSRF2 archive from Safetensors through one disk-backed spool.
 
-    Each source tensor is copied sequentially into a temporary NumPy memmap.
-    Discovery then reads bounded block views from those maps instead of keeping
-    the complete checkpoint in process RAM. Temporary uncompressed spool size
-    is approximately the source tensor payload size and requires disk capacity.
+    Source tensor blocks are copied sequentially into a single temporary mmap.
+    Per-tensor NumPy arrays are zero-copy views into that mapping. This avoids
+    loading the complete checkpoint into process RAM and avoids opening one
+    temporary file per tensor. The uncompressed spool requires disk space
+    approximately equal to the source tensor payload size.
     """
     try:
         from safetensors import safe_open
@@ -1587,24 +1588,9 @@ def build_rfsrf2_from_safetensors(
 
     output.parent.mkdir(parents=True, exist_ok=True)
     metadata = {} if model_metadata is None else dict(model_metadata)
-    if discovery_config is None:
-        from .fractal_discovery import DiscoveryConfig
-        source_bytes = int(source.stat().st_size)
-        estimated_blocks = max(32768, 2 * ((source_bytes + leaf_bytes - 1) // leaf_bytes))
-        discovery_config = DiscoveryConfig(
-            max_blocks=min(100_000, estimated_blocks),
-            max_block_bytes=min(MAX_RFSRF2_LEAF_BYTES, leaf_bytes),
-            max_total_input_bytes=min(
-                1024 * 1024 * 1024 * 1024,
-                max(16 * 1024 * 1024 * 1024, 2 * source_bytes),
-            ),
-            max_approximate_block_bytes=min(8 * 1024 * 1024, leaf_bytes),
-            allow_approximate=False,
-            max_relative_l2=None,
-        )
-    mapped_files: list[tuple[np.memmap, Path]] = []
-    temp_paths: list[Path] = []
     writer: RFSRecursiveFamilyV2Writer | None = None
+    mapped: np.memmap | None = None
+    temp_path: Path | None = None
     build_report: dict[str, Any] | None = None
     try:
         with safe_open(str(source), framework="pt", device="cpu") as safe_file:
@@ -1615,9 +1601,61 @@ def build_rfsrf2_from_safetensors(
                 "source_file_bytes": source.stat().st_size,
                 "safetensors_metadata": source_metadata,
             })
-            names = list(safe_file.keys())
-            if not names:
+            descriptors: list[tuple[str, Any, str, tuple[int, ...], int]] = []
+            total_tensor_bytes = 0
+            for name in safe_file.keys():
+                tensor_slice = safe_file.get_slice(name)
+                dtype_name = str(tensor_slice.get_dtype()).upper()
+                if dtype_name not in _NP_DTYPE_BY_NAME or dtype_name not in DTYPE_SIZES:
+                    raise ValueError(
+                        f"Safetensors dtype {dtype_name!r} is not supported by RFSRF2"
+                    )
+                shape = tuple(int(dim) for dim in tensor_slice.get_shape())
+                if len(shape) > 16 or any(dim <= 0 for dim in shape):
+                    raise ValueError(
+                        f"Unsupported Safetensors tensor shape for {name}: {shape}"
+                    )
+                nbytes = math.prod(shape) * DTYPE_SIZES[dtype_name]
+                if nbytes <= 0:
+                    raise ValueError(f"Empty Safetensors tensor is not supported: {name}")
+                descriptors.append((name, tensor_slice, dtype_name, shape, nbytes))
+                total_tensor_bytes += nbytes
+            if not descriptors:
                 raise ValueError("Safetensors source contains no tensors")
+
+            if discovery_config is None:
+                from .fractal_discovery import DiscoveryConfig
+                source_bytes = int(source.stat().st_size)
+                estimated_blocks = max(
+                    32768,
+                    2 * ((source_bytes + leaf_bytes - 1) // leaf_bytes),
+                    2 * len(descriptors),
+                )
+                discovery_config = DiscoveryConfig(
+                    max_blocks=min(100_000, estimated_blocks),
+                    max_block_bytes=min(MAX_RFSRF2_LEAF_BYTES, leaf_bytes),
+                    max_total_input_bytes=min(
+                        1024 * 1024 * 1024 * 1024,
+                        max(16 * 1024 * 1024 * 1024, 2 * total_tensor_bytes),
+                    ),
+                    max_approximate_block_bytes=min(8 * 1024 * 1024, leaf_bytes),
+                    allow_approximate=False,
+                    max_relative_l2=None,
+                )
+
+            fd, temp_name = tempfile.mkstemp(
+                prefix=f".{output.name}.rfsrf2-input-",
+                suffix=".mmap",
+                dir=str(output.parent),
+            )
+            os.close(fd)
+            temp_path = Path(temp_name)
+            mapped = np.memmap(
+                temp_path,
+                dtype=np.uint8,
+                mode="w+",
+                shape=(total_tensor_bytes,),
+            )
 
             with RFSRecursiveFamilyV2Writer(
                 output,
@@ -1630,42 +1668,9 @@ def build_rfsrf2_from_safetensors(
                 discovery_config=discovery_config,
             ) as active_writer:
                 writer = active_writer
-                for name in names:
-                    tensor_slice = safe_file.get_slice(name)
-                    dtype_name = str(tensor_slice.get_dtype()).upper()
-                    if dtype_name not in _NP_DTYPE_BY_NAME or dtype_name not in DTYPE_SIZES:
-                        raise ValueError(
-                            f"Safetensors dtype {dtype_name!r} is not supported by RFSRF2"
-                        )
-                    shape = tuple(int(dim) for dim in tensor_slice.get_shape())
-                    if len(shape) > 16 or any(dim <= 0 for dim in shape):
-                        if shape and any(dim == 0 for dim in shape):
-                            raise ValueError(
-                                f"RFSRF2 does not support zero-length dimensions: {name}"
-                            )
-                        raise ValueError(f"Unsupported Safetensors tensor shape for {name}: {shape}")
-                    nbytes = math.prod(shape) * DTYPE_SIZES[dtype_name]
-                    if nbytes <= 0:
-                        raise ValueError(f"Empty Safetensors tensor is not supported: {name}")
-
-                    fd, temp_name = tempfile.mkstemp(
-                        prefix=f".{output.name}.rfsrf2-input-",
-                        suffix=".mmap",
-                        dir=str(output.parent),
-                    )
-                    os.close(fd)
-                    temp_path = Path(temp_name)
-                    temp_paths.append(temp_path)
-                    storage_shape = shape if shape else (1,)
-                    mapped = np.memmap(
-                        temp_path,
-                        dtype=_NP_DTYPE_BY_NAME[dtype_name],
-                        mode="w+",
-                        shape=storage_shape,
-                        order="C",
-                    )
-                    mapped_files.append((mapped, temp_path))
-                    destination = mapped.view(np.uint8).reshape(-1)
+                file_offset = 0
+                for name, tensor_slice, dtype_name, shape, nbytes in descriptors:
+                    destination = mapped[file_offset : file_offset + nbytes]
                     written = 0
                     try:
                         for chunk in _iter_tensor_blocks(
@@ -1691,15 +1696,22 @@ def build_rfsrf2_from_safetensors(
                             )
                     finally:
                         del destination
-                    mapped.flush()
-                    tensor_array = mapped.reshape(()) if not shape else mapped
+
+                    tensor_array = np.ndarray(
+                        shape=shape,
+                        dtype=_NP_DTYPE_BY_NAME[dtype_name],
+                        buffer=mapped,
+                        offset=file_offset,
+                        order="C",
+                    )
                     try:
                         active_writer.add_tensor(name, tensor_array, dtype=dtype_name)
                     finally:
                         del tensor_array
+                    file_offset += nbytes
 
+                mapped.flush()
                 build_report = active_writer.finalize()
-                # Release writer-held ndarray views before closing their mmaps.
                 active_writer._tensor_inputs.clear()
 
         if build_report is None:
@@ -1708,7 +1720,7 @@ def build_rfsrf2_from_safetensors(
     finally:
         if writer is not None:
             writer._tensor_inputs.clear()
-        for mapped, _temp_path in mapped_files:
+        if mapped is not None:
             try:
                 mapped.flush()
             except Exception:
@@ -1719,7 +1731,7 @@ def build_rfsrf2_from_safetensors(
                     mmap_handle.close()
             except Exception:
                 pass
-        for temp_path in temp_paths:
+        if temp_path is not None:
             try:
                 temp_path.unlink(missing_ok=True)
             except OSError:
