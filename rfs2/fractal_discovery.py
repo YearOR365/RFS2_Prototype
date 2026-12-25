@@ -141,8 +141,11 @@ class DiscoveryConfig:
                 raise ValueError(f"{name} exceeds hard limit {upper}")
         if self.projection_bits != self.lsh_bands * self.band_bits:
             raise ValueError("projection_bits must equal lsh_bands * band_bits")
-        if not 0.0 <= self.min_fingerprint_similarity <= 1.0:
-            raise ValueError("min_fingerprint_similarity must be in [0, 1]")
+        if (isinstance(self.min_fingerprint_similarity, bool)
+                or not isinstance(self.min_fingerprint_similarity, (int, float))
+                or not math.isfinite(float(self.min_fingerprint_similarity))
+                or not 0.0 <= self.min_fingerprint_similarity <= 1.0):
+            raise ValueError("min_fingerprint_similarity must be finite and in [0, 1]")
         if self.max_relative_l2 is not None:
             if (isinstance(self.max_relative_l2, bool)
                     or not isinstance(self.max_relative_l2, (int, float))
@@ -153,6 +156,16 @@ class DiscoveryConfig:
                 or not isinstance(self.compression_level, int)
                 or not 0 <= self.compression_level <= 9):
             raise ValueError("compression_level must be an integer in [0, 9]")
+        if (isinstance(self.seed, bool) or not isinstance(self.seed, int)
+                or not 0 <= self.seed <= 0xFFFFFFFFFFFFFFFF):
+            raise ValueError("seed must be an unsigned 64-bit integer")
+        for flag_name in ("allow_transpose", "allow_approximate", "include_non_saving"):
+            if not isinstance(getattr(self, flag_name), bool):
+                raise ValueError(f"{flag_name} must be a boolean")
+        if self.domain_ref_overhead_bytes > 1024 * 1024:
+            raise ValueError("domain_ref_overhead_bytes exceeds 1 MiB hard limit")
+        if self.leaf_descriptor_bytes > 1024 * 1024:
+            raise ValueError("leaf_descriptor_bytes exceeds 1 MiB hard limit")
 
 
 @dataclass(frozen=True)
