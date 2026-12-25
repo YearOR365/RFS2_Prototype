@@ -367,7 +367,17 @@ def _quantized_residual_options(
         "raw_residual_bytes": int(quantized.nbytes),
     })
 
+    finite_options: list[dict[str, Any]] = []
+    metric_fields = (
+        "relative_l2", "max_abs_error", "rmse", "cosine_similarity"
+    )
     for option in options:
+        if not all(math.isfinite(float(option[field])) for field in metric_fields):
+            continue
+        if option.get("quantization_scale") is not None and not math.isfinite(
+            float(option["quantization_scale"])
+        ):
+            continue
         option["error_budget"] = config.max_relative_l2
         if config.max_relative_l2 is None:
             option["quality_gate"] = "UNREVIEWED_ERROR_BUDGET"
@@ -379,7 +389,8 @@ def _quantized_residual_options(
             config.max_relative_l2 is not None
             and option["relative_l2"] <= config.max_relative_l2
         )
-    return options
+        finite_options.append(option)
+    return finite_options
 
 
 def _make_candidate(
