@@ -620,4 +620,25 @@ No tests, imports, Python execution, builds, benchmarks or runtime checks were r
 - использовать отдельную major schema/magic RFSRF2, чтобы старый reader fail closed;
 - F3 остаётся LOSSLESS; controlled-loss, low-rank and sparse codecs принадлежат F4.
 
-Физические writer/reader изменения RFSRF2 ещё не внесены. Сначала F3 implementation должен обеспечить логический graph builder, фактическое сравнение candidate encoding с текущим W16 best-leaf payload, region decode и полную валидацию dependencies. Новый schema нельзя считать реализованным только по этому документу.
+F3 implementation update: первый RFSRF2 prototype добавлен в rfs2/recursive_family.py в feature branch.
+
+Добавлено:
+- RFSRecursiveFamilyV2Writer — offline snapshot writer для NumPy tensor arrays;
+- RFSRecursiveFamilyReader dispatch между RFSRF1 и RFSRF2;
+- DOMAIN_REF с identity/transpose_2d и exact bytewise XOR residual;
+- source locator, object/version/tensor/region provenance;
+- source-region ↔ graph-node binding validation;
+- DAG, depth, root reachability, orphan, node-count, leaf-size и version-root validation;
+- выбор DOMAIN_REF только если предварительная полная стоимость node+residual ниже standalone best-leaf representation;
+- региональное чтение DOMAIN_REF, включая транспонированные координаты;
+- существующий Recursive Family Runtime использует общий Reader.
+
+Ограничения:
+- writer принимает готовые NumPy arrays и не является bounded-memory streaming encoder;
+- Discovery также in-memory и имеет отдельные лимиты;
+- реализован один snapshot/version; append/branching и external archive refs пока отсутствуют;
+- только identity и transpose_2d; controlled-loss, low-rank, sparse и quantized codec profiles остаются F4;
+- native matrix compute не реализован: текущий runtime восстанавливает нужные bytes/tiles и вызывает обычный оператор;
+- полный manifest/index/write-size accounting и global graph planner остаются открытыми.
+
+Это статически просмотренный prototype, не runtime-accepted результат. Код не исполнялся; exactness, RFSRF1 interoperability, archive output и memory behavior не подтверждались запуском. F3 остаётся IN PROGRESS до отдельного принятия по проектным evidence.
