@@ -1687,15 +1687,14 @@ class RFSRecursiveFamilyReader:
 
     def _validate_node_dag(self) -> None:
         state: dict[str, int] = {}
+        longest_subpath: dict[str, int] = {}
 
-        def visit(node_id: str, depth: int) -> None:
-            if depth > MAX_GRAPH_DEPTH:
-                raise ValueError("Graph exceeds maximum dependency depth")
+        def visit(node_id: str) -> int:
             mark = state.get(node_id, 0)
             if mark == 1:
                 raise ValueError(f"Cycle detected in graph at node {node_id}")
             if mark == 2:
-                return
+                return longest_subpath[node_id]
             state[node_id] = 1
             node = self.nodes[node_id]
             op = node["op"]
@@ -1710,12 +1709,16 @@ class RFSRecursiveFamilyReader:
                 children = [node["source_node"]]
                 if node.get("residual_node") is not None:
                     children.append(node["residual_node"])
-            for child in children:
-                visit(child, depth + 1)
+            child_depth = max((visit(child) for child in children), default=0)
+            depth = child_depth + 1
+            if depth > MAX_GRAPH_DEPTH:
+                raise ValueError("Graph exceeds maximum dependency depth")
+            longest_subpath[node_id] = depth
             state[node_id] = 2
+            return depth
 
         for root in self.nodes:
-            visit(root, 0)
+            visit(root)
 
     def list_tensors(self, version: str | None = None) -> list[dict[str, Any]]:
         if version is not None and version not in self.versions:
