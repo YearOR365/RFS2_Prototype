@@ -370,8 +370,8 @@ def validate_approximate_descriptor(
                 raise TypeError("Quantized residual scale payload dtype mismatch")
             group_axis = residual.get("group_axis")
             if group_axis is None:
-                if scales.size != 1:
-                    raise ValueError("Per-tensor quantization requires one scale")
+                if scales.shape not in ((), (1,)):
+                    raise ValueError("Per-tensor quantization scale must be scalar or shape [1]")
             else:
                 group_size = int(residual["group_size"])
                 expected_groups = math.ceil(shape[group_axis] / group_size)
