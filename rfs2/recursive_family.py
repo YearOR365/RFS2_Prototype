@@ -2542,12 +2542,19 @@ class RFSRecursiveFamilyReader:
         self.stats["leaf_decode_count"] += 1
         self.stats["decoded_raw_bytes"] += len(raw)
         if self.cache_limit and len(raw) <= self.cache_limit:
-            self._cache[node_id] = raw
-            self._cache_size += len(raw)
-            while self._cache_size > self.cache_limit and self._cache:
+            # Evict before insertion so retained cache bytes never temporarily
+            # exceed the configured budget during the insertion itself.
+            while self._cache and self._cache_size + len(raw) > self.cache_limit:
                 _, evicted = self._cache.popitem(last=False)
                 self._cache_size -= len(evicted)
+            self._cache[node_id] = raw
+            self._cache_size += len(raw)
         return raw
+
+    def clear_cache(self) -> None:
+        """Release all decoded LEAF buffers retained by the LRU cache."""
+        self._cache.clear()
+        self._cache_size = 0
 
     def cache_info(self) -> dict[str, int | str]:
         """Return exact LRU accounting for retained decoded LEAF raw bytes.
@@ -2702,6 +2709,8 @@ class RFSRecursiveFamilyReader:
         version: str,
         name: str,
         region: Sequence[slice] | None = None,
+        *,
+        max_output_bytes: int | None = None,
     ) -> tuple[bytes, tuple[int, ...]]:
         if version not in self.versions:
             raise KeyError(f"Unknown version: {version}")
@@ -2709,9 +2718,20 @@ class RFSRecursiveFamilyReader:
             tensor = self.tensors[name]
         except KeyError as exc:
             raise KeyError(f"Unknown logical tensor: {name}") from exc
+        if (max_output_bytes is not None
+                and (isinstance(max_output_bytes, bool)
+                     or not isinstance(max_output_bytes, int)
+                     or max_output_bytes < 0)):
+            raise ValueError("max_output_bytes must be a non-negative integer or None")
         shape = tuple(int(x) for x in tensor["shape"])
         bounds = self._normalize_region(shape, region)
         out_shape = tuple(stop - start for start, stop in bounds)
+        required_bytes = _numel(out_shape) * DTYPE_SIZES[tensor["dtype"]]
+        if max_output_bytes is not None and required_bytes > max_output_bytes:
+            raise MemoryError(
+                f"Requested region requires {required_bytes} output bytes; "
+                f"max_output_bytes={max_output_bytes}"
+            )
         if any(dim == 0 for dim in out_shape):
             return b"", out_shape
         root = tensor["roots"][version]
@@ -2725,14 +2745,26 @@ class RFSRecursiveFamilyReader:
         version: str,
         name: str,
         region: Sequence[slice] | None = None,
+        *,
+        max_output_bytes: int | None = None,
     ) -> np.ndarray:
-        raw, out_shape = self.read_region_bytes(version, name, region)
+        raw, out_shape = self.read_region_bytes(
+            version, name, region, max_output_bytes=max_output_bytes
+        )
         dtype_name = self.tensors[name]["dtype"]
         dtype = _NP_DTYPE_BY_NAME[dtype_name]
         return np.frombuffer(raw, dtype=dtype).reshape(out_shape).copy()
 
-    def read_tensor(self, version: str, name: str) -> np.ndarray:
-        value = self.read_region(version, name, None)
+    def read_tensor(
+        self,
+        version: str,
+        name: str,
+        *,
+        max_output_bytes: int | None = None,
+    ) -> np.ndarray:
+        value = self.read_region(
+            version, name, None, max_output_bytes=max_output_bytes
+        )
         expected_hash = self.tensors[name]["sha256"][version]
         if _sha256(memoryview(value).cast("B")) != expected_hash:
             raise ValueError(f"Tensor SHA-256 mismatch for {name}/{version}")
@@ -2837,6 +2869,7 @@ class RFSRecursiveFamilyReader:
             self.stats[key] = 0
 
     def close(self) -> None:
+        self.clear_cache()
         file_obj = getattr(self, "_file", None)
         if file_obj is not None and not file_obj.closed:
             file_obj.close()
