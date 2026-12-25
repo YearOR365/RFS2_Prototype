@@ -106,6 +106,17 @@ def _validate_shape(shape: Sequence[int]) -> tuple[int, ...]:
     return result
 
 
+def _validate_rfsrf2_shape(shape: Any, label: str) -> tuple[int, ...]:
+    if not isinstance(shape, list) or not shape or len(shape) > 16:
+        raise ValueError(f"RFSRF2 {label} must be a non-empty shape list of rank <= 16")
+    if any(
+        isinstance(dim, bool) or not isinstance(dim, int) or dim <= 0
+        for dim in shape
+    ):
+        raise ValueError(f"RFSRF2 {label} dimensions must be positive integers")
+    return tuple(shape)
+
+
 def _raw_from_numpy_region(array: np.ndarray, bounds: tuple[tuple[int, int], ...]) -> bytes:
     if array.ndim == 0:
         return array.tobytes(order="C")
