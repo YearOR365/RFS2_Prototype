@@ -16,6 +16,7 @@ _RECURSIVE_EXPORTS = {
     "RFSRecursiveFamilyReader",
     "RFSRecursiveFamilyRuntime",
     "RFSRecursiveFamilyV2Writer",
+    "build_rfsrf2_from_safetensors",
 }
 
 _DISCOVERY_EXPORTS = {
@@ -50,6 +51,7 @@ __all__ = [
     "RFSRecursiveFamilyReader",
     "RFSRecursiveFamilyRuntime",
     "RFSRecursiveFamilyV2Writer",
+    "build_rfsrf2_from_safetensors",
     "DiscoveryConfig",
     "FractalBlock",
     "FractalPatternDiscoverer",
