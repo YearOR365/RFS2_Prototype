@@ -691,16 +691,20 @@ def _stable_mean(
     keepdims: bool = False,
 ) -> np.ndarray:
     array = np.asarray(values, dtype=np.float64)
-    scale = float(np.max(np.abs(array))) if array.size else 0.0
-    if scale == 0.0:
-        if axis is None:
+    if not array.size:
+        return np.asarray(0.0) if axis is None else np.zeros(
+            np.mean(array, axis=axis, keepdims=keepdims).shape,
+            dtype=np.float64,
+        )
+    if axis is None:
+        scale = float(np.max(np.abs(array)))
+        if scale == 0.0:
             return np.asarray(0.0)
-        shape = list(array.shape)
-        shape.pop(axis)
-        if keepdims:
-            shape.insert(axis, 1)
-        return np.zeros(shape, dtype=np.float64)
-    return np.mean(array / scale, axis=axis, keepdims=keepdims) * scale
+        return np.asarray(float(np.mean(array / scale)) * scale)
+    scale = np.max(np.abs(array), axis=axis, keepdims=True)
+    safe_scale = np.where(scale > 0.0, scale, 1.0)
+    result = np.mean(array / safe_scale, axis=axis, keepdims=True) * scale
+    return result if keepdims else np.squeeze(result, axis=axis)
 
 
 def _fit_error_metrics(
