@@ -2101,12 +2101,12 @@ def apply_approximate_linear_group(
             needs_input_sum = True
             affine_ops_total += 2 * rows * batch
         if affine["bias_mode"] == "output_channel":
-                expected_bias_dtype = "F64" if dtype_name == "F64" else "F32"
-                if affine["bias_dtype"] != expected_bias_dtype:
-                    raise ValueError(
-                        "Grouped L2 reference requires output-channel bias dtype "
-                        f"{expected_bias_dtype}"
-                    )
+            expected_bias_dtype = "F64" if dtype_name == "F64" else "F32"
+            if affine["bias_dtype"] != expected_bias_dtype:
+                raise ValueError(
+                    "Grouped L2 reference requires output-channel bias dtype "
+                    f"{expected_bias_dtype}"
+                )
         branch_scratch = (
             batch * compute_itemsize
             if affine["bias_mode"] in ("scalar", "output_channel") else 0
