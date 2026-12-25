@@ -2786,6 +2786,7 @@ class RFSRecursiveFamilyReader:
                 transformed = np.ascontiguousarray(source_array.T)
                 transformed_raw = transformed.tobytes(order="C")
                 transformed_shape = tuple(int(x) for x in transformed.shape)
+                del transformed
             if transformed_shape != tuple(stop - start for start, stop in clipped):
                 raise ValueError(f"DOMAIN_REF transformed region shape mismatch at node {node_id}")
             residual_node_id = node.get("residual_node")
