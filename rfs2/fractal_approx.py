@@ -679,13 +679,6 @@ def apply_approximate_linear(
     if source_digest != source_meta["sha256"]:
         raise ValueError("Approximate source SHA-256 mismatch")
 
-    x = np.ascontiguousarray(input_array.astype(compute_dtype, copy=False))
-    if not np.isfinite(x).all():
-        raise ValueError("Linear inputs must contain only finite values")
-    source_values = _to_compute(canonical_source, dtype_name)
-    if not np.isfinite(source_values).all():
-        raise ValueError("F4 reference operator requires finite source values")
-
     affine = descriptor_mapping["affine"]
     affine_scratch_preflight = (
         2 * batch * compute_itemsize
@@ -717,14 +710,29 @@ def apply_approximate_linear(
             + batch * compute_itemsize
             + qscale_copy_bytes
         )
-    scratch_preflight = max(
+    source_compute_bytes = shape[0] * shape[1] * compute_itemsize
+    source_staging_bytes = int(canonical_source.nbytes)
+    input_compute_bytes = shape[1] * batch * compute_itemsize
+    branch_scratch_preflight = max(
         affine_scratch_preflight, residual_scratch_preflight
+    )
+    scratch_preflight = (
+        source_staging_bytes + source_compute_bytes
+        + input_compute_bytes + branch_scratch_preflight
     )
     if scratch_preflight > max_scratch_bytes:
         raise MemoryError(
-            f"{profile} requires at least {scratch_preflight} scratch bytes; "
+            f"{profile} requires at least {scratch_preflight} local scratch bytes "
+            f"(source staging, source accumulator, input and branch); "
             f"max_scratch_bytes={max_scratch_bytes}"
         )
+
+    x = np.ascontiguousarray(input_array.astype(compute_dtype, copy=False))
+    if not np.isfinite(x).all():
+        raise ValueError("Linear inputs must contain only finite values")
+    source_values = _to_compute(canonical_source, dtype_name)
+    if not np.isfinite(source_values).all():
+        raise ValueError("F4 reference operator requires finite source values")
 
     base = source_values.T if source_meta["transform"] == "transpose_2d" else source_values
     output = np.asarray(base @ x, dtype=compute_dtype)
@@ -757,7 +765,10 @@ def apply_approximate_linear(
             for row_index in range(shape[0]):
                 np.multiply(bias_values[row_index], input_sum, out=row_contribution)
                 output[row_index] += row_contribution
-        scratch_peak_bytes = required_bias_scratch
+        scratch_peak_bytes = (
+            source_staging_bytes + source_compute_bytes
+            + input_compute_bytes + required_bias_scratch
+        )
         del row_contribution
         del input_sum
     rank = 0
@@ -778,15 +789,21 @@ def apply_approximate_linear(
             raise ValueError("Low-rank factors contain non-finite values")
         intermediate_bytes = rank * batch * compute_itemsize
         minimum_row_bytes = batch * compute_itemsize
-        if intermediate_bytes + minimum_row_bytes > max_scratch_bytes:
+        if (source_staging_bytes + source_compute_bytes + input_compute_bytes
+                + intermediate_bytes + minimum_row_bytes > max_scratch_bytes):
             raise MemoryError(
                 "Low-rank intermediate and one output row exceed max_scratch_bytes"
             )
         low_rank_intermediate = v.T @ x
-        scratch_peak_bytes = max(scratch_peak_bytes, intermediate_bytes)
+        scratch_peak_bytes = max(
+            scratch_peak_bytes,
+            source_staging_bytes + source_compute_bytes + input_compute_bytes
+            + intermediate_bytes,
+        )
         rows_per_tile = max(
             1,
-            (max_scratch_bytes - intermediate_bytes) // minimum_row_bytes,
+            (max_scratch_bytes - source_staging_bytes - source_compute_bytes
+             - input_compute_bytes - intermediate_bytes) // minimum_row_bytes,
         )
         for row_start in range(0, shape[0], rows_per_tile):
             row_stop = min(shape[0], row_start + rows_per_tile)
@@ -816,7 +833,8 @@ def apply_approximate_linear(
         if not np.isfinite(values).all():
             raise ValueError("Sparse residual values contain non-finite values")
         row_scratch_bytes = batch * compute_itemsize
-        if row_scratch_bytes > max_scratch_bytes:
+        if (source_staging_bytes + source_compute_bytes + input_compute_bytes
+                + row_scratch_bytes > max_scratch_bytes):
             raise MemoryError("One sparse output-row contribution exceeds max_scratch_bytes")
         contribution = np.empty((batch,), dtype=compute_dtype)
         sparse_nnz = int(values.size)
@@ -827,7 +845,11 @@ def apply_approximate_linear(
                 out=contribution,
             )
             output[int(rows[index])] += contribution
-        scratch_peak_bytes = max(scratch_peak_bytes, row_scratch_bytes)
+        scratch_peak_bytes = max(
+            scratch_peak_bytes,
+            source_staging_bytes + source_compute_bytes
+            + input_compute_bytes + row_scratch_bytes,
+        )
         del contribution
 
     elif profile == "QUANTIZED_DENSE":
@@ -853,7 +875,8 @@ def apply_approximate_linear(
             + batch * compute_itemsize
             + scale_copy_bytes
         )
-        if row_scratch_bytes > max_scratch_bytes:
+        if (source_staging_bytes + source_compute_bytes + input_compute_bytes
+                + row_scratch_bytes > max_scratch_bytes):
             raise MemoryError(
                 "One dequantized row, scale data and output contribution exceed "
                 "max_scratch_bytes"
@@ -874,7 +897,11 @@ def apply_approximate_linear(
             output[row_index] += contribution
             del residual_row
             del contribution
-        scratch_peak_bytes = max(scratch_peak_bytes, row_scratch_bytes)
+        scratch_peak_bytes = max(
+            scratch_peak_bytes,
+            source_staging_bytes + source_compute_bytes
+            + input_compute_bytes + row_scratch_bytes,
+        )
 
     if not np.isfinite(output).all():
         raise FloatingPointError("Structured linear output became non-finite")
@@ -2006,11 +2033,8 @@ def apply_approximate_linear_group(
         )
     compute_dtype = np.float64 if dtype_name == "F64" else np.float32
     compute_itemsize = 8 if dtype_name == "F64" else 4
-    x = np.ascontiguousarray(input_array.astype(compute_dtype, copy=False))
-    if not np.isfinite(x).all():
-        raise ValueError("Linear inputs must contain only finite values")
-
-    batch = int(x.shape[1])
+    batch = int(input_array.shape[1])
+    input_compute_bytes = columns * batch * compute_itemsize
     output_bytes = rows * batch * compute_itemsize * len(descriptors)
     if output_bytes > max_result_bytes:
         raise MemoryError(
@@ -2019,7 +2043,7 @@ def apply_approximate_linear_group(
         )
     shared_product_bytes = rows * batch * compute_itemsize
     source_compute_bytes = rows * columns * compute_itemsize
-    compute_itemsize = 8 if dtype_name == "F64" else 4
+    source_staging_bytes = int(canonical_source.nbytes)
     max_branch_scratch = 0
     needs_input_sum = False
     residual_flops_total = 0
@@ -2082,17 +2106,23 @@ def apply_approximate_linear_group(
 
     input_sum_bytes = batch * compute_itemsize if needs_input_sum else 0
     scratch_peak_bytes = (
-        source_compute_bytes
+        source_staging_bytes
+        + source_compute_bytes
+        + input_compute_bytes
         + shared_product_bytes
         + input_sum_bytes
         + max_branch_scratch
     )
     if scratch_peak_bytes > max_scratch_bytes:
         raise MemoryError(
-            f"Grouped source conversion, source product and residual scratch require "
+            f"Grouped source staging/conversion, input, shared product and "
+            f"residual scratch require "
             f"{scratch_peak_bytes} bytes; max_scratch_bytes={max_scratch_bytes}"
         )
 
+    x = np.ascontiguousarray(input_array.astype(compute_dtype, copy=False))
+    if not np.isfinite(x).all():
+        raise ValueError("Linear inputs must contain only finite values")
     source_values = _to_compute(canonical_source, dtype_name)
     if not np.isfinite(source_values).all():
         raise ValueError("Grouped source contains non-finite values")
