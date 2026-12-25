@@ -99,6 +99,7 @@ class DiscoveryConfig:
     band_bits: int = 8
     min_fingerprint_similarity: float = 0.65
     max_candidates_per_target: int = 24
+    max_total_candidates: int = 100_000
     max_bucket_entries_per_target: int = 4096
     max_pair_evaluations: int = 100_000
     max_pair_raw_bytes: int = 4 * 1024 * 1024 * 1024
@@ -116,7 +117,8 @@ class DiscoveryConfig:
             "max_blocks", "max_block_bytes", "max_total_input_bytes",
             "max_approximate_block_bytes",
             "fingerprint_samples", "projection_bits", "lsh_bands", "band_bits",
-            "max_candidates_per_target", "max_bucket_entries_per_target",
+            "max_candidates_per_target", "max_total_candidates",
+            "max_bucket_entries_per_target",
             "max_pair_evaluations", "max_pair_raw_bytes",
             "domain_ref_overhead_bytes", "leaf_descriptor_bytes",
         )
@@ -134,6 +136,7 @@ class DiscoveryConfig:
             "lsh_bands": 32,
             "band_bits": 16,
             "max_candidates_per_target": 4096,
+            "max_total_candidates": 1_000_000,
             "max_bucket_entries_per_target": 100_000,
             "max_pair_evaluations": 10_000_000,
             "max_pair_raw_bytes": 16 * 1024 * 1024 * 1024,
@@ -558,6 +561,10 @@ class FractalPatternDiscoverer:
                     lossless_count += 1
                     target_candidates_emitted += 1
 
+            if len(candidates) >= config.max_total_candidates:
+                search_truncated = True
+                break
+
             # LSH query is made for both positive and negative affine correlation.
             target_signature = _fingerprint(target.values, config, projections)
             shortlisted: dict[tuple[int, str], tuple[_Variant, float]] = {}
@@ -610,6 +617,9 @@ class FractalPatternDiscoverer:
                 ranked = ranked[:remaining_ranked_slots]
 
             for entry, similarity in ranked:
+                if len(candidates) >= config.max_total_candidates:
+                    search_truncated = True
+                    break
                 if target_candidates_emitted >= config.max_candidates_per_target:
                     search_truncated = True
                     break
@@ -730,6 +740,10 @@ class FractalPatternDiscoverer:
                         controlled_loss_count += 1
                         target_candidates_emitted += 1
 
+            if len(candidates) >= config.max_total_candidates:
+                search_truncated = True
+                break
+
             # Only now is the current block indexed as a future source. This
             # enforces source_order < target_order for every discovered edge.
             seen_variant_keys: set[tuple[tuple[int, ...], str]] = set()
@@ -799,6 +813,7 @@ class FractalPatternDiscoverer:
                 "band_bits": config.band_bits,
                 "min_fingerprint_similarity": config.min_fingerprint_similarity,
                 "max_candidates_per_target": config.max_candidates_per_target,
+                "max_total_candidates": config.max_total_candidates,
                 "max_bucket_entries_per_target": config.max_bucket_entries_per_target,
                 "max_pair_evaluations": config.max_pair_evaluations,
                 "max_pair_raw_bytes": config.max_pair_raw_bytes,
