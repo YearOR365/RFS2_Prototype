@@ -2551,36 +2551,67 @@ class RFSRecursiveFamilyReader:
         max_block_bytes: int = 4 * 1024 * 1024,
         verify_tensor_hash: bool = True,
     ) -> Iterator[bytes]:
-        if max_block_bytes <= 0:
-            raise ValueError("max_block_bytes must be positive")
-        tensor = self.tensors[name]
+        if (isinstance(max_block_bytes, bool) or not isinstance(max_block_bytes, int)
+                or max_block_bytes <= 0):
+            raise ValueError("max_block_bytes must be a positive integer")
+        if version not in self.versions:
+            raise KeyError(f"Unknown version: {version}")
+        try:
+            tensor = self.tensors[name]
+        except KeyError as exc:
+            raise KeyError(f"Unknown logical tensor: {name}") from exc
         shape = tuple(int(x) for x in tensor["shape"])
         itemsize = DTYPE_SIZES[tensor["dtype"]]
-        digest = hashlib.sha256()
-        if not shape:
-            blocks = [self.read_region_bytes(version, name, None)[0]]
-        elif len(shape) == 1:
-            items_per_block = max(1, max_block_bytes // itemsize)
-            blocks = (
-                self.read_region_bytes(version, name, (slice(start, min(shape[0], start + items_per_block)),))[0]
-                for start in range(0, shape[0], items_per_block)
+        if max_block_bytes < itemsize:
+            raise ValueError(
+                f"max_block_bytes={max_block_bytes} is smaller than one {tensor['dtype']} element"
             )
+        digest = hashlib.sha256()
+
+        if not shape:
+            blocks: Iterable[bytes] = (self.read_region_bytes(version, name, None)[0],)
         else:
-            row_bytes = _numel(shape[1:]) * itemsize
-            rows_per_block = max(1, max_block_bytes // max(1, row_bytes))
-            def row_blocks() -> Iterator[bytes]:
-                for start in range(0, shape[0], rows_per_block):
-                    stop = min(shape[0], start + rows_per_block)
-                    region = (slice(start, stop),) + tuple(slice(None) for _ in shape[1:])
-                    yield self.read_region_bytes(version, name, region)[0]
-            blocks = row_blocks()
+            # Choose the earliest axis whose complete trailing suffix fits in a
+            # block. Split that axis and enumerate preceding coordinates. This
+            # emits contiguous C-order byte ranges even when one full row is
+            # larger than max_block_bytes.
+            axis = len(shape) - 1
+            for candidate_axis in range(len(shape)):
+                trailing_elements = math.prod(shape[candidate_axis + 1 :])
+                if trailing_elements * itemsize <= max_block_bytes:
+                    axis = candidate_axis
+                    break
+            trailing_elements = math.prod(shape[axis + 1 :])
+            trailing_bytes = trailing_elements * itemsize
+            elements_per_block = max(1, max_block_bytes // max(1, trailing_bytes))
+            prefix_shape = shape[:axis]
+            prefix_indices = (
+                np.ndindex(*prefix_shape) if prefix_shape else [()]
+            )
+            trailing_slices = tuple(slice(None) for _ in shape[axis + 1 :])
+
+            def tiled_blocks() -> Iterator[bytes]:
+                for prefix_index in prefix_indices:
+                    prefix_slices = tuple(
+                        slice(index, index + 1) for index in prefix_index
+                    )
+                    for start in range(0, shape[axis], elements_per_block):
+                        stop = min(shape[axis], start + elements_per_block)
+                        region = prefix_slices + (slice(start, stop),) + trailing_slices
+                        yield self.read_region_bytes(version, name, region)[0]
+
+            blocks = tiled_blocks()
+
         total = 0
         for block in blocks:
             digest.update(block)
             total += len(block)
             yield block
         if total != int(tensor["nbytes"]):
-            raise ValueError(f"Tensor stream size mismatch for {name}/{version}: {total} != {tensor['nbytes']}")
+            raise ValueError(
+                f"Tensor stream size mismatch for {name}/{version}: "
+                f"{total} != {tensor['nbytes']}"
+            )
         if verify_tensor_hash and digest.hexdigest() != tensor["sha256"][version]:
             raise ValueError(f"Tensor stream SHA-256 mismatch for {name}/{version}")
 
