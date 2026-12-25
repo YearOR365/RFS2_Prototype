@@ -587,6 +587,9 @@ class FractalPatternDiscoverer:
         candidates: list[dict[str, Any]] = []
         pair_evaluations = 0
         pair_raw_bytes = 0
+        exact_index_entries_scanned = 0
+        exact_byte_matches = 0
+        shortlist_entries_unique = 0
         lossless_count = 0
         controlled_loss_count = 0
         search_truncated = False
@@ -626,11 +629,13 @@ class FractalPatternDiscoverer:
             if len(exact_bucket) > exact_scan_count:
                 search_truncated = True
             pair_evaluations += exact_scan_count
+            exact_index_entries_scanned += exact_scan_count
             pair_raw_bytes += exact_scan_count * 2 * len(target_raw)
             exact_matches = [
                 entry for entry in exact_bucket[:exact_scan_count]
                 if _raw_bytes(entry.values) == target_raw
             ]
+            exact_byte_matches += len(exact_matches)
             exact_matches.sort(key=lambda entry: (entry.source_index, entry.transform))
             remaining_exact_slots = config.max_candidates_per_target - target_candidates_emitted
             if len(exact_matches) > remaining_exact_slots:
@@ -719,6 +724,7 @@ class FractalPatternDiscoverer:
                         if previous is None or similarity > previous[1]:
                             shortlisted[key] = (entry, similarity)
 
+            shortlist_entries_unique += len(shortlisted)
             ranked = sorted(
                 shortlisted.values(),
                 key=lambda item: (-item[1], item[0].source_index, item[0].transform),
@@ -976,12 +982,26 @@ class FractalPatternDiscoverer:
             },
             "summary": {
                 "block_count": len(block_list),
+                "object_count": len({block.object_id for block in block_list}),
+                "version_count": len({
+                    (block.object_id, block.version_id) for block in block_list
+                }),
+                "tensor_count": len({
+                    (block.object_id, block.version_id, block.tensor_name)
+                    for block in block_list
+                }),
+                "group_count": len({
+                    (block.object_id, block.group) for block in block_list
+                }),
                 "total_input_raw_bytes": total_raw_bytes,
                 "retained_input_bytes_upper_bound": total_raw_bytes,
                 "candidate_count": len(candidates),
                 "eligible_candidate_count": eligible_count,
                 "lossless_candidate_count": lossless_count,
                 "controlled_loss_candidate_count": controlled_loss_count,
+                "exact_index_entries_scanned": exact_index_entries_scanned,
+                "exact_byte_matches": exact_byte_matches,
+                "shortlist_entries_unique": shortlist_entries_unique,
                 "pair_evaluations": pair_evaluations,
                 "pair_raw_bytes_processed_estimate": pair_raw_bytes,
                 "search_truncated": search_truncated,
