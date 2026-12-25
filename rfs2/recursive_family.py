@@ -1251,11 +1251,17 @@ class RFSRecursiveFamilyV2Writer:
             if len(subset) == 1 and subset[0][0] == bounds:
                 return subset[0][1]
             for axis, (axis_start, axis_stop) in enumerate(bounds):
-                boundaries = sorted({
-                    region[axis][1]
-                    for region, _ in subset
-                    if axis_start < region[axis][1] < axis_stop
-                })
+                boundaries = sorted(
+                    {
+                        region[axis][1]
+                        for region, _ in subset
+                        if axis_start < region[axis][1] < axis_stop
+                    },
+                    key=lambda boundary: (
+                        abs((2 * boundary) - axis_start - axis_stop),
+                        boundary,
+                    ),
+                )
                 for boundary in boundaries:
                     left_entries = [
                         item for item in subset if item[0][axis][1] <= boundary
