@@ -29,6 +29,8 @@ _DISCOVERY_EXPORTS = {
 
 _APPROX_EXPORTS = {
     "apply_approximate_linear",
+    "apply_approximate_linear_group",
+    "apply_approximate_linear_group",
     "fit_affine_only_approximation",
     "fit_low_rank_approximation",
     "fit_quantized_dense_approximation",
