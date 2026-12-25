@@ -636,7 +636,7 @@ F2 не реализует заново уже готовые операции:
 - максимальное число exact/LSH index entries (`max_index_entries`) и число bucket entries, просматриваемых на target;
 - число candidate entries на target и общее число candidates;
 - число exact pair evaluations;
-- суммарный объём raw bytes, участвовавших в pairwise residual evaluation.
+- суммарный объём входных raw bytes пар (source + target) для exact confirmation / pair evaluation; выходной residual payload в этот счётчик не входит.
 
 При достижении лимита поиск останавливается детерминированно, а отчёт получает `search_truncated=true` и точные counters. Это bound на объём работы, а не гарантия CPU wall time. В отчёте нельзя скрывать пропущенные пары или трактовать усечённый поиск как глобальный optimum.
 
@@ -648,7 +648,7 @@ JSON report версии 1 должен включать:
 - checkpoint file digests/run metadata должны прикладываться вызывающей стороной: low-level API получает blocks и не вычисляет digest исходного checkpoint файла; CLI вычисляет SHA-256/size/name для каждого source до и после прохода и отклоняет отчёт, если файл изменился;
 - число блоков, tensors, groups и входных raw bytes;
 - exact hits, shortlist candidates, evaluated pairs и число пропущенных/отсечённых кандидатов;
-- для каждого candidate: target/source logical identity, pool, transform, mode, один logical source dependency, source-variant raw bytes, baseline/candidate bytes, savings, residual bytes и quality metrics;
+- для каждого candidate: target/source logical identity, pool, transform, mode, один logical source dependency, source-variant raw bytes, baseline/candidate bytes, savings, raw residual bytes и quality metrics; для exact XOR также `residual_raw_sha256`;
 - `eligible_for_encoder` только для exact кандидатов с положительной оценочной экономией; approximate candidates остаются unapproved без явно заданного domain error budget;
 - отрицательные результаты, search truncation и известные ограничения.
 
