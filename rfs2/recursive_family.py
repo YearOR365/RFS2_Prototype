@@ -2580,6 +2580,155 @@ class RFSRecursiveFamilyReader:
             return None
         return clipped
 
+    def _estimate_node_working_bytes(
+        self,
+        node_id: str,
+        bounds: tuple[tuple[int, int], ...],
+    ) -> int:
+        """Conservatively estimate explicit buffers live during one region decode.
+
+        The estimate models byte buffers and NumPy arrays created by the current
+        recursive Reader implementation. It intentionally overestimates sibling
+        retention and leaf transform copies. Python/object overhead and native
+        zlib/NumPy allocator workspaces are outside this model.
+        """
+        node = self.nodes[node_id]
+        shape = tuple(int(x) for x in node["shape"])
+        clipped = self._clip_bounds(bounds, shape)
+        if clipped is None:
+            return 0
+        itemsize = int(node["itemsize"])
+        region_shape = tuple(stop - start for start, stop in clipped)
+        output_bytes = _numel(region_shape) * itemsize
+        op = node["op"]
+
+        if op == "ref":
+            return self._estimate_node_working_bytes(node["target"], clipped)
+
+        if op == "leaf":
+            raw_size = int(node.get("raw_size", _numel(shape) * itemsize))
+            stored_size = int(node.get("stored_size", raw_size))
+            # Encoded bytes + inflate output + inverse-transform array/bytes;
+            # also cover full decoded leaf plus a selected array and its bytes.
+            return max(
+                stored_size + 3 * raw_size,
+                raw_size + 2 * output_bytes,
+            )
+
+        if op == "xor":
+            base_peak = self._estimate_node_working_bytes(node["base"], clipped)
+            delta_peak = self._estimate_node_working_bytes(node["delta"], clipped)
+            # The first child result remains live while decoding the second;
+            # XOR then creates an ndarray temporary and immutable result bytes.
+            return max(
+                base_peak,
+                output_bytes + delta_peak,
+                4 * output_bytes,
+            )
+
+        if op == "domain_ref":
+            transform = node["transform"]
+            if transform == "identity":
+                source_bounds = clipped
+                source_hold_bytes = output_bytes
+                transform_peak = output_bytes
+            elif transform == "transpose_2d":
+                source_bounds = (clipped[1], clipped[0])
+                # source bytes, contiguous transposed ndarray and .tobytes()
+                # can coexist. This is intentionally conservative.
+                source_hold_bytes = 2 * output_bytes
+                transform_peak = 3 * output_bytes
+            else:
+                raise ValueError(f"Unsupported DOMAIN_REF transform in node {node_id}")
+            source_peak = self._estimate_node_working_bytes(
+                node["source_node"], source_bounds
+            )
+            peak = max(source_peak, transform_peak)
+            residual_node_id = node.get("residual_node")
+            if residual_node_id is not None:
+                residual_peak = self._estimate_node_working_bytes(
+                    residual_node_id, clipped
+                )
+                # Keep source/transformed bytes alive while the residual subtree
+                # is decoded; then account for XOR ndarray + immutable result.
+                peak = max(
+                    peak,
+                    source_hold_bytes + residual_peak,
+                    source_hold_bytes + 3 * output_bytes,
+                )
+            return peak
+
+        if op == "split":
+            axis = int(node["axis"])
+            midpoint = int(node["midpoint"])
+            peak = 2 * output_bytes  # destination ndarray plus final .tobytes()
+            start_axis, stop_axis = clipped[axis]
+            left_stop = min(stop_axis, midpoint)
+            left_length = max(0, left_stop - start_axis)
+            left_bytes = 0
+            if left_length:
+                left_bounds = list(clipped)
+                left_bounds[axis] = (start_axis, left_stop)
+                left_bounds_tuple = tuple(left_bounds)
+                left_bytes = _numel(
+                    tuple(stop - start for start, stop in left_bounds_tuple)
+                ) * itemsize
+                left_peak = self._estimate_node_working_bytes(
+                    node["left"], left_bounds_tuple
+                )
+                peak = max(peak, output_bytes + left_peak)
+
+            right_start = max(start_axis, midpoint)
+            right_length = max(0, stop_axis - right_start)
+            if right_length:
+                right_bounds = list(clipped)
+                right_bounds[axis] = (
+                    right_start - midpoint, stop_axis - midpoint
+                )
+                right_bounds_tuple = tuple(right_bounds)
+                right_peak = self._estimate_node_working_bytes(
+                    node["right"], right_bounds_tuple
+                )
+                # Destination and left bytes remain live through right decode.
+                peak = max(peak, output_bytes + left_bytes + right_peak)
+            # Both child byte results can remain referenced through tobytes().
+            return max(peak, 3 * output_bytes)
+
+        raise ValueError(f"Unsupported graph op: {op}")
+
+    def estimate_region_working_bytes(
+        self,
+        version: str,
+        name: str,
+        region: Sequence[slice] | None = None,
+        *,
+        include_output_array: bool = False,
+    ) -> int:
+        """Estimate cache reservation plus explicit buffers for a region read.
+
+        This is a conservative admission estimate, not a process-RSS guarantee.
+        """
+        if version not in self.versions:
+            raise KeyError(f"Unknown version: {version}")
+        try:
+            tensor = self.tensors[name]
+        except KeyError as exc:
+            raise KeyError(f"Unknown logical tensor: {name}") from exc
+        shape = tuple(int(x) for x in tensor["shape"])
+        bounds = self._normalize_region(shape, region)
+        out_shape = tuple(stop - start for start, stop in bounds)
+        if any(dim == 0 for dim in out_shape):
+            return 0
+        output_bytes = _numel(out_shape) * DTYPE_SIZES[tensor["dtype"]]
+        graph_peak = self._estimate_node_working_bytes(
+            tensor["roots"][version], bounds
+        )
+        return (
+            self.cache_limit
+            + graph_peak
+            + (output_bytes if include_output_array else 0)
+        )
+
     def _read_node_bytes(
         self,
         node_id: str,
@@ -2711,6 +2860,7 @@ class RFSRecursiveFamilyReader:
         region: Sequence[slice] | None = None,
         *,
         max_output_bytes: int | None = None,
+        max_working_bytes: int | None = None,
     ) -> tuple[bytes, tuple[int, ...]]:
         if version not in self.versions:
             raise KeyError(f"Unknown version: {version}")
@@ -2723,6 +2873,11 @@ class RFSRecursiveFamilyReader:
                      or not isinstance(max_output_bytes, int)
                      or max_output_bytes < 0)):
             raise ValueError("max_output_bytes must be a non-negative integer or None")
+        if (max_working_bytes is not None
+                and (isinstance(max_working_bytes, bool)
+                     or not isinstance(max_working_bytes, int)
+                     or max_working_bytes < 0)):
+            raise ValueError("max_working_bytes must be a non-negative integer or None")
         shape = tuple(int(x) for x in tensor["shape"])
         bounds = self._normalize_region(shape, region)
         out_shape = tuple(stop - start for start, stop in bounds)
@@ -2732,6 +2887,17 @@ class RFSRecursiveFamilyReader:
                 f"Requested region requires {required_bytes} output bytes; "
                 f"max_output_bytes={max_output_bytes}"
             )
+        if max_working_bytes is not None:
+            estimated_working_bytes = self.estimate_region_working_bytes(
+                version, name, region
+            )
+            if estimated_working_bytes > max_working_bytes:
+                raise MemoryError(
+                    f"Region decode is estimated to require "
+                    f"{estimated_working_bytes} working bytes (including the "
+                    f"configured leaf-cache reservation); "
+                    f"max_working_bytes={max_working_bytes}"
+                )
         if any(dim == 0 for dim in out_shape):
             return b"", out_shape
         root = tensor["roots"][version]
@@ -2747,9 +2913,22 @@ class RFSRecursiveFamilyReader:
         region: Sequence[slice] | None = None,
         *,
         max_output_bytes: int | None = None,
+        max_working_bytes: int | None = None,
     ) -> np.ndarray:
+        if max_working_bytes is not None:
+            estimated_working_bytes = self.estimate_region_working_bytes(
+                version, name, region, include_output_array=True
+            )
+            if estimated_working_bytes > max_working_bytes:
+                raise MemoryError(
+                    f"Region array read is estimated to require "
+                    f"{estimated_working_bytes} working bytes; "
+                    f"max_working_bytes={max_working_bytes}"
+                )
         raw, out_shape = self.read_region_bytes(
-            version, name, region, max_output_bytes=max_output_bytes
+            version, name, region,
+            max_output_bytes=max_output_bytes,
+            max_working_bytes=max_working_bytes,
         )
         dtype_name = self.tensors[name]["dtype"]
         dtype = _NP_DTYPE_BY_NAME[dtype_name]
@@ -2761,9 +2940,12 @@ class RFSRecursiveFamilyReader:
         name: str,
         *,
         max_output_bytes: int | None = None,
+        max_working_bytes: int | None = None,
     ) -> np.ndarray:
         value = self.read_region(
-            version, name, None, max_output_bytes=max_output_bytes
+            version, name, None,
+            max_output_bytes=max_output_bytes,
+            max_working_bytes=max_working_bytes,
         )
         expected_hash = self.tensors[name]["sha256"][version]
         if _sha256(memoryview(value).cast("B")) != expected_hash:
@@ -2777,6 +2959,7 @@ class RFSRecursiveFamilyReader:
         *,
         max_block_bytes: int = 4 * 1024 * 1024,
         verify_tensor_hash: bool = True,
+        max_working_bytes: int | None = None,
     ) -> Iterator[bytes]:
         if (isinstance(max_block_bytes, bool) or not isinstance(max_block_bytes, int)
                 or max_block_bytes <= 0):
@@ -2796,7 +2979,11 @@ class RFSRecursiveFamilyReader:
         digest = hashlib.sha256()
 
         if not shape:
-            blocks: Iterable[bytes] = (self.read_region_bytes(version, name, None)[0],)
+            blocks: Iterable[bytes] = (
+                self.read_region_bytes(
+                    version, name, None, max_working_bytes=max_working_bytes
+                )[0],
+            )
         else:
             # Choose the earliest axis whose complete trailing suffix fits in a
             # block. Split that axis and enumerate preceding coordinates. This
@@ -2825,7 +3012,10 @@ class RFSRecursiveFamilyReader:
                     for start in range(0, shape[axis], elements_per_block):
                         stop = min(shape[axis], start + elements_per_block)
                         region = prefix_slices + (slice(start, stop),) + trailing_slices
-                        yield self.read_region_bytes(version, name, region)[0]
+                        yield self.read_region_bytes(
+                            version, name, region,
+                            max_working_bytes=max_working_bytes,
+                        )[0]
 
             blocks = tiled_blocks()
 
