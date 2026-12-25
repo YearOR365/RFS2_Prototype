@@ -773,6 +773,116 @@ def _fit_error_metrics(
     return metrics
 
 
+
+
+def _fit_affine_base(
+    base: np.ndarray,
+    target: np.ndarray,
+    dtype_name: str,
+    bias_mode: str,
+) -> tuple[dict[str, Any], np.ndarray, dict[str, np.ndarray]]:
+    """Fit the affine base once for all F4 residual encoders."""
+    if bias_mode == "none":
+        centered_source = base
+        centered_target = target
+    elif bias_mode == "scalar":
+        centered_source = base - _stable_mean(base)
+        centered_target = target - _stable_mean(target)
+    elif bias_mode == "output_channel":
+        centered_source = base - _stable_mean(base, axis=1, keepdims=True)
+        centered_target = target - _stable_mean(target, axis=1, keepdims=True)
+    else:
+        raise ValueError("bias_mode must be none, scalar or output_channel")
+
+    if not np.isfinite(centered_source).all() or not np.isfinite(centered_target).all():
+        raise FloatingPointError("Affine centering overflowed")
+    source_scale = float(np.max(np.abs(centered_source)))
+    target_scale = float(np.max(np.abs(centered_target)))
+    if source_scale == 0.0 or target_scale == 0.0:
+        alpha_fit = 0.0 if target_scale == 0.0 else 1.0
+    else:
+        normalized_source = centered_source / source_scale
+        normalized_target = centered_target / target_scale
+        denominator = float(np.sum(normalized_source * normalized_source))
+        numerator = float(np.sum(normalized_source * normalized_target))
+        alpha_fit = (
+            (target_scale / source_scale) * (numerator / denominator)
+            if denominator > 0.0 else 1.0
+        )
+    if not math.isfinite(alpha_fit):
+        raise FloatingPointError("Affine scale fit is not finite")
+
+    compute_dtype = np.float64 if dtype_name == "F64" else np.float32
+    factor_dtype = "F64" if dtype_name == "F64" else "F32"
+    factor_numpy_dtype = np.dtype("<f8" if factor_dtype == "F64" else "<f4")
+    alpha = float(compute_dtype(alpha_fit))
+    if not math.isfinite(alpha):
+        raise FloatingPointError("Affine scale is not representable in accumulator dtype")
+
+    pre_bias_residual = target - alpha * base
+    if not np.isfinite(pre_bias_residual).all():
+        raise FloatingPointError("Affine residual overflowed")
+    affine: dict[str, Any] = {"scale": alpha, "bias_mode": bias_mode}
+    residual = pre_bias_residual
+    payloads: dict[str, np.ndarray] = {}
+
+    if bias_mode == "scalar":
+        scalar_bias = float(compute_dtype(_stable_mean(pre_bias_residual)))
+        affine["bias"] = scalar_bias
+        residual = pre_bias_residual - scalar_bias
+    elif bias_mode == "output_channel":
+        bias_values = np.asarray(
+            _stable_mean(pre_bias_residual, axis=1), dtype=factor_numpy_dtype
+        )
+        if not np.isfinite(bias_values).all():
+            raise FloatingPointError("Output-channel affine offsets are not finite")
+        affine.update({"bias_key": "bias", "bias_dtype": factor_dtype})
+        payloads["bias"] = np.ascontiguousarray(bias_values)
+        residual = pre_bias_residual - bias_values.astype(np.float64).reshape(-1, 1)
+
+    if not np.isfinite(residual).all():
+        raise FloatingPointError("Affine residual is not finite")
+    return affine, residual, payloads
+
+
+def _complete_approximate_candidate(
+    descriptor: dict[str, Any],
+    payloads: dict[str, np.ndarray],
+    canonical_source: np.ndarray,
+    canonical_target: np.ndarray,
+    dtype_name: str,
+    error_budget: float,
+    *,
+    max_output_bytes: int,
+    max_payload_bytes: int,
+) -> dict[str, Any]:
+    """Decode, measure post-rounding error, approve and seal one candidate."""
+    decoded = decode_approximate_block(
+        canonical_source,
+        descriptor,
+        payloads,
+        max_output_bytes=max_output_bytes,
+        max_payload_bytes=max_payload_bytes,
+    )
+    target_values = _to_compute(canonical_target, dtype_name).astype(np.float64)
+    decoded_values = _to_compute(decoded, dtype_name).astype(np.float64)
+    metrics = _fit_error_metrics(target_values, decoded_values)
+    if metrics["relative_l2"] > error_budget:
+        raise ValueError(
+            f"Approximate candidate relative-L2 error {metrics['relative_l2']} "
+            f"exceeds error_budget={error_budget}"
+        )
+    descriptor["error"].update(metrics)
+    descriptor["error"]["quality_gate"] = "APPROVED"
+    descriptor["reconstructed_sha256"] = hashlib.sha256(
+        memoryview(np.ascontiguousarray(decoded)).cast("B")
+    ).hexdigest()
+    validate_approximate_descriptor(
+        descriptor, payloads, max_payload_bytes=max_payload_bytes
+    )
+    return descriptor
+
+
 def fit_low_rank_approximation(
     source: np.ndarray,
     target: np.ndarray,
@@ -846,63 +956,11 @@ def fit_low_rank_approximation(
     if base.shape != target_shape:
         raise ValueError("Transformed source shape does not match target")
 
-    if bias_mode == "none":
-        centered_source = base
-        centered_target = target_compute
-    elif bias_mode == "scalar":
-        centered_source = base - _stable_mean(base)
-        centered_target = target_compute - _stable_mean(target_compute)
-    elif bias_mode == "output_channel":
-        centered_source = base - _stable_mean(base, axis=1, keepdims=True)
-        centered_target = target_compute - _stable_mean(target_compute, axis=1, keepdims=True)
-    else:
-        raise ValueError("bias_mode must be none, scalar or output_channel")
-
-    if not np.isfinite(centered_source).all() or not np.isfinite(centered_target).all():
-        raise FloatingPointError("Affine centering overflowed")
-    source_scale = float(np.max(np.abs(centered_source)))
-    target_scale = float(np.max(np.abs(centered_target)))
-    if source_scale == 0.0 or target_scale == 0.0:
-        alpha_fit = 0.0 if target_scale == 0.0 else 1.0
-    else:
-        normalized_source = centered_source / source_scale
-        normalized_target = centered_target / target_scale
-        denominator = float(np.sum(normalized_source * normalized_source))
-        numerator = float(np.sum(normalized_source * normalized_target))
-        alpha_fit = (
-            (target_scale / source_scale) * (numerator / denominator)
-            if denominator > 0.0 else 1.0
-        )
-    if not math.isfinite(alpha_fit):
-        raise FloatingPointError("Affine scale fit is not finite")
-
-    compute_dtype = np.float64 if dtype_name == "F64" else np.float32
-    alpha = float(compute_dtype(alpha_fit))
-    if not math.isfinite(alpha):
-        raise FloatingPointError("Affine scale is not representable in accumulator dtype")
-    pre_bias_residual = target_compute - alpha * base
-    if not np.isfinite(pre_bias_residual).all():
-        raise FloatingPointError("Affine residual overflowed")
-
+    affine, residual_for_svd, payloads = _fit_affine_base(
+        base, target_compute, dtype_name, bias_mode
+    )
     factor_dtype = "F64" if dtype_name == "F64" else "F32"
     factor_numpy_dtype = np.dtype("<f8" if factor_dtype == "F64" else "<f4")
-    affine: dict[str, Any] = {"scale": alpha, "bias_mode": bias_mode}
-    residual_for_svd = pre_bias_residual
-    payloads: dict[str, np.ndarray] = {}
-
-    if bias_mode == "scalar":
-        scalar_bias = float(compute_dtype(_stable_mean(pre_bias_residual)))
-        affine["bias"] = scalar_bias
-        residual_for_svd = pre_bias_residual - scalar_bias
-    elif bias_mode == "output_channel":
-        bias_values = np.asarray(
-            _stable_mean(pre_bias_residual, axis=1), dtype=factor_numpy_dtype
-        )
-        if not np.isfinite(bias_values).all():
-            raise FloatingPointError("Output-channel affine offsets are not finite")
-        affine.update({"bias_key": "bias", "bias_dtype": factor_dtype})
-        payloads["bias"] = np.ascontiguousarray(bias_values)
-        residual_for_svd = pre_bias_residual - bias_values.astype(np.float64).reshape(-1, 1)
 
     if not np.isfinite(residual_for_svd).all():
         raise FloatingPointError("Low-rank residual is not finite")
@@ -981,26 +1039,14 @@ def fit_low_rank_approximation(
         },
     }
 
-    decoded = decode_approximate_block(
-        canonical_source,
+    descriptor = _complete_approximate_candidate(
         descriptor,
         payloads,
+        canonical_source,
+        canonical_target,
+        dtype_name,
+        error_budget,
         max_output_bytes=max_output_bytes,
         max_payload_bytes=max_payload_bytes,
-    )
-    decoded_compute = _to_compute(decoded, dtype_name).astype(np.float64)
-    metrics = _fit_error_metrics(target_compute, decoded_compute)
-    if metrics["relative_l2"] > error_budget:
-        raise ValueError(
-            f"Low-rank rank={rank} relative-L2 error {metrics['relative_l2']} "
-            f"exceeds error_budget={error_budget}"
-        )
-    descriptor["error"].update(metrics)
-    descriptor["error"]["quality_gate"] = "APPROVED"
-    descriptor["reconstructed_sha256"] = hashlib.sha256(
-        memoryview(np.ascontiguousarray(decoded)).cast("B")
-    ).hexdigest()
-    validate_approximate_descriptor(
-        descriptor, payloads, max_payload_bytes=max_payload_bytes
     )
     return descriptor, payloads
