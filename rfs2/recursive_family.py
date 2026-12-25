@@ -281,8 +281,6 @@ class RFSRecursiveFamilyWriter:
         self._finalized = False
 
     def _new_id(self) -> str:
-        if self._next_node >= MAX_GRAPH_NODES:
-            raise ValueError(f"RFSRF2 node count exceeds {MAX_GRAPH_NODES}")
         self._next_node += 1
         return f"n{self._next_node:09d}"
 
@@ -879,6 +877,8 @@ class RFSRecursiveFamilyV2Writer:
             raise RuntimeError("RFSRF2 writer is no longer open")
 
     def _new_id(self) -> str:
+        if self._next_node >= MAX_GRAPH_NODES:
+            raise ValueError(f"RFSRF2 node count exceeds {MAX_GRAPH_NODES}")
         self._next_node += 1
         return f"n{self._next_node:09d}"
 
