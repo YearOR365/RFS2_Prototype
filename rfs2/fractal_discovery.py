@@ -535,7 +535,7 @@ class FractalPatternDiscoverer:
             # Direct byte-exact matches, including a reversible transpose.
             exact_bucket = exact_index.get((dtype_key, target_shape, target_digest), [])
             remaining_exact_bytes = max(0, config.max_pair_raw_bytes - pair_raw_bytes)
-            exact_checks_by_bytes = remaining_exact_bytes // max(1, len(target_raw))
+            exact_checks_by_bytes = remaining_exact_bytes // max(1, 2 * len(target_raw))
             exact_checks_by_count = max(0, config.max_pair_evaluations - pair_evaluations)
             exact_scan_count = min(
                 len(exact_bucket),
@@ -546,7 +546,7 @@ class FractalPatternDiscoverer:
             if len(exact_bucket) > exact_scan_count:
                 search_truncated = True
             pair_evaluations += exact_scan_count
-            pair_raw_bytes += exact_scan_count * len(target_raw)
+            pair_raw_bytes += exact_scan_count * 2 * len(target_raw)
             exact_matches = [
                 entry for entry in exact_bucket[:exact_scan_count]
                 if _raw_bytes(entry.values) == target_raw
