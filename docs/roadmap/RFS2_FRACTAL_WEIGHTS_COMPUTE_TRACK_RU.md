@@ -646,7 +646,7 @@ F3 implementation update: первый RFSRF2 prototype добавлен в rfs2
 - Reader.iter_tensor_blocks() выдаёт C-order tiles не больше max_block_bytes, включая oversized rows, которые режутся по внутренним осям; декодирование отдельной физической leaf ограничено leaf_bytes, а кэш — cache_bytes.
 - L1 stream_linear_from_chunks накапливает неполный row в carry buffer; peak этого consumer может достигать одной полной строки плюс входной tile, то есть для очень широких матриц превышать max_block_bytes, но не требует полной matrix materialization.
 - Публичные символы F2/RFSRF2 экспортируются из rfs2 лениво; обычное подключение RFS2 Archive не обязано импортировать Recursive Family / NumPy stack.
-- Полный manifest/index/write-size accounting и global graph planner остаются открытыми.
+- Final RFSRF2 report теперь точно сверяет header + manifest + payload + footer с физическим размером архива и сообщает descriptor/fixed manifest bytes, storage ratio и space savings. Открытым остаётся global graph planner и выбор source pool, а не физический file-size accounting.
 
 Это статически просмотренный prototype, не runtime-accepted результат. Код не исполнялся; exactness, RFSRF1 interoperability, archive output и memory behavior не подтверждались запуском. F3 остаётся IN PROGRESS до отдельного принятия по проектным evidence.
 
