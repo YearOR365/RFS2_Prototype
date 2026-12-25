@@ -1,0 +1,210 @@
+# RFS2 — F4 Controlled-Loss Fractal Compute: архитектурная спецификация
+
+**Предыдущая фаза:** F3 Lossless Fractal Encoder  
+**Общая линия:** RFS2 Fractal Weights & Compute Track  
+**Статус:** проектирование F4; numerical codec и native operator ещё не реализованы.
+
+---
+
+## 1. Назначение F4
+
+F4 добавляет второй, отдельно маркированный режим представления весов:
+
+- F3 LOSSLESS FRACTAL сохраняет исходные байты без числовой погрешности.
+- F4 CONTROLLED-LOSS FRACTAL разрешает аппроксимацию с явным error budget и измеряемой стоимостью.
+
+F4 должен решать не только задачу «как сохранить меньше байтов», но и задачу «как выполнить оператор, не восстанавливая всю плотную матрицу».
+
+Факт наличия похожих блоков в обученных весах не предполагается заранее. Pattern Discovery предлагает кандидатов; только encoder, quality policy и фактическая стоимость могут разрешить представление.
+
+## 2. Математическое представление
+
+Для target-блока весов \(W_i\) выбирается source-блок \(D_j\), преобразование \(T_i\), масштаб \(\alpha_i\), сдвиг \(b_i\) и остаток:
+
+\[
+W_i \approx \alpha_i T_i(D_j) + b_i\mathbf{1}^{T} + R_i
+\]
+
+Здесь \(T_i\) — строго обратимое переставляющее преобразование: identity, transpose или явно объявленная permutation. Сначала F4 поддерживает только identity и transpose из F3.
+
+Остаток допускает несколько взаимоисключающих или комбинируемых профилей:
+
+\[
+R_i \approx U_iV_i^T + S_i + Q_i
+\]
+
+- \(U_iV_i^T\) — low-rank компонент ранга \(r\);
+- \(S_i\) — sparse residual с явными индексами и значениями;
+- \(Q_i\) — quantized dense residual с явно записанными scale/zero-point и форматом.
+
+Не каждый target обязан использовать все компоненты. Разрешены простые профили AFFINE_ONLY, LOW_RANK, SPARSE, QUANTIZED_DENSE и гибридные профили, только если их полная стоимость и quality gates лучше альтернатив.
+
+### 2.1. Разложение по форме
+
+Для матрицы \(W\in\mathbb{R}^{m\times n}\), source \(D\) той же формы и входа \(X\in\mathbb{R}^{n\times k}\):
+
+\[
+WX \approx \alpha T(D)X + b\mathbf{1}^{T}X + U(V^TX) + SX + QX
+\]
+
+Для affine bias-члена точная форма зависит от layout и broadcasting contract; в сериализуемом операторе он должен быть задан явно, без неявного broadcasting.
+
+Если \(T(D)=P_rDP_c\), оператор обязан выполнить перестановку выходных строк и входных каналов с точно заданными inverse mappings. Реализация не должна молча менять layout/contiguity или трактовать transpose как арифметическое преобразование.
+
+## 3. Residual profiles
+
+### AFFINE_ONLY
+
+\[
+R_i \approx 0
+\]
+
+Хранит \(\alpha,b\) и измеренную ошибку аппроксимации. Сам по себе affine reuse **не уменьшает плотные FLOPs**: умножение на source matrix всё ещё выполняется.
+
+### LOW_RANK
+
+\[
+R_i \approx U_iV_i^T,\quad U_i\in\mathbb{R}^{m\times r},\;V_i\in\mathbb{R}^{n\times r}
+\]
+
+Вычисление:
+
+\[
+R_iX \approx U_i(V_i^TX)
+\]
+
+Стоимость плотных умножений пропорциональна \(r(n+m)k\), а не \(mnk\), но прибавляются чтение факторизованных параметров и промежуточный буфер \(V^TX\). Профиль выгоден только при достаточно малом \(r\) и подходящей форме входного batch.
+
+Rank не выбирается только по норме остатка: он выбирается по совместной storage/compute/error objective.
+
+### SPARSE
+
+\[
+R_i \approx S_i
+\]
+
+Хранит sparse indices + values. Native operator может пропустить нулевые значения, но только если layout, sparsity pattern и hardware kernel обеспечивают реальное преимущество. Низкая математическая плотность не гарантирует меньшую latency: metadata, irregular memory access и малый batch могут сделать sparse path медленнее dense.
+
+### QUANTIZED_DENSE
+
+Остаток квантуется blockwise/groupwise:
+
+\[
+Q_i \approx scale_g \cdot q_i
+\]
+
+В каждом профиле фиксируются signedness, bit width, group axis/size, scale dtype, rounding rule, saturation behavior и zero-point semantics. Не допускается «неявная INT8»: decode и native operator обязаны использовать один и тот же численный контракт.
+
+### HYBRID
+
+Low-rank + sparse или low-rank + quantized residual допускаются только если компоненты непересекающиеся либо имеют однозначный порядок сложения. Для первого прототипа рекомендован выбор одного residual profile на block, а не произвольное число вложенных профилей.
+
+## 4. Error budget
+
+Каждый approximate node обязан содержать:
+
+- error_metric_id и версию определения метрики;
+- relative_l2_error;
+- max_abs_error;
+- rmse;
+- cosine_similarity;
+- source/target hashes и dtype/shape;
+- заданный error_budget;
+- quality_gate и статус approval;
+- параметры quantization/rank/sparsity, достаточные для точного воспроизведения объявленного approximate decoder.
+
+Для весового блока основной screening metric:
+
+\[
+e_W=\frac{\lVert W-\hat W\rVert_F}{\max(\lVert W\rVert_F,\epsilon)}
+\]
+
+Для оператора на representative calibration inputs:
+
+\[
+e_{op}=\frac{\lVert WX-\hat W X\rVert_F}
+{\max(\lVert WX\rVert_F,\epsilon)}
+\]
+
+e_op часто ближе к реальной ошибке слоя, поскольку учитывает распределение входных активаций. Но он зависит от calibration set и потому не заменяет weight-level metric.
+
+Не вводится единый универсальный budget для всех моделей. Budget назначается на block/layer/workload, затем агрегируется на model-level policy. Не прошедший budget кандидат остаётся analysis-only или отбрасывается.
+
+### 4.1. Накопление ошибки в сети
+
+Для последовательности слоёв локальная ошибка весов распространяется на последующие активации. Упрощённая оценка для Lipschitz-ограниченной активации:
+
+\[
+\lVert \delta h_{\ell}\rVert
+\le
+L_{\ell}\left(
+\lVert W_{\ell}\rVert\,\lVert\delta h_{\ell-1}\rVert
++
+\lVert W_{\ell}-\hat W_{\ell}\rVert\,\lVert h_{\ell-1}\rVert
+\right)
+\]
+
+Это мотивирует распределять общий budget между слоями, а не независимо отдавать каждому слою одинаковую ошибку. Реальная approval policy должна учитывать модельный output, а не только локальные нормы.
+
+## 5. Native compute contract
+
+F4 добавляет structured operator path (L2). Для linear layer Runtime должен уметь:
+
+1. разрешить source block и его transform;
+2. выполнить source matmul;
+3. выполнить low-rank residual branch, если объявлен;
+4. выполнить sparse/quantized residual branch, если объявлен;
+5. сложить ветви с зафиксированной точностью accumulator;
+6. применить bias ровно один раз;
+7. вернуть output dtype/layout, заданный оператором.
+
+Не должно быть скрытого декодирования в плотную W перед запуском. Если backend не поддерживает конкретную комбинацию профилей, Runtime явно выбирает L1 decode-to-tile fallback либо отклоняет запрос согласно policy. L1 fallback использует reconstructed approximate weight; он не должен маркироваться как native compute.
+
+### 5.1. Вычислительная стоимость
+
+| Представление | Storage | FLOPs | Что определяет выгоду |
+|---|---|---|---|
+| F3 exact DOMAIN_REF | source ref + exact residual | как у плотного W при обычном linear | экономия хранения, но не FLOPs |
+| F4 AFFINE_ONLY | ref + coefficients | примерно плотный matmul | reuse/storage, а не compute |
+| F4 LOW_RANK | ref + U/V | source dense matmul + low-rank branch | rank, batch size, reuse |
+| F4 SPARSE | ref + sparse indices/values | зависит от nnz и kernel | sparsity, layout, memory coalescing |
+| F4 QUANTIZED_DENSE | ref + packed residual | может снизить bandwidth; FLOPs не обязательно ниже | dequantization cost и kernel fusion |
+
+Storage bytes, peak RAM/VRAM, memory bandwidth, FLOPs и latency публикуются раздельно. Ни один показатель не подменяет другой.
+
+## 6. Формат и совместимость
+
+F4 не расширяет RFSRF2 молча. Ввиду численно новой семантики вводится новая major версия семейства — предварительно RFSRF3 — с capability declarations для approximate operators.
+
+RFSRF3 должен:
+- сохранять точные RFSRF2 SPLIT/LEAF/XOR/REF/DOMAIN_REF semantics;
+- добавлять отдельные approximate node operations;
+- хранить decoder parameters и error metadata в manifest;
+- fail closed при неизвестном residual profile или operator contract;
+- отличать EXACT и APPROXIMATE при inspect/verify/report;
+- не заявлять byte-exact parity для approximate nodes.
+
+Старый RFSRF1/RFSRF2 Reader не должен принимать RFSRF3 по совпадению manifest fields. Для approximate node требуется новая magic/schema dispatch.
+
+## 7. Порядок реализации F4
+
+1. **F4.0 — Numeric schema:** residual profile IDs, parameter encodings, error metadata и mode separation.
+2. **F4.1 — CPU reference decoder:** детерминированное восстановление approximate block по сериализованным параметрам.
+3. **F4.2 — Low-rank profile:** rank search, factors и exact shape/dtype contract.
+4. **F4.3 — Sparse profile:** индексный формат, duplicate/order semantics и bounded region decode.
+5. **F4.4 — Quantized residual:** group/block quantization и accumulator contract.
+6. **F4.5 — CPU structured linear operator:** вычисление ветвей без сборки полной dense matrix.
+7. **F4.6 — Cost-aware planner:** выбор source/residual/operator с учётом storage, memory, FLOPs, latency и error.
+8. **F4.7 — GPU kernels:** только после фиксации CPU semantics и соответствующих backend contracts.
+
+## 8. Что F4 не обещает
+
+- Наличие полезного self-similarity в каждом checkpoint.
+- Автоматическое уменьшение FLOPs от DOMAIN_REF или affine scaling.
+- Ускорение sparse path без подходящего kernel.
+- Универсальную допустимую ошибку для всех слоёв/моделей.
+- Сохранение качества модели только на основании Frobenius norm весов.
+- Полностью bounded RAM только за счёт disk-backed tensor spool.
+- GPU acceleration до появления structured CPU operator contract.
+
+**Статус F4:** только проектирование. Код, формат RFSRF3 и native compute не добавлены.
