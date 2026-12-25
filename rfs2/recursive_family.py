@@ -967,7 +967,7 @@ class RFSRecursiveFamilyV2Writer:
             "raw_sha256": descriptor["raw_sha256"],
             "raw_crc32": int(descriptor["raw_crc32"]),
         }
-        self._node_depth[node_id] = 0
+        self._node_depth[node_id] = 1
         self._leaf_dedup[key] = node_id
         self.stats["leaf_node_count"] += 1
         return node_id
