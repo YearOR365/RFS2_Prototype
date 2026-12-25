@@ -730,7 +730,6 @@ def _fit_error_metrics(
     else:
         normalized_error = error / error_scale
         normalized_error_sq = float(np.sum(normalized_error * normalized_error))
-        error_norm_factor = math.sqrt(normalized_error_sq)
         max_abs_error = error_scale
         rmse = error_scale * math.sqrt(normalized_error_sq / max(1, error.size))
         if ref_scale == 0.0:
@@ -848,20 +847,14 @@ def fit_low_rank_approximation(
         raise ValueError("Transformed source shape does not match target")
 
     if bias_mode == "none":
-        x_offset: Any = 0.0
-        y_offset: Any = 0.0
         centered_source = base
         centered_target = target_compute
     elif bias_mode == "scalar":
-        x_offset = _stable_mean(base)
-        y_offset = _stable_mean(target_compute)
-        centered_source = base - x_offset
-        centered_target = target_compute - y_offset
+        centered_source = base - _stable_mean(base)
+        centered_target = target_compute - _stable_mean(target_compute)
     elif bias_mode == "output_channel":
-        x_offset = _stable_mean(base, axis=1, keepdims=True)
-        y_offset = _stable_mean(target_compute, axis=1, keepdims=True)
-        centered_source = base - x_offset
-        centered_target = target_compute - y_offset
+        centered_source = base - _stable_mean(base, axis=1, keepdims=True)
+        centered_target = target_compute - _stable_mean(target_compute, axis=1, keepdims=True)
     else:
         raise ValueError("bias_mode must be none, scalar or output_channel")
 
