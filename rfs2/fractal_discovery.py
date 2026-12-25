@@ -560,34 +560,37 @@ class FractalPatternDiscoverer:
     def discover(self, blocks: Iterable[FractalBlock]) -> dict[str, Any]:
         config = self.config
         block_list: list[FractalBlock] = []
-        for block in blocks:
-            if len(block_list) >= config.max_blocks:
-                raise ValueError(
-                    f"Block count exceeds max_blocks={config.max_blocks}"
-                )
-            if not isinstance(block, FractalBlock):
-                raise TypeError("Discovery input items must be FractalBlock instances")
-            block_list.append(block)
+        total_raw_bytes = 0
+        input_truncated_reason: str | None = None
+        block_iterator = iter(blocks)
+        try:
+            for block in block_iterator:
+                if not isinstance(block, FractalBlock):
+                    raise TypeError("Discovery input items must be FractalBlock instances")
+                raw_size = int(block.values.nbytes)
+                if raw_size <= 0:
+                    raise ValueError(f"Empty block is not supported: {block.block_id}")
+                if raw_size > config.max_block_bytes:
+                    raise ValueError(
+                        f"Block {block.block_id} exceeds max_block_bytes="
+                        f"{config.max_block_bytes}"
+                    )
+                if len(block_list) >= config.max_blocks:
+                    input_truncated_reason = "max_blocks"
+                    break
+                if total_raw_bytes + raw_size > config.max_total_input_bytes:
+                    input_truncated_reason = "max_total_input_bytes"
+                    break
+                block_list.append(block)
+                total_raw_bytes += raw_size
+        finally:
+            close_iterator = getattr(block_iterator, "close", None)
+            if callable(close_iterator):
+                close_iterator()
+
         block_ids = [block.block_id for block in block_list]
         if len(block_ids) != len(set(block_ids)):
             raise ValueError("block_id values must be unique within one discovery pass")
-
-        total_raw_bytes = 0
-        for block in block_list:
-            raw_size = int(block.values.nbytes)
-            if raw_size <= 0:
-                raise ValueError(f"Empty block is not supported: {block.block_id}")
-            if raw_size > config.max_block_bytes:
-                raise ValueError(
-                    f"Block {block.block_id} exceeds max_block_bytes="
-                    f"{config.max_block_bytes}"
-                )
-            total_raw_bytes += raw_size
-            if total_raw_bytes > config.max_total_input_bytes:
-                raise ValueError(
-                    f"Discovery input bytes exceed max_total_input_bytes="
-                    f"{config.max_total_input_bytes}"
-                )
 
         projections = _make_projection_matrix(config)
         exact_index: dict[
@@ -605,7 +608,7 @@ class FractalPatternDiscoverer:
         shortlist_entries_unique = 0
         lossless_count = 0
         controlled_loss_count = 0
-        search_truncated = False
+        search_truncated = input_truncated_reason is not None
         mask = (1 << config.projection_bits) - 1
         band_mask = (1 << config.band_bits) - 1
 
@@ -1036,6 +1039,8 @@ class FractalPatternDiscoverer:
                 }),
                 "total_input_raw_bytes": total_raw_bytes,
                 "retained_input_bytes_upper_bound": total_raw_bytes,
+                "input_truncated": input_truncated_reason is not None,
+                "input_truncated_reason": input_truncated_reason,
                 "candidate_count": len(candidates),
                 "eligible_candidate_count": eligible_count,
                 "lossless_candidate_count": lossless_count,
