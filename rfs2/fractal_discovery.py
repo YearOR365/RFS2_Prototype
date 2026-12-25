@@ -501,14 +501,22 @@ def _make_candidate(
         + residual_metadata_bytes + residual_payload_bytes
     )
     savings = baseline_bytes - estimated_total
-    eligible = savings > 0 and quality_approved
-    if mode == "LOSSLESS_DOMAIN_REF":
-        eligible = savings > 0
+    # F2 is analysis-only. Only exact lossless references/residuals may be
+    # marked for the future exact encoder; controlled-loss profiles remain
+    # diagnostics even when a caller supplies a discovery error budget.
+    eligible = mode == "LOSSLESS_DOMAIN_REF" and savings > 0
     if not config.include_non_saving and savings <= 0:
         eligible = False
     return {
         "target": target.reference(),
         "source": source.reference(),
+        "source_variant_shape": [
+            int(value) for value in (
+                source.values.T.shape if transform == "transpose" else source.values.shape
+            )
+        ],
+        "source_dependency_count": 1,
+        "source_variant_raw_bytes": int(source.values.nbytes),
         "target_order": target_index,
         "source_order": source_index,
         "mode": mode,
