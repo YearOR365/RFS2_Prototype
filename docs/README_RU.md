@@ -8,6 +8,7 @@
 ## Планирование
 - [Master Roadmap](roadmap/RFS2_MASTER_ROADMAP_RU.md)
 - [План разработки](roadmap/RFS2_DEVELOPMENT_PLAN_RU.md)
+- [Fractal Core — модельные веса и вычисления](roadmap/RFS2_FRACTAL_WEIGHTS_COMPUTE_TRACK_RU.md) — специализированная линия внутри общей RFS2-архитектуры
 
 ## Отчёты
 - [W16.10 reports and audits](reports/w16_10/)
