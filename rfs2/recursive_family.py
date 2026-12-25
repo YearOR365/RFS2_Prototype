@@ -1631,22 +1631,50 @@ class RFSRecursiveFamilyReader:
             if itemsize != DTYPE_SIZES[dtype]:
                 raise ValueError(f"Itemsize mismatch in node {node_id}")
             if op == "leaf":
-                if (self.format_version == 2
-                        and int(node.get("raw_size", -1)) > int(self.manifest.get("leaf_bytes", -1))):
+                raw_size_value = node.get("raw_size", -1)
+                offset_value = node.get("offset", -1)
+                stored_value = node.get("stored_size", -1)
+                crc_value = node.get("raw_crc32", -1)
+                if self.format_version == 2:
+                    for field_name, field_value in (
+                        ("raw_size", raw_size_value),
+                        ("offset", offset_value),
+                        ("stored_size", stored_value),
+                        ("raw_crc32", crc_value),
+                    ):
+                        if isinstance(field_value, bool) or not isinstance(field_value, int):
+                            raise ValueError(
+                                f"RFSRF2 {field_name} must be an integer in node {node_id}"
+                            )
+                raw_size = int(raw_size_value)
+                offset = int(offset_value)
+                stored = int(stored_value)
+                if self.format_version == 2 and raw_size > int(self.manifest.get("leaf_bytes", -1)):
                     raise ValueError(f"RFSRF2 leaf exceeds declared leaf_bytes in node {node_id}")
-                if int(node.get("raw_size", -1)) != _numel(shape) * itemsize:
+                if raw_size != _numel(shape) * itemsize:
                     raise ValueError(f"Leaf raw_size mismatch in node {node_id}")
-                offset = int(node.get("offset", -1)); stored = int(node.get("stored_size", -1))
-                if offset < 0 or stored < 0 or offset + stored > payload_bytes:
+                if offset < 0 or stored <= 0 or offset + stored > payload_bytes:
                     raise ValueError(f"Leaf payload bounds invalid in node {node_id}")
-                if node.get("storage") not in ("raw", "deflate"):
+                storage = node.get("storage")
+                transform = node.get("transform")
+                if storage not in ("raw", "deflate"):
                     raise ValueError(f"Invalid leaf storage in node {node_id}")
-                if node.get("storage") == "raw" and node.get("transform") != "identity":
+                if storage == "raw" and transform != "identity":
                     raise ValueError(f"Raw leaf must use identity transform in node {node_id}")
-                if len(str(node.get("raw_sha256", ""))) != 64:
+                if self.format_version == 2 and transform not in _candidate_transforms(shape, itemsize):
+                    raise ValueError(f"Unsupported RFSRF2 leaf transform in node {node_id}")
+                raw_digest = node.get("raw_sha256")
+                if (not isinstance(raw_digest, str) or len(raw_digest) != 64
+                        or (self.format_version == 2 and any(
+                            ch not in "0123456789abcdef" for ch in raw_digest
+                        ))):
                     raise ValueError(f"Invalid leaf SHA-256 in node {node_id}")
-                if node.get("storage") == "raw" and stored != int(node["raw_size"]):
+                if self.format_version == 2 and not 0 <= int(crc_value) <= 0xFFFFFFFF:
+                    raise ValueError(f"Invalid leaf CRC32 in node {node_id}")
+                if storage == "raw" and stored != raw_size:
                     raise ValueError(f"Raw leaf stored_size mismatch in node {node_id}")
+                if self.format_version == 2:
+                    leaf_payload_ranges.append((offset, offset + stored, node_id))
             elif op == "split":
                 axis = int(node.get("axis", -1)); midpoint = int(node.get("midpoint", -1))
                 if axis < 0 or axis >= len(shape) or midpoint <= 0 or midpoint >= shape[axis]:
