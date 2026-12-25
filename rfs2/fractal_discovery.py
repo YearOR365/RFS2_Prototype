@@ -575,8 +575,12 @@ class FractalPatternDiscoverer:
                 )
 
         projections = _make_projection_matrix(config)
-        exact_index: dict[tuple[str, str, tuple[int, ...], str], list[_Variant]] = defaultdict(list)
-        lsh_index: dict[tuple[str, str, tuple[int, ...], int, int], list[_Variant]] = defaultdict(list)
+        exact_index: dict[
+            tuple[str, str, str, tuple[int, ...], str], list[_Variant]
+        ] = defaultdict(list)
+        lsh_index: dict[
+            tuple[str, str, str, tuple[int, ...], int, int], list[_Variant]
+        ] = defaultdict(list)
         candidates: list[dict[str, Any]] = []
         pair_evaluations = 0
         pair_raw_bytes = 0
@@ -604,7 +608,9 @@ class FractalPatternDiscoverer:
             target_candidates_emitted = 0
 
             # Direct byte-exact matches, including a reversible transpose.
-            exact_bucket = exact_index.get((pool_key, dtype_key, target_shape, target_digest), [])
+            exact_bucket = exact_index.get(
+                (target.object_id, pool_key, dtype_key, target_shape, target_digest), []
+            )
             remaining_exact_bytes = max(0, config.max_pair_raw_bytes - pair_raw_bytes)
             exact_checks_by_bytes = remaining_exact_bytes // max(1, 2 * len(target_raw))
             exact_checks_by_count = max(0, config.max_pair_evaluations - pair_evaluations)
@@ -687,7 +693,9 @@ class FractalPatternDiscoverer:
                         break
                     shift = band * config.band_bits
                     band_value = (query_signature >> shift) & band_mask
-                    bucket = (pool_key, dtype_key, target_shape, band, band_value)
+                    bucket = (
+                        target.object_id, pool_key, dtype_key, target_shape, band, band_value
+                    )
                     for entry in lsh_index.get(bucket, ()):
                         if bucket_entries_seen >= config.max_bucket_entries_per_target:
                             search_truncated = True
@@ -887,14 +895,22 @@ class FractalPatternDiscoverer:
                     signature=signature,
                 )
                 entry_pool_key = "*" if config.cross_group_search else target.group
-                exact_index[(entry_pool_key, entry.dtype_key, entry.shape, entry.raw_sha256)].append(entry)
+                exact_index[
+                    (
+                        target.object_id, entry_pool_key, entry.dtype_key,
+                        entry.shape, entry.raw_sha256,
+                    )
+                ].append(entry)
                 if signature is not None:
                     for signature_value in (signature, (~signature) & mask):
                         for band in range(config.lsh_bands):
                             shift = band * config.band_bits
                             band_value = (signature_value >> shift) & band_mask
                             lsh_index[
-                                (entry_pool_key, entry.dtype_key, entry.shape, band, band_value)
+                                (
+                                    target.object_id, entry_pool_key, entry.dtype_key,
+                                    entry.shape, band, band_value,
+                                )
                             ].append(entry)
 
         candidates.sort(
@@ -947,6 +963,12 @@ class FractalPatternDiscoverer:
                 "allow_approximate": config.allow_approximate,
                 "include_non_saving": config.include_non_saving,
                 "cross_group_search": config.cross_group_search,
+                "cross_object_search": False,
+                "group_scope": (
+                    "all groups within the same object_id"
+                    if config.cross_group_search
+                    else "same object_id and exact group label"
+                ),
                 "seed": config.seed,
             },
             "summary": {
