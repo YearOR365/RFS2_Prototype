@@ -775,6 +775,112 @@ def _fit_error_metrics(
 
 
 
+
+
+def _prepare_fit_inputs(
+    source: np.ndarray,
+    target: np.ndarray,
+    dtype: str,
+    transform: str,
+    max_input_bytes: int,
+    max_output_bytes: int,
+) -> tuple[
+    str, np.ndarray, np.ndarray, tuple[int, int], np.ndarray,
+    np.ndarray, str, np.dtype,
+]:
+    dtype_name = str(dtype).upper()
+    if dtype_name not in _OUTPUT_DTYPES:
+        raise ValueError(f"Unsupported approximate target dtype: {dtype!r}")
+    _positive_int(max_input_bytes, "max_input_bytes")
+    _positive_int(max_output_bytes, "max_output_bytes")
+
+    source_array = np.asarray(source)
+    target_array = np.asarray(target)
+    target_shape = _shape(target_array.shape, "target.shape")
+    if transform == "identity":
+        if tuple(source_array.shape) != target_shape:
+            raise ValueError("identity source and target shapes must match")
+    elif transform == "transpose_2d":
+        if tuple(source_array.shape) != (target_shape[1], target_shape[0]):
+            raise ValueError("transpose_2d source shape must reverse target shape")
+    else:
+        raise ValueError(f"Unsupported source transform: {transform!r}")
+
+    canonical_source = _canonical_source(source_array, dtype_name)
+    canonical_target = _canonical_source(target_array, dtype_name)
+    input_bytes = int(canonical_source.nbytes + canonical_target.nbytes)
+    if input_bytes > max_input_bytes:
+        raise MemoryError(
+            f"Source and target blocks require {input_bytes} bytes; "
+            f"max_input_bytes={max_input_bytes}"
+        )
+    if canonical_target.nbytes > max_output_bytes:
+        raise MemoryError(
+            f"Target block requires {canonical_target.nbytes} bytes; "
+            f"max_output_bytes={max_output_bytes}"
+        )
+
+    source_compute = _to_compute(canonical_source, dtype_name).astype(np.float64)
+    target_compute = _to_compute(canonical_target, dtype_name).astype(np.float64)
+    if not np.isfinite(source_compute).all() or not np.isfinite(target_compute).all():
+        raise ValueError("Approximate fitting requires finite source and target values")
+    base = source_compute.T if transform == "transpose_2d" else source_compute
+    if base.shape != target_shape:
+        raise ValueError("Transformed source shape does not match target")
+
+    factor_dtype = "F64" if dtype_name == "F64" else "F32"
+    factor_numpy_dtype = np.dtype("<f8" if factor_dtype == "F64" else "<f4")
+    return (
+        dtype_name, canonical_source, canonical_target, target_shape,
+        base, target_compute, factor_dtype, factor_numpy_dtype,
+    )
+
+
+def _new_approximate_descriptor(
+    dtype_name: str,
+    shape: tuple[int, int],
+    canonical_source: np.ndarray,
+    canonical_target: np.ndarray,
+    transform: str,
+    affine: dict[str, Any],
+    residual: dict[str, Any],
+    error_budget: float,
+    profile: str,
+) -> dict[str, Any]:
+    return {
+        "schema": APPROX_SCHEMA,
+        "schema_version": APPROX_SCHEMA_VERSION,
+        "shape": [shape[0], shape[1]],
+        "dtype": dtype_name,
+        "arithmetic_profile": _ARITHMETIC_PROFILE,
+        "accumulator_dtype": "F64" if dtype_name == "F64" else "F32",
+        "rounding_mode": _ROUNDING_MODE,
+        "nonfinite_policy": _NONFINITE_POLICY,
+        "profile": profile,
+        "source": {
+            "shape": list(canonical_source.shape),
+            "transform": transform,
+            "sha256": hashlib.sha256(
+                memoryview(canonical_source).cast("B")
+            ).hexdigest(),
+        },
+        "target_sha256": hashlib.sha256(
+            memoryview(canonical_target).cast("B")
+        ).hexdigest(),
+        "affine": affine,
+        "residual": residual,
+        "error": {
+            "metric_id": _ERROR_METRIC_ID,
+            "relative_l2": 0.0,
+            "max_abs_error": 0.0,
+            "rmse": 0.0,
+            "cosine_similarity": 1.0,
+            "error_budget": error_budget,
+            "quality_gate": "APPROVED",
+        },
+    }
+
+
 def _fit_affine_base(
     base: np.ndarray,
     target: np.ndarray,
