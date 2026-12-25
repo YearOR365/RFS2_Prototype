@@ -1599,10 +1599,33 @@ class RFSRecursiveFamilyV2Writer:
         storage_ratio = (
             file_bytes / logical_tensor_bytes if logical_tensor_bytes else 0.0
         )
+        payload_ratio = (
+            payload_bytes / logical_tensor_bytes if logical_tensor_bytes else 0.0
+        )
         space_savings_bytes = logical_tensor_bytes - file_bytes
         space_savings_ratio = (
             space_savings_bytes / logical_tensor_bytes
             if logical_tensor_bytes else 0.0
+        )
+        raw_source_bytes = self.model_metadata.get("source_file_bytes")
+        source_container_bytes = (
+            int(raw_source_bytes)
+            if isinstance(raw_source_bytes, int)
+            and not isinstance(raw_source_bytes, bool)
+            and raw_source_bytes > 0
+            else None
+        )
+        source_container_ratio = (
+            file_bytes / source_container_bytes
+            if source_container_bytes else None
+        )
+        source_container_savings_bytes = (
+            source_container_bytes - file_bytes
+            if source_container_bytes is not None else None
+        )
+        source_container_savings_ratio = (
+            source_container_savings_bytes / source_container_bytes
+            if source_container_bytes is not None else None
         )
         return {
             "ok": True,
@@ -1610,9 +1633,14 @@ class RFSRecursiveFamilyV2Writer:
             "output": str(self.output_path),
             "file_bytes": file_bytes,
             "logical_tensor_bytes": logical_tensor_bytes,
+            "payload_ratio": payload_ratio,
             "storage_ratio": storage_ratio,
             "space_savings_bytes": space_savings_bytes,
             "space_savings_ratio": space_savings_ratio,
+            "source_container_bytes": source_container_bytes,
+            "source_container_ratio": source_container_ratio,
+            "source_container_savings_bytes": source_container_savings_bytes,
+            "source_container_savings_ratio": source_container_savings_ratio,
             "header_bytes": HEADER.size,
             "manifest_bytes": manifest_size,
             "node_descriptor_bytes": node_descriptor_bytes,
