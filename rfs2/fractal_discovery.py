@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import zlib
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -74,6 +75,7 @@ class FractalBlock:
             "tensor_name": self.tensor_name,
             "region": [list(axis) for axis in self.region],
             "block_id": self.block_id,
+            "group": self.group,
         }
 
 
@@ -119,8 +121,12 @@ class DiscoveryConfig:
             raise ValueError("projection_bits must equal lsh_bands * band_bits")
         if not 0.0 <= self.min_fingerprint_similarity <= 1.0:
             raise ValueError("min_fingerprint_similarity must be in [0, 1]")
-        if self.max_relative_l2 is not None and self.max_relative_l2 < 0:
-            raise ValueError("max_relative_l2 must be non-negative or None")
+        if self.max_relative_l2 is not None:
+            if (isinstance(self.max_relative_l2, bool)
+                    or not isinstance(self.max_relative_l2, (int, float))
+                    or not math.isfinite(float(self.max_relative_l2))
+                    or self.max_relative_l2 < 0):
+                raise ValueError("max_relative_l2 must be finite and non-negative, or None")
         if not 0 <= self.compression_level <= 9:
             raise ValueError("compression_level must be in [0, 9]")
 
@@ -216,11 +222,14 @@ def _metrics(reference: np.ndarray, reconstructed: np.ndarray) -> dict[str, floa
     rec_norm = float(np.linalg.norm(rec))
     denom = max(ref_norm, np.finfo(np.float64).eps)
     cosine_denom = max(ref_norm * rec_norm, np.finfo(np.float64).eps)
+    cosine = 1.0 if ref_norm == 0.0 and rec_norm == 0.0 else float(
+        np.dot(ref, rec) / cosine_denom
+    )
     return {
         "relative_l2": error_norm / denom,
         "max_abs_error": float(np.max(np.abs(error))) if error.size else 0.0,
         "rmse": float(np.sqrt(np.mean(error * error))) if error.size else 0.0,
-        "cosine_similarity": float(np.dot(ref, rec) / cosine_denom) if error.size else 1.0,
+        "cosine_similarity": cosine if error.size else 1.0,
     }
 
 
@@ -591,7 +600,10 @@ class FractalPatternDiscoverer:
                     candidate["exact_byte_match"] = False
                     candidate["raw_residual_bytes"] = int(option["raw_residual_bytes"])
                     candidate["error_budget"] = option["error_budget"]
-                    if candidate["eligible_for_encoder"] or config.include_non_saving:
+                    # Keep positive-storage-saving probes visible even when
+                    # the quality budget is not yet set or the probe exceeds it.
+                    if (candidate["estimated_savings_bytes"] > 0
+                            or config.include_non_saving):
                         candidates.append(candidate)
                         controlled_loss_count += 1
 
