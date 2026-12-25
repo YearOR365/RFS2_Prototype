@@ -534,7 +534,8 @@ def apply_approximate_linear(
     Inputs use column-batch layout X=[in_features, batch]. The CPU reference
     supports AFFINE_ONLY and LOW_RANK profiles. SPARSE and QUANTIZED_DENSE are
     currently available through decode_approximate_block() as L1 fallbacks,
-    not as L2 structured operators.
+    not as L2 structured operators. The returned array uses the accumulator
+    dtype (F32 for F16/BF16/F32 storage, F64 for F64 storage).
     """
     for limit_name, limit in (
         ("max_result_bytes", max_result_bytes),
