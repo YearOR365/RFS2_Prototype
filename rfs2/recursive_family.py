@@ -829,26 +829,34 @@ class RFSRecursiveFamilyV2Writer:
         if not isinstance(object_id, str) or not object_id or len(object_id) > 256:
             raise ValueError("object_id must be a non-empty string of at most 256 characters")
         self.object_id = object_id
-        self.model_metadata = {} if model_metadata is None else dict(model_metadata)
-        json.dumps(self.model_metadata, ensure_ascii=False, allow_nan=False)
+        if not isinstance(overwrite, bool):
+            raise TypeError("overwrite must be a boolean")
+        metadata_input = {} if model_metadata is None else model_metadata
+        try:
+            self.model_metadata = json.loads(json.dumps(
+                metadata_input, ensure_ascii=False, allow_nan=False
+            ))
+        except (TypeError, ValueError) as exc:
+            raise TypeError("model_metadata must contain JSON-compatible values") from exc
+        if not isinstance(self.model_metadata, dict):
+            raise TypeError("model_metadata must be a JSON object")
         self.leaf_bytes = int(leaf_bytes)
         self.deflate_level = int(deflate_level)
-        self.overwrite = bool(overwrite)
+        self.overwrite = overwrite
 
+        from .fractal_discovery import DiscoveryConfig
         if discovery_config is None:
-            from .fractal_discovery import DiscoveryConfig
             discovery_config = DiscoveryConfig(
                 max_block_bytes=self.leaf_bytes,
                 max_approximate_block_bytes=min(self.leaf_bytes, 8 * 1024 * 1024),
                 max_relative_l2=None,
                 allow_approximate=False,
             )
+        if not isinstance(discovery_config, DiscoveryConfig):
+            raise TypeError("discovery_config must be a DiscoveryConfig instance")
         # F3 is strictly LOSSLESS: keep all shortlist candidates visible so
         # exact candidate cost is recomputed below, and disable numeric probes.
-        if getattr(discovery_config, "include_non_saving", False) is not True or getattr(
-            discovery_config, "allow_approximate", False
-        ):
-            from .fractal_discovery import DiscoveryConfig
+        if not discovery_config.include_non_saving or discovery_config.allow_approximate:
             config_values = {
                 name: getattr(discovery_config, name)
                 for name in DiscoveryConfig.__dataclass_fields__
