@@ -746,7 +746,7 @@ class FractalPatternDiscoverer:
                 "Discovery suggestions are not an encoded graph and must be revalidated by the encoder.",
                 "Input block ordering is a topological source policy; sources must precede targets.",
                 "Approximate candidates are encoder-ineligible until an explicit error budget is supplied.",
-                "Compression sizes use zlib and fixed metadata estimates, not final archive measurements.",
+                "Exact leaf and XOR residual sizes use the current W16 best-leaf helper; approximate FP16/INT8 residuals use zlib estimates, and full archive/index overhead remains estimated.",
                 "Low-rank and sparse residual fitting are deferred to later codec/profile work.",
                 "A DOMAIN_REF relation does not by itself reduce matrix FLOPs or inference latency.",
                 "Fingerprint search is approximate and may miss candidates; configured limits are reported.",
