@@ -669,4 +669,12 @@ F3 implementation update: первый RFSRF2 prototype добавлен в rfs2
 - Для approximate schema вводится отдельный major format — предварительно RFSRF3 — с capability dispatch и fail-closed behavior.
 - CPU numerical semantics и reference decoder предшествуют GPU kernels.
 
-F4 пока является архитектурной спецификацией. Код RFSRF3, approximate encoder/decoder и native structured compute не добавлены. Никакие численные результаты, качество модели или ускорение пока не заявляются.
+F4 implementation update — isolated CPU reference prototype:
+- Добавлен rfs2/fractal_approx.py с RFSRF3_APPROX_BLOCK descriptor v1 и validate_approximate_descriptor()/decode_approximate_block().
+- Поддержаны AFFINE_ONLY, LOW_RANK, SPARSE COO и QUANTIZED_DENSE symmetric INT8 residual; один profile на block, HYBRID пока отвергается.
+- Зафиксированы CPU_REFERENCE_V1, accumulator dtype, round-to-nearest-even, finite-only policy, source/target digests и explicit error budget.
+- BF16 передаётся как uint16 bit patterns, compute выполняется в FP32.
+- Default limits: output block 64 MiB, referenced residual payload 128 MiB. Это не гарантия общего process peak RAM.
+- Символы экспортированы лениво из rfs2.__init__; базовый RFS2 import path не должен eagerly загружать NumPy reference module.
+
+Это только isolated numerical reference prototype. RFSRF3 physical Reader/Writer, graph integration, approximate encoder, L2 structured operator и GPU kernels не добавлены. Descriptor error metrics проверяются на внутреннюю согласованность, но не перемеряются decoder-ом без оригинального target. Никакие численные результаты, качество модели или ускорение пока не заявляются; runtime checks не выполнялись.
