@@ -1,8 +1,8 @@
 # Рабочая памятка ИИ-ассистенту по проекту RFS2
 
-**Версия памятки:** 1.0  
-**Составлена:** 2026-12-24  
-**Последняя сверенная точка main:** 11106cb7f17aff5f12d722f49ff78c30f9afa7cc177dbafe54e226f139f7e101 (20.12.2026)  
+**Версия памятки:** 1.1  
+**Составлена:** 2026-12-25  
+**Последняя сверенная точка main:** 93cb3dda9d266823bdc8ec6a6061b2c075d832f1687b8a4d02a378c974d29578 (25.12.2026)  
 **Назначение:** быстро восстановить смысл проекта и его реальные границы в будущих технических сессиях.  
 **Важно:** это навигационная рабочая память, а не замена архитектурной спецификации, тестового отчёта или проверки актуального кода.
 
@@ -41,6 +41,7 @@ HEL не является синонимом RFS2. INT4 и CUDA в HEL — оп�
   - [Research Vision и roadmap](RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md)
   - [Master Roadmap](../roadmap/RFS2_MASTER_ROADMAP_RU.md)
   - [Development Plan](../roadmap/RFS2_DEVELOPMENT_PLAN_RU.md)
+  - [Fractal Core F0–F7 roadmap](../roadmap/RFS2_FRACTAL_WEIGHTS_COMPUTE_TRACK_RU.md) — специализированная линия модельных весов, подчинённая общей RFS2 vision и Master Roadmap
   - [Гигиена репозитория](../governance/RFS2_REPOSITORY_HYGIENE_RU.md)
   - [Security policy](../../security/SECURITY_RU.md)
 
@@ -84,6 +85,18 @@ HEL не является синонимом RFS2. INT4 и CUDA в HEL — оп�
 - Текущий базовый builder требует одинаковых tensor names, dtype и shape у Base и Target. Это ограничение, а не универсальная поддержка произвольных изменений схемы.
 - rfs2/recursive_family.py — отдельный экспериментальный формат графа с рекурсивным разбиением и leaf-узлами, XOR и повторным использованием одинаковых блоков (REF); в архитектурных материалах также описан FULL.
 - Настоящее N-version семейство с несколькими версиями и ветвями, общим builder, schema evolution и завершённым production graph runtime ещё не следует считать готовым.
+
+### Отдельная линия Fractal Core для модельных весов
+
+На 25.12.2026 существует открытая Draft feature-линия [PR #2](https://github.com/YearOR365/RFS2_Prototype/pull/2), ветка `feature/fractal-pattern-discovery`. Она не входит в main до merge.
+
+В этой ветке:
+- discovery prototype реализован в `rfs2/fractal_discovery.py`;
+- RFSRF2 exact graph Writer/Reader и DOMAIN_REF находятся в `rfs2/recursive_family.py`;
+- изолированный RFSRF3 approximate CPU reference находится в `rfs2/fractal_approx.py`;
+- соответствующие спецификации и roadmap F0–F7 доступны в `docs/README_RU.md`.
+
+Не переносить статусы этой ветки на main и не называть её runtime-accepted: тесты, импорты, исполнения и builds в рамках текущей работы не выполнялись.
 
 ### Runtime и модельное исполнение
 
@@ -163,6 +176,8 @@ HEL не является синонимом RFS2. INT4 и CUDA в HEL — оп�
 ## 8. Как будущему ассистенту работать с проектом
 
 - Сначала проверь latest main, commit SHA/date, ветки, PR, workflow runs и соответствующие тесты. Указывай точку, к которой относится вывод.
+- При работе над Fractal Core модельных весов используй специализированный план F0–F7 из `RFS2_FRACTAL_WEIGHTS_COMPUTE_TRACK_RU.md`. Он подчинён общей Research Vision P0–P12 и Master Roadmap, не переопределяет их глобальные этапы.
+- Исторические обозначения F2/F3/F4 в старых технических документах/коде — названия прежних engineering work packages. Новую нумерацию F0–F7 применяй к Fractal Core roadmap; не переименовывай существующие API и файлы только ради номера этапа.
 - Разделяй **реальный код**, **документацию**, **локальные пользовательские отчёты**, **автоматические тесты** и **CI evidence**.
 - Не смешивай RFS2, .rfs2, .rfsrf, .rfsrec, HEL, INT4 kernel и Serving.
 - Не называй эксперимент production-ready только потому, что есть README, runner или один успешный тест.
