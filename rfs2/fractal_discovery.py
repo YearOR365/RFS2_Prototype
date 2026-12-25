@@ -1070,6 +1070,7 @@ def iter_tensor_blocks(
     version_id: str,
     block_shape: int | Sequence[int] | None = None,
     leaf_bytes: int = 1024 * 1024,
+    max_block_bytes: int = 16 * 1024 * 1024,
     group: str = "",
     groups: Mapping[str, str] | None = None,
     dtype_names: Mapping[str, str] | None = None,
@@ -1087,6 +1088,9 @@ def iter_tensor_blocks(
     if (isinstance(leaf_bytes, bool) or not isinstance(leaf_bytes, int)
             or leaf_bytes <= 0):
         raise ValueError("leaf_bytes must be a positive integer")
+    if (isinstance(max_block_bytes, bool) or not isinstance(max_block_bytes, int)
+            or max_block_bytes <= 0 or leaf_bytes > max_block_bytes):
+        raise ValueError("max_block_bytes must be positive and >= leaf_bytes")
     if isinstance(block_shape, bool):
         raise ValueError("block_shape must be a positive integer, sequence or None")
     if isinstance(block_shape, int) and block_shape <= 0:
@@ -1124,6 +1128,13 @@ def iter_tensor_blocks(
                 regions = _fixed_region_bounds(array.shape, tile_shape)
 
         for bounds in regions:
+            region_shape = tuple(stop - start for start, stop in bounds)
+            region_bytes = math.prod(region_shape) * array.dtype.itemsize
+            if region_bytes > max_block_bytes:
+                raise ValueError(
+                    f"Discovery region for {tensor_name!r} has {region_bytes} bytes; "
+                    f"max_block_bytes={max_block_bytes}"
+                )
             if array.ndim == 0:
                 values = array
                 region_id = ""
@@ -1153,6 +1164,7 @@ def iter_safetensors_blocks(
     version_id: str,
     block_shape: int | Sequence[int] | None = None,
     leaf_bytes: int = 1024 * 1024,
+    max_block_bytes: int = 16 * 1024 * 1024,
     groups: Mapping[str, str] | None = None,
 ) -> Iterator[FractalBlock]:
     """Yield bounded Safetensors regions through RFS2's existing region reader.
@@ -1175,6 +1187,9 @@ def iter_safetensors_blocks(
     if (isinstance(leaf_bytes, bool) or not isinstance(leaf_bytes, int)
             or leaf_bytes <= 0):
         raise ValueError("leaf_bytes must be a positive integer")
+    if (isinstance(max_block_bytes, bool) or not isinstance(max_block_bytes, int)
+            or max_block_bytes <= 0 or leaf_bytes > max_block_bytes):
+        raise ValueError("max_block_bytes must be positive and >= leaf_bytes")
     if isinstance(block_shape, bool):
         raise ValueError("block_shape must be a positive integer, sequence or None")
     if isinstance(block_shape, int) and block_shape <= 0:
@@ -1209,10 +1224,16 @@ def iter_safetensors_blocks(
                 regions = _fixed_region_bounds(shape, tile_shape)
 
             for bounds in regions:
+                local_shape = tuple(stop - start for start, stop in bounds)
+                region_bytes = math.prod(local_shape) * DTYPE_SIZES[dtype_name]
+                if region_bytes > max_block_bytes:
+                    raise ValueError(
+                        f"Discovery region for {tensor_name!r} has {region_bytes} bytes; "
+                        f"max_block_bytes={max_block_bytes}"
+                    )
                 raw = _raw_from_safetensors_region(
                     safe_file, tensor_name, tensor_slice, bounds, shape
                 )
-                local_shape = tuple(stop - start for start, stop in bounds)
                 values = np.frombuffer(
                     raw, dtype=_NP_DTYPE_BY_NAME[dtype_name]
                 ).reshape(local_shape)
@@ -1289,12 +1310,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise ValueError("Report path must be different from the source checkpoint")
     if report_path.exists() and not args.force:
         raise FileExistsError(f"Refusing to overwrite discovery report: {report_path}")
+    groups_path = Path(args.groups_json) if args.groups_json else None
+    if groups_path is not None and report_path.resolve() == groups_path.resolve():
+        raise ValueError("Report path must be different from the groups mapping")
     if any(value <= 0 for value in (
         args.leaf_mib, args.max_block_mib, args.max_input_mib, args.max_pair_raw_mib
     )):
         raise ValueError("MiB limits must be positive integers")
 
-    groups_path = Path(args.groups_json) if args.groups_json else None
     groups = _load_group_mapping(groups_path)
     mib = 1024 * 1024
     config = DiscoveryConfig(
@@ -1318,6 +1341,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             object_id=args.object_id,
             version_id=args.version_id,
             leaf_bytes=args.leaf_mib * mib,
+            max_block_bytes=config.max_block_bytes,
             groups=groups,
         ),
         config,
