@@ -307,7 +307,7 @@ RFSRF1 writer/reader semantics сохранены в том же модуле. �
 - [x] Exact bytewise XOR residual; zero residual represented by null.
 - [x] identity и transpose_2d byte-preserving transforms.
 - [x] Candidate cost повторно пересчитывается через текущий W16 _best_leaf; сравнивается фактический leaf payload и предварительно сериализованный JSON-entry cost узлов. Полный manifest/index/write-size cost пока не рассчитывается.
-- [x] Reader validates source/residual nodes, dtype/shape, capabilities, tensor roots, source locator to exact tensor/version/region node mapping, DAG depth, node order, reachability and orphan nodes.
+- [x] Reader validates source/residual nodes, dtype/shape, declared/known capabilities, canonical block_id derived from object/version/tensor/region, tensor roots, source locator to exact tensor/version/region node mapping, DAG depth, node order, reachability and orphan nodes.
 - [x] Region reader dispatches DOMAIN_REF, including transpose region mapping.
 - [x] RFSRF1 remains a separate magic/version path in the same Reader.
 - [x] Existing Recursive Family Runtime uses the unified Reader and therefore has an L1 decoded-block path for RFSRF2.
