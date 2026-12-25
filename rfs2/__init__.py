@@ -33,6 +33,7 @@ _APPROX_EXPORTS = {
     "fit_low_rank_approximation",
     "fit_quantized_dense_approximation",
     "fit_sparse_approximation",
+    "select_approximate_candidate",
     "decode_approximate_block",
     "validate_approximate_descriptor",
 }
@@ -75,6 +76,7 @@ __all__ = [
     "fit_low_rank_approximation",
     "fit_quantized_dense_approximation",
     "fit_sparse_approximation",
+    "select_approximate_candidate",
     "decode_approximate_block",
     "validate_approximate_descriptor",
 ]
