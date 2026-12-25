@@ -45,6 +45,8 @@ FOOTER_SIZE = 32
 FORMAT_VERSION = 1
 MAX_MANIFEST_BYTES = 128 * 1024 * 1024
 MAX_GRAPH_DEPTH = 128
+MAX_GRAPH_NODES = 2_000_000
+MAX_RFSRF2_LEAF_BYTES = 64 * 1024 * 1024
 
 _UNSIGNED_BY_SIZE = {
     1: np.dtype("u1"),
@@ -279,6 +281,8 @@ class RFSRecursiveFamilyWriter:
         self._finalized = False
 
     def _new_id(self) -> str:
+        if self._next_node >= MAX_GRAPH_NODES:
+            raise ValueError(f"RFSRF2 node count exceeds {MAX_GRAPH_NODES}")
         self._next_node += 1
         return f"n{self._next_node:09d}"
 
@@ -800,8 +804,11 @@ class RFSRecursiveFamilyV2Writer:
         overwrite: bool = False,
         discovery_config: Any | None = None,
     ) -> None:
-        if leaf_bytes <= 0 or not 0 <= deflate_level <= 9:
-            raise ValueError("leaf_bytes must be positive and deflate_level must be in [0, 9]")
+        if not 0 < leaf_bytes <= MAX_RFSRF2_LEAF_BYTES or not 0 <= deflate_level <= 9:
+            raise ValueError(
+                f"leaf_bytes must be in [1, {MAX_RFSRF2_LEAF_BYTES}] and "
+                "deflate_level must be in [0, 9]"
+            )
         self.output_path = Path(output_path)
         self.output_path.parent.mkdir(parents=True, exist_ok=True)
         if self.output_path.exists() and not overwrite:
@@ -1524,6 +1531,8 @@ class RFSRecursiveFamilyReader:
             self.close(); raise ValueError("Recursive Family nodes/versions must be objects")
         if not isinstance(raw_tensors, list):
             self.close(); raise ValueError("Recursive Family tensors must be a list")
+        if self.format_version == 2 and len(raw_nodes) > MAX_GRAPH_NODES:
+            self.close(); raise ValueError(f"RFSRF2 node count exceeds {MAX_GRAPH_NODES}")
         self.nodes: dict[str, dict[str, Any]] = raw_nodes
         self.versions: dict[str, dict[str, Any]] = raw_versions
         self.tensors: dict[str, dict[str, Any]] = {}
@@ -1585,6 +1594,9 @@ class RFSRecursiveFamilyReader:
             if itemsize != DTYPE_SIZES[dtype]:
                 raise ValueError(f"Itemsize mismatch in node {node_id}")
             if op == "leaf":
+                if (self.format_version == 2
+                        and int(node.get("raw_size", -1)) > int(self.manifest.get("leaf_bytes", -1))):
+                    raise ValueError(f"RFSRF2 leaf exceeds declared leaf_bytes in node {node_id}")
                 if int(node.get("raw_size", -1)) != _numel(shape) * itemsize:
                     raise ValueError(f"Leaf raw_size mismatch in node {node_id}")
                 offset = int(node.get("offset", -1)); stored = int(node.get("stored_size", -1))
