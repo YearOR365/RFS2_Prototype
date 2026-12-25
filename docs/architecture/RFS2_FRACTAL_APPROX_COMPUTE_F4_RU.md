@@ -22,7 +22,7 @@ F4 должен решать не только задачу «как сохра�
 Для target-блока весов \(W_i\) выбирается source-блок \(D_j\), преобразование \(T_i\), масштаб \(\alpha_i\), сдвиг \(b_i\) и остаток:
 
 \[
-W_i \approx \alpha_i T_i(D_j) + b_i\mathbf{1}^{T} + R_i
+W_i \approx \alpha_i T_i(D_j) + b_i\mathbf{1}_{n}^{T} + R_i
 \]
 
 Здесь \(T_i\) — строго обратимое переставляющее преобразование: identity, transpose или явно объявленная permutation. Сначала F4 поддерживает только identity и transpose из F3.
@@ -44,10 +44,10 @@ R_i \approx U_iV_i^T + S_i + Q_i
 Для матрицы \(W\in\mathbb{R}^{m\times n}\), source \(D\) той же формы и входа \(X\in\mathbb{R}^{n\times k}\):
 
 \[
-WX \approx \alpha T(D)X + b\mathbf{1}^{T}X + U(V^TX) + SX + QX
+WX \approx \alpha T(D)X + b(\mathbf{1}_{n}^{T}X) + U(V^TX) + SX + QX
 \]
 
-Для affine bias-члена точная форма зависит от layout и broadcasting contract; в сериализуемом операторе он должен быть задан явно, без неявного broadcasting.
+Здесь vector b in R^m задаёт per-output-channel offset каждого элемента строки W, поэтому его вклад равен b(1_n^T X). Альтернативный scalar-per-block offset c задаёт c 1_m 1_n^T и даёт c 1_m(1_n^T X). Это не обычный post-matmul layer bias; layer bias остаётся отдельной операцией и не включён в descriptor v1.
 
 Если \(T(D)=P_rDP_c\), оператор обязан выполнить перестановку выходных строк и входных каналов с точно заданными inverse mappings. Реализация не должна молча менять layout/contiguity или трактовать transpose как арифметическое преобразование.
 
@@ -243,17 +243,19 @@ RFSRF3 должен:
 
 В schema v1 **нет HYBRID profile**. Комбинации нескольких residual branches требуют отдельной schema version с фиксированным execution order и отдельным payload cost model.
 
-### CPU reference decoder prototype
+### CPU reference decoder and structured operator prototypes
 
 Добавлен `rfs2/fractal_approx.py`:
 - `validate_approximate_descriptor()` валидирует schema, shape/dtype, arithmetic profile, error budget и shape/dtype payload references;
 - `decode_approximate_block()` выполняет affine base + один residual branch на CPU;
+- `apply_approximate_linear()` вычисляет L2 operator для AFFINE_ONLY и LOW_RANK при X layout [in_features, batch]; source matmul и low-rank ветвь выполняются отдельно, полная target matrix не восстанавливается. Per-output-channel weight offset в операторе даёт вклад b(1_n^T X), scalar offset даёт c 1_m(1_n^T X).
+- SPARSE и QUANTIZED_DENSE пока доступны только через L1 decoder fallback, не через L2 operator.
 - Все descriptor/payload arrays в v1 используют canonical little-endian representation; payloads должны быть integrity-verified будущим graph Reader до передачи decoder-у. Текущий reference decoder не заменяет physical leaf digest verification.
 - BF16 передаётся как uint16 bit patterns, compute выполняется в FP32, а output BF16 округляется round-to-nearest-even;
 - source SHA-256 проверяется до вычисления; optional reconstructed SHA-256 — после output rounding;
 - decoder не принимает target block, поэтому не может заново измерить относительную ошибку; он только валидирует сериализованное quality attestation.
 
-Это reference implementation для дальнейшей статической интеграции, не RFSRF3 physical Reader/Writer и не performance kernel. По умолчанию decoder ограничивает output storage bytes 64 MiB и суммарные supplied payload arrays 128 MiB; это входные лимиты, не строгая верхняя граница общего process peak RAM, поскольку accumulator и residual temporaries могут занимать дополнительную память. Пределы можно переопределить явно. BF16 на входе/выходе представлен uint16 bit patterns, а не несуществующим в NumPy native dtype.
+Это reference implementation для дальнейшей статической интеграции, не RFSRF3 physical Reader/Writer и не performance kernel. L2 operator пока не уменьшает стоимость dense source matmul: он добавляет low-rank residual branch и устраняет необходимость materialize target weight. Выигрыш в FLOPs возможен лишь при дальнейшем reuse общего source@X результата между несколькими targets; такой reuse пока не реализован и не измерен. По умолчанию decoder ограничивает output storage bytes 64 MiB и суммарные supplied payload arrays 128 MiB; это входные лимиты, не строгая верхняя граница общего process peak RAM, поскольку accumulator и residual temporaries могут занимать дополнительную память. Пределы можно переопределить явно. BF16 на входе/выходе представлен uint16 bit patterns, а не несуществующим в NumPy native dtype.
 ## 7. Порядок реализации F4
 
 1. **F4.0 — Numeric schema:** residual profile IDs, parameter encodings, error metadata и mode separation.
@@ -275,4 +277,4 @@ RFSRF3 должен:
 - Полностью bounded RAM только за счёт disk-backed tensor spool.
 - GPU acceleration до появления structured CPU operator contract.
 
-**Статус F4:** только проектирование. Код, формат RFSRF3 и native compute не добавлены.
+**Статус F4:** descriptor v1, CPU reference decoder и частичный L2 CPU reference operator уже есть в изолированном модуле. RFSRF3 physical Reader/Writer, graph integration, approximate encoder/fitting pipeline, sparse/quantized L2 kernels, cost planner и GPU kernels ещё не добавлены. Runtime-проверок и измерений нет.
