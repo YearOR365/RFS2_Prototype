@@ -1633,6 +1633,46 @@ class RFSRecursiveFamilyReader:
                     raise ValueError(f"Tensor {name}/{version} has invalid SHA-256")
 
         self._validate_node_dag()
+        if self.format_version == 2:
+            node_order = {node_id: index for index, node_id in enumerate(self.nodes)}
+            reachable: set[str] = set()
+
+            def mark_reachable(node_id: str) -> None:
+                if node_id in reachable:
+                    return
+                reachable.add(node_id)
+                node = self.nodes[node_id]
+                op = node["op"]
+                if op == "split":
+                    mark_reachable(node["left"])
+                    mark_reachable(node["right"])
+                elif op == "xor":
+                    mark_reachable(node["base"])
+                    mark_reachable(node["delta"])
+                elif op == "ref":
+                    mark_reachable(node["target"])
+                elif op == "domain_ref":
+                    mark_reachable(node["source_node"])
+                    if node.get("residual_node") is not None:
+                        mark_reachable(node["residual_node"])
+
+            for tensor in self.tensors.values():
+                for root in tensor["roots"].values():
+                    mark_reachable(root)
+            if reachable != set(self.nodes):
+                raise ValueError("RFSRF2 graph contains unreachable/orphan nodes")
+            for node_id, node in self.nodes.items():
+                if node["op"] == "domain_ref":
+                    source_id = node["source_node"]
+                    if node_order[source_id] >= node_order[node_id]:
+                        raise ValueError(
+                            f"RFSRF2 DOMAIN_REF source must precede target node {node_id}"
+                        )
+                    residual_id = node.get("residual_node")
+                    if residual_id is not None and node_order[residual_id] >= node_order[node_id]:
+                        raise ValueError(
+                            f"RFSRF2 DOMAIN_REF residual must precede target node {node_id}"
+                        )
 
     def _validate_version_graph(self) -> None:
         for version in self.versions:
