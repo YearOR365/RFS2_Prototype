@@ -89,9 +89,9 @@ class DiscoveryConfig:
     budget, approximate candidates remain unreviewed and encoder-ineligible.
     """
 
-    max_blocks: int = 4096
+    max_blocks: int = 32768
     max_block_bytes: int = 64 * 1024 * 1024
-    max_total_input_bytes: int = 4 * 1024 * 1024 * 1024
+    max_total_input_bytes: int = 16 * 1024 * 1024 * 1024
     max_approximate_block_bytes: int = 8 * 1024 * 1024
     fingerprint_samples: int = 128
     projection_bits: int = 64
@@ -127,7 +127,7 @@ class DiscoveryConfig:
         hard_limits = {
             "max_blocks": 100_000,
             "max_block_bytes": 64 * 1024 * 1024,
-            "max_total_input_bytes": 16 * 1024 * 1024 * 1024,
+            "max_total_input_bytes": 64 * 1024 * 1024 * 1024,
             "max_approximate_block_bytes": 64 * 1024 * 1024,
             "fingerprint_samples": 4096,
             "projection_bits": 256,
