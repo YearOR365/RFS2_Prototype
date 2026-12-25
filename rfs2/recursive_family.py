@@ -1563,8 +1563,9 @@ class RFSRecursiveFamilyReader:
             if (not isinstance(capabilities, list)
                     or any(not isinstance(item, str) for item in capabilities)
                     or len(capabilities) != len(set(capabilities))
-                    or "DOMAIN_REF" not in capabilities):
-                self.close(); raise ValueError("RFSRF2 required capabilities are missing or invalid")
+                    or "DOMAIN_REF" not in capabilities
+                    or any(item not in ("DOMAIN_REF", "TRANSPOSE_2D") for item in capabilities)):
+                self.close(); raise ValueError("RFSRF2 required capabilities are missing, unknown or invalid")
             object_id = self.manifest.get("object_id")
             if not isinstance(object_id, str) or not object_id or len(object_id) > 256:
                 self.close(); raise ValueError("RFSRF2 object_id is missing or invalid")
@@ -1794,6 +1795,16 @@ class RFSRecursiveFamilyReader:
                             or pair[0] < 0 or pair[1] < pair[0]
                             or pair[1] - pair[0] != source_shape[axis]):
                         raise ValueError(f"DOMAIN_REF source region is invalid in node {node_id}")
+                expected_block_id = (
+                    f"{locator['object_id']}/{locator['version_id']}/"
+                    f"{locator['tensor_name']}@"
+                    + ",".join(f"{start}-{stop}" for start, stop in locator_region)
+                )
+                if locator["block_id"] != expected_block_id:
+                    raise ValueError(f"DOMAIN_REF source block_id is non-canonical in node {node_id}")
+                group = locator.get("group")
+                if group is not None and (not isinstance(group, str) or not group):
+                    raise ValueError(f"DOMAIN_REF source group is invalid in node {node_id}")
                 for digest_key in ("source_sha256", "target_sha256"):
                     digest_value = node.get(digest_key)
                     if (not isinstance(digest_value, str) or len(digest_value) != 64
