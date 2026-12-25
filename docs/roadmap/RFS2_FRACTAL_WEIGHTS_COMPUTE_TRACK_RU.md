@@ -633,12 +633,15 @@ F3 implementation update: первый RFSRF2 prototype добавлен в rfs2
 - региональное чтение DOMAIN_REF, включая транспонированные координаты;
 - существующий Recursive Family Runtime использует общий Reader.
 
-Ограничения:
-- writer принимает готовые NumPy arrays и не является bounded-memory streaming encoder;
-- Discovery также in-memory и имеет отдельные лимиты;
-- реализован один snapshot/version; append/branching и external archive refs пока отсутствуют;
-- только identity и transpose_2d; controlled-loss, low-rank, sparse и quantized codec profiles остаются F4;
-- native matrix compute не реализован: текущий runtime восстанавливает нужные bytes/tiles и вызывает обычный оператор;
-- полный manifest/index/write-size accounting и global graph planner остаются открытыми.
+Ограничения и hardening:
+- Writer принимает готовые NumPy arrays, фиксирует input SHA-256 snapshots, JSON-snapshots metadata и проверяет неизменность входа до discovery и до фиксации tensor roots. Это не заменяет caller-side synchronization с конкурентными записями.
+- Writer и Discovery пока не bounded-memory streaming pipeline: сохраняются arrays/views и in-memory hash/LSH indexes.
+- Discovery defaults: до 32 768 блоков и 16 GiB входа; hard caps 100 000 блоков и 64 GiB. Pair probing ограничен count и raw-byte budgets.
+- Реализован один snapshot/version; append/branching и external archive refs пока отсутствуют.
+- Только identity и transpose_2d; controlled-loss, low-rank, sparse и quantized codec profiles остаются F4.
+- Native matrix compute не реализован: текущий runtime восстанавливает нужные bytes/tiles и вызывает обычный оператор.
+- Reader дополнительно проверяет точную coverage leaf payload без пересечений/пропусков, source locator → tensor/version/region root mapping, orphan nodes, node order, schema limits и exact root/version coverage.
+- Публичные символы F2/RFSRF2 экспортируются из rfs2 лениво; обычное подключение RFS2 Archive не обязано импортировать Recursive Family / NumPy stack.
+- Полный manifest/index/write-size accounting и global graph planner остаются открытыми.
 
 Это статически просмотренный prototype, не runtime-accepted результат. Код не исполнялся; exactness, RFSRF1 interoperability, archive output и memory behavior не подтверждались запуском. F3 остаётся IN PROGRESS до отдельного принятия по проектным evidence.
