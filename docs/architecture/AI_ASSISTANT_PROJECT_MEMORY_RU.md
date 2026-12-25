@@ -1,8 +1,8 @@
 # Рабочая памятка ИИ-ассистенту по проекту RFS2
 
-**Версия памятки:** 1.0  
-**Составлена:** 2026-12-24  
-**Последняя сверенная точка main:** 11106cb7f17aff5f12d722f49ff78c30f9afa7cc177dbafe54e226f139f7e101 (20.12.2026)  
+**Версия памятки:** 1.1  
+**Составлена:** 2026-12-25  
+**Последняя сверенная точка main перед обновлением памятки:** 11a36ba023f49749f578fa9c86edf7ccdd17fd1e38b2e3732b897d88ee0b67dd (25.12.2026)  
 **Назначение:** быстро восстановить смысл проекта и его реальные границы в будущих технических сессиях.  
 **Важно:** это навигационная рабочая память, а не замена архитектурной спецификации, тестового отчёта или проверки актуального кода.
 
@@ -91,14 +91,16 @@ HEL не является синонимом RFS2. INT4 и CUDA в HEL — оп�
 ### Fractal Core F2 — read-only Discovery prototype (main, 2026-12-25)
 
 - Канонический план: `docs/roadmap/RFS2_FRACTAL_WEIGHTS_COMPUTE_TRACK_RU.md`; это специализированная линия внутри общей RFS2 roadmap, не отдельный engine.
-- `rfs2/fractal_discovery.py` — analysis-only модуль: exact hash/byte confirmation, sampled SimHash/LSH shortlist, exact XOR residual cost, affine FP16/INT8 probes, candidate report.
-- Переиспользует `rfs2/w16_recursive_codec.py::_best_leaf`, `rfs2/family.py::_xor_block`, `rfs2/recursive_family.py::_raw_from_safetensors_region` и `_NP_DTYPE_BY_NAME`.
-- Partition общий с текущим RFSRF1 Writer: `_split_recursive_region` / `_iter_recursive_leaf_regions` используются и `RFSRecursiveFamilyWriter._build_pair_region`, и Discovery iterators.
+- `rfs2/fractal_discovery.py` — analysis-only модуль: exact hash/byte confirmation, sampled SimHash/LSH shortlist, exact XOR residual cost, affine FP16/INT8 probes, candidate report и multi-checkpoint CLI.
+- Переиспользует `rfs2/w16_recursive_codec.py::_best_leaf`, `rfs2/family.py::_xor_block`, `rfs2/recursive_family.py::_raw_from_safetensors_region`, `_NP_DTYPE_BY_NAME`, `_iter_recursive_leaf_regions` и `_validate_version_label`.
+- Partition общий с текущим RFSRF1 Writer: Writer использует `_split_recursive_region` в `_build_pair_region`, Discovery — `_iter_recursive_leaf_regions`; поэтому default `leaf_bytes` следует той же longest-axis геометрии.
 - `iter_safetensors_blocks()` читает существующим Safetensors region path и сохраняет BF16 identity. `rfs2.__init__` exposes Discovery symbols lazily, so normal Archive imports remain light.
 - Scope is restricted to one `object_id`; default search stays within exact group label; optional `cross_group_search` widens only inside that object. Input block order controls source-before-target DAG policy.
 - Discovery does not write `.rfs2`/`.rfsrf`, does not modify weights, and does not call Runtime. Report is `ANALYSIS_ONLY`; estimated pair storage is not full archive size.
-- Default retained input budget is 1 GiB; the pass keeps source block arrays/views addressable until completion. This is not a process-RSS hard cap. Low-rank analysis remains the separate W16.0 `lowrank_patch_probe`; it is not automatically invoked.
-- F2 acceptance remains open pending deterministic execution evidence and reports on representative checkpoints. No imports, tests, Python execution, builds, benchmarks, CI or runtime checks were run during this static implementation pass.
+- Default retained input budget is 1 GiB; exact/LSH index entries are separately capped (`max_index_entries`, default 1.2M). This bounds entry count, not actual Python heap/RSS. Hitting `max_blocks` or `max_total_input_bytes` returns an explicitly truncated partial report; a single oversized block is rejected. Candidate records expose one logical source dependency and raw source-variant bytes, but not physical Reader I/O, decoder peak-working-set or process RSS.
+- CLI accepts repeated `--source` / `--version-id` pairs in source-before-target order, emits a JSON report, and records each checkpoint filename/size/SHA-256 with pre/post digest comparison. Optional `--groups-json` and `--cross-group-search` define the search pool. Optional repeated `--lowrank-tensor` invokes the existing W16.0 `lowrank_patch_probe()` separately for each checkpoint; its patch-level output is not included in F2 candidate ranking.
+- Controlled-loss affine candidates remain `eligible_for_encoder=false` even when `max_relative_l2` marks their diagnostic quality gate as passed; F4 codec/encoder is not implemented.
+- F2 acceptance remains open pending deterministic execution evidence and reports on representative checkpoints. The CLI has not been run on a real checkpoint. No imports, tests, Python execution, builds, benchmarks, CI or runtime checks were run during this static implementation pass.
 
 ### Runtime и модельное исполнение
 
