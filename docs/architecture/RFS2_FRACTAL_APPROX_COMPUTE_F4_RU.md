@@ -272,9 +272,9 @@ RFSRF3 должен:
 
 1. **F4.0 — Numeric schema:** residual profile IDs, parameter encodings, error metadata и mode separation.
 2. **F4.1 — CPU reference decoder:** детерминированное восстановление approximate block по сериализованным параметрам.
-3. **F4.2 — Low-rank profile:** rank search, factors и exact shape/dtype contract.
-4. **F4.3 — Sparse profile:** индексный формат, duplicate/order semantics и bounded region decode.
-5. **F4.4 — Quantized residual:** group/block quantization и accumulator contract.
+3. **F4.2 — Low-rank profile:** candidate fitter для заданного rank, factors и exact shape/dtype contract; automatic rank search остаётся отдельной задачей.
+4. **F4.3 — Sparse profile:** COO candidate fitter/decoder, index bounds/order/uniqueness; physical archive packing и bounded region decode остаются отдельной задачей.
+5. **F4.4 — Quantized residual:** per-tensor/group-wise INT8 candidate fitter/decoder и accumulator contract; archive-level quantized payload integration ещё не реализовано.
 6. **F4.5 — CPU structured linear operator:** вычисление ветвей без сборки полной dense matrix. Reference prototype добавлен для всех четырёх профилей; optimized kernels и shared-source result reuse не реализованы.
 7. **F4.6 — Cost-aware planner:** выбор source/residual/operator с учётом storage, memory, FLOPs, latency и error.
 8. **F4.7 — GPU kernels:** только после фиксации CPU semantics и соответствующих backend contracts.
