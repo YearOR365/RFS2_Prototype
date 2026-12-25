@@ -311,12 +311,13 @@ RFSRF1 writer/reader semantics сохранены в том же модуле. �
 - [x] Region reader dispatches DOMAIN_REF, including transpose region mapping.
 - [x] RFSRF1 remains a separate magic/version path in the same Reader.
 - [x] Existing Recursive Family Runtime uses the unified Reader and therefore has an L1 decoded-block path for RFSRF2.
+- [x] Public API exports the new writer/reader and F2 discovery symbols lazily from rfs2.__init__, preserving lightweight imports of the base archive.
 
 ### Ограничения prototype
 
 - Writer принимает готовые NumPy arrays и хранит ссылки/буферы до finalize; это **не bounded-memory streaming encoder**.
-- При add_tensor фиксируется SHA-256 исходного массива; finalize проверяет неизменность входа до построения и перед записью roots. Вызывающая сторона обязана не модифицировать input arrays во время finalize; защита не заменяет синхронизацию с конкурентной записью в массивы.
-- F2 discovery строит список block views и in-memory hash/LSH indexes; его RAM и build time пока не ограничены размером одного leaf.
+- При add_tensor фиксируется SHA-256 исходного массива; finalize проверяет неизменность входа до discovery и перед записью roots. Metadata копируется через JSON snapshot. Вызывающая сторона обязана не модифицировать input arrays во время finalize; hash checks не заменяют синхронизацию с конкурентной записью в массивы.
+- F2 discovery ограничивает блоки (по умолчанию 32 768), общий вход (16 GiB), число candidate pairs, candidate scan bytes и число кандидатов на блок, но строит in-memory block list и hash/LSH indexes; это не bounded-memory streaming.
 - Первая версия создаёт один snapshot/version; append versions, branching, cross-archive source refs и external anchors не реализованы.
 - Разрешены только identity и transpose_2d. Нет affine floating-point transforms, low-rank/SVD, sparse residuals или quantized residuals.
 - DOMAIN_REF пока не выполняет native matrix compute. Runtime восстанавливает нужные bytes/region и передаёт их обычному оператору.
@@ -329,7 +330,7 @@ RFSRF1 writer/reader semantics сохранены в том же модуле. �
 Пример ниже — только интерфейсный образец; он не запускался:
 
 ~~~~python
-from rfs2.recursive_family import (
+from rfs2 import (
     RFSRecursiveFamilyV2Writer,
     RFSRecursiveFamilyReader,
 )
