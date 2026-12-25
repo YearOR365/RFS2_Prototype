@@ -831,7 +831,7 @@ class RFSRecursiveFamilyV2Writer:
         )
         self._payload_tmp = Path(payload_name)
         self._payload = os.fdopen(fd, "w+b")
-        self._tensor_inputs: dict[str, tuple[np.ndarray, tuple[int, ...]]] = {}
+        self._tensor_inputs: dict[str, tuple[np.ndarray, tuple[int, ...], str]] = {}
         self.nodes: dict[str, dict[str, Any]] = {}
         self.tensors: list[dict[str, Any]] = []
         self._next_node = 0
@@ -1053,7 +1053,7 @@ class RFSRecursiveFamilyV2Writer:
     ) -> str:
         array = np.ascontiguousarray(block.values)
         shape = tuple(int(x) for x in array.shape)
-        dtype = _numpy_dtype_name(array.dtype)
+        dtype = self._tensor_inputs[block.tensor_name][2]
         itemsize = int(array.dtype.itemsize)
         target_raw = memoryview(array).cast("B").tobytes()
         baseline_node, baseline_encoded, baseline_cost = self._preview_leaf(
@@ -1077,6 +1077,9 @@ class RFSRecursiveFamilyV2Writer:
             if source_node is None:
                 continue
             source = block_by_id[source_id]
+            source_dtype = self._tensor_inputs[source.tensor_name][2]
+            if source_dtype != dtype:
+                continue
             transform_name = candidate.get("transform")
             if transform_name == "identity":
                 transformed_array = np.ascontiguousarray(source.values)
@@ -1217,6 +1220,7 @@ class RFSRecursiveFamilyV2Writer:
         array: np.ndarray,
         *,
         block_shape: Sequence[int] | None = None,
+        dtype: str | None = None,
     ) -> None:
         self._ensure_open()
         if not isinstance(name, str) or not name:
@@ -1234,6 +1238,17 @@ class RFSRecursiveFamilyV2Writer:
             value = value.astype(value.dtype.newbyteorder("<"), copy=True)
         value = np.ascontiguousarray(value)
         itemsize = int(value.dtype.itemsize)
+        inferred_dtype = _numpy_dtype_name(value.dtype)
+        dtype_name = inferred_dtype if dtype is None else str(dtype).upper()
+        if dtype_name not in DTYPE_SIZES or DTYPE_SIZES[dtype_name] != itemsize:
+            raise ValueError(f"RFSRF2 dtype override is incompatible with {value.dtype}: {dtype_name}")
+        if dtype_name == "BF16":
+            if itemsize != 2 or value.dtype.kind not in "ui":
+                raise ValueError("BF16 tensors must be supplied as 16-bit integer bit patterns")
+        elif dtype_name != inferred_dtype:
+            raise ValueError(
+                f"RFSRF2 dtype override {dtype_name} does not match inferred dtype {inferred_dtype}"
+            )
         shape = _validate_shape(value.shape)
         if block_shape is None:
             target_items = max(1, self.leaf_bytes // itemsize)
@@ -1252,7 +1267,7 @@ class RFSRecursiveFamilyV2Writer:
                     raise ValueError("block_shape dimensions must be positive integers")
             if math.prod(block_shape_tuple) * itemsize > self.leaf_bytes:
                 raise ValueError("block_shape must not exceed leaf_bytes")
-        self._tensor_inputs[name] = (value, block_shape_tuple)
+        self._tensor_inputs[name] = (value, block_shape_tuple, dtype_name)
 
     def finalize(self) -> dict[str, Any]:
         self._ensure_open()
@@ -1260,7 +1275,7 @@ class RFSRecursiveFamilyV2Writer:
 
         blocks: list[Any] = []
         blocks_by_tensor: dict[str, list[Any]] = {}
-        for tensor_name, (array, block_shape) in self._tensor_inputs.items():
+        for tensor_name, (array, block_shape, _) in self._tensor_inputs.items():
             tensor_blocks = list(iter_tensor_blocks(
                 {tensor_name: array},
                 block_shape=block_shape,
@@ -1294,8 +1309,7 @@ class RFSRecursiveFamilyV2Writer:
             regions_by_tensor[block.tensor_name].append((block.region, node_id))
             self.stats["block_count"] += 1
 
-        for tensor_name, (array, _) in self._tensor_inputs.items():
-            dtype = _numpy_dtype_name(array.dtype)
+        for tensor_name, (array, _, dtype) in self._tensor_inputs.items():
             shape = tuple(int(x) for x in array.shape)
             itemsize = int(array.dtype.itemsize)
             root = self._build_tensor_root(
