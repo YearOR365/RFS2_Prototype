@@ -104,6 +104,48 @@ def _numel(shape: Sequence[int]) -> int:
     return math.prod(int(x) for x in shape)
 
 
+def _rfsrf2_default_block_shape(
+    shape: Sequence[int], itemsize: int, leaf_bytes: int
+) -> tuple[int, ...]:
+    """Choose the largest near-proportional block shape within the leaf budget."""
+    dimensions = tuple(int(dim) for dim in shape)
+    if not dimensions:
+        return ()
+    if (itemsize <= 0 or leaf_bytes < itemsize
+            or any(dim <= 0 for dim in dimensions)):
+        raise ValueError("Invalid shape/itemsize/leaf_bytes for RFSRF2 block layout")
+    target_items = max(1, leaf_bytes // itemsize)
+    total_items = math.prod(dimensions)
+    if total_items <= target_items:
+        return dimensions
+
+    def candidate(scale: float) -> tuple[int, ...]:
+        return tuple(
+            max(1, min(dim, int(dim * scale)))
+            for dim in dimensions
+        )
+
+    low = 0.0
+    high = 1.0
+    for _ in range(64):
+        mid = (low + high) / 2.0
+        block = candidate(mid)
+        if math.prod(block) <= target_items:
+            low = mid
+        else:
+            high = mid
+    result = candidate(low)
+    while math.prod(result) > target_items:
+        axis = max(
+            (index for index, value in enumerate(result) if value > 1),
+            key=lambda index: result[index],
+        )
+        mutable = list(result)
+        mutable[axis] -= 1
+        result = tuple(mutable)
+    return result
+
+
 def _validate_version_label(label: str) -> str:
     if not isinstance(label, str) or not label or len(label) > 80:
         raise ValueError("Version labels must be non-empty strings of at most 80 characters")
@@ -1348,16 +1390,9 @@ class RFSRecursiveFamilyV2Writer:
             )
         shape = _validate_shape(value.shape)
         if block_shape is None:
-            if not shape:
-                block_shape_tuple = ()
-            else:
-                target_items = max(1, self.leaf_bytes // itemsize)
-                side = max(1, int(target_items ** (1.0 / len(shape))))
-                clean_block_shape = [min(int(dim), side) for dim in shape]
-                while math.prod(clean_block_shape) > target_items:
-                    axis = max(range(len(clean_block_shape)), key=lambda index: clean_block_shape[index])
-                    clean_block_shape[axis] -= 1
-                block_shape_tuple = tuple(clean_block_shape)
+            block_shape_tuple = _rfsrf2_default_block_shape(
+                shape, itemsize, self.leaf_bytes
+            )
         else:
             block_shape_tuple = tuple(block_shape)
             if len(block_shape_tuple) != len(shape):
