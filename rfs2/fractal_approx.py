@@ -602,19 +602,34 @@ def apply_approximate_linear(
     scale = compute_dtype(_finite_number(affine["scale"], "affine.scale"))
     output *= scale
 
-    bias_mode = affine["bias_mode"]
-    if bias_mode == "scalar":
-        scalar_bias = compute_dtype(_finite_number(affine["bias"], "affine.bias"))
-        output += scalar_bias * np.sum(x, axis=0, dtype=compute_dtype).reshape(1, batch)
-    elif bias_mode == "output_channel":
-        bias = _payload(payloads, affine["bias_key"], "affine.bias_key")
-        bias_values = np.asarray(bias, dtype=compute_dtype)
-        if not np.isfinite(bias_values).all():
-            raise ValueError("Output-channel bias contains non-finite values")
-        input_sum = np.sum(x, axis=0, dtype=compute_dtype).reshape(1, batch)
-        output += bias_values.reshape(shape[0], 1) * input_sum
-
     scratch_peak_bytes = 0
+    bias_mode = affine["bias_mode"]
+    if bias_mode in ("scalar", "output_channel"):
+        row_scratch_bytes = batch * compute_itemsize
+        required_bias_scratch = 2 * row_scratch_bytes
+        if required_bias_scratch > max_scratch_bytes:
+            raise MemoryError(
+                "Affine weight-offset input sum and one row contribution exceed "
+                "max_scratch_bytes"
+            )
+        input_sum = np.sum(x, axis=0, dtype=compute_dtype)
+        row_contribution = np.empty((batch,), dtype=compute_dtype)
+        if bias_mode == "scalar":
+            scalar_bias = compute_dtype(_finite_number(affine["bias"], "affine.bias"))
+            for row_index in range(shape[0]):
+                np.multiply(scalar_bias, input_sum, out=row_contribution)
+                output[row_index] += row_contribution
+        else:
+            bias = _payload(payloads, affine["bias_key"], "affine.bias_key")
+            bias_values = np.asarray(bias, dtype=compute_dtype)
+            if not np.isfinite(bias_values).all():
+                raise ValueError("Output-channel bias contains non-finite values")
+            for row_index in range(shape[0]):
+                np.multiply(bias_values[row_index], input_sum, out=row_contribution)
+                output[row_index] += row_contribution
+        scratch_peak_bytes = required_bias_scratch
+        del row_contribution
+        del input_sum
     if profile == "LOW_RANK":
         residual = descriptor_mapping["residual"]
         expected_factor_dtype = "F64" if dtype_name == "F64" else "F32"
@@ -633,7 +648,7 @@ def apply_approximate_linear(
                 "Low-rank intermediate and one output row exceed max_scratch_bytes"
             )
         low_rank_intermediate = v.T @ x
-        scratch_peak_bytes = intermediate_bytes
+        scratch_peak_bytes = max(scratch_peak_bytes, intermediate_bytes)
         rows_per_tile = max(
             1,
             (max_scratch_bytes - intermediate_bytes) // minimum_row_bytes,
