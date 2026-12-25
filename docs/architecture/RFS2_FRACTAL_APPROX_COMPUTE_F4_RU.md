@@ -287,4 +287,4 @@ RFSRF3 должен:
 - Полностью bounded RAM только за счёт disk-backed tensor spool.
 - GPU acceleration до появления structured CPU operator contract.
 
-**Статус F4:** descriptor v1, fitters AFFINE_ONLY/LOW_RANK/SPARSE/QUANTIZED_DENSE, CPU reference decoder и частичный L2 CPU reference operator уже есть в изолированном модуле. RFSRF3 physical Reader/Writer, graph integration, approximate encoder/fitting pipeline, sparse/quantized L2 kernels, cost planner и GPU kernels ещё не добавлены. Runtime-проверок и измерений нет.
+**Статус F4:** descriptor v1, single-candidate fitters AFFINE_ONLY/LOW_RANK/SPARSE/QUANTIZED_DENSE, CPU reference decoder и частичный L2 CPU reference operator уже есть в изолированном модуле. RFSRF3 physical Reader/Writer, graph/source-locator integration, automatic rank search, global profile/storage planner, sparse/quantized L2 kernels, shared-source reuse и GPU kernels ещё не добавлены. Runtime-проверок и измерений нет.
