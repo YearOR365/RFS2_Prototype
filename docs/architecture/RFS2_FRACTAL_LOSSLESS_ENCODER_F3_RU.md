@@ -168,7 +168,7 @@ F3 использует конечный ориентированный ацик
 7. Для transpose_2d source shape обязан быть обратным target shape.
 8. residual node, если указан, обязан иметь target shape/dtype/itemsize.
 9. source_sha256 и target_sha256 должны быть корректными 64-символьными lower-case hex digests.
-10. Глубина графа ограничена 128 узлами; число узлов — 2 000 000; manifest — 128 MiB; leaf bytes — 64 MiB максимум. Узлы имеют не более двух зависимостей. Payload ranges обязаны без пропусков и пересечений покрывать весь payload.
+10. Глубина графа ограничена 128 узлами; число узлов — 2 000 000; manifest — 128 MiB; leaf bytes — 64 MiB максимум. Цепочка DOMAIN_REF source dependencies в writer ограничена 64 уровнями, чтобы оставить запас для SPLIT tensor-root path. Узлы имеют не более двух зависимостей. Payload ranges обязаны без пропусков и пересечений покрывать весь payload.
 11. Каждый node, на который ссылается DOMAIN_REF, должен быть достижим из tensor/version root. Orphan source nodes не принимаются как скрытое хранилище.
 12. GC/compaction сохраняет все source dependencies, достижимые из оставшихся roots.
 
