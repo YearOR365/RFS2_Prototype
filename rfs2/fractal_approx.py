@@ -425,7 +425,7 @@ def decode_approximate_block(
         base = source_values
     base = np.asarray(base, dtype=compute_dtype)
     scale = compute_dtype(_finite_number(affine["scale"], "affine.scale"))
-    reconstructed = np.asarray(base * scale, dtype=compute_dtype).copy()
+    reconstructed = np.asarray(base * scale, dtype=compute_dtype)
 
     bias_mode = affine["bias_mode"]
     if bias_mode == "scalar":
@@ -462,17 +462,21 @@ def decode_approximate_block(
             _payload(payloads, residual["scales_key"], "residual.scales_key"),
             dtype=compute_dtype,
         )
+        if not np.isfinite(scales).all() or np.any(scales <= 0):
+            raise FloatingPointError(
+                "Quantized scales are not representable in the accumulator dtype"
+            )
         q_values = q.astype(compute_dtype)
         group_axis = residual.get("group_axis")
         if group_axis is None:
-            residual_values = q_values * float(scales.reshape(-1)[0])
+            q_values *= float(scales.reshape(-1)[0])
         else:
             group_size = int(residual["group_size"])
             scale_map = np.repeat(scales, group_size)[:shape[group_axis]]
             scale_shape = [1, 1]
             scale_shape[group_axis] = shape[group_axis]
-            residual_values = q_values * scale_map.reshape(scale_shape)
-        reconstructed += residual_values
+            q_values *= scale_map.reshape(scale_shape)
+        reconstructed += q_values
 
     if reconstructed.shape != shape:
         raise ValueError("Decoded approximate matrix shape mismatch")
