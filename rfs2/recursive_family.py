@@ -822,6 +822,19 @@ class RFSRecursiveFamilyV2Writer:
                 max_relative_l2=None,
                 allow_approximate=False,
             )
+        # F3 is strictly LOSSLESS: keep all shortlist candidates visible so
+        # exact candidate cost is recomputed below, and disable numeric probes.
+        if getattr(discovery_config, "include_non_saving", False) is not True or getattr(
+            discovery_config, "allow_approximate", False
+        ):
+            from .fractal_discovery import DiscoveryConfig
+            config_values = {
+                name: getattr(discovery_config, name)
+                for name in DiscoveryConfig.__dataclass_fields__
+            }
+            config_values["include_non_saving"] = True
+            config_values["allow_approximate"] = False
+            discovery_config = DiscoveryConfig(**config_values)
         self.discovery_config = discovery_config
 
         fd, payload_name = tempfile.mkstemp(
@@ -1274,7 +1287,6 @@ class RFSRecursiveFamilyV2Writer:
         from .fractal_discovery import FractalPatternDiscoverer, iter_tensor_blocks
 
         blocks: list[Any] = []
-        blocks_by_tensor: dict[str, list[Any]] = {}
         for tensor_name, (array, block_shape, _) in self._tensor_inputs.items():
             tensor_blocks = list(iter_tensor_blocks(
                 {tensor_name: array},
@@ -1284,7 +1296,6 @@ class RFSRecursiveFamilyV2Writer:
                 group=tensor_name,
             ))
             blocks.extend(tensor_blocks)
-            blocks_by_tensor[tensor_name] = tensor_blocks
 
         discovery_report = FractalPatternDiscoverer(self.discovery_config).discover(blocks)
         candidates_by_target: dict[str, list[dict[str, Any]]] = {}
