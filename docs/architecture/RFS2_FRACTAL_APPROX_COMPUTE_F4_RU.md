@@ -249,13 +249,14 @@ RFSRF3 должен:
 - `validate_approximate_descriptor()` валидирует schema, shape/dtype, arithmetic profile, error budget и shape/dtype payload references;
 - `decode_approximate_block()` выполняет affine base + один residual branch на CPU;
 - `apply_approximate_linear()` вычисляет L2 operator для AFFINE_ONLY и LOW_RANK при X layout [in_features, batch]; source matmul и low-rank ветвь выполняются отдельно, полная target matrix не восстанавливается. Per-output-channel weight offset в операторе даёт вклад b(1_n^T X), scalar offset даёт c 1_m(1_n^T X).
+- L2 result возвращается в accumulator dtype (F32 для F16/BF16/F32 storage, F64 для F64); обычный layer bias и последующее output cast — отдельные операции.
 - SPARSE и QUANTIZED_DENSE пока доступны только через L1 decoder fallback, не через L2 operator.
 - Все descriptor/payload arrays в v1 используют canonical little-endian representation; payloads должны быть integrity-verified будущим graph Reader до передачи decoder-у. Текущий reference decoder не заменяет physical leaf digest verification.
 - BF16 передаётся как uint16 bit patterns, compute выполняется в FP32, а output BF16 округляется round-to-nearest-even;
 - source SHA-256 проверяется до вычисления; optional reconstructed SHA-256 — после output rounding;
 - decoder не принимает target block, поэтому не может заново измерить относительную ошибку; он только валидирует сериализованное quality attestation.
 
-Это reference implementation для дальнейшей статической интеграции, не RFSRF3 physical Reader/Writer и не performance kernel. L2 operator пока не уменьшает стоимость dense source matmul: он добавляет low-rank residual branch и устраняет необходимость materialize target weight. Выигрыш в FLOPs возможен лишь при дальнейшем reuse общего source@X результата между несколькими targets; такой reuse пока не реализован и не измерен. По умолчанию decoder ограничивает output storage bytes 64 MiB и суммарные supplied payload arrays 128 MiB; это входные лимиты, не строгая верхняя граница общего process peak RAM, поскольку accumulator и residual temporaries могут занимать дополнительную память. Пределы можно переопределить явно. BF16 на входе/выходе представлен uint16 bit patterns, а не несуществующим в NumPy native dtype.
+Это reference implementation для дальнейшей статической интеграции, не RFSRF3 physical Reader/Writer и не performance kernel. L2 operator пока не уменьшает стоимость dense source matmul: он добавляет low-rank residual branch и устраняет необходимость materialize target weight. Выигрыш в FLOPs возможен лишь при дальнейшем reuse общего source@X результата между несколькими targets; такой reuse пока не реализован и не измерен. По умолчанию L1 decoder ограничивает output storage bytes 64 MiB и суммарные supplied payload arrays 128 MiB; L2 operator дополнительно ограничивает result bytes 256 MiB и affine/low-rank scratch budget 64 MiB. Это лимиты отдельных массивов/временных областей, не строгая верхняя граница общего process peak RAM: source casts/views, BLAS workspace и runtime overhead могут занимать дополнительную память. Пределы можно переопределить явно. BF16 на входе/выходе представлен uint16 bit patterns, а не несуществующим в NumPy native dtype.
 ## 7. Порядок реализации F4
 
 1. **F4.0 — Numeric schema:** residual profile IDs, parameter encodings, error metadata и mode separation.
@@ -263,7 +264,7 @@ RFSRF3 должен:
 3. **F4.2 — Low-rank profile:** rank search, factors и exact shape/dtype contract.
 4. **F4.3 — Sparse profile:** индексный формат, duplicate/order semantics и bounded region decode.
 5. **F4.4 — Quantized residual:** group/block quantization и accumulator contract.
-6. **F4.5 — CPU structured linear operator:** вычисление ветвей без сборки полной dense matrix.
+6. **F4.5 — CPU structured linear operator:** вычисление ветвей без сборки полной dense matrix. Частичный reference prototype уже есть только для AFFINE_ONLY/LOW_RANK; SPARSE/QUANTIZED_DENSE L2 kernels и reuse cache не реализованы.
 7. **F4.6 — Cost-aware planner:** выбор source/residual/operator с учётом storage, memory, FLOPs, latency и error.
 8. **F4.7 — GPU kernels:** только после фиксации CPU semantics и соответствующих backend contracts.
 
