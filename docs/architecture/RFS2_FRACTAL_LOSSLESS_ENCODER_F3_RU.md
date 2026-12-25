@@ -318,6 +318,7 @@ RFSRF1 writer/reader semantics сохранены в том же модуле. �
 ### Ограничения prototype
 
 - Direct Writer принимает NumPy arrays и хранит ссылки/буферы до finalize. Safetensors adapter обходит это ограничение: он последовательно пишет входные tensor blocks в один disk-backed mmap spool и передаёт zero-copy NumPy views. Полная модель не копируется в Python heap.
+- Safetensors adapter делит source tensors на row-major contiguous tiles по max_chunk_bytes; если одна leading-dimension row больше лимита, она дополнительно режется по внутренней оси. Для RFSRF2 max_chunk_bytes ограничен 64 MiB.
 - При add_tensor фиксируется SHA-256 исходного массива; finalize проверяет неизменность входа до discovery и перед записью roots. Metadata копируется через JSON snapshot. Вызывающая сторона обязана не модифицировать input arrays во время finalize; hash checks не заменяют синхронизацию с конкурентной записью в массивы.
 - F2 discovery ограничивает блоки (по умолчанию 32 768), общий вход (16 GiB; hard cap 1 TiB), число candidate pairs, candidate scan bytes и число кандидатов на блок. Safetensors builder динамически масштабирует лимиты блоков/байтов по размеру source. При этом block list и hash/LSH indexes остаются in-memory.
 - Default block layout shape-aware: выбирается максимально крупный near-proportional rectangular tile в рамках leaf_bytes. Safetensors builder заранее вычисляет точное количество tiles из shape/block_shape; hard limit — 100 000 blocks.
