@@ -628,6 +628,12 @@ def apply_approximate_linear(
     accumulated by nonzero entry; quantized dense residuals are dequantized and
     multiplied one output row at a time. The returned array uses the accumulator
     dtype (F32 for F16/BF16/F32 storage, F64 for F64 storage).
+
+    This evaluates the factorized expression directly in accumulator dtype. It
+    does not first round every reconstructed target-weight element to storage
+    dtype as decode_approximate_block() does. Therefore this result is not
+    guaranteed to equal decode_approximate_block(...) @ inputs; the fitter's
+    relative-L2 budget is weight-level, not an operator-error guarantee.
     """
     for limit_name, limit in (
         ("max_result_bytes", max_result_bytes),
@@ -1995,7 +2001,9 @@ def apply_approximate_linear_group(
     transform, shape and dtype. X uses column-batch layout [in_features,batch].
     Each target result is returned in accumulator dtype. This is a CPU reference
     path demonstrating shared-source arithmetic reuse; it is not a graph
-    runtime cache or a GPU kernel.
+    runtime cache or a GPU kernel. Like the single-target operator, this evaluates
+    the factorized expression without per-element target-weight storage rounding;
+    its result is not guaranteed to equal decode_approximate_block(...) @ inputs.
     """
     for limit_name, limit in (
         ("max_result_bytes", max_result_bytes),
