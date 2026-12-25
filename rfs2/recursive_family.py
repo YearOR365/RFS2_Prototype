@@ -2627,7 +2627,7 @@ def _build_rfsrf2_cli(args: argparse.Namespace) -> int:
     if args.report:
         report_path = Path(args.report)
         report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(rendered + "\\n", encoding="utf-8")
+        report_path.write_text(rendered + "\n", encoding="utf-8")
     print(rendered)
     return 0
 
