@@ -248,10 +248,12 @@ RFSRF3 должен:
 Добавлен `rfs2/fractal_approx.py`:
 - `validate_approximate_descriptor()` валидирует schema, shape/dtype, arithmetic profile, error budget и shape/dtype payload references;
 - `fit_low_rank_approximation()` строит AFFINE + заданный-rank SVD residual descriptor для одного source/target pair; после факторизации вызывает тот же decoder, измеряет post-rounding error и возвращает descriptor только если заданный error budget пройден;
+- LOW_RANK fitter принимает явно заданный rank; sign convention факторов нормализуется, но при кратных singular values LAPACK backends могут выбрать разные базисы в вырожденном подпространстве. Hashes фиксируют фактически полученные source/factors/target; межмашинный bit-identical fit пока не обещается.
+- Fitter имеет input/output/payload byte limits, но SVD workspace зависит от NumPy/LAPACK backend и не является строго bounded-RAM.
 - `decode_approximate_block()` выполняет affine base + один residual branch на CPU;
 - `apply_approximate_linear()` вычисляет L2 operator для AFFINE_ONLY и LOW_RANK при X layout [in_features, batch]; source matmul и low-rank ветвь выполняются отдельно, полная target matrix не восстанавливается. Per-output-channel weight offset в операторе даёт вклад b(1_n^T X), scalar offset даёт c 1_m(1_n^T X).
 - L2 result возвращается в accumulator dtype (F32 для F16/BF16/F32 storage, F64 для F64); обычный layer bias и последующее output cast — отдельные операции.
-- LOW_RANK fitter принимает rank от вызывающей стороны; автоматический rank search, сравнение storage cost с leaf/quantized/sparse вариантами и global profile selection не реализованы.
+- LOW_RANK fitter принимает rank от вызывающей стороны; автоматический rank search, сравнение storage cost с leaf/quantized/sparse вариантами и global profile selection не реализованы. На сегодня это один rank candidate builder с post-rounding quality gate.
 - SPARSE и QUANTIZED_DENSE пока доступны только через L1 decoder fallback, не через L2 operator.
 - Все descriptor/payload arrays в v1 используют canonical little-endian representation; payloads должны быть integrity-verified будущим graph Reader до передачи decoder-у. Текущий reference decoder не заменяет physical leaf digest verification.
 - BF16 передаётся как uint16 bit patterns, compute выполняется в FP32, а output BF16 округляется round-to-nearest-even;
