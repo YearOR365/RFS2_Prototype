@@ -2881,6 +2881,8 @@ class RFSRecursiveFamilyReader:
                      or not isinstance(max_working_bytes, int)
                      or max_working_bytes < 0)):
             raise ValueError("max_working_bytes must be a non-negative integer or None")
+        if not isinstance(include_output_array, bool):
+            raise TypeError("include_output_array must be a bool")
         shape = tuple(int(x) for x in tensor["shape"])
         bounds = self._normalize_region(shape, region)
         out_shape = tuple(stop - start for start, stop in bounds)
@@ -2918,6 +2920,16 @@ class RFSRecursiveFamilyReader:
         max_output_bytes: int | None = None,
         max_working_bytes: int | None = None,
     ) -> np.ndarray:
+        if (max_output_bytes is not None
+                and (isinstance(max_output_bytes, bool)
+                     or not isinstance(max_output_bytes, int)
+                     or max_output_bytes < 0)):
+            raise ValueError("max_output_bytes must be a non-negative integer or None")
+        if (max_working_bytes is not None
+                and (isinstance(max_working_bytes, bool)
+                     or not isinstance(max_working_bytes, int)
+                     or max_working_bytes < 0)):
+            raise ValueError("max_working_bytes must be a non-negative integer or None")
         if max_working_bytes is not None:
             estimated_working_bytes = self.estimate_region_working_bytes(
                 version, name, region, include_output_array=True
@@ -2967,6 +2979,11 @@ class RFSRecursiveFamilyReader:
         if (isinstance(max_block_bytes, bool) or not isinstance(max_block_bytes, int)
                 or max_block_bytes <= 0):
             raise ValueError("max_block_bytes must be a positive integer")
+        if (max_working_bytes is not None
+                and (isinstance(max_working_bytes, bool)
+                     or not isinstance(max_working_bytes, int)
+                     or max_working_bytes < 0)):
+            raise ValueError("max_working_bytes must be a non-negative integer or None")
         if version not in self.versions:
             raise KeyError(f"Unknown version: {version}")
         try:
