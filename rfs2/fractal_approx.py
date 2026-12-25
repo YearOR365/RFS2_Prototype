@@ -52,6 +52,12 @@ def _positive_int(value: Any, label: str) -> int:
     return value
 
 
+def _nonnegative_int(value: Any, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{label} must be a non-negative integer")
+    return value
+
+
 def _finite_number(value: Any, label: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise TypeError(f"{label} must be a finite number")
@@ -1707,8 +1713,8 @@ def select_approximate_candidate(
         raise ValueError(f"Unsupported planner dtype: {dtype!r}")
     _positive_int(exact_leaf_total_bytes, "exact_leaf_total_bytes")
     _positive_int(batch_size, "batch_size")
-    _positive_int(graph_reference_overhead_bytes, "graph_reference_overhead_bytes")
-    _positive_int(payload_record_overhead_bytes, "payload_record_overhead_bytes")
+    _nonnegative_int(graph_reference_overhead_bytes, "graph_reference_overhead_bytes")
+    _nonnegative_int(payload_record_overhead_bytes, "payload_record_overhead_bytes")
     _positive_int(max_payload_bytes, "max_payload_bytes")
 
     weights = {
@@ -1744,6 +1750,11 @@ def select_approximate_candidate(
     seen_ids: set[str] = set()
     for candidate in candidates:
         candidate_map = _require_mapping(candidate, "candidate")
+        _reject_unknown_fields(
+            candidate_map,
+            {"candidate_id", "descriptor", "payloads", "source_anchor_bytes"},
+            "candidate",
+        )
         candidate_id = candidate_map.get("candidate_id")
         if not isinstance(candidate_id, str) or not candidate_id:
             raise ValueError("Each candidate requires a non-empty candidate_id")
