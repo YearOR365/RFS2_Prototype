@@ -1610,7 +1610,8 @@ class RFSRecursiveFamilyV2Writer:
         raw_source_bytes = self.model_metadata.get("source_file_bytes")
         source_container_bytes = (
             int(raw_source_bytes)
-            if isinstance(raw_source_bytes, int)
+            if self.model_metadata.get("source_format") == "safetensors"
+            and isinstance(raw_source_bytes, int)
             and not isinstance(raw_source_bytes, bool)
             and raw_source_bytes > 0
             else None
