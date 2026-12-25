@@ -672,12 +672,6 @@ def apply_approximate_linear(
     source_array = np.asarray(source)
     if tuple(source_array.shape) != tuple(source_meta["shape"]):
         raise ValueError("Source array shape does not match approximate descriptor")
-    canonical_source = _canonical_source(source_array, dtype_name)
-    source_digest = hashlib.sha256(
-        memoryview(canonical_source).cast("B")
-    ).hexdigest()
-    if source_digest != source_meta["sha256"]:
-        raise ValueError("Approximate source SHA-256 mismatch")
 
     affine = descriptor_mapping["affine"]
     affine_scratch_preflight = (
@@ -711,7 +705,7 @@ def apply_approximate_linear(
             + qscale_copy_bytes
         )
     source_compute_bytes = shape[0] * shape[1] * compute_itemsize
-    source_staging_bytes = int(canonical_source.nbytes)
+    source_staging_bytes = shape[0] * shape[1] * itemsize
     input_compute_bytes = shape[1] * batch * compute_itemsize
     branch_scratch_preflight = max(
         affine_scratch_preflight, residual_scratch_preflight
@@ -727,6 +721,15 @@ def apply_approximate_linear(
             f"max_scratch_bytes={max_scratch_bytes}"
         )
 
+    canonical_source = _canonical_source(source_array, dtype_name)
+    source_digest = hashlib.sha256(
+        memoryview(canonical_source).cast("B")
+    ).hexdigest()
+    if source_digest != source_meta["sha256"]:
+        raise ValueError("Approximate source SHA-256 mismatch")
+    canonical_source = _canonical_source(source_array, dtype_name)
+    if hashlib.sha256(memoryview(canonical_source).cast("B")).hexdigest() != source_digest:
+        raise ValueError("Grouped approximate source SHA-256 mismatch")
     x = np.ascontiguousarray(input_array.astype(compute_dtype, copy=False))
     if not np.isfinite(x).all():
         raise ValueError("Linear inputs must contain only finite values")
@@ -2019,9 +2022,6 @@ def apply_approximate_linear_group(
     source_array = np.asarray(source)
     if tuple(source_array.shape) != source_shape:
         raise ValueError("Source array shape does not match grouped descriptors")
-    canonical_source = _canonical_source(source_array, dtype_name)
-    if hashlib.sha256(memoryview(canonical_source).cast("B")).hexdigest() != source_digest:
-        raise ValueError("Grouped approximate source SHA-256 mismatch")
 
     rows, columns = shape
     input_array = np.asarray(inputs)
@@ -2043,7 +2043,7 @@ def apply_approximate_linear_group(
         )
     shared_product_bytes = rows * batch * compute_itemsize
     source_compute_bytes = rows * columns * compute_itemsize
-    source_staging_bytes = int(canonical_source.nbytes)
+    source_staging_bytes = math.prod(source_shape) * itemsize
     max_branch_scratch = 0
     needs_input_sum = False
     residual_flops_total = 0
