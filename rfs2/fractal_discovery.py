@@ -251,8 +251,10 @@ def _quantized_residual_options(
 ) -> list[dict[str, Any]]:
     """Estimate FP16 and symmetric INT8 residuals; do not write payloads."""
     options: list[dict[str, Any]] = []
-    base = alpha * source.astype(np.float64, copy=False) + bias
-    reference = target.astype(np.float64, copy=False)
+    # The affine fitter returns a flattened residual; use the same one-dimensional
+    # shape for the reconstructed base and target when adding quantized residuals.
+    base = (alpha * source.astype(np.float64, copy=False) + bias).reshape(-1)
+    reference = target.astype(np.float64, copy=False).reshape(-1)
 
     residual_fp16 = residual.astype(np.float16)
     fp16_metrics = _metrics(reference, base + residual_fp16.astype(np.float64))
