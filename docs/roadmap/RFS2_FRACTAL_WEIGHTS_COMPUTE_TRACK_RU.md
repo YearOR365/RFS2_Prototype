@@ -646,7 +646,7 @@ F3 implementation update: первый RFSRF2 prototype добавлен в rfs2
 - Reader.iter_tensor_blocks() выдаёт C-order tiles не больше max_block_bytes, включая oversized rows, которые режутся по внутренним осям; декодирование отдельной физической leaf ограничено leaf_bytes, а кэш — cache_bytes.
 - L1 stream_linear_from_chunks накапливает неполный row в carry buffer; peak этого consumer может достигать одной полной строки плюс входной tile, то есть для очень широких матриц превышать max_block_bytes, но не требует полной matrix materialization.
 - Публичные символы F2/RFSRF2 экспортируются из rfs2 лениво; обычное подключение RFS2 Archive не обязано импортировать Recursive Family / NumPy stack.
-- Final RFSRF2 report теперь точно сверяет header + manifest + payload + footer с физическим размером архива и сообщает descriptor/fixed manifest bytes, storage ratio и space savings. Открытым остаётся global graph planner и выбор source pool, а не физический file-size accounting.
+- Final RFSRF2 report точно сверяет header + manifest + payload + footer с физическим размером архива; сообщает descriptor/fixed manifest bytes, payload/storage ratios и space savings относительно logical weights, а Safetensors path дополнительно сравнивает полный output с исходным Safetensors container.
 
 Это статически просмотренный prototype, не runtime-accepted результат. Код не исполнялся; exactness, RFSRF1 interoperability, archive output и memory behavior не подтверждались запуском. F3 остаётся IN PROGRESS до отдельного принятия по проектным evidence.
 
@@ -661,6 +661,8 @@ F3 implementation update: первый RFSRF2 prototype добавлен в rfs2
 - F3 RFSRF2 остаётся строго LOSSLESS; approximate nodes не добавляются в RFSRF2.
 - F4 вводит отдельные residual profiles: AFFINE_ONLY, LOW_RANK, SPARSE, QUANTIZED_DENSE; hybrid-профили разрешаются только при однозначном порядке операций.
 - Каждый approximate node несёт версионированный error metric, explicit budget и quality gate.
+- F2 scalar affine fit остаётся analysis-only; F4 должен отдельно сериализовать coefficient granularity и broadcasting semantics (scalar offset против per-output-channel bias).
+- CPU reference арифметика фиксирует finite-input policy, accumulator dtype, rounding/saturation и порядок применения residual branches.
 - Weight error и operator error на calibration inputs учитываются раздельно; локальная ошибка должна агрегироваться по сети, а не только по блокам.
 - DOMAIN_REF и affine reuse сами по себе не уменьшают dense FLOPs.
 - Native L2 operator обязан вычислять source и residual branches без реконструкции полной dense matrix; иначе это L1 decode-to-tile fallback.
