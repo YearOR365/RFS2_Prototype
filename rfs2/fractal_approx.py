@@ -2018,11 +2018,7 @@ def apply_approximate_linear_group(
             f"max_result_bytes={max_result_bytes}"
         )
     shared_product_bytes = rows * batch * compute_itemsize
-    source_values = _to_compute(canonical_source, dtype_name)
-    if not np.isfinite(source_values).all():
-        raise ValueError("Grouped source contains non-finite values")
-    base = source_values.T if transform == "transpose_2d" else source_values
-
+    source_compute_bytes = rows * columns * compute_itemsize
     compute_itemsize = 8 if dtype_name == "F64" else 4
     max_branch_scratch = 0
     needs_input_sum = False
@@ -2079,14 +2075,21 @@ def apply_approximate_linear_group(
 
     input_sum_bytes = batch * compute_itemsize if needs_input_sum else 0
     scratch_peak_bytes = (
-        shared_product_bytes + input_sum_bytes + max_branch_scratch
+        source_compute_bytes
+        + shared_product_bytes
+        + input_sum_bytes
+        + max_branch_scratch
     )
     if scratch_peak_bytes > max_scratch_bytes:
         raise MemoryError(
-            f"Grouped source product and residual scratch require "
+            f"Grouped source conversion, source product and residual scratch require "
             f"{scratch_peak_bytes} bytes; max_scratch_bytes={max_scratch_bytes}"
         )
 
+    source_values = _to_compute(canonical_source, dtype_name)
+    if not np.isfinite(source_values).all():
+        raise ValueError("Grouped source contains non-finite values")
+    base = source_values.T if transform == "transpose_2d" else source_values
     shared_source_product = np.asarray(base @ x, dtype=compute_dtype)
     if not np.isfinite(shared_source_product).all():
         raise FloatingPointError("Shared source matmul produced non-finite values")
