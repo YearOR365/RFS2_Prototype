@@ -326,42 +326,37 @@ RFS2 должен явно показывать, какой уровень ис�
 | F7 | GPU Native Compute | CUDA kernels и GPU planner | Есть ограниченный VRAM working set, корректный fallback и измеримая полная стоимость |
 | F8 | Model Runtime и Adaptive Planner | Интеграция с RFS2 Runtime/Executor | Representation выбирается с учётом bytes, error, memory, decode и compute |
 
-### F0 — сейчас
+### F0 — архитектурная спецификация зафиксирована
 
-Фиксируются математическая модель, термины и запреты на смешение гарантий. Результат — текущие разделы 1–6 и таблица решений в разделе 9.
+Математическая модель, exact/approx separation, графовые термины и метрики хранения/вычисления описаны в этом roadmap. Архитектурные решения перечислены в разделе 9.
 
-### F1 — следующий этап
+### F1 — статическая карта интеграции завершена
 
-Статически сопоставить логические операции с текущими точками расширения:
-- rfs2/format.py, reader.py, writer.py и codecs.py;
-- rfs2/family.py и rfs2/recursive_family.py;
-- rfs2/w16_recursive_codec.py;
-- текущие runtime и GPU data paths.
+Выполнена карта Recursive Family Graph, W16 leaf codec, RFS2 archive и runtime integration points. Документальная карта добавлена в roadmap. F1 не содержит утверждения о runtime свойствах.
 
-Результат — карта: существующий механизм, требуемое расширение, совместимость, влияние на manifest/index/payload, путь чтения и гарантии ошибки. На этом этапе не менять исходный код.
+### F2 — discovery prototype реализован, acceptance открыт
 
-### F2 — поиск структур
+Добавлен offline FractalPatternDiscoverer с exact hash lookup, SimHash/LSH shortlist, exact XOR residual и предварительной affine FP16/INT8 оценкой. Safetensors input path использует disk-backed mmap spool. Reader-to-discovery adapter, external-memory LSH, полная стоимость manifest/index и global graph selection остаются открытыми. Сходство в реальных checkpoint не измерено.
 
-Сначала разработать алгоритм discovery и спецификацию отчёта. Исследовать отдельно:
-- intra-tensor similarity;
-- межтензорное сходство внутри слоя;
-- сходство между слоями одной модели;
-- сходство между checkpoint;
-- domain reuse, low-rank structure и sparse residual.
+### F3 — RFSRF2 lossless prototype реализован статически, acceptance открыт
 
-Обязательно учитывать стоимость индекса и времени поиска, иначе «найденное сжатие» может оказаться дороже хранения.
+Добавлены RFSRF2 writer/reader dispatch, DOMAIN_REF, identity/transpose_2d, exact XOR residual, provenance validation и region reads. Добавлен Safetensors builder/CLI. Код не исполнялся; exactness, RFSRF1 interoperability, archive output и memory behavior не являются runtime-proven.
 
-### F3–F5 — сначала точная основа
+### F4 — controlled-loss compute specification зафиксирована
 
-Сначала вводится lossless source-reference graph, затем bounded region decoder. Только после корректной exact модели добавляются controlled-loss профили. Это исключает смешение исходной семантики и аппроксимации.
+Определены AFFINE_ONLY, LOW_RANK, SPARSE и QUANTIZED_DENSE residual profiles, error budget, operator-error metric, L2 structured compute contract и предварительный переход к RFSRF3. Numerical codec и native operator ещё не реализованы.
 
-### F6–F7 — вычисление
+### F5 — полный selective decoder
 
-Сначала формируется CPU reference contract. GPU — не отдельная математика, а backend того же операционного контракта. Если для конкретного узла native kernel отсутствует, применяется явный L1 fallback.
+F3 уже содержит region-aware exact DOMAIN_REF reader. Отдельная F5 задача — bounded selective decoder для будущих RFSRF3 approximate profiles, с независимым лимитом working set и region decode для residual profiles.
 
-### F8 — интеграция
+### F6–F7 — native compute
 
-Fractal representation становится допустимым вариантом внутри общей политики RFS2 наряду с RAW/DEFLATE, FULL, XOR/DELTA, REF, low-rank и sparse. Выбор — по полной стоимости и контракту точности, а не по одному коэффициенту сжатия.
+Сначала CPU reference operators и cost planner. GPU — backend того же численного контракта, а не отдельная математика. Если профиль не поддержан, применяется явный L1 fallback.
+
+### F8 — runtime integration
+
+Fractal representation становится вариантом внутри общей политики RFS2 наряду с RAW/DEFLATE, FULL, XOR/DELTA, REF, low-rank и sparse. Решение основывается на полной стоимости и контракте точности, а не на одном compression ratio.
 
 ---
 
@@ -371,12 +366,14 @@ RFS2 — архитектура. .rfs2, .rfsrf и .rfsrec — разные ар�
 
 По текущему исходнику RFS2 Reader требует manifest format_version 2.0. Поэтому нельзя предполагать, что произвольное добавление полей в manifest автоматически безопасно для старого Reader. RFSRF1 также имеет собственную версию и фиксированную семантику операций.
 
-Решение о физическом размещении фрактального graph должно быть принято в F1 после проверки:
-- можно ли выразить representation как расширение существующего graph без изменения смысла старых узлов;
-- какие feature/capability flags нужны;
-- как неподдерживаемые узлы отклоняются fail-closed;
-- как обеспечиваются atomicy, footer/hash integrity и region reads;
-- как graph компактизируется и мигрируется.
+Решение о физическом размещении принято по результатам F1/F3:
+- .rfs2 container и его manifest 2.0 остаются без изменений;
+- exact fractal graph развивается внутри Recursive Family как отдельная major physical/schema version RFSRF2;
+- старый Reader, который не знает RFSRF2 magic, должен fail closed;
+- новые capability flags и неизвестные required operations валидируются до чтения payload;
+- RFSRF2 сохраняет RFSRF1 SPLIT/LEAF/XOR/REF semantics и добавляет DOMAIN_REF;
+- approximate residuals не смешиваются с RFSRF2: для них предусмотрена отдельная major schema RFSRF3;
+- footer SHA-256, leaf checksums, graph provenance, DAG и region reads валидируются существующим Reader path.
 
 Принципы совместимости:
 
