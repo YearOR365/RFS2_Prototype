@@ -77,7 +77,7 @@ source\_order < target\_order
 
 Это только дешёвый фильтр кандидатов. Hamming similarity fingerprint не является метрикой ошибки тензора и не используется как quality guarantee.
 
-Кандидаты ранжируются по fingerprint similarity. Поиск ограничен сразу несколькими независимыми пределами: max_blocks, max_block_bytes, max_total_input_bytes, max_candidates_per_target (общий лимит всех типов кандидатов на target), max_bucket_entries_per_target и max_pair_evaluations. При срабатывании любого search cap отчёт выставляет search_truncated=true; отсутствие кандидата при усечённом поиске не является свидетельством отсутствия сходства.
+Кандидаты ранжируются по fingerprint similarity. Поиск ограничен сразу несколькими независимыми пределами: max_blocks, max_block_bytes, max_total_input_bytes, max_candidates_per_target (общий лимит всех типов кандидатов на target), max_bucket_entries_per_target, max_pair_evaluations и max_pair_raw_bytes. При срабатывании любого search cap отчёт выставляет search_truncated=true; отсутствие кандидата при усечённом поиске не является свидетельством отсутствия сходства.
 
 ### 3.3. LOSSLESS residual probe
 
@@ -179,7 +179,8 @@ report = FractalPatternDiscoverer(
 11. Поиск предназначен для offline analysis. Его стоимость не включается в inference latency и должна отдельно учитываться в полном build lifecycle.
 12. LSH bucket scan ограничен max_bucket_entries_per_target; memory footprint всё равно зависит от числа уже индексированных block variants и остаётся in-memory.
 13. Суммарный объём обрабатываемых блоков ограничен max_total_input_bytes; текущий default — 4 GiB, hard cap — 16 GiB.
-14. iter_tensor_blocks() создаёт views, а discover() удерживает ограниченный список блоков и in-memory exact/LSH indexes; это не streaming/bounded-RAM discovery pipeline.
+14. Residual pair probing ограничен одновременно числом пар и max_pair_raw_bytes; summary выводит pair_raw_bytes_processed_estimate.
+15. iter_tensor_blocks() создаёт views, а discover() удерживает ограниченный список блоков и in-memory exact/LSH indexes; это не streaming/bounded-RAM discovery pipeline.
 
 ## 7. Критерии завершения F2
 
