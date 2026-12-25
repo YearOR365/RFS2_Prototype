@@ -1653,7 +1653,9 @@ class RFSRecursiveFamilyReader:
                     raise ValueError(f"RFSRF2 leaf exceeds declared leaf_bytes in node {node_id}")
                 if raw_size != _numel(shape) * itemsize:
                     raise ValueError(f"Leaf raw_size mismatch in node {node_id}")
-                if offset < 0 or stored <= 0 or offset + stored > payload_bytes:
+                if (offset < 0 or stored < 0
+                        or (self.format_version == 2 and stored == 0)
+                        or offset + stored > payload_bytes):
                     raise ValueError(f"Leaf payload bounds invalid in node {node_id}")
                 storage = node.get("storage")
                 transform = node.get("transform")
