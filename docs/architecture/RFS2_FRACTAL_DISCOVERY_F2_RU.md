@@ -173,7 +173,7 @@ report = FractalPatternDiscoverer(
 5. FP16/INT8 оценки не являются готовым сериализуемым codec contract.
 6. Low-rank SVD, sparse residual fitting, group-wise quantization и blockwise affine пока не реализованы.
 7. Нет глобального графового optimizer: локальная экономия одного блока может быть неоптимальной для всей модели.
-8. Сравнение baseline предварительное; требуется exact comparison с лучшим действующим leaf codec.
+8. Payload baseline и exact residual уже оцениваются через действующий W16 _best_leaf; полный archive/index/write-size accounting ещё не закрыт.
 9. Discovery принимает массивы блоков; извлечение из safetensors/Reader как bounded stream adapter остаётся следующим интеграционным шагом.
 10. group — descriptive metadata; в текущей версии оно не ограничивает candidate pools.
 11. Поиск предназначен для offline analysis. Его стоимость не включается в inference latency и должна отдельно учитываться в полном build lifecycle.
@@ -189,7 +189,8 @@ F2 считается архитектурно завершённым после
 - [x] candidate size учитывает reference, transform, coefficient и residual estimates;
 - [x] search и block sizes имеют конфигурируемые пределы;
 - [x] отчёт помечен ANALYSIS_ONLY и содержит ограничения;
-- [ ] baseline cost сопоставлен с реальным лучшим RFS2/W16 leaf codec;
+- [x] baseline payload и exact residual сопоставлены с текущим W16 _best_leaf portfolio;
+- [ ] полный RFSRF2 manifest/index/write-size overhead включён в сравнение;
 - [ ] source pools и anchor lifetime согласованы с будущим encoder;
 - [ ] bounded streaming adapter для текущих Reader/Safetensors источников спроектирован.
 
