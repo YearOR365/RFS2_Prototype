@@ -257,9 +257,11 @@ RFSRF3 должен:
 - Fitter имеет input/output/payload byte limits, но SVD workspace зависит от NumPy/LAPACK backend и не является строго bounded-RAM.
 - `decode_approximate_block()` выполняет affine base + один residual branch на CPU;
 - `apply_approximate_linear()` вычисляет L2 operator для всех четырёх профилей при X layout [in_features, batch]; source matmul и residual branches выполняются отдельно, полная target matrix не восстанавливается.
+- `apply_approximate_linear_group()` принимает несколько descriptors с одним source SHA-256, source shape, transform, dtype и одним X; выполняет общий source@X один раз, затем отдельные affine/residual branches для каждого target. Отчёт показывает source matmul FLOPs, которые были бы повторены при independent calls, и оценку сэкономленных FLOPs.
 - LOW_RANK считает U(V^T X) с row-tiled output contribution; SPARSE COO аккумулирует ненулевые вклады по индексам; QUANTIZED_DENSE деквантует один output row и сразу умножает его на X.
 - Per-output-channel weight offset в операторе даёт вклад b(1_n^T X), scalar offset даёт c 1_m(1_n^T X).
 - L2 result возвращается в accumulator dtype (F32 для F16/BF16/F32 storage, F64 для F64); обычный layer bias и последующее output cast — отдельные операции.
+- Grouped operator уменьшает повторный source matmul с N×2mnB до 2mnB для N targets с общим source/transform/X; residual branches остаются отдельными. Это аналитическая оценка CPU reference API, не end-to-end latency claim.
 - LOW_RANK fitter принимает rank от вызывающей стороны; автоматический rank search, сравнение storage cost с leaf/quantized/sparse вариантами и global profile selection не реализованы. На сегодня это один rank candidate builder с post-rounding quality gate.
 - L2 SPARSE/QUANTIZED_DENSE — reference CPU loops, не optimized sparse/INT8 kernels и не доказательство ускорения. Quantized residual остаётся плотным по числу элементов, хотя не собирается в отдельную dense FP matrix.
 - Все descriptor/payload arrays в v1 используют canonical little-endian representation; payloads должны быть integrity-verified будущим graph Reader до передачи decoder-у. Текущий reference decoder не заменяет physical leaf digest verification.
@@ -299,7 +301,7 @@ w_M\frac{M_c}{M_{exact}}
 
 Выбор детерминирован: objective score, затем total storage bytes, FLOPs, profile и candidate_id. Approximate candidate выбирается только если score строго меньше exact baseline; при равенстве или проигрыше остаётся EXACT_LEAF.
 
-Это **per-block selector**, не global graph optimizer. Он не включает полный RFSRF3 manifest/index growth, cross-block shared-source lifetime, dedup/compaction или shared source@X reuse. Caller должен передать точные/оценённые exact-leaf bytes и bytes нового source anchor. Scratch estimate не включает BLAS workspace и весь process overhead. Latency model помечается NOT_ESTIMATED; score нельзя трактовать как прогноз времени инференса.
+Это **per-block selector**, не global graph optimizer. Он не включает полный RFSRF3 manifest/index growth, cross-block shared-source lifetime, dedup/compaction или grouped source@X reuse. Для идентичного source group API apply_approximate_linear_group() может переиспользовать source@X, но автоматический поиск/формирование таких групп ещё не реализован. Caller должен передать точные/оценённые exact-leaf bytes и bytes нового source anchor. Scratch estimate не включает BLAS workspace и весь process overhead. Latency model помечается NOT_ESTIMATED; score нельзя трактовать как прогноз времени инференса.
 
 ## 7. Порядок реализации F4
 
@@ -322,4 +324,4 @@ w_M\frac{M_c}{M_{exact}}
 - Полностью bounded RAM только за счёт disk-backed tensor spool.
 - GPU acceleration до появления structured CPU operator contract.
 
-**Статус F4:** descriptor v1, single-candidate fitters AFFINE_ONLY/LOW_RANK/SPARSE/QUANTIZED_DENSE, CPU reference decoder и L2 CPU reference operator для всех четырёх профилей уже есть в изолированном модуле. RFSRF3 physical Reader/Writer, graph/source-locator integration, automatic rank search, global graph/profile planner, full archive accounting, measured latency model, optimized sparse/INT8 kernels, shared-source result reuse и GPU kernels ещё не добавлены; есть только per-block objective selector. Runtime-проверок и измерений нет.
+**Статус F4:** descriptor v1, single-candidate fitters AFFINE_ONLY/LOW_RANK/SPARSE/QUANTIZED_DENSE, CPU reference decoder и L2 CPU reference operator для всех четырёх профилей уже есть в изолированном модуле. RFSRF3 physical Reader/Writer, graph/source-locator integration, automatic rank search, global graph/profile planner, full archive accounting, measured latency model, optimized sparse/INT8 kernels, automatic grouping/source-lifetime planner, global graph optimizer и GPU kernels ещё не добавлены; есть только explicit grouped L2 API и per-block objective selector. Runtime-проверок и измерений нет.
