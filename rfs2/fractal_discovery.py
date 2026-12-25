@@ -98,6 +98,7 @@ class DiscoveryConfig:
     band_bits: int = 8
     min_fingerprint_similarity: float = 0.65
     max_candidates_per_target: int = 24
+    max_bucket_entries_per_target: int = 4096
     max_pair_evaluations: int = 100_000
     max_relative_l2: float | None = None
     compression_level: int = 6
@@ -112,7 +113,8 @@ class DiscoveryConfig:
         positive = (
             "max_blocks", "max_block_bytes", "max_approximate_block_bytes",
             "fingerprint_samples", "projection_bits", "lsh_bands", "band_bits",
-            "max_candidates_per_target", "max_pair_evaluations",
+            "max_candidates_per_target", "max_bucket_entries_per_target",
+            "max_pair_evaluations",
             "domain_ref_overhead_bytes", "leaf_descriptor_bytes",
         )
         for name in positive:
@@ -515,12 +517,23 @@ class FractalPatternDiscoverer:
                 # The LSH shortlist is also used for LOSSLESS XOR-residual
                 # candidates; allow_approximate controls only numeric probes.
                 query_signatures = (target_signature, (~target_signature) & mask)
+                bucket_entries_seen = 0
+                stop_shortlist = False
                 for query_signature in query_signatures:
+                    if stop_shortlist:
+                        break
                     for band in range(config.lsh_bands):
+                        if stop_shortlist:
+                            break
                         shift = band * config.band_bits
                         band_value = (query_signature >> shift) & band_mask
                         bucket = (dtype_key, target_shape, band, band_value)
                         for entry in lsh_index.get(bucket, ()):
+                            if bucket_entries_seen >= config.max_bucket_entries_per_target:
+                                search_truncated = True
+                                stop_shortlist = True
+                                break
+                            bucket_entries_seen += 1
                             key = (entry.source_index, entry.transform)
                             similarity = max(
                                 _hamming_similarity(
@@ -720,6 +733,7 @@ class FractalPatternDiscoverer:
                 "band_bits": config.band_bits,
                 "min_fingerprint_similarity": config.min_fingerprint_similarity,
                 "max_candidates_per_target": config.max_candidates_per_target,
+                "max_bucket_entries_per_target": config.max_bucket_entries_per_target,
                 "max_pair_evaluations": config.max_pair_evaluations,
                 "max_relative_l2": config.max_relative_l2,
                 "compression_level": config.compression_level,
