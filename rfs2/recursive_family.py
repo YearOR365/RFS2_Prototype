@@ -1617,8 +1617,10 @@ def build_rfsrf2_from_safetensors(
             f"leaf_bytes must be an integer in [1, {MAX_RFSRF2_LEAF_BYTES}]"
         )
     if (isinstance(max_chunk_bytes, bool) or not isinstance(max_chunk_bytes, int)
-            or max_chunk_bytes <= 0):
-        raise ValueError("max_chunk_bytes must be a positive integer")
+            or not 0 < max_chunk_bytes <= MAX_RFSRF2_LEAF_BYTES):
+        raise ValueError(
+            f"max_chunk_bytes must be an integer in [1, {MAX_RFSRF2_LEAF_BYTES}]"
+        )
     if not isinstance(overwrite, bool):
         raise TypeError("overwrite must be a boolean")
     if output.exists() and not overwrite:
