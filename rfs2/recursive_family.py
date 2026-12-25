@@ -1517,11 +1517,23 @@ class RFSRecursiveFamilyReader:
             if not isinstance(object_id, str) or not object_id:
                 self.close(); raise ValueError("RFSRF2 object_id is missing or invalid")
         self.data_offset = HEADER.size + manifest_size
-        self.nodes: dict[str, dict[str, Any]] = self.manifest.get("nodes", {})
-        self.versions: dict[str, dict[str, Any]] = self.manifest.get("versions", {})
-        self.tensors = {item["name"]: item for item in self.manifest.get("tensors", [])}
-        if len(self.tensors) != len(self.manifest.get("tensors", [])):
-            self.close(); raise ValueError("Duplicate logical tensor names in manifest")
+        raw_nodes = self.manifest.get("nodes")
+        raw_versions = self.manifest.get("versions")
+        raw_tensors = self.manifest.get("tensors")
+        if not isinstance(raw_nodes, dict) or not isinstance(raw_versions, dict):
+            self.close(); raise ValueError("Recursive Family nodes/versions must be objects")
+        if not isinstance(raw_tensors, list):
+            self.close(); raise ValueError("Recursive Family tensors must be a list")
+        self.nodes: dict[str, dict[str, Any]] = raw_nodes
+        self.versions: dict[str, dict[str, Any]] = raw_versions
+        self.tensors: dict[str, dict[str, Any]] = {}
+        for item in raw_tensors:
+            if not isinstance(item, dict):
+                self.close(); raise ValueError("Recursive Family tensor descriptor must be an object")
+            name = item.get("name")
+            if not isinstance(name, str) or not name or name in self.tensors:
+                self.close(); raise ValueError("Logical tensor names must be non-empty and unique")
+            self.tensors[name] = item
         try:
             self._validate_manifest()
         except Exception:
