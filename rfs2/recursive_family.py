@@ -908,6 +908,7 @@ class RFSRecursiveFamilyV2Writer:
                 max_block_bytes=self.leaf_bytes,
                 max_approximate_block_bytes=min(self.leaf_bytes, 8 * 1024 * 1024),
                 max_relative_l2=None,
+                compression_level=self.deflate_level,
                 allow_approximate=False,
             )
         if not isinstance(discovery_config, DiscoveryConfig):
@@ -921,6 +922,7 @@ class RFSRecursiveFamilyV2Writer:
             }
             config_values["include_non_saving"] = True
             config_values["allow_approximate"] = False
+            config_values["compression_level"] = self.deflate_level
             discovery_config = DiscoveryConfig(**config_values)
         self.discovery_config = discovery_config
 
