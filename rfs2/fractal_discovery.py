@@ -1386,6 +1386,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     )):
         raise ValueError("MiB limits and lowrank patch size must be positive integers")
 
+    groups_metadata_start = (
+        {
+            "file_name": groups_path.name,
+            "file_bytes": groups_path.stat().st_size,
+            "sha256": _checkpoint_sha256(groups_path),
+        }
+        if groups_path is not None
+        else None
+    )
     groups = _load_group_mapping(groups_path)
     source_checkpoint_start = [
         {
@@ -1395,14 +1404,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             "sha256": _checkpoint_sha256(source),
         }
         for source, version_id in zip(sources, versions)
-    ]
-    groups_metadata = (
-        {
-            "file_name": groups_path.name,
-            "sha256": _checkpoint_sha256(groups_path),
-        }
-        if groups_path is not None
-        else None
     )
     mib = 1024 * 1024
     config = DiscoveryConfig(
@@ -1434,6 +1435,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
 
     report = discover_fractal_patterns(ordered_source_blocks(), config)
+    if args.lowrank_tensor:
+        report["w16_lowrank_patch_probes"] = []
+        for source, version_id in zip(sources, versions):
+            lowrank_result = lowrank_patch_probe(
+                str(source),
+                tensor_names=list(args.lowrank_tensor),
+                patch_size=args.lowrank_patch_size,
+            )
+            # Existing W16 probe emits the input path; retain provenance without
+            # embedding a possibly sensitive absolute local path in the report.
+            lowrank_result["source"] = source.name
+            report["w16_lowrank_patch_probes"].append(
+                {"version_id": version_id, "result": lowrank_result}
+            )
+
     source_checkpoint_end = [
         {
             "version_id": version_id,
@@ -1448,24 +1464,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise RuntimeError(
                 f"Source checkpoint changed during discovery: {before['file_name']}"
             )
+    if groups_path is not None:
+        groups_metadata_end = {
+            "file_name": groups_path.name,
+            "file_bytes": groups_path.stat().st_size,
+            "sha256": _checkpoint_sha256(groups_path),
+        }
+        if groups_metadata_start != groups_metadata_end:
+            raise RuntimeError("Groups mapping changed during discovery")
     report["source_checkpoints"] = source_checkpoint_start
-    if args.lowrank_tensor:
-        report["w16_lowrank_patch_probes"] = [
-            {
-                "version_id": version_id,
-                "result": lowrank_patch_probe(
-                    str(source),
-                    tensor_names=list(args.lowrank_tensor),
-                    patch_size=args.lowrank_patch_size,
-                ),
-            }
-            for source, version_id in zip(sources, versions)
-        ]
     report["run"] = {
         "object_id": args.object_id,
         "version_order": versions,
         "leaf_bytes": args.leaf_mib * mib,
-        "groups_file": groups_metadata,
+        "groups_file": groups_metadata_start,
         "lowrank_probe_tensor_names": list(args.lowrank_tensor or []),
         "lowrank_probe_patch_size": args.lowrank_patch_size if args.lowrank_tensor else None,
     }
