@@ -1683,11 +1683,28 @@ class RFSRecursiveFamilyReader:
                 if self.format_version == 2:
                     leaf_payload_ranges.append((offset, offset + stored, node_id))
             elif op == "split":
-                axis = int(node.get("axis", -1)); midpoint = int(node.get("midpoint", -1))
+                raw_axis = node.get("axis", -1)
+                raw_midpoint = node.get("midpoint", -1)
+                if self.format_version == 2 and any(
+                    isinstance(value, bool) or not isinstance(value, int)
+                    for value in (raw_axis, raw_midpoint)
+                ):
+                    raise ValueError(f"RFSRF2 split axis/midpoint must be integers in node {node_id}")
+                axis = int(raw_axis)
+                midpoint = int(raw_midpoint)
                 if axis < 0 or axis >= len(shape) or midpoint <= 0 or midpoint >= shape[axis]:
                     raise ValueError(f"Invalid split in node {node_id}")
                 left_shape = list(shape); right_shape = list(shape)
                 left_shape[axis] = midpoint; right_shape[axis] -= midpoint
+                if self.format_version == 2:
+                    for shape_field in ("left_shape", "right_shape"):
+                        shape_value = node.get(shape_field)
+                        if (not isinstance(shape_value, list)
+                                or any(isinstance(v, bool) or not isinstance(v, int) or v <= 0
+                                       for v in shape_value)):
+                            raise ValueError(
+                                f"RFSRF2 {shape_field} must contain positive integers in node {node_id}"
+                            )
                 if node.get("left_shape") != left_shape or node.get("right_shape") != right_shape:
                     raise ValueError(f"Split child shape metadata mismatch in node {node_id}")
                 for key in ("left", "right"):
@@ -1713,10 +1730,12 @@ class RFSRecursiveFamilyReader:
                     raise ValueError(f"REF target shape/dtype mismatch in node {node_id}")
             elif op == "domain_ref" and self.format_version == 2:
                 source_node_id = node.get("source_node")
-                if source_node_id not in self.nodes:
+                if not isinstance(source_node_id, str) or source_node_id not in self.nodes:
                     raise ValueError(f"Missing DOMAIN_REF source in node {node_id}")
                 source_node = self.nodes[source_node_id]
-                source_shape = _validate_shape(source_node.get("shape", []))
+                source_shape = _validate_rfsrf2_shape(
+                    source_node.get("shape"), f"DOMAIN_REF source {source_node_id} shape"
+                )
                 if source_node.get("dtype") != dtype:
                     raise ValueError(f"DOMAIN_REF source dtype mismatch in node {node_id}")
                 transform = node.get("transform")
@@ -1756,7 +1775,7 @@ class RFSRecursiveFamilyReader:
                         raise ValueError(f"DOMAIN_REF {digest_key} is invalid in node {node_id}")
                 residual_node_id = node.get("residual_node")
                 if residual_node_id is not None:
-                    if residual_node_id not in self.nodes:
+                    if not isinstance(residual_node_id, str) or residual_node_id not in self.nodes:
                         raise ValueError(f"Missing DOMAIN_REF residual in node {node_id}")
                     residual_node = self.nodes[residual_node_id]
                     if (tuple(residual_node.get("shape", [])) != shape
@@ -1810,7 +1829,11 @@ class RFSRecursiveFamilyReader:
                 node = self.nodes[root]
                 if tuple(node.get("shape", [])) != shape or node.get("dtype") != dtype:
                     raise ValueError(f"Tensor root schema mismatch for {name}/{version}")
-                if len(str(hashes.get(version, ""))) != 64:
+                tensor_digest = hashes.get(version, "")
+                if (not isinstance(tensor_digest, str) or len(tensor_digest) != 64
+                        or (self.format_version == 2 and any(
+                            ch not in "0123456789abcdef" for ch in tensor_digest
+                        ))):
                     raise ValueError(f"Tensor {name}/{version} has invalid SHA-256")
 
         self._validate_node_dag()
