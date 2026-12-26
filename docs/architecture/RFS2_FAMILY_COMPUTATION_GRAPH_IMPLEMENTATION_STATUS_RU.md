@@ -119,3 +119,14 @@ The actual neural backend for the selected HEL model, its tokenizer and image/au
 Distributed serving coordination, durable multi-process AgentCatalog/KV-cache/ServingRegistry, learned MoE gating, actual training algorithms, evaluator datasets and hardware measured memory/VRAM accounting remain further integration layers.
 
 No tests were added or run, as requested.
+
+## 11. Final request-path wiring in this implementation pass
+
+- rfs2/compute_runtime.py now resolves external input/memory/context references through the same provider allowlist as graph READS edges. Executors receive request-scoped services through ExecutionContext.services.
+- hel/controller.py composes ContextCatalog packs, lazy data views for task refs, memory refs and context segments, TTL-scoped working state, total request call/time budgets, and pinned agent versions for both reasoning and critic calls.
+- hel/service.py validates model contract hash and modalities, route policy, reasoning entrypoint reachability to the selected router, pinned agent artifact/executor identity, and ROUTES_TO reachability before dispatch.
+- hel/runtime.py can restore/save agent, long-term memory and context catalogs under state_dir, expose the canonical modality adapter-set fingerprint, and add a published agent into a new graph revision.
+- hel/model_adapter.py includes the KV-cache compatibility fingerprint and modality adapter manifest in the model contract hash, and checks known input-plus-context token counts against the model context window.
+- hel/modalities.py freezes adapter registrations after the first successful model binding. hel/tokenizers.py treats each tokenizer ID/version as immutable.
+
+KVCacheCatalog and HELServingRegistry remain process-local. There is no distributed fencing, persistent multi-host lease store or multi-process coordinator in this implementation pass.
