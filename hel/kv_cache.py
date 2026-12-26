@@ -266,6 +266,35 @@ class KVCacheCatalog:
             self._leases[cache_id] = _LeaseState(token, request_id, lease_expiry)
             return KVCacheLease(token, snapshot, lease_expiry.isoformat())
 
+    def renew(
+        self,
+        cache_id: str,
+        lease_token: str,
+        *,
+        lease_seconds: int = 60,
+    ) -> KVCacheLease:
+        if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int) or lease_seconds <= 0:
+            raise KVCacheError("lease_seconds must be a positive integer")
+        now = self._now()
+        with self._lock:
+            active = self._leases.get(cache_id)
+            snapshot = self._snapshots.get(cache_id)
+            if active is None or active.expires_at <= now:
+                self._leases.pop(cache_id, None)
+                raise KVCacheError("KV-cache lease is missing or expired")
+            if snapshot is None or self._expired(snapshot, now):
+                self._leases.pop(cache_id, None)
+                raise KVCacheError("KV-cache snapshot is missing or expired")
+            if not secrets.compare_digest(active.lease_token, str(lease_token)):
+                raise KVCacheError("KV-cache lease token is invalid")
+            expiry = now + timedelta(seconds=lease_seconds)
+            active.expires_at = expiry
+            return KVCacheLease(
+                lease_token=active.lease_token,
+                cache=snapshot,
+                lease_expires_at=expiry.isoformat(),
+            )
+
     def release(self, cache_id: str, lease_token: str) -> bool:
         with self._lock:
             active = self._leases.get(cache_id)
