@@ -328,6 +328,11 @@ class DataProviderRegistry:
         with self._lock:
             return tuple(sorted(self._providers))
 
+    def can_write(self, provider_id: str) -> bool:
+        with self._lock:
+            provider = self._providers.get(provider_id)
+            return bool(provider is not None and provider[1] is not None)
+
     def write(self, node: GraphNode, value: Any, context: ExecutionContext) -> Any:
         provider_id = str(node.spec["provider"])
         with self._lock:
