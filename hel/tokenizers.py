@@ -72,7 +72,6 @@ class TokenizerRegistry:
         backend: TokenizerBackend,
         *,
         vocab_size: int,
-        replace: bool = False,
     ) -> TokenizerDescriptor:
         descriptor = TokenizerDescriptor(
             tokenizer_id=tokenizer_id,
