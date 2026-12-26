@@ -1,7 +1,7 @@
-"""RFS2: experimental chunked storage container for neural-network tensors.
+"""RFS2: chunked tensor storage and typed Family Graph infrastructure.
 
-Fractal discovery is exposed lazily so ordinary Archive users do not load the
-NumPy/Safetensors analysis path unless they request it.
+Heavy and optional subsystems are exposed lazily. Importing the base archive
+API does not import NumPy/Safetensors analysis, model frameworks or executors.
 """
 from __future__ import annotations
 
@@ -12,38 +12,65 @@ from .reader import RFS2Reader
 from .writer import RFS2Writer
 
 
-_DISCOVERY_EXPORTS = {
-    "DiscoveryConfig",
-    "FractalBlock",
-    "FractalPatternDiscoverer",
-    "discover_fractal_patterns",
-    "iter_tensor_blocks",
-    "iter_safetensors_blocks",
+_LAZY_EXPORTS = {
+    # Fractal pattern discovery
+    "DiscoveryConfig": ".fractal_discovery",
+    "FractalBlock": ".fractal_discovery",
+    "FractalPatternDiscoverer": ".fractal_discovery",
+    "discover_fractal_patterns": ".fractal_discovery",
+    "iter_tensor_blocks": ".fractal_discovery",
+    "iter_safetensors_blocks": ".fractal_discovery",
+    # Typed data + compute family graph
+    "FamilyGraph": ".family_graph",
+    "FamilyGraphError": ".family_graph",
+    "GraphDomain": ".family_graph",
+    "GraphEdge": ".family_graph",
+    "GraphNode": ".family_graph",
+    # Agent version lifecycle
+    "AgentCatalog": ".agent_registry",
+    "AgentLifecycleError": ".agent_registry",
+    "AgentVersion": ".agent_registry",
+    # Deterministic MoE router
+    "ExpertProfile": ".moe",
+    "MoERouter": ".moe",
+    "RouteCandidate": ".moe",
+    "RouteWeights": ".moe",
+    "RoutingDecision": ".moe",
+    "RoutingError": ".moe",
+    "RoutingRequest": ".moe",
+    # Explicit executor runtime
+    "ComputeExecutionResult": ".compute_runtime",
+    "ComputeGraphRuntime": ".compute_runtime",
+    "ComputeRequest": ".compute_runtime",
+    "ComputeRuntimeError": ".compute_runtime",
+    "DataProviderRegistry": ".compute_runtime",
+    "ExecutionBudget": ".compute_runtime",
+    "ExecutionBudgetExceeded": ".compute_runtime",
+    "ExecutionContext": ".compute_runtime",
+    "ExecutionProduct": ".compute_runtime",
+    "ExecutorRegistry": ".compute_runtime",
 }
 
 
 def __getattr__(name: str) -> Any:
-    if name not in _DISCOVERY_EXPORTS:
+    module_name = _LAZY_EXPORTS.get(name)
+    if module_name is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    module = import_module(".fractal_discovery", __name__)
+    module = import_module(module_name, __name__)
     value = getattr(module, name)
     globals()[name] = value
     return value
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | _DISCOVERY_EXPORTS)
+    return sorted(set(globals()) | set(_LAZY_EXPORTS))
 
 
 __all__ = [
     "RFS2Reader",
     "RFS2Writer",
-    "DiscoveryConfig",
-    "FractalBlock",
-    "FractalPatternDiscoverer",
-    "discover_fractal_patterns",
-    "iter_tensor_blocks",
-    "iter_safetensors_blocks",
+    *_LAZY_EXPORTS.keys(),
 ]
 
 __version__ = "2.0.6-w15.6-transformers-parity"
+__family_graph_schema_version__ = 1
