@@ -421,7 +421,10 @@ class HELRuntime:
                 )):
                     raise RuntimeError(f"Agent rollback target has failing gates: {agent_id}@{version}")
 
-            # All targets are preflighted before mutating either catalog.
+            # All targets are preflighted before mutating state. Switch the
+            # serving pointer first so new requests cannot acquire the generation
+            # being retired; in-flight requests retain their generation leases.
+            result = self.serving_registry.rollback(generation_id)
             graph_result = self.family_graph_catalog.rollback(
                 generation.family_id,
                 generation.graph_revision,
@@ -433,7 +436,6 @@ class HELRuntime:
                     agent_rollback_results[agent_id] = self.agent_catalog.rollback(agent_id, version)
 
             self._validate_serving_generation_inputs(generation)
-            result = self.serving_registry.rollback(generation_id)
             persisted = self._save_persistent_state()
             return {
                 **result,
