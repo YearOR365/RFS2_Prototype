@@ -320,21 +320,56 @@ class HELRuntime:
     def rollback_serving_generation(self, generation_id: str) -> dict[str, Any]:
         self._ensure_open()
         generation = self.serving_registry.get_generation(generation_id)
+        if generation.status not in {"draining", "retired"}:
+            raise RuntimeError(
+                "Serving rollback target must be a previously active draining/retired generation"
+            )
+
+        graph_record = self.family_graph_catalog.get(
+            generation.family_id,
+            generation.graph_revision,
+        )
+        if graph_record.status not in {"published", "deprecated"}:
+            raise RuntimeError(
+                f"Family Graph revision is not rollback-eligible: {generation.family_id}@{generation.graph_revision}"
+            )
+        if not all(graph_record.gates.get(gate) is True for gate in (
+            "graph_schema", "data_refs", "compute_dag",
+            "agent_versions", "resource_budget", "security",
+        )):
+            raise RuntimeError("Family Graph rollback target has failing validation gates")
+
+        agent_records = {}
+        for agent_id, version in generation.agent_versions.items():
+            agent = self.agent_catalog.get(agent_id, version)
+            if agent.status not in {"published", "deprecated"} or not agent.validation_evidence:
+                raise RuntimeError(f"Agent rollback target is not previously validated: {agent_id}@{version}")
+            if not all(agent.validation_evidence.get("gates", {}).get(gate) is True for gate in (
+                "provenance", "schema", "held_out_quality",
+                "regression", "safety", "resource_budget",
+            )):
+                raise RuntimeError(f"Agent rollback target has failing gates: {agent_id}@{version}")
+            agent_records[agent_id] = agent
+
+        # All targets are preflighted before mutating either catalog.
         graph_result = self.family_graph_catalog.rollback(
             generation.family_id,
             generation.graph_revision,
         )
+        agent_rollback_results = {}
         for agent_id, version in generation.agent_versions.items():
             active = self.agent_catalog.active_version(agent_id)
             if active is None or active.version != version:
-                self.agent_catalog.rollback(agent_id, version)
-        self._validate_serving_generation_inputs(
-            self.serving_registry.get_generation(generation_id)
-        )
+                agent_rollback_results[agent_id] = self.agent_catalog.rollback(agent_id, version)
+
+        self._validate_serving_generation_inputs(generation)
         result = self.serving_registry.rollback(generation_id)
+        persisted = self._save_persistent_state()
         return {
             **result,
             "family_graph_rollback": graph_result,
+            "agent_rollbacks": agent_rollback_results,
+            "persisted_state": persisted,
         }
 
     def propose_skill_gap(
