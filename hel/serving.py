@@ -260,6 +260,8 @@ class HELServingRegistry:
             )
             self._generations[generation_id] = active
             self._active_generation_id = generation_id
+            if previous_id is not None:
+                self._retire_drained_locked(previous_id)
             return {
                 "ok": True,
                 "active_generation_id": generation_id,
@@ -352,6 +354,8 @@ class HELServingRegistry:
             )
             self._generations[generation_id] = restored
             self._active_generation_id = generation_id
+            if current_id is not None:
+                self._retire_drained_locked(current_id)
             return {
                 "ok": True,
                 "active_generation_id": generation_id,
