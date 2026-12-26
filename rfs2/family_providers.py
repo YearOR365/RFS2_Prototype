@@ -20,6 +20,27 @@ class DataProviderError(RuntimeError):
     """Raised when a graph data reference cannot be resolved or verified."""
 
 
+def _resolve_archive_path(uri: str, allowed_roots: tuple[Path, ...], provider_name: str) -> str:
+    if not allowed_roots:
+        raise DataProviderError(f"{provider_name} requires explicit allowlisted archive_roots")
+    candidate = Path(uri).expanduser()
+    if not candidate.is_absolute():
+        candidate = allowed_roots[0] / candidate
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError as exc:
+        raise DataProviderError(f"{provider_name} archive cannot be resolved") from exc
+    if not resolved.is_file():
+        raise DataProviderError(f"{provider_name} archive path is not a file")
+    for root in allowed_roots:
+        try:
+            resolved.relative_to(root)
+            return str(resolved)
+        except ValueError:
+            continue
+    raise DataProviderError(f"{provider_name} archive URI resolves outside configured roots")
+
+
 def _region_from_metadata(metadata: dict[str, Any], full_shape: Sequence[int]) -> tuple[slice, ...] | None:
     raw_region = metadata.get("region")
     if raw_region is None:
@@ -150,15 +171,17 @@ class RFSRFDataProvider:
         verify_footer: bool = True,
         cache_bytes: int = 64 * 1024 * 1024,
         reader_factory: Any | None = None,
+        allowed_roots: Sequence[str | Path] = (),
     ) -> None:
         self.verify_footer = verify_footer
         self.cache_bytes = cache_bytes
         self.reader_factory = reader_factory
+        self.allowed_roots = tuple(Path(root).expanduser().resolve() for root in allowed_roots)
         self._lock = threading.RLock()
         self._entries: dict[str, _RFSRFEntry] = {}
 
     def _get_reader(self, uri: str) -> Any:
-        path = str(Path(uri).expanduser().resolve())
+        path = _resolve_archive_path(uri, self.allowed_roots, "RFSRFDataProvider")
         with self._lock:
             entry = self._entries.get(path)
             if entry is not None:
@@ -263,12 +286,13 @@ class RFS2TensorView:
 class RFS2ArchiveDataProvider:
     """Lazy provider for ordinary .rfs2 tensor archives."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, allowed_roots: Sequence[str | Path] = ()) -> None:
+        self.allowed_roots = tuple(Path(root).expanduser().resolve() for root in allowed_roots)
         self._lock = threading.RLock()
         self._entries: dict[str, _RFS2Entry] = {}
 
     def _get_entry(self, uri: str) -> _RFS2Entry:
-        path = str(Path(uri).expanduser().resolve())
+        path = _resolve_archive_path(uri, self.allowed_roots, "RFS2ArchiveDataProvider")
         with self._lock:
             entry = self._entries.get(path)
             if entry is not None:
@@ -398,12 +422,13 @@ class RFS2FamilyXORView:
 class RFS2FamilyXORDataProvider:
     """Lazy provider for the existing RFS2-FAMILY-XOR archive format."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, allowed_roots: Sequence[str | Path] = ()) -> None:
+        self.allowed_roots = tuple(Path(root).expanduser().resolve() for root in allowed_roots)
         self._lock = threading.RLock()
         self._entries: dict[str, _RFS2Entry] = {}
 
     def _get_entry(self, uri: str) -> _RFS2Entry:
-        path = str(Path(uri).expanduser().resolve())
+        path = _resolve_archive_path(uri, self.allowed_roots, "RFS2FamilyXORDataProvider")
         with self._lock:
             entry = self._entries.get(path)
             if entry is not None:
