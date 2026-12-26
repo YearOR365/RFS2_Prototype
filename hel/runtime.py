@@ -255,6 +255,36 @@ class HELRuntime:
                     f"Graph references an agent version without passing validation gates: {agent_id}@{version}"
                 )
 
+    def _validate_graph_runtime_bindings(self, graph: FamilyGraph) -> None:
+        for node in graph.nodes.values():
+            if node.domain.value == "compute":
+                if node.node_type in {"agent", "expert", "operation", "model_executor"}:
+                    executor_id = str(node.spec.get("executor_id", ""))
+                    if not self.executors.contains(executor_id):
+                        raise RuntimeError(
+                            f"Family Graph executor is not registered: {node.node_id} -> {executor_id}"
+                        )
+                if node.node_type == "router":
+                    aggregation_id = node.spec.get("aggregation_executor_id")
+                    if aggregation_id and not self.executors.contains(str(aggregation_id)):
+                        raise RuntimeError(
+                            f"Router aggregation executor is not registered: {node.node_id} -> {aggregation_id}"
+                        )
+
+        for edge in graph.edges:
+            if edge.edge_type not in {"READS", "WRITES", "PRODUCES"}:
+                continue
+            data_node = graph.nodes[edge.target]
+            provider_id = str(data_node.spec.get("provider", ""))
+            if not self.data_providers.contains(provider_id):
+                raise RuntimeError(
+                    f"Family Graph data provider is not registered: {data_node.node_id} -> {provider_id}"
+                )
+            if edge.edge_type in {"WRITES", "PRODUCES"} and not self.data_providers.can_write(provider_id):
+                raise RuntimeError(
+                    f"Family Graph data provider has no writer: {data_node.node_id} -> {provider_id}"
+                )
+
     def validate_graph_revision(
         self,
         family_id: str,
@@ -270,6 +300,7 @@ class HELRuntime:
             self._ensure_open()
             graph = self.family_graph_catalog.load_revision(family_id, revision)
             self._validate_graph_agent_references(graph)
+            self._validate_graph_runtime_bindings(graph)
             return self.family_graph_catalog.record_validation(
                 family_id,
                 revision,
@@ -377,6 +408,7 @@ class HELRuntime:
             generation.family_id,
             generation.graph_revision,
         )
+        self._validate_graph_runtime_bindings(graph)
         self.service._validate_generation_graph_contract(graph, generation)
         reasoning_entry, critic_entry = self.service._entrypoints(generation)
         self.service._validate_entrypoints(graph, reasoning_entry, critic_entry)
