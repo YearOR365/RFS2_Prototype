@@ -35,6 +35,7 @@ from .serving import (
     ServingLease,
 )
 from .service import HELService, HELServiceError, HELServiceResponse
+from .runtime import HELRuntime
 
 __all__ = [
     "HELController",
@@ -65,4 +66,5 @@ __all__ = [
     "HELService",
     "HELServiceError",
     "HELServiceResponse",
+    "HELRuntime",
 ]
