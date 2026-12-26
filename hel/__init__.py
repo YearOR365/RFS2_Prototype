@@ -1,10 +1,25 @@
-"""HEL: cognitive controller built on the RFS2 Family Graph runtime."""
+"""HEL: cognitive controller and explicit modality/model adapters."""
 from .controller import (
     HELController,
     HELControllerError,
     HELReflectionStep,
     HELResponse,
     HELTask,
+)
+from .model_adapter import (
+    ModelAdapterError,
+    ModelContract,
+    ModelExecutorAdapter,
+    TensorBinding,
+)
+from .modalities import (
+    ModalityAdapterRegistry,
+    ModalityEnvelope,
+    ModalityError,
+    ModalityPipeline,
+    SUPPORTED_MODALITIES,
+    TextUtf8Adapter,
+    register_text_utf8,
 )
 
 __all__ = [
@@ -13,4 +28,15 @@ __all__ = [
     "HELReflectionStep",
     "HELResponse",
     "HELTask",
+    "ModelAdapterError",
+    "ModelContract",
+    "ModelExecutorAdapter",
+    "TensorBinding",
+    "ModalityAdapterRegistry",
+    "ModalityEnvelope",
+    "ModalityError",
+    "ModalityPipeline",
+    "SUPPORTED_MODALITIES",
+    "TextUtf8Adapter",
+    "register_text_utf8",
 ]
