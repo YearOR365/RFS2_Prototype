@@ -61,6 +61,7 @@ contract = ModelContract(
     tokenizer_id="hel-bpe",
     tokenizer_version="v1",
     tokenizer_artifact_sha256="<sha256-of-exact-tokenizer-vocabulary-and-merges>",
+    tokenizer_vocab_size=32000,
     input_modalities=frozenset({"text"}),
     output_modalities=frozenset({"text"}),
     max_context_tokens=8192,
