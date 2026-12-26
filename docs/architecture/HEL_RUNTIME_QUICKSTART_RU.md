@@ -149,7 +149,7 @@ runtime.learning.create_candidate(
     sources=training_sources_v1,
     evaluation_sources=held_out_sources_v1,
 )
-runtime.learning.publish_candidate("reasoning", "1")
+runtime.publish_agent_candidate("reasoning", "1")
 runtime.register_executor("hel.reasoning.v1", reasoning_handler)
 ~~~
 
@@ -231,7 +231,7 @@ runtime.learning.create_candidate(
 )
 
 # Publish is deliberately a separate explicit operation.
-runtime.learning.publish_candidate("reasoning", "2")
+runtime.publish_agent_candidate("reasoning", "2")
 runtime.register_executor("hel.reasoning.v2", reasoning_handler_v2)
 
 graph_v2 = runtime.extend_graph_with_published_agent(
@@ -296,7 +296,7 @@ if proposal is not None:
     )
     # Publish only as a separate explicit action after validation.
     if candidate.status == "validated":
-        runtime.learning.publish_candidate(candidate.agent_id, candidate.version)
+        runtime.publish_agent_candidate(candidate.agent_id, candidate.version)
 ~~~
 
 После публикации новый эксперт добавляется через FamilyGraph revision flow из раздела 4. FailureSignal сам по себе не запускает trainer, не меняет weights, не обновляет router и не публикует агента. Training/evaluation sources по-прежнему должны быть независимо подготовлены, лицензированы и разделены по SHA-256.
