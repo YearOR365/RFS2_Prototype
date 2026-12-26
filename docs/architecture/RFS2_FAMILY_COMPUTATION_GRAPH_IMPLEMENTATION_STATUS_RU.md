@@ -22,6 +22,7 @@ This document supersedes the earlier next-boundary wording in RFS2_FAMILY_COMPUT
 | rfs2/hel_memory.py | Reference-only working/episodic/semantic/skill memory catalog; owner scopes; provenance; explicit promotion; working-memory TTL; atomic persistence. |
 | rfs2/learning_pipeline.py | Provenance/license-purpose gated training; separate held-out evaluation sources with disjoint IDs and content SHA-256; six required validation gates; candidate creation without automatic publication. |
 | hel/controller.py | Request-scoped HEL controller with bounded reasoning → critic → refine cycles over acyclic graph entrypoints; memory recall; optional explicit episodic output reference. |
+| hel/improvement.py | Owner-scoped failure ledger; aggregates repeated capability failures into SkillProposal; generates SkillTrainingSpec for explicit trainer/evaluator callbacks; never trains or publishes automatically. |
 | rfs2/__init__.py, hel/__init__.py | Lazy public RFS2 exports and HEL package entry point. |
 
 ## 2. Data providers and reference contracts
@@ -126,7 +127,7 @@ No tests were added or run, as requested.
 - rfs2/compute_runtime.py now resolves external input/memory/context references through the same provider allowlist as graph READS edges. Executors receive request-scoped services through ExecutionContext.services.
 - rfs2/family_catalog.py stores immutable graph revisions, parent lineage, graph file hash/URI, candidate/validation/publication state and active family head. HELService requires the serving revision to be published or retained for an already pinned generation.
 - hel/serving.py and hel/kv_cache.py expose lease renewal. Long-running model backends should call ExecutionContext.check_deadline() at safe checkpoints to renew serving leases and observe cancellation; KV-cache leases are renewed explicitly through KVCacheCatalog.
-- hel/controller.py composes ContextCatalog packs, lazy data views for task refs, memory refs and context segments, TTL-scoped working state, total request call/time budgets, and pinned agent versions for both reasoning and critic calls.
+- hel/controller.py composes ContextCatalog packs, lazy data views for task refs, memory refs and context segments, TTL-scoped working state, total request call/time budgets, and pinned agent versions for both reasoning and critic calls. Rejected requests with explicit required capabilities append metadata-only failure signals to the ImprovementPlanner; repeated gaps can be proposed for a new specialist.
 - hel/service.py validates model contract hash and modalities, graph catalog publication/retention state, route policy, reasoning entrypoint reachability to the selected router, pinned agent artifact/executor identity, and ROUTES_TO reachability before dispatch.
 - hel/runtime.py can restore/save agent, long-term memory and context catalogs under state_dir, expose the canonical modality adapter-set fingerprint, and add a published agent into a new graph revision.
 - hel/model_adapter.py includes the KV-cache compatibility fingerprint and modality adapter manifest in the model contract hash, and checks known input-plus-context token counts against the model context window.
