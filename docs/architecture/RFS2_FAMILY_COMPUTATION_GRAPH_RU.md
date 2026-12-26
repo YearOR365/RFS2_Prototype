@@ -212,14 +212,20 @@ graph.save("hel.family-graph.json")
 
 Существующие rfs2/recursive_family.py, .rfsrf, .rfs2, .rfsrec и HEL-specific code path не переопределяются этой реализацией.
 
-## 10. Следующая граница интеграции
+## 10. Реализация и следующая граница
 
-Следующий слой работы — конкретные адаптеры данных и HEL executors:
+В feature-ветке `feature/rfs2-family-compute-graph-2026-12-26` уже реализованы базовые интерфейсы и process-local integration path:
 
-1. RFSRFDataProvider: открыть конкретный .rfsrf, проверить ожидаемую версию/hash и читать нужные tensor regions/blocks.
-2. HEL Executor: описать модельный контракт, tensor mapping, modality endpoints и request state.
-3. KVCache provider: задать совместимость модели/слоёв/позиции/масок/адаптеров и срок жизни request state.
-4. Learning pipeline: создавать candidate agents из подтверждённых задач и provenance, собирать независимые validation evidence и только затем публиковать.
-5. Serving lifecycle: request pinning, leases, generation switch, rollback и multi-process coordinator.
+1. `RFSRFDataProvider`, `RFS2ArchiveDataProvider`, `RFS2FamilyXORDataProvider` и allowlisted blob provider дают ленивые tensor/blob views с hash/schema checks.
+2. `ModelContract` / `ModelExecutorAdapter` связывают точные tensor parameter names с Family Graph data refs и доверенным backend callback.
+3. `TokenizerRegistry`, `ModalityAdapterRegistry`, `ContextCatalog` и `KVCacheCatalog` фиксируют tokenizer identity, modality adapter manifest, token offsets/context budgets и KV compatibility/leases.
+4. `AgentCatalog` / `LearningPipeline` разделяют training и held-out evaluation sources, требуют provenance и шесть acceptance gates, а публикацию выполняют только отдельной командой.
+5. `MoERouter` / `ComputeGraphRuntime` выполняют budget-aware routing и явные executor calls по типизированному DAG.
+6. `HELController` ведёт bounded reasoning → critic → refine loop поверх DAG; `HELService` / `HELServingRegistry` pin-ят generation, проверяют graph/model/agent identity и поддерживают drain/rollback.
+7. `HELRuntime` собирает providers, catalogs, executors, model adapters, modality handlers, learning pipeline и serving facade в один application runtime.
 
-Эта следующая граница сохранит ключевую идею: Family Graph становится общей инфраструктурой памяти и вычислений HEL, при этом data reconstruction и compute execution остаются отдельными типизированными доменами.
+Подробные модули, примеры и ограничения: [Implementation Status](RFS2_FAMILY_COMPUTATION_GRAPH_IMPLEMENTATION_STATUS_RU.md), [HEL Runtime Quickstart](HEL_RUNTIME_QUICKSTART_RU.md), [HEL Runtime Integration](HEL_RUNTIME_INTEGRATION_RU.md), [HEL Serving Lifecycle](HEL_SERVING_LIFECYCLE_RU.md).
+
+Следующие реальные этапы — подключить целевой trained HEL model/backend и tokenizer artifacts; подключить image/audio/video/document encoder/decoder модели; реализовать фактические training/evaluation jobs и независимые quality datasets; добавить learned MoE gate, concurrent scheduler и measured RAM/VRAM accounting; затем durable multi-process AgentCatalog/KV-cache/ServingRegistry с CAS/fencing, lease renewal и crash recovery.
+
+Эта граница сохраняет ключевую идею: Family Graph — общая инфраструктура памяти и вычислений HEL, при этом data reconstruction и compute execution остаются отдельными типизированными доменами. Текущая ветка — реализация интеграционных контрактов и in-process baseline, не production certification. Тесты в этом implementation pass не добавлялись и не запускались.
