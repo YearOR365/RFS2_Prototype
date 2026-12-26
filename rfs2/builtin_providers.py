@@ -18,17 +18,22 @@ class BuiltInFamilyProviders:
     def __init__(
         self,
         *,
+        archive_roots: Iterable[str | Path],
         rfsrf_verify_footer: bool = True,
         rfsrf_cache_bytes: int = 64 * 1024 * 1024,
         blob_roots: Iterable[str | Path] | None = None,
         max_blob_bytes: int = 1024 * 1024 * 1024,
     ) -> None:
+        clean_archive_roots = tuple(Path(root).expanduser().resolve() for root in archive_roots)
+        if not clean_archive_roots:
+            raise ValueError("archive_roots must include at least one allowlisted directory")
         self.rfsrf = RFSRFDataProvider(
             verify_footer=rfsrf_verify_footer,
             cache_bytes=rfsrf_cache_bytes,
+            allowed_roots=clean_archive_roots,
         )
-        self.rfs2 = RFS2ArchiveDataProvider()
-        self.rfs2_family_xor = RFS2FamilyXORDataProvider()
+        self.rfs2 = RFS2ArchiveDataProvider(allowed_roots=clean_archive_roots)
+        self.rfs2_family_xor = RFS2FamilyXORDataProvider(allowed_roots=clean_archive_roots)
         self.blob = (
             AllowlistedBlobProvider(list(blob_roots), max_blob_bytes=max_blob_bytes)
             if blob_roots is not None else None
