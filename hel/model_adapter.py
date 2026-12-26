@@ -203,6 +203,10 @@ class ModelExecutorAdapter:
             "compute_dtype": self.contract.compute_dtype,
             "metadata": dict(self.contract.metadata),
             "kv_cache_compatibility": (
+                dict(self.contract.kv_cache_compatibility.__dict__)
+                if self.contract.kv_cache_compatibility is not None else None
+            ),
+            "kv_cache_compatibility": (
                 self.contract.kv_cache_compatibility.compatibility_key()
                 if self.contract.kv_cache_compatibility is not None else None
             ),
@@ -230,6 +234,10 @@ class ModelExecutorAdapter:
                 "contract_sha256": contract_hash,
                 "tensor_bindings": binding_manifest,
                 "metadata": dict(self.contract.metadata),
+            "kv_cache_compatibility": (
+                dict(self.contract.kv_cache_compatibility.__dict__)
+                if self.contract.kv_cache_compatibility is not None else None
+            ),
                 "kv_cache_compatibility": (
                     {
                         **self.contract.kv_cache_compatibility.__dict__,
