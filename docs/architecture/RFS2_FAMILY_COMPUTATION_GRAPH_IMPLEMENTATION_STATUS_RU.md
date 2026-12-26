@@ -105,7 +105,7 @@ Additional implementation modules added after the initial status snapshot:
 | hel/model_adapter.py | ModelContract pins model/version/tokenizer/modality contract; TensorBinding maps exact named model parameters to graph tensor refs; ModelExecutorAdapter creates model_executor and READS edges and registers a trusted backend handler that receives lazy data views. |
 | hel/modalities.py | Registry and pipeline for text, image, audio, video, document and structured modalities. Built-in UTF-8 text boundary adapter; other preprocessors/renderers are explicit backend integrations. |
 | hel/kv_cache.py | KV-cache compatibility fingerprint, immutable snapshots, prefix/position checks, owner-scoped exclusive leases, monotonic snapshot advancement and expiry. Process-local. |
-| hel/serving.py | Immutable serving generations, validation gates, atomic activation, request leases, draining, retirement and rollback. Process-local. |
+| hel/serving.py | Immutable serving generations, validation gates, atomic activation, renewable request leases, draining, retirement and rollback. Process-local. |
 | hel/service.py | End-to-end HEL service: generation lease, allowlisted graph path, graph SHA/family/revision validation, model-contract/router/agent pin checks, HEL execution and lease release. |
 | hel/controller.py | Optional modality preparation/rendering, explicit TTL-scoped working-memory reference, long-term memory recall, bounded reasoning/critic loop and generation-pinned agent versions. |
 
@@ -124,6 +124,8 @@ No tests were added or run, as requested.
 ## 11. Final request-path wiring in this implementation pass
 
 - rfs2/compute_runtime.py now resolves external input/memory/context references through the same provider allowlist as graph READS edges. Executors receive request-scoped services through ExecutionContext.services.
+- rfs2/family_catalog.py stores immutable graph revisions, parent lineage, graph file hash/URI, candidate/validation/publication state and active family head. HELService requires the serving revision to be published or retained for an already pinned generation.
+- hel/serving.py and hel/kv_cache.py expose lease renewal. Long-running model backends should call ExecutionContext.check_deadline() at safe checkpoints to renew serving leases and observe cancellation; KV-cache leases are renewed explicitly through KVCacheCatalog.
 - hel/controller.py composes ContextCatalog packs, lazy data views for task refs, memory refs and context segments, TTL-scoped working state, total request call/time budgets, and pinned agent versions for both reasoning and critic calls.
 - hel/service.py validates model contract hash and modalities, graph catalog publication/retention state, route policy, reasoning entrypoint reachability to the selected router, pinned agent artifact/executor identity, and ROUTES_TO reachability before dispatch.
 - hel/runtime.py can restore/save agent, long-term memory and context catalogs under state_dir, expose the canonical modality adapter-set fingerprint, and add a published agent into a new graph revision.
