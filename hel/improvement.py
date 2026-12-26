@@ -465,7 +465,7 @@ class ImprovementPlanner:
                 raise ImprovementPlannerError("Failure signal execution_trace must be a bounded array")
             clean_trace: list[dict[str, Any]] = []
             allowed_trace_keys = {
-                "sequence", "event_type", "timestamp", "node_id",
+                "phase", "sequence", "event_type", "timestamp", "node_id",
                 "depth", "elapsed_ms", "details",
             }
             for event_index, raw_event in enumerate(raw_trace):
@@ -493,6 +493,8 @@ class ImprovementPlanner:
                     "timestamp": parsed_event_time.isoformat(),
                     "details": dict(details),
                 }
+                if "phase" in raw_event:
+                    clean_event["phase"] = _text(raw_event["phase"], "trace phase", 32)
                 for optional_key in ("node_id", "depth", "elapsed_ms"):
                     if optional_key in raw_event:
                         clean_event[optional_key] = raw_event[optional_key]
