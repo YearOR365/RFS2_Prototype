@@ -302,6 +302,7 @@ class RFSRFDataProvider:
 class _RFS2Entry:
     reader: RFS2Reader
     lock: threading.RLock
+    family_metadata_validated: bool = False
 
 
 def _locked_tensor_chunks(entry: _RFS2Entry, tensor_name: str) -> Iterator[bytes]:
@@ -481,6 +482,109 @@ class RFS2FamilyXORView:
 class RFS2FamilyXORDataProvider:
     """Lazy provider for the existing RFS2-FAMILY-XOR archive format."""
 
+    @staticmethod
+    def _validate_family_metadata(entry: _RFS2Entry) -> None:
+        with entry.lock:
+            if entry.family_metadata_validated:
+                return
+            model = entry.reader.manifest.get("model", {})
+            if model.get("family_format") != "RFS2-FAMILY-XOR":
+                raise DataProviderError("Archive is not an RFS2-FAMILY-XOR container")
+            if model.get("family_version") != 1:
+                raise DataProviderError("Unsupported RFS2 Family format version")
+            if model.get("delta_encoding") != "bytewise_xor":
+                raise DataProviderError("Unsupported RFS2 Family delta encoding")
+            base_version = model.get("base_version")
+            target_version = model.get("target_version")
+            if (
+                not isinstance(base_version, str) or not base_version
+                or not isinstance(target_version, str) or not target_version
+                or base_version == target_version
+            ):
+                raise DataProviderError("RFS2 Family version labels are invalid")
+
+            pairs = model.get("tensor_pairs")
+            if not isinstance(pairs, list) or not pairs:
+                raise DataProviderError("RFS2 Family manifest is missing tensor_pairs")
+            if model.get("tensor_count") != len(pairs):
+                raise DataProviderError("RFS2 Family tensor_count does not match tensor_pairs")
+
+            logical_names: set[str] = set()
+            physical_names: set[str] = set()
+            expected_physical: set[str] = set()
+            for pair in pairs:
+                if not isinstance(pair, Mapping):
+                    raise DataProviderError("RFS2 Family tensor pair must be an object")
+                logical_name = pair.get("logical_name")
+                base_name = pair.get("base_tensor")
+                delta_name = pair.get("delta_tensor")
+                dtype = pair.get("dtype")
+                shape = pair.get("shape")
+                nbytes = pair.get("nbytes")
+                if not isinstance(logical_name, str) or not logical_name or logical_name in logical_names:
+                    raise DataProviderError("RFS2 Family logical tensor names are invalid or duplicated")
+                if (
+                    not isinstance(base_name, str) or not base_name
+                    or not isinstance(delta_name, str) or not delta_name
+                    or base_name == delta_name
+                ):
+                    raise DataProviderError(f"RFS2 Family physical tensor names are invalid: {logical_name}")
+                if base_name in physical_names or delta_name in physical_names:
+                    raise DataProviderError(f"RFS2 Family physical tensor name is reused: {logical_name}")
+                if dtype not in DTYPE_SIZES:
+                    raise DataProviderError(f"RFS2 Family dtype is unsupported: {logical_name}")
+                if not isinstance(shape, list) or len(shape) > 32:
+                    raise DataProviderError(f"RFS2 Family tensor shape is invalid: {logical_name}")
+                elements = 1
+                for dimension in shape:
+                    if isinstance(dimension, bool) or not isinstance(dimension, int) or dimension < 0:
+                        raise DataProviderError(f"RFS2 Family tensor dimension is invalid: {logical_name}")
+                    elements *= dimension
+                expected_nbytes = elements * DTYPE_SIZES[dtype]
+                if (
+                    isinstance(nbytes, bool)
+                    or not isinstance(nbytes, int)
+                    or nbytes != expected_nbytes
+                ):
+                    raise DataProviderError(f"RFS2 Family tensor byte count is invalid: {logical_name}")
+
+                hashes = (
+                    pair.get("base_sha256"),
+                    pair.get("target_sha256"),
+                    pair.get("delta_sha256"),
+                )
+                for value in hashes:
+                    if (
+                        not isinstance(value, str)
+                        or len(value) != 64
+                        or any(ch not in "0123456789abcdef" for ch in value)
+                    ):
+                        raise DataProviderError(f"RFS2 Family tensor hashes are invalid: {logical_name}")
+
+                base_desc = _reader_tensor_descriptor(entry.reader, base_name)
+                delta_desc = _reader_tensor_descriptor(entry.reader, delta_name)
+                if base_desc is None or delta_desc is None:
+                    raise DataProviderError(f"RFS2 Family physical tensors are missing: {logical_name}")
+                for descriptor in (base_desc, delta_desc):
+                    if (
+                        descriptor.get("dtype") != dtype
+                        or list(descriptor.get("shape", [])) != shape
+                        or descriptor.get("nbytes") != nbytes
+                    ):
+                        raise DataProviderError(f"RFS2 Family physical schema mismatch: {logical_name}")
+                if base_desc.get("raw_sha256") != pair["base_sha256"]:
+                    raise DataProviderError(f"RFS2 Family Base descriptor SHA-256 mismatch: {logical_name}")
+                if delta_desc.get("raw_sha256") != pair["delta_sha256"]:
+                    raise DataProviderError(f"RFS2 Family Delta descriptor SHA-256 mismatch: {logical_name}")
+
+                logical_names.add(logical_name)
+                physical_names.update((base_name, delta_name))
+                expected_physical.update((base_name, delta_name))
+
+            if set(entry.reader.tensors) != expected_physical:
+                raise DataProviderError("RFS2 Family archive contains missing or unreferenced physical tensors")
+            entry.family_metadata_validated = True
+
     def __init__(self, *, allowed_roots: Sequence[str | Path] = ()) -> None:
         self.allowed_roots = tuple(Path(root).expanduser().resolve() for root in allowed_roots)
         self._lock = threading.RLock()
@@ -501,16 +605,11 @@ class RFS2FamilyXORDataProvider:
     def read(self, node: GraphNode, context: Any = None) -> RFS2FamilyXORView:
         spec = node.spec
         entry = self._get_entry(str(spec["uri"]))
+        self._validate_family_metadata(entry)
         model = entry.reader.manifest.get("model", {})
-        if model.get("family_format") != "RFS2-FAMILY-XOR":
-            raise DataProviderError("Archive is not an RFS2-FAMILY-XOR container")
-        if model.get("delta_encoding") != "bytewise_xor":
-            raise DataProviderError("Unsupported RFS2 Family delta encoding")
         logical_name = str(spec["key"])
-        pairs = model.get("tensor_pairs")
-        if not isinstance(pairs, list):
-            raise DataProviderError("RFS2 Family manifest is missing tensor_pairs")
-        matches = [item for item in pairs if item.get("logical_name") == logical_name]
+        pairs = model["tensor_pairs"]
+        matches = [item for item in pairs if item["logical_name"] == logical_name]
         if len(matches) != 1:
             raise DataProviderError(f"Unknown or duplicate RFS2 Family tensor: {logical_name}")
         pair = matches[0]
