@@ -22,6 +22,7 @@ from rfs2.hel_memory import HELMemoryCatalog
 from rfs2.moe import RoutingRequest
 
 from .context import ContextCatalog, ContextPack
+from .improvement import ImprovementPlanner, ImprovementPlannerError
 from .modalities import ModalityPipeline, SUPPORTED_MODALITIES
 
 
@@ -164,6 +165,7 @@ class HELController:
         memory: HELMemoryCatalog | None = None,
         *,
         context_catalog: ContextCatalog | None = None,
+        improvement_planner: ImprovementPlanner | None = None,
         modality_pipeline: ModalityPipeline | None = None,
         request_services: Mapping[str, Any] | None = None,
         max_total_wall_time_ms: int = 60_000,
@@ -186,6 +188,9 @@ class HELController:
         self.agent_catalog = agent_catalog
         self.memory = memory if memory is not None else HELMemoryCatalog()
         self.context_catalog = context_catalog if context_catalog is not None else ContextCatalog()
+        self.improvement_planner = (
+            improvement_planner if improvement_planner is not None else ImprovementPlanner()
+        )
         self.modality_pipeline = modality_pipeline
         self.request_services = dict(request_services or {})
         self.max_total_wall_time_ms = max_total_wall_time_ms
@@ -331,6 +336,7 @@ class HELController:
             "agent_catalog": self.agent_catalog,
             "memory_catalog": self.memory,
             "context_catalog": self.context_catalog,
+            "improvement_planner": self.improvement_planner,
         }
         prior_attempt: Any = None
         critic_feedback = ""
@@ -500,6 +506,28 @@ class HELController:
                 metadata=task.metadata.get("output_modality_metadata", {}),
             )
 
+        improvement_signal_id = None
+        if not accepted and task.required_capabilities:
+            improvement_sources = tuple(dict(item) for item in source_refs)
+            if task.input_ref is not None:
+                improvement_sources = (dict(task.input_ref),) + improvement_sources
+            try:
+                failure_signal = self.improvement_planner.record_failure(
+                    task_id=task.task_id,
+                    owner_scope=task.owner_scope,
+                    objective_summary=task.objective,
+                    requested_capabilities=task.required_capabilities,
+                    pinned_agent_versions=dict(agent_version_pins or {}),
+                    critic_feedback=steps[-1].feedback if steps else "No reflection step produced",
+                    quality_score=final_quality,
+                    source_refs=improvement_sources,
+                )
+                improvement_signal_id = failure_signal.signal_id
+            except ImprovementPlannerError:
+                # A missing capability/source signal must not turn a rejected
+                # user request into a second failure path.
+                improvement_signal_id = None
+
         memory_record_id = None
         if remember_output_ref is not None:
             record_id = hashlib.sha256(
@@ -547,6 +575,7 @@ class HELController:
                 "max_reasoning_steps": task.max_reasoning_steps,
                 "accepted": accepted,
                 "working_memory_record_id": working_memory_record_id,
+                "improvement_signal_id": improvement_signal_id,
                 "context_tokens": context_pack.token_count if context_pack is not None else 0,
                 "context_segments": len(context_pack.segments) if context_pack is not None else 0,
                 "input_modality": task.modality,
