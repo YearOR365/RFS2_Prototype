@@ -1,0 +1,244 @@
+"""Model-executor adapter that binds RFS2 data refs to a trusted model backend."""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterable, Mapping, Protocol
+
+from rfs2.compute_runtime import ComputeRequest, ExecutorRegistry
+from rfs2.family_graph import FamilyGraph, GraphDomain
+
+
+class ModelAdapterError(RuntimeError):
+    """Raised when a model contract cannot be bound to the Family Graph."""
+
+
+@dataclass(frozen=True)
+class TensorBinding:
+    parameter_name: str
+    data_node_id: str
+    dtype: str
+    shape: tuple[int, ...]
+    required: bool = True
+    tied_group: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "parameter_name": self.parameter_name,
+            "data_node_id": self.data_node_id,
+            "dtype": self.dtype,
+            "shape": list(self.shape),
+            "required": self.required,
+            "tied_group": self.tied_group,
+        }
+
+
+@dataclass(frozen=True)
+class ModelContract:
+    model_id: str
+    model_version: str
+    architecture: str
+    tokenizer_id: str
+    tokenizer_version: str
+    input_modalities: frozenset[str]
+    output_modalities: frozenset[str]
+    tensor_bindings: tuple[TensorBinding, ...]
+    max_context_tokens: int = 0
+    compute_dtype: str = "F32"
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+    def validate(self) -> None:
+        for name in ("model_id", "model_version", "architecture", "tokenizer_id", "tokenizer_version", "compute_dtype"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ModelAdapterError(f"{name} must be a non-empty string")
+        allowed_modalities = {"text", "image", "audio", "video", "document", "structured"}
+        if not self.input_modalities or not self.input_modalities.issubset(allowed_modalities):
+            raise ModelAdapterError("Model contract has no supported input modalities")
+        if not self.output_modalities or not self.output_modalities.issubset(allowed_modalities):
+            raise ModelAdapterError("Model contract has no supported output modalities")
+        if isinstance(self.max_context_tokens, bool) or self.max_context_tokens < 0:
+            raise ModelAdapterError("max_context_tokens must be a non-negative integer")
+        if not self.tensor_bindings:
+            raise ModelAdapterError("Model contract must bind at least one tensor")
+        names: set[str] = set()
+        for binding in self.tensor_bindings:
+            if not binding.parameter_name or binding.parameter_name in names:
+                raise ModelAdapterError(f"Duplicate or empty parameter binding: {binding.parameter_name!r}")
+            names.add(binding.parameter_name)
+            if not binding.data_node_id:
+                raise ModelAdapterError(f"Missing data node for {binding.parameter_name}")
+            if not binding.dtype or any(
+                isinstance(dim, bool) or not isinstance(dim, int) or dim < 0
+                for dim in binding.shape
+            ):
+                raise ModelAdapterError(f"Invalid dtype/shape for {binding.parameter_name}")
+        if len(set(self.tensor_bindings)) != len(self.tensor_bindings):
+            raise ModelAdapterError("Duplicate tensor binding entry")
+
+
+class ModelBackend(Protocol):
+    def execute(
+        self,
+        contract: ModelContract,
+        inputs: Any,
+        tensors: Mapping[str, Any],
+        dependencies: Mapping[str, Any],
+        context: Any,
+    ) -> Any:
+        """Execute model inference using bound lazy data views."""
+
+
+class ModelExecutorAdapter:
+    """Create one graph model_executor node and register its trusted backend."""
+
+    def __init__(
+        self,
+        contract: ModelContract,
+        backend: ModelBackend | Callable[..., Any],
+        *,
+        executor_id: str,
+    ) -> None:
+        contract.validate()
+        if not callable(getattr(backend, "execute", None)) and not callable(backend):
+            raise TypeError("backend must implement execute() or be callable")
+        if not isinstance(executor_id, str) or not executor_id.strip():
+            raise ValueError("executor_id must be a non-empty string")
+        self.contract = contract
+        self.backend = backend
+        self.executor_id = executor_id
+
+    @staticmethod
+    def _canonical_hash(value: Any) -> str:
+        payload = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def attach(
+        self,
+        graph: FamilyGraph,
+        registry: ExecutorRegistry,
+        *,
+        node_id: str = "hel.model_executor",
+        provenance: Mapping[str, Any] | None = None,
+        resources: Mapping[str, Any] | None = None,
+    ) -> str:
+        if node_id in graph.nodes:
+            raise ModelAdapterError(f"Model executor node already exists: {node_id}")
+        bindings: dict[str, TensorBinding] = {}
+        for binding in self.contract.tensor_bindings:
+            data_node = graph.nodes.get(binding.data_node_id)
+            if data_node is None or data_node.domain is not GraphDomain.DATA:
+                if binding.required:
+                    raise ModelAdapterError(f"Required model data node is missing: {binding.data_node_id}")
+                continue
+            spec = data_node.spec
+            if spec.get("data_kind") != "tensor":
+                raise ModelAdapterError(f"Model parameter reference is not a tensor: {binding.data_node_id}")
+            if str(spec.get("dtype")) != binding.dtype or tuple(spec.get("shape", [])) != binding.shape:
+                raise ModelAdapterError(
+                    f"Model tensor schema mismatch for {binding.parameter_name}: "
+                    f"graph={spec.get('dtype')}{spec.get('shape')}, "
+                    f"contract={binding.dtype}{list(binding.shape)}"
+                )
+            bindings[binding.parameter_name] = binding
+
+        missing_required = [
+            binding.parameter_name for binding in self.contract.tensor_bindings
+            if binding.required and binding.parameter_name not in bindings
+        ]
+        if missing_required:
+            raise ModelAdapterError("Missing required model parameters: " + ", ".join(missing_required))
+
+        binding_manifest = [
+            bindings[name].to_dict() for name in sorted(bindings)
+        ]
+        contract_hash = self._canonical_hash({
+            "model_id": self.contract.model_id,
+            "model_version": self.contract.model_version,
+            "architecture": self.contract.architecture,
+            "tokenizer_id": self.contract.tokenizer_id,
+            "tokenizer_version": self.contract.tokenizer_version,
+            "input_modalities": sorted(self.contract.input_modalities),
+            "output_modalities": sorted(self.contract.output_modalities),
+            "bindings": binding_manifest,
+            "compute_dtype": self.contract.compute_dtype,
+        })
+        graph.add_compute_node(
+            node_id,
+            node_type="model_executor",
+            executor_id=self.executor_id,
+            version=self.contract.model_version,
+            capabilities=sorted(
+                {f"input:{item}" for item in self.contract.input_modalities}
+                | {f"output:{item}" for item in self.contract.output_modalities}
+                | {"model_execution"}
+            ),
+            config={
+                "model_id": self.contract.model_id,
+                "model_version": self.contract.model_version,
+                "architecture": self.contract.architecture,
+                "tokenizer_id": self.contract.tokenizer_id,
+                "tokenizer_version": self.contract.tokenizer_version,
+                "input_modalities": sorted(self.contract.input_modalities),
+                "output_modalities": sorted(self.contract.output_modalities),
+                "max_context_tokens": self.contract.max_context_tokens,
+                "compute_dtype": self.contract.compute_dtype,
+                "contract_sha256": contract_hash,
+                "tensor_bindings": binding_manifest,
+                "metadata": dict(self.contract.metadata),
+            },
+            resources=resources,
+            provenance={
+                "model_contract_sha256": contract_hash,
+                "adapter": "HELModelExecutorAdapter-v1",
+                **dict(provenance or {}),
+            },
+        )
+        for parameter_name, binding in bindings.items():
+            graph.add_edge(
+                "READS",
+                node_id,
+                binding.data_node_id,
+                spec={
+                    "parameter_name": parameter_name,
+                    "required": binding.required,
+                    "tied_group": binding.tied_group,
+                },
+            )
+
+        def handler(request: ComputeRequest) -> Any:
+            task = request.inputs.get("task", {}) if isinstance(request.inputs, Mapping) else {}
+            modality = str(task.get("modality", "text"))
+            if modality not in self.contract.input_modalities:
+                raise ModelAdapterError(
+                    f"Model {self.contract.model_id} does not accept modality {modality!r}"
+                )
+            tensors: dict[str, Any] = {}
+            for parameter_name, binding in bindings.items():
+                try:
+                    tensors[parameter_name] = request.data[binding.data_node_id]
+                except KeyError as exc:
+                    raise ModelAdapterError(
+                        f"Runtime did not provide model tensor {binding.data_node_id}"
+                    ) from exc
+            backend_execute = getattr(self.backend, "execute", None)
+            if callable(backend_execute):
+                return backend_execute(
+                    self.contract, request.inputs, tensors,
+                    request.dependencies, request.context,
+                )
+            return self.backend(
+                self.contract, request.inputs, tensors,
+                request.dependencies, request.context,
+            )
+
+        registry.register(self.executor_id, handler)
+        return node_id
+
+
+__all__ = [
+    "ModelAdapterError", "ModelBackend", "ModelContract",
+    "ModelExecutorAdapter", "TensorBinding",
+]
