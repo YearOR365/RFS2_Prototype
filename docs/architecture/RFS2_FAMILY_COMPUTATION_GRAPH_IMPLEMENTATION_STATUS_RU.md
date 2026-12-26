@@ -32,7 +32,7 @@ Provider identifiers:
 
 - rfsrf — .rfsrf Recursive Family archives. References use the logical tensor key and selected family version. Full tensors can stream as blocks; rectangular regions can be addressed through metadata.region as [[start, stop], ...].
 - rfs2 — ordinary .rfs2 archives. Use version="archive" and the physical tensor key.
-- rfs2_family_xor — existing .rfs2 RFS2-FAMILY-XOR archives. version must equal the manifest's base or target version. Target is reconstructed from bytewise Base XOR Delta using chunk-boundary alignment.
+- rfs2_family_xor — existing .rfs2 RFS2-FAMILY-XOR archives. version must equal the manifest's base or target version. Target is reconstructed from bytewise Base XOR Delta using chunk-boundary alignment; identical Base/Target SHA-256 references are served directly from Base without requiring a physical Delta tensor.
 - blob — optional local file objects beneath explicitly configured roots. Use for binary token streams, context segments, model/agent artifacts, KV-cache snapshots or generic state. Blob root allowlisting is mandatory.
 
 Example installation:
