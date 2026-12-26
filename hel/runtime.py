@@ -257,6 +257,86 @@ class HELRuntime:
             include_working_memory=include_working_memory
         )
 
+    def _validate_serving_generation_inputs(self, generation: Any) -> None:
+        active_graph = self.family_graph_catalog.active_revision(generation.family_id)
+        if (
+            active_graph is None
+            or active_graph.revision != generation.graph_revision
+            or active_graph.sha256 != generation.graph_sha256
+            or active_graph.uri != generation.graph_uri
+        ):
+            raise RuntimeError(
+                "A new serving generation must pin the currently published Family Graph revision"
+            )
+        for agent_id, version in generation.agent_versions.items():
+            if not self.agent_catalog.is_published(agent_id, version):
+                raise RuntimeError(
+                    f"A new serving generation must pin active published agents: {agent_id}@{version}"
+                )
+        graph = self.family_graph_catalog.load_revision(
+            generation.family_id,
+            generation.graph_revision,
+        )
+        self.service._validate_generation_graph_contract(graph, generation)
+        reasoning_entry, critic_entry = self.service._entrypoints(generation)
+        self.service._validate_entrypoints(graph, reasoning_entry, critic_entry)
+        matching_routers = {
+            node.node_id for node in graph.nodes.values()
+            if node.node_type == "router"
+            and node.spec.get("policy_id") == generation.route_policy_id
+        }
+        self.service._validate_reasoning_route_reachability(
+            graph,
+            reasoning_entry,
+            matching_routers,
+        )
+
+    def validate_serving_generation(
+        self,
+        generation_id: str,
+        *,
+        evidence_id: str,
+        evaluator: str,
+        gates: Mapping[str, bool],
+        metrics: Mapping[str, Any] | None = None,
+    ) -> Any:
+        self._ensure_open()
+        generation = self.serving_registry.get_generation(generation_id)
+        self._validate_serving_generation_inputs(generation)
+        return self.serving_registry.record_validation(
+            generation_id,
+            evidence_id=evidence_id,
+            evaluator=evaluator,
+            gates=gates,
+            metrics=metrics,
+        )
+
+    def activate_serving_generation(self, generation_id: str) -> dict[str, Any]:
+        self._ensure_open()
+        generation = self.serving_registry.get_generation(generation_id)
+        self._validate_serving_generation_inputs(generation)
+        return self.serving_registry.activate(generation_id)
+
+    def rollback_serving_generation(self, generation_id: str) -> dict[str, Any]:
+        self._ensure_open()
+        generation = self.serving_registry.get_generation(generation_id)
+        graph_result = self.family_graph_catalog.rollback(
+            generation.family_id,
+            generation.graph_revision,
+        )
+        for agent_id, version in generation.agent_versions.items():
+            active = self.agent_catalog.active_version(agent_id)
+            if active is None or active.version != version:
+                self.agent_catalog.rollback(agent_id, version)
+        self._validate_serving_generation_inputs(
+            self.serving_registry.get_generation(generation_id)
+        )
+        result = self.serving_registry.rollback(generation_id)
+        return {
+            **result,
+            "family_graph_rollback": graph_result,
+        }
+
     def propose_skill_gap(
         self,
         capability: str,
