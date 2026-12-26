@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from rfs2.agent_registry import AgentCatalog
+from rfs2.family_catalog import FamilyGraphCatalog
 from rfs2.family_graph import FamilyGraph
 
 from .controller import HELController, HELResponse, HELTask
@@ -35,6 +36,7 @@ class HELService:
         agent_catalog: AgentCatalog,
         *,
         graph_roots: Iterable[str | Path],
+        family_graph_catalog: FamilyGraphCatalog | None = None,
     ) -> None:
         roots = tuple(Path(root).expanduser().resolve() for root in graph_roots)
         if not roots:
@@ -44,6 +46,7 @@ class HELService:
         self.serving = serving
         self.controller = controller
         self.agent_catalog = agent_catalog
+        self.family_graph_catalog = family_graph_catalog
         self.graph_roots = roots
 
     def _resolve_graph_path(self, uri: str) -> Path:
@@ -67,6 +70,26 @@ class HELService:
         digest = hashlib.sha256(raw).hexdigest()
         if digest != generation.graph_sha256:
             raise HELServiceError("Serving generation graph SHA-256 mismatch")
+        if self.family_graph_catalog is not None:
+            try:
+                revision_record = self.family_graph_catalog.get(
+                    generation.family_id,
+                    generation.graph_revision,
+                )
+            except Exception as exc:
+                raise HELServiceError(
+                    "Serving graph revision is absent from FamilyGraphCatalog"
+                ) from exc
+            if revision_record.sha256 != digest:
+                raise HELServiceError("Serving graph hash differs from FamilyGraphCatalog")
+            if Path(revision_record.uri).resolve() != path.resolve():
+                raise HELServiceError("Serving graph URI differs from FamilyGraphCatalog")
+            if not self.family_graph_catalog.is_runnable(
+                generation.family_id,
+                generation.graph_revision,
+                pinned=True,
+            ):
+                raise HELServiceError("Serving graph revision is not published/retained")
         try:
             graph = FamilyGraph.load(path)
         except Exception as exc:
