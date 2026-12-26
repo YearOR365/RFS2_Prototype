@@ -393,23 +393,29 @@ class ContextCatalog:
         for raw in raw_segments:
             if not isinstance(raw, Mapping):
                 raise ContextError("Context catalog entries must be objects")
+            if not isinstance(raw.get("data_ref"), Mapping) or not isinstance(raw.get("provenance"), Mapping):
+                raise ContextError("Context data_ref and provenance must be objects")
+            tags = raw.get("tags", [])
+            derived_from = raw.get("derived_from", [])
+            if not isinstance(tags, list) or not isinstance(derived_from, list):
+                raise ContextError("Context tags and derived_from must be arrays")
             catalog.add(
-                str(raw["segment_id"]),
-                owner_scope=str(raw["owner_scope"]),
-                source_id=str(raw["source_id"]),
-                segment_kind=str(raw["segment_kind"]),
-                data_ref=dict(raw["data_ref"]),
-                tokenizer_id=str(raw["tokenizer_id"]),
-                tokenizer_version=str(raw["tokenizer_version"]),
-                token_start=int(raw["token_start"]),
-                token_count=int(raw["token_count"]),
-                content_sha256=str(raw["content_sha256"]),
-                summary=str(raw["summary"]),
-                tags=tuple(raw.get("tags", [])),
-                priority=float(raw.get("priority", 0.5)),
-                provenance=dict(raw["provenance"]),
-                derived_from=tuple(raw.get("derived_from", [])),
-                created_at=str(raw["created_at"]),
+                raw["segment_id"],
+                owner_scope=raw["owner_scope"],
+                source_id=raw["source_id"],
+                segment_kind=raw["segment_kind"],
+                data_ref=raw["data_ref"],
+                tokenizer_id=raw["tokenizer_id"],
+                tokenizer_version=raw["tokenizer_version"],
+                token_start=raw["token_start"],
+                token_count=raw["token_count"],
+                content_sha256=raw["content_sha256"],
+                summary=raw["summary"],
+                tags=tags,
+                priority=raw.get("priority", 0.5),
+                provenance=raw["provenance"],
+                derived_from=derived_from,
+                created_at=raw["created_at"],
             )
         return catalog
 
