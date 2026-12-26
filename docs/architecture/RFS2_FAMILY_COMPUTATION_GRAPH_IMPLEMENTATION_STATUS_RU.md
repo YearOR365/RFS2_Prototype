@@ -136,3 +136,10 @@ No tests were added or run, as requested.
 KVCacheCatalog and HELServingRegistry remain process-local. There is no distributed fencing, persistent multi-host lease store or multi-process coordinator in this implementation pass.
 
 The FamilyGraphCatalog persists immutable graph revisions and the active revision pointer in state_dir; request serving verifies catalog URI/hash and permits deprecated revisions only for already pinned generations.
+
+## 12. Deployment and shutdown coordination
+
+`HELRuntime` serializes graph/agent/serving publication and rollback through one deployment lock. New serving generations are validated against the current published Family Graph head, model contract, route reachability and active agent versions before activation. In-flight requests keep their serving lease and may complete on retained deprecated graph/agent versions.
+
+`HELRuntime.close()` blocks new requests/configuration mutations, waits for in-flight requests and deployment transitions, saves persistent catalogs and closes archive/blob readers. Request-scoped provider/KV/serving operations are protected by request lifecycle; direct access to exposed internal catalogs should be avoided for offline mutations—use the HELRuntime wrapper methods.
+
