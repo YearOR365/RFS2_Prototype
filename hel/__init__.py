@@ -28,6 +28,13 @@ from .kv_cache import (
     KVCacheLease,
     KVCacheSnapshot,
 )
+from .serving import (
+    HELServingRegistry,
+    ServingError,
+    ServingGeneration,
+    ServingLease,
+)
+from .service import HELService, HELServiceError, HELServiceResponse
 
 __all__ = [
     "HELController",
@@ -51,4 +58,11 @@ __all__ = [
     "KVCacheError",
     "KVCacheLease",
     "KVCacheSnapshot",
+    "HELServingRegistry",
+    "ServingError",
+    "ServingGeneration",
+    "ServingLease",
+    "HELService",
+    "HELServiceError",
+    "HELServiceResponse",
 ]
