@@ -160,8 +160,8 @@ class HELRuntime:
         *,
         provenance: Mapping[str, Any] | None = None,
     ) -> FamilyGraphRevision:
-        self._ensure_open()
         with self._deployment_lock:
+            self._ensure_open()
             return self.family_graph_catalog.register_revision(
                 graph,
                 uri,
@@ -179,8 +179,8 @@ class HELRuntime:
         metrics: Mapping[str, Any] | None = None,
         notes: str = "",
     ) -> FamilyGraphRevision:
-        self._ensure_open()
         with self._deployment_lock:
+            self._ensure_open()
             return self.family_graph_catalog.record_validation(
                 family_id,
                 revision,
@@ -196,8 +196,8 @@ class HELRuntime:
         family_id: str,
         revision: str,
     ) -> dict[str, Any]:
-        self._ensure_open()
         with self._deployment_lock:
+            self._ensure_open()
             return self.family_graph_catalog.publish(family_id, revision)
 
     def rollback_graph_revision(
@@ -205,8 +205,8 @@ class HELRuntime:
         family_id: str,
         revision: str,
     ) -> dict[str, Any]:
-        self._ensure_open()
         with self._deployment_lock:
+            self._ensure_open()
             return self.family_graph_catalog.rollback(family_id, revision)
 
     def load_graph_revision(self, family_id: str, revision: str) -> FamilyGraph:
@@ -224,8 +224,8 @@ class HELRuntime:
         router_node_ids: Iterable[str],
         provenance: Mapping[str, Any] | None = None,
     ) -> FamilyGraph:
-        self._ensure_open()
         with self._deployment_lock:
+            self._ensure_open()
             return add_published_agent_to_graph(
                 graph,
                 self.agent_catalog,
@@ -299,8 +299,8 @@ class HELRuntime:
         )
 
     def publish_agent_candidate(self, agent_id: str, version: str) -> dict[str, Any]:
-        self._ensure_open()
         with self._deployment_lock:
+            self._ensure_open()
             return self.learning.publish_candidate(agent_id, version)
 
     def validate_serving_generation(
@@ -312,8 +312,8 @@ class HELRuntime:
         gates: Mapping[str, bool],
         metrics: Mapping[str, Any] | None = None,
     ) -> Any:
-        self._ensure_open()
         with self._deployment_lock:
+            self._ensure_open()
             generation = self.serving_registry.get_generation(generation_id)
             self._validate_serving_generation_inputs(generation)
             return self.serving_registry.record_validation(
