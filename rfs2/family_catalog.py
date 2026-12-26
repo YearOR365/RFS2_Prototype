@@ -151,8 +151,10 @@ class FamilyGraphCatalog:
             raise FamilyGraphCatalogError("Graph URI cannot be resolved") from exc
         for root in self.graph_roots:
             try:
-                relative = resolved.relative_to(root)
-                return resolved, relative.as_posix()
+                resolved.relative_to(root)
+                # The catalog is machine-local state; an absolute canonical
+                # path avoids ambiguity when multiple graph_roots are configured.
+                return resolved, resolved.as_posix()
             except ValueError:
                 continue
         raise FamilyGraphCatalogError("Graph URI resolves outside configured graph_roots")
@@ -507,6 +509,12 @@ class FamilyGraphCatalog:
                     )
         self._revisions = records
         self._active = clean_active
+        for record in records.values():
+            if record.parent_revision is not None:
+                self._assert_parent_lineage_acyclic(
+                    record.family_id,
+                    record.parent_revision,
+                )
 
 
 __all__ = [
