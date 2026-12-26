@@ -193,6 +193,8 @@ class FamilyGraph:
         _validate_json_value(self.metadata, "metadata")
         self.nodes: dict[str, GraphNode] = {}
         self.edges: list[GraphEdge] = []
+        self._out_edges: dict[str, list[GraphEdge]] = {}
+        self._in_edges: dict[str, list[GraphEdge]] = {}
         self._next_edge = 1
 
     def add_node(
@@ -373,21 +375,32 @@ class FamilyGraph:
             if signature == existing_signature:
                 raise FamilyGraphError("Duplicate graph edge")
         self.edges.append(edge)
+        self._out_edges.setdefault(source, []).append(edge)
+        self._in_edges.setdefault(target, []).append(edge)
         return edge
+
+    def _rebuild_edge_indexes(self) -> None:
+        outgoing: dict[str, list[GraphEdge]] = {}
+        incoming: dict[str, list[GraphEdge]] = {}
+        for edge in self.edges:
+            outgoing.setdefault(edge.source, []).append(edge)
+            incoming.setdefault(edge.target, []).append(edge)
+        self._out_edges = outgoing
+        self._in_edges = incoming
 
     def edges_from(self, source: str, edge_types: Iterable[str] | None = None) -> list[GraphEdge]:
         allowed = set(edge_types) if edge_types is not None else None
-        return [
-            edge for edge in self.edges
-            if edge.source == source and (allowed is None or edge.edge_type in allowed)
-        ]
+        edges = self._out_edges.get(source, ())
+        if allowed is None:
+            return list(edges)
+        return [edge for edge in edges if edge.edge_type in allowed]
 
     def edges_to(self, target: str, edge_types: Iterable[str] | None = None) -> list[GraphEdge]:
         allowed = set(edge_types) if edge_types is not None else None
-        return [
-            edge for edge in self.edges
-            if edge.target == target and (allowed is None or edge.edge_type in allowed)
-        ]
+        edges = self._in_edges.get(target, ())
+        if allowed is None:
+            return list(edges)
+        return [edge for edge in edges if edge.edge_type in allowed]
 
     @staticmethod
     def _validate_node(node: GraphNode) -> None:
@@ -575,6 +588,7 @@ class FamilyGraph:
             ((edge.source, edge.target) for edge in self.edges if edge.edge_type in DATA_LINEAGE_EDGE_TYPES),
             "data lineage graph",
         )
+        self._rebuild_edge_indexes()
         return {
             "ok": True,
             "family_id": self.family_id,
@@ -643,6 +657,7 @@ class FamilyGraph:
         for item in edges:
             edge = GraphEdge.from_dict(item)
             graph.edges.append(edge)
+        graph._rebuild_edge_indexes()
         graph._next_edge = len(graph.edges) + 1
         graph.validate()
         return graph
@@ -701,6 +716,7 @@ class FamilyGraph:
         )
         child.nodes = copy.deepcopy(self.nodes)
         child.edges = copy.deepcopy(self.edges)
+        child._rebuild_edge_indexes()
         child._next_edge = self._next_edge
         return child
 
