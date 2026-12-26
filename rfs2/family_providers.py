@@ -1,0 +1,460 @@
+"""Built-in lazy data providers for RFS2 archives and RFSRF family archives.
+
+Providers return data views instead of eagerly materializing full tensors.
+Each view exposes block iteration and an explicit read_bytes convenience path.
+"""
+from __future__ import annotations
+
+import hashlib
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterator, Sequence
+
+from .family_graph import GraphNode
+from .format import DTYPE_SIZES
+from .reader import RFS2Reader
+
+
+class DataProviderError(RuntimeError):
+    """Raised when a graph data reference cannot be resolved or verified."""
+
+
+def _region_from_metadata(metadata: dict[str, Any], full_shape: Sequence[int]) -> tuple[slice, ...] | None:
+    raw_region = metadata.get("region")
+    if raw_region is None:
+        return None
+    if not isinstance(raw_region, list) or len(raw_region) != len(full_shape):
+        raise DataProviderError("metadata.region must contain one [start, stop] pair per tensor dimension")
+    result: list[slice] = []
+    for axis, pair in enumerate(raw_region):
+        if (
+            not isinstance(pair, list) or len(pair) != 2
+            or any(isinstance(value, bool) or not isinstance(value, int) for value in pair)
+        ):
+            raise DataProviderError(f"Invalid region bounds for dimension {axis}")
+        start, stop = pair
+        if start < 0 or stop < start or stop > int(full_shape[axis]):
+            raise DataProviderError(f"Region bounds are outside dimension {axis}")
+        result.append(slice(start, stop))
+    return tuple(result)
+
+
+def _region_shape(region: tuple[slice, ...] | None, full_shape: Sequence[int]) -> list[int]:
+    if region is None:
+        return [int(value) for value in full_shape]
+    return [int(part.stop) - int(part.start) for part in region]
+
+
+class RFSRFDataView:
+    """Lazy view into one logical tensor in a .rfsrf archive."""
+
+    def __init__(
+        self,
+        reader: Any,
+        *,
+        version: str,
+        tensor_name: str,
+        descriptor: dict[str, Any],
+        region: tuple[slice, ...] | None,
+        expected_sha256: str | None,
+    ) -> None:
+        self.reader = reader
+        self.version = version
+        self.tensor_name = tensor_name
+        self.descriptor = dict(descriptor)
+        self.region = region
+        self.expected_sha256 = expected_sha256
+        self.shape = _region_shape(region, descriptor["shape"])
+        self.dtype = descriptor["dtype"]
+        self.nbytes = 1
+        for dimension in self.shape:
+            self.nbytes *= int(dimension)
+        self.nbytes *= DTYPE_SIZES[self.dtype]
+
+    def iter_blocks(self, *, max_block_bytes: int = 4 * 1024 * 1024) -> Iterator[bytes]:
+        if max_block_bytes <= 0:
+            raise ValueError("max_block_bytes must be positive")
+        if self.region is None:
+            blocks = self.reader.iter_tensor_blocks(
+                self.version, self.tensor_name,
+                max_block_bytes=max_block_bytes,
+                verify_tensor_hash=True,
+            )
+        else:
+            blocks = iter((self.reader.read_region_bytes(
+                self.version, self.tensor_name, self.region
+            )[0],))
+        digest = hashlib.sha256()
+        total = 0
+        for block in blocks:
+            digest.update(block)
+            total += len(block)
+            yield block
+        if total != self.nbytes:
+            raise DataProviderError(
+                f"RFSRF tensor view size mismatch: received {total}, expected {self.nbytes}"
+            )
+        if self.expected_sha256 and digest.hexdigest() != self.expected_sha256:
+            raise DataProviderError(f"RFSRF data reference SHA-256 mismatch: {self.tensor_name}")
+
+    def read_bytes(self) -> bytes:
+        return b"".join(self.iter_blocks())
+
+    def read_numpy(self) -> Any:
+        if self.region is None:
+            value = self.reader.read_tensor(self.version, self.tensor_name)
+        else:
+            value = self.reader.read_region(self.version, self.tensor_name, self.region)
+        if self.expected_sha256 and hashlib.sha256(value.tobytes(order="C")).hexdigest() != self.expected_sha256:
+            raise DataProviderError(f"RFSRF data reference SHA-256 mismatch: {self.tensor_name}")
+        return value
+
+
+@dataclass
+class _RFSRFEntry:
+    reader: Any
+
+
+class RFSRFDataProvider:
+    """Reader pool for .rfsrf archives; one footer verification per open archive."""
+
+    def __init__(
+        self,
+        *,
+        verify_footer: bool = True,
+        cache_bytes: int = 64 * 1024 * 1024,
+        reader_factory: Any | None = None,
+    ) -> None:
+        self.verify_footer = verify_footer
+        self.cache_bytes = cache_bytes
+        self.reader_factory = reader_factory
+        self._lock = threading.RLock()
+        self._entries: dict[str, _RFSRFEntry] = {}
+
+    def _get_reader(self, uri: str) -> Any:
+        path = str(Path(uri).expanduser().resolve())
+        with self._lock:
+            entry = self._entries.get(path)
+            if entry is not None:
+                return entry.reader
+            if self.reader_factory is None:
+                from .recursive_family import RFSRecursiveFamilyReader
+                factory = RFSRecursiveFamilyReader
+            else:
+                factory = self.reader_factory
+            reader = factory(path, verify_footer=self.verify_footer, cache_bytes=self.cache_bytes)
+            self._entries[path] = _RFSRFEntry(reader=reader)
+            return reader
+
+    def read(self, node: GraphNode, context: Any = None) -> RFSRFDataView:
+        spec = node.spec
+        reader = self._get_reader(str(spec["uri"]))
+        version = str(spec["version"])
+        tensor_name = str(spec["key"])
+        try:
+            descriptor = reader.get_tensor_descriptor(tensor_name)
+        except KeyError as exc:
+            raise DataProviderError(f"Unknown RFSRF tensor: {tensor_name}") from exc
+        if descriptor["dtype"] != spec.get("dtype"):
+            raise DataProviderError(f"RFSRF dtype mismatch for {tensor_name}")
+        region = _region_from_metadata(dict(spec.get("metadata", {})), descriptor["shape"])
+        selected_shape = _region_shape(region, descriptor["shape"])
+        if selected_shape != list(spec.get("shape", [])):
+            raise DataProviderError(f"RFSRF shape mismatch for {tensor_name}: {selected_shape}")
+        expected_sha256 = spec.get("sha256")
+        if region is None and expected_sha256:
+            actual_sha = reader.tensors[tensor_name]["sha256"].get(version)
+            if actual_sha != expected_sha256:
+                raise DataProviderError(f"RFSRF manifest SHA-256 mismatch for {tensor_name}/{version}")
+            # The reader verifies the complete tensor while iterating; this is
+            # the archive's authoritative full-tensor digest.
+            expected_sha256 = None
+        return RFSRFDataView(
+            reader,
+            version=version,
+            tensor_name=tensor_name,
+            descriptor=descriptor,
+            region=region,
+            expected_sha256=expected_sha256,
+        )
+
+    def close(self) -> None:
+        with self._lock:
+            entries = list(self._entries.values())
+            self._entries.clear()
+        for entry in entries:
+            entry.reader.close()
+
+    def __enter__(self) -> "RFSRFDataProvider":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+
+@dataclass
+class _RFS2Entry:
+    reader: RFS2Reader
+    lock: threading.RLock
+
+
+def _locked_tensor_chunks(entry: _RFS2Entry, tensor_name: str) -> Iterator[bytes]:
+    iterator = entry.reader.iter_tensor_chunks(tensor_name)
+    while True:
+        with entry.lock:
+            block = next(iterator, None)
+        if block is None:
+            break
+        yield block
+
+
+class RFS2TensorView:
+    """Lazy block view into a tensor in a standard .rfs2 archive."""
+
+    def __init__(self, entry: _RFS2Entry, descriptor: dict[str, Any], expected_sha256: str | None = None) -> None:
+        self._entry = entry
+        self.descriptor = dict(descriptor)
+        self.tensor_name = str(descriptor["name"])
+        self.dtype = str(descriptor["dtype"])
+        self.shape = list(descriptor["shape"])
+        self.nbytes = int(descriptor["nbytes"])
+        self.expected_sha256 = expected_sha256 or descriptor.get("raw_sha256")
+
+    def iter_blocks(self) -> Iterator[bytes]:
+        digest = hashlib.sha256()
+        total = 0
+        for block in _locked_tensor_chunks(self._entry, self.tensor_name):
+            digest.update(block)
+            total += len(block)
+            yield block
+        if total != self.nbytes:
+            raise DataProviderError(f"RFS2 tensor byte count mismatch: {self.tensor_name}")
+        if self.expected_sha256 and digest.hexdigest() != self.expected_sha256:
+            raise DataProviderError(f"RFS2 tensor SHA-256 mismatch: {self.tensor_name}")
+
+    def read_bytes(self) -> bytes:
+        return b"".join(self.iter_blocks())
+
+
+class RFS2ArchiveDataProvider:
+    """Lazy provider for ordinary .rfs2 tensor archives."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._entries: dict[str, _RFS2Entry] = {}
+
+    def _get_entry(self, uri: str) -> _RFS2Entry:
+        path = str(Path(uri).expanduser().resolve())
+        with self._lock:
+            entry = self._entries.get(path)
+            if entry is not None:
+                return entry
+            reader = RFS2Reader(path)
+            reader.verify_integrity()
+            entry = _RFS2Entry(reader=reader, lock=threading.RLock())
+            self._entries[path] = entry
+            return entry
+
+    def read(self, node: GraphNode, context: Any = None) -> RFS2TensorView:
+        spec = node.spec
+        entry = self._get_entry(str(spec["uri"]))
+        tensor_name = str(spec["key"])
+        descriptor = entry.reader.tensors.get(tensor_name)
+        if descriptor is None:
+            raise DataProviderError(f"Unknown RFS2 tensor: {tensor_name}")
+        if str(descriptor["dtype"]) != str(spec.get("dtype")):
+            raise DataProviderError(f"RFS2 dtype mismatch for {tensor_name}")
+        if list(descriptor["shape"]) != list(spec.get("shape", [])):
+            raise DataProviderError(f"RFS2 shape mismatch for {tensor_name}")
+        if spec.get("version") not in {"archive", "current", "base"}:
+            raise DataProviderError("Standard RFS2 archive references must use version='archive'")
+        if spec.get("metadata", {}).get("region") is not None:
+            raise DataProviderError("Region reads are available through the RFSRF provider")
+        return RFS2TensorView(entry, descriptor, spec.get("sha256"))
+
+    def close(self) -> None:
+        with self._lock:
+            entries = list(self._entries.values())
+            self._entries.clear()
+        for entry in entries:
+            entry.reader.close()
+
+    def __enter__(self) -> "RFS2ArchiveDataProvider":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+
+def _xor_aligned(
+    left_blocks: Iterator[bytes],
+    right_blocks: Iterator[bytes],
+    expected_bytes: int,
+) -> Iterator[bytes]:
+    left_buffer = bytearray()
+    right_buffer = bytearray()
+    left_done = False
+    right_done = False
+    total = 0
+    while True:
+        if not left_buffer and not left_done:
+            next_left = next(left_blocks, None)
+            if next_left is None:
+                left_done = True
+            else:
+                left_buffer.extend(next_left)
+        if not right_buffer and not right_done:
+            next_right = next(right_blocks, None)
+            if next_right is None:
+                right_done = True
+            else:
+                right_buffer.extend(next_right)
+        if left_done and right_done and not left_buffer and not right_buffer:
+            break
+        if not left_buffer or not right_buffer:
+            raise DataProviderError("RFS2 Family base/delta streams have different lengths")
+        count = min(len(left_buffer), len(right_buffer))
+        left_part = left_buffer[:count]
+        right_part = right_buffer[:count]
+        del left_buffer[:count]
+        del right_buffer[:count]
+        total += count
+        yield bytes(a ^ b for a, b in zip(left_part, right_part))
+    if total != expected_bytes:
+        raise DataProviderError(
+            f"RFS2 Family XOR size mismatch: received {total}, expected {expected_bytes}"
+        )
+
+
+class RFS2FamilyXORView:
+    """Lazy view that resolves a base or target logical tensor in RFS2 Family XOR."""
+
+    def __init__(
+        self,
+        entry: _RFS2Entry,
+        pair: dict[str, Any],
+        version: str,
+        base_version: str,
+        target_version: str,
+        expected_sha256: str | None = None,
+    ) -> None:
+        self._entry = entry
+        self.pair = dict(pair)
+        self.version = version
+        self.base_version = base_version
+        self.target_version = target_version
+        self.dtype = str(pair["dtype"])
+        self.shape = list(pair["shape"])
+        self.nbytes = int(pair["nbytes"])
+        manifest_sha = pair["base_sha256"] if version == base_version else pair["target_sha256"]
+        self.expected_sha256 = expected_sha256 or manifest_sha
+
+    def iter_blocks(self) -> Iterator[bytes]:
+        if self.version == self.base_version:
+            source = _locked_tensor_chunks(self._entry, str(self.pair["base_tensor"]))
+        else:
+            base = _locked_tensor_chunks(self._entry, str(self.pair["base_tensor"]))
+            delta = _locked_tensor_chunks(self._entry, str(self.pair["delta_tensor"]))
+            source = _xor_aligned(base, delta, self.nbytes)
+        digest = hashlib.sha256()
+        total = 0
+        for block in source:
+            digest.update(block)
+            total += len(block)
+            yield block
+        if total != self.nbytes:
+            raise DataProviderError(f"RFS2 Family tensor size mismatch: {self.pair['logical_name']}")
+        if self.expected_sha256 and digest.hexdigest() != self.expected_sha256:
+            raise DataProviderError(f"RFS2 Family tensor SHA-256 mismatch: {self.pair['logical_name']}")
+
+    def read_bytes(self) -> bytes:
+        return b"".join(self.iter_blocks())
+
+
+class RFS2FamilyXORDataProvider:
+    """Lazy provider for the existing RFS2-FAMILY-XOR archive format."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._entries: dict[str, _RFS2Entry] = {}
+
+    def _get_entry(self, uri: str) -> _RFS2Entry:
+        path = str(Path(uri).expanduser().resolve())
+        with self._lock:
+            entry = self._entries.get(path)
+            if entry is not None:
+                return entry
+            reader = RFS2Reader(path)
+            reader.verify_integrity()
+            entry = _RFS2Entry(reader=reader, lock=threading.RLock())
+            self._entries[path] = entry
+            return entry
+
+    def read(self, node: GraphNode, context: Any = None) -> RFS2FamilyXORView:
+        spec = node.spec
+        entry = self._get_entry(str(spec["uri"]))
+        model = entry.reader.manifest.get("model", {})
+        if model.get("family_format") != "RFS2-FAMILY-XOR":
+            raise DataProviderError("Archive is not an RFS2-FAMILY-XOR container")
+        if model.get("delta_encoding") != "bytewise_xor":
+            raise DataProviderError("Unsupported RFS2 Family delta encoding")
+        logical_name = str(spec["key"])
+        pairs = model.get("tensor_pairs")
+        if not isinstance(pairs, list):
+            raise DataProviderError("RFS2 Family manifest is missing tensor_pairs")
+        matches = [item for item in pairs if item.get("logical_name") == logical_name]
+        if len(matches) != 1:
+            raise DataProviderError(f"Unknown or duplicate RFS2 Family tensor: {logical_name}")
+        pair = matches[0]
+        if pair["dtype"] != spec.get("dtype") or list(pair["shape"]) != list(spec.get("shape", [])):
+            raise DataProviderError(f"RFS2 Family schema mismatch: {logical_name}")
+        version = str(spec["version"])
+        base_version = str(model.get("base_version"))
+        target_version = str(model.get("target_version"))
+        if version not in {base_version, target_version}:
+            raise DataProviderError(
+                f"RFS2 Family archive only exposes {base_version!r} and {target_version!r}"
+            )
+        if spec.get("sha256") and spec["sha256"] != (
+            pair["base_sha256"] if version == base_version else pair["target_sha256"]
+        ):
+            raise DataProviderError(f"RFS2 Family reference SHA-256 mismatch: {logical_name}")
+        base_desc = entry.reader.tensors.get(pair["base_tensor"])
+        delta_desc = entry.reader.tensors.get(pair["delta_tensor"])
+        if base_desc is None or delta_desc is None:
+            raise DataProviderError(f"RFS2 Family physical tensors are missing: {logical_name}")
+        for descriptor in (base_desc, delta_desc):
+            if (
+                descriptor["dtype"] != pair["dtype"]
+                or list(descriptor["shape"]) != list(pair["shape"])
+                or int(descriptor["nbytes"]) != int(pair["nbytes"])
+            ):
+                raise DataProviderError(f"RFS2 Family physical schema mismatch: {logical_name}")
+        return RFS2FamilyXORView(
+            entry, pair, version, base_version, target_version, spec.get("sha256")
+        )
+
+    def close(self) -> None:
+        with self._lock:
+            entries = list(self._entries.values())
+            self._entries.clear()
+        for entry in entries:
+            entry.reader.close()
+
+    def __enter__(self) -> "RFS2FamilyXORDataProvider":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+
+__all__ = [
+    "DataProviderError",
+    "RFS2ArchiveDataProvider",
+    "RFS2FamilyXORDataProvider",
+    "RFS2FamilyXORView",
+    "RFS2TensorView",
+    "RFSRFDataProvider",
+    "RFSRFDataView",
+]
