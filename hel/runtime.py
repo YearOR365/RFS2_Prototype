@@ -663,12 +663,14 @@ class HELRuntime:
         backend: TokenizerBackend,
         *,
         vocab_size: int,
+        artifact_sha256: str,
     ) -> None:
         with self._deployment_lock:
             self._ensure_open()
             self.tokenizers.register(
                 tokenizer_id, version, backend,
                 vocab_size=vocab_size,
+                artifact_sha256=artifact_sha256,
             )
 
     def register_input_modality(
