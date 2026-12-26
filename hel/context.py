@@ -313,20 +313,22 @@ class ContextCatalog:
                 raise ContextError(f"Unknown context segment: {source_ids[0]}")
             first_owner_scope = first_stored.owner_scope
         first = self.get(source_ids[0], owner_scope=first_owner_scope)
-        for source_id in source_ids[1:]:
-            item = self.get(source_id, owner_scope=first.owner_scope)
+        for parent_id in source_ids[1:]:
+            item = self.get(parent_id, owner_scope=first.owner_scope)
             if (
                 item.tokenizer_id != first.tokenizer_id
                 or item.tokenizer_version != first.tokenizer_version
             ):
                 raise ContextError("Context compaction sources must use one tokenizer version")
+            if item.source_id != first.source_id:
+                raise ContextError("Context compaction sources must belong to one source_id")
         clean_provenance = dict(provenance)
         _jsonable(clean_provenance, "compaction_provenance")
         derived_provenance = {
             **clean_provenance,
             "context_compaction": {
                 "source_segment_ids": list(source_ids),
-                "source_token_count": sum(self.get(item, owner_scope=first.owner_scope).token_count for item in source_ids),
+                "source_token_count": sum(self.get(parent_id, owner_scope=first.owner_scope).token_count for parent_id in source_ids),
             },
         }
         return self.add(
@@ -341,7 +343,7 @@ class ContextCatalog:
             token_count=token_count,
             content_sha256=content_sha256,
             summary=summary,
-            tags=tuple(sorted({tag for source_id in source_ids for tag in self.get(source_id, owner_scope=first.owner_scope).tags})),
+            tags=tuple(sorted({tag for parent_id in source_ids for tag in self.get(parent_id, owner_scope=first.owner_scope).tags})),
             priority=priority,
             provenance=derived_provenance,
             derived_from=source_ids,
@@ -389,34 +391,47 @@ class ContextCatalog:
         raw_segments = body.get("segments")
         if not isinstance(raw_segments, list):
             raise ContextError("Context catalog segments must be an array")
+        if len(raw_segments) > 1_000_000:
+            raise ContextError("Context catalog exceeds segment count limit")
+        pending = list(raw_segments)
         catalog = cls()
-        for raw in raw_segments:
-            if not isinstance(raw, Mapping):
-                raise ContextError("Context catalog entries must be objects")
-            if not isinstance(raw.get("data_ref"), Mapping) or not isinstance(raw.get("provenance"), Mapping):
-                raise ContextError("Context data_ref and provenance must be objects")
-            tags = raw.get("tags", [])
-            derived_from = raw.get("derived_from", [])
-            if not isinstance(tags, list) or not isinstance(derived_from, list):
-                raise ContextError("Context tags and derived_from must be arrays")
-            catalog.add(
-                raw["segment_id"],
-                owner_scope=raw["owner_scope"],
-                source_id=raw["source_id"],
-                segment_kind=raw["segment_kind"],
-                data_ref=raw["data_ref"],
-                tokenizer_id=raw["tokenizer_id"],
-                tokenizer_version=raw["tokenizer_version"],
-                token_start=raw["token_start"],
-                token_count=raw["token_count"],
-                content_sha256=raw["content_sha256"],
-                summary=raw["summary"],
-                tags=tags,
-                priority=raw.get("priority", 0.5),
-                provenance=raw["provenance"],
-                derived_from=derived_from,
-                created_at=raw["created_at"],
-            )
+        while pending:
+            made_progress = False
+            for raw in list(pending):
+                if not isinstance(raw, Mapping):
+                    raise ContextError("Context catalog entries must be objects")
+                parents = raw.get("derived_from", [])
+                if not isinstance(parents, list):
+                    raise ContextError("Context derived_from must be an array")
+                if not all(parent in catalog._segments for parent in parents):
+                    continue
+                if not isinstance(raw.get("data_ref"), Mapping) or not isinstance(raw.get("provenance"), Mapping):
+                    raise ContextError("Context data_ref and provenance must be objects")
+                tags = raw.get("tags", [])
+                if not isinstance(tags, list):
+                    raise ContextError("Context tags must be an array")
+                catalog.add(
+                    raw["segment_id"],
+                    owner_scope=raw["owner_scope"],
+                    source_id=raw["source_id"],
+                    segment_kind=raw["segment_kind"],
+                    data_ref=raw["data_ref"],
+                    tokenizer_id=raw["tokenizer_id"],
+                    tokenizer_version=raw["tokenizer_version"],
+                    token_start=raw["token_start"],
+                    token_count=raw["token_count"],
+                    content_sha256=raw["content_sha256"],
+                    summary=raw["summary"],
+                    tags=tags,
+                    priority=raw.get("priority", 0.5),
+                    provenance=raw["provenance"],
+                    derived_from=parents,
+                    created_at=raw["created_at"],
+                )
+                pending.remove(raw)
+                made_progress = True
+            if not made_progress:
+                raise ContextError("Context catalog has missing, foreign or cyclic derived_from references")
         return catalog
 
     def save(self, path: str | os.PathLike[str]) -> dict[str, Any]:
