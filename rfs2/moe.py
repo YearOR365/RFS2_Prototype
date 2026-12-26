@@ -128,7 +128,11 @@ class RoutingRequest:
             (self.max_cost_units, "max_cost_units"),
         ):
             if value is not None:
-                _finite_nonnegative(value, name)
+                numeric = _finite_nonnegative(value, name)
+                if name == "max_memory_bytes" and (
+                    isinstance(value, bool) or not isinstance(value, int) or numeric != int(numeric)
+                ):
+                    raise RoutingError("max_memory_bytes must be a non-negative integer")
         for value, name in ((self.min_quality, "min_quality"), (self.min_reliability, "min_reliability")):
             score = _finite_nonnegative(value, name)
             if score > 1:
