@@ -169,7 +169,9 @@ class ModelExecutorAdapter:
             "input_modalities": sorted(self.contract.input_modalities),
             "output_modalities": sorted(self.contract.output_modalities),
             "bindings": binding_manifest,
+            "max_context_tokens": self.contract.max_context_tokens,
             "compute_dtype": self.contract.compute_dtype,
+            "metadata": dict(self.contract.metadata),
         })
         graph.add_compute_node(
             node_id,
