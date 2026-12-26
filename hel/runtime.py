@@ -326,15 +326,15 @@ class HELRuntime:
             )
 
     def activate_serving_generation(self, generation_id: str) -> dict[str, Any]:
-        self._ensure_open()
         with self._deployment_lock:
+            self._ensure_open()
             generation = self.serving_registry.get_generation(generation_id)
             self._validate_serving_generation_inputs(generation)
             return self.serving_registry.activate(generation_id)
 
     def rollback_serving_generation(self, generation_id: str) -> dict[str, Any]:
-        self._ensure_open()
         with self._deployment_lock:
+            self._ensure_open()
             generation = self.serving_registry.get_generation(generation_id)
             if generation.status not in {"draining", "retired"}:
                 raise RuntimeError(
