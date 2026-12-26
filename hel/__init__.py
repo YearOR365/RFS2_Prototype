@@ -1,4 +1,5 @@
 """HEL: cognitive controller and explicit modality/model adapters."""
+from .context import ContextCatalog, ContextError, ContextPack, ContextSegment
 from .controller import (
     HELController,
     HELControllerError,
@@ -45,6 +46,10 @@ from .tokenizers import (
 )
 
 __all__ = [
+    "ContextCatalog",
+    "ContextError",
+    "ContextPack",
+    "ContextSegment",
     "HELController",
     "HELControllerError",
     "HELReflectionStep",
