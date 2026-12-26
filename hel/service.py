@@ -302,9 +302,10 @@ class HELService:
                 raise HELServiceError(
                     f"Active generation does not produce output modality {task.output_modality!r}"
                 )
-            # Only a request pinned before generation switch may continue on
-            # deprecated graph/agent versions while the serving generation drains.
-            allow_deprecated = pinned.status == "draining"
+            # acquire() returns only the current active generation. This lease
+            # pins that generation even if a concurrent publication moves it to
+            # draining immediately after resolve_lease().
+            allow_deprecated = True
             if pinned.status not in {"active", "draining"}:
                 raise HELServiceError(
                     f"Serving generation is not runnable: {pinned.status}"
