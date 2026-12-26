@@ -41,6 +41,7 @@ class KVCacheCompatibility:
     architecture: str
     tokenizer_id: str
     tokenizer_version: str
+    tokenizer_artifact_sha256: str
     layer_count: int
     num_kv_heads: int
     head_dim: int
@@ -54,13 +55,15 @@ class KVCacheCompatibility:
     def __post_init__(self) -> None:
         for name in (
             "model_id", "model_version", "architecture", "tokenizer_id",
-            "tokenizer_version", "dtype", "rope_scheme", "attention_layout", "cache_format",
+            "tokenizer_version", "tokenizer_artifact_sha256", "dtype",
+            "rope_scheme", "attention_layout", "cache_format",
         ):
             _required_text(getattr(self, name), name)
         for name in ("layer_count", "num_kv_heads", "head_dim"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 raise KVCacheError(f"{name} must be a positive integer")
+        _hash_or_empty(self.tokenizer_artifact_sha256, "tokenizer_artifact_sha256")
         _hash_or_empty(self.rope_config_sha256, "rope_config_sha256")
         _hash_or_empty(self.adapter_set_sha256, "adapter_set_sha256")
 
@@ -71,6 +74,7 @@ class KVCacheCompatibility:
             "architecture": self.architecture,
             "tokenizer_id": self.tokenizer_id,
             "tokenizer_version": self.tokenizer_version,
+            "tokenizer_artifact_sha256": self.tokenizer_artifact_sha256,
             "layer_count": self.layer_count,
             "num_kv_heads": self.num_kv_heads,
             "head_dim": self.head_dim,
