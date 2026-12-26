@@ -181,6 +181,43 @@ class HELRuntime:
         self._ensure_open()
         self.executors.register(executor_id, handler, replace=replace)
 
+    def modality_adapter_manifest(
+        self,
+        input_modalities: Iterable[str],
+        output_modalities: Iterable[str],
+    ) -> dict[str, dict[str, str]]:
+        self._ensure_open()
+        available = self.modality_adapters.describe()
+        inputs = sorted(set(input_modalities))
+        outputs = sorted(set(output_modalities))
+        missing_inputs = [item for item in inputs if item not in available["input_adapters"]]
+        missing_outputs = [item for item in outputs if item not in available["output_adapters"]]
+        if missing_inputs or missing_outputs:
+            raise ValueError(
+                "Requested model modalities lack registered adapters; "
+                f"input_missing={missing_inputs}, output_missing={missing_outputs}"
+            )
+        return {
+            "input": {key: available["input_adapters"][key] for key in inputs},
+            "output": {key: available["output_adapters"][key] for key in outputs},
+        }
+
+    def modality_adapter_set_sha256(
+        self,
+        input_modalities: Iterable[str],
+        output_modalities: Iterable[str],
+    ) -> str:
+        manifest = self.modality_adapter_manifest(input_modalities, output_modalities)
+        return hashlib.sha256(
+            json.dumps(
+                manifest,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+        ).hexdigest()
+
     def bind_model(
         self,
         graph: Any,
@@ -193,26 +230,10 @@ class HELRuntime:
         resources: Mapping[str, Any] | None = None,
     ) -> str:
         self._ensure_open()
-        available_adapters = self.modality_adapters.describe()
-        input_adapters = available_adapters["input_adapters"]
-        output_adapters = available_adapters["output_adapters"]
-        missing_inputs = sorted(
-            modality for modality in contract.input_modalities
-            if modality not in input_adapters
+        adapter_manifest = self.modality_adapter_manifest(
+            contract.input_modalities,
+            contract.output_modalities,
         )
-        missing_outputs = sorted(
-            modality for modality in contract.output_modalities
-            if modality not in output_adapters
-        )
-        if missing_inputs or missing_outputs:
-            raise ValueError(
-                "Model modalities lack registered adapters; "
-                f"input_missing={missing_inputs}, output_missing={missing_outputs}"
-            )
-        adapter_manifest = {
-            "input": {key: input_adapters[key] for key in sorted(contract.input_modalities)},
-            "output": {key: output_adapters[key] for key in sorted(contract.output_modalities)},
-        }
         adapter_manifest_sha256 = hashlib.sha256(
             json.dumps(
                 adapter_manifest,
