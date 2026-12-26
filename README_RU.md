@@ -28,6 +28,7 @@
 ```text
 .
 ├── rfs2/                         # ядро: Archive, Family, Reader/Runtime, codecs, CUDA integrity
+├── hel/                          # feature branch: HEL controller, model/tokenizer/modalities, KV, serving
 ├── experiments/
 │   ├── w16_10_runtime_hardening/ # W16.10 prototypes, tests, runners, source pins
 │   └── hel_int4_cuda_sm75/       # HEL INT4 CUDA prototype, benchmarks and tests
@@ -49,7 +50,7 @@
 
 - В rfs2/ находится действующий Python namespace: archive primitives, Family, Reader/Runtime, W15/W16 modules и CUDA integrity component.
 - W16.10-D/E/E1/E2/E3/F содержит исходники, тесты, runners, source pins и design prototypes; наличие кода не доказывает production multi-process serving.
-- HEL представлен экспериментальными файлами в experiments/; отдельного законченного hel/ package в дереве пока нет.
+- В базовой ветке main HEL сохраняется как экспериментальные workstreams. В feature-ветке feature/rfs2-family-compute-graph-2026-12-26 добавлены корневые hel/ и расширенные rfs2/ modules для Family Compute Graph, HELRuntime и serving integration; это process-local implementation baseline, не production-certified model stack.
 - Тесты находятся внутри experimental workstreams. Единого корневого tests/ suite сейчас нет.
 - Workflow definitions имеются, но commit без опубликованных workflow runs/status checks нельзя обозначать как CI PASS.
 - Два исторических Windows download launchers и PowerShell runner пока используют анонимные raw/codeload URL; перед переводом репозитория в Private их нужно заменить на загрузку через GitHub API с пользовательским токеном/GitHub CLI. W16.10 source-intake workflow уже использует authenticated Contents API.
@@ -68,7 +69,7 @@
 
 ## Охват RFS2 и форматы
 
-Полная гипотеза включает веса моделей, токены, иерархический контекст, KV-cache/вычислительные состояния и операции над компактным представлением. Текущая реализация сосредоточена прежде всего на модельных весах и Archive/Family/Reader/Runtime; остальные домены — исследовательские этапы.
+Полная гипотеза включает веса моделей, токены, иерархический контекст, KV-cache/вычислительные состояния и операции над компактным представлением. В базовом W15/W16 core основной зрелый домен — модельные веса и Archive/Family/Reader/Runtime. В указанной HEL feature-ветке добавлены контракты token/context/KV references, model binding, MoE, agent lifecycle и in-process serving; реальные neural/multimodal backends, learned routing и distributed operations остаются следующими этапами.
 
 - .rfs2 — single-model/archive container.
 - .rfsrec — экспериментальный recursive matrix codec.
