@@ -21,7 +21,14 @@ from rfs2.compute_runtime import (
     ExecutorRegistry,
 )
 from rfs2.hel_memory import HELMemoryCatalog
-from rfs2.learning_pipeline import LearningPipeline, TrainerCallable, EvaluatorCallable
+from rfs2.learning_pipeline import (
+    EvaluationSource,
+    LearningPipeline,
+    SkillTrainingSpec,
+    TrainerCallable,
+    TrainingSource,
+    EvaluatorCallable,
+)
 from rfs2.moe import MoERouter, RouteWeights
 
 from .controller import HELController, HELTask
@@ -298,6 +305,53 @@ class HELRuntime:
             matching_routers,
             generation.agent_versions,
         )
+
+    def create_agent_candidate(
+        self,
+        spec: SkillTrainingSpec,
+        training_sources: Iterable[TrainingSource],
+        *,
+        evaluation_sources: Iterable[EvaluationSource],
+        quality_score_hint: float = 0.0,
+    ) -> Any:
+        with self._deployment_lock:
+            self._ensure_open()
+            return self.learning.create_candidate(
+                spec,
+                training_sources,
+                evaluation_sources=evaluation_sources,
+                quality_score_hint=quality_score_hint,
+            )
+
+    def create_agent_candidate_from_proposal(
+        self,
+        proposal: SkillProposal,
+        *,
+        version: str,
+        trainer_id: str,
+        evaluator_id: str,
+        executor_id: str,
+        training_sources: Iterable[TrainingSource],
+        evaluation_sources: Iterable[EvaluationSource],
+        min_quality_score: float = 0.0,
+        training_config: Mapping[str, Any] | None = None,
+        resource_estimates: Mapping[str, Any] | None = None,
+    ) -> Any:
+        with self._deployment_lock:
+            self._ensure_open()
+            return self.improvement_planner.create_candidate(
+                self.learning,
+                proposal,
+                version=version,
+                trainer_id=trainer_id,
+                evaluator_id=evaluator_id,
+                executor_id=executor_id,
+                training_sources=training_sources,
+                evaluation_sources=evaluation_sources,
+                min_quality_score=min_quality_score,
+                training_config=training_config,
+                resource_estimates=resource_estimates,
+            )
 
     def publish_agent_candidate(self, agent_id: str, version: str) -> dict[str, Any]:
         with self._deployment_lock:
