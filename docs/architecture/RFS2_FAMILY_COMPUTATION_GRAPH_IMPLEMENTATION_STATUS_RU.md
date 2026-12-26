@@ -46,7 +46,7 @@ data_registry = providers.register(DataProviderRegistry())
 # Keep providers alive while requests can read from these archives.
 ~~~
 
-The blob provider is not automatically enabled unless blob_roots is supplied. Relative blob URIs resolve beneath the first configured root; absolute URIs must still fall inside one configured root.
+The archive providers require archive_roots; relative archive URIs resolve beneath the first configured root, and absolute URIs must remain inside one configured root. The blob provider is not automatically enabled unless blob_roots is supplied. Relative blob URIs resolve beneath the first configured root; absolute URIs must still fall inside one configured root.
 
 ## 3. Agent growth path
 
