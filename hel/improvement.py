@@ -61,6 +61,7 @@ class FailureSignal:
     critic_feedback: str
     quality_score: float | None
     source_refs: tuple[Mapping[str, Any], ...]
+    execution_trace: tuple[Mapping[str, Any], ...]
     created_at: str
 
     def to_dict(self) -> dict[str, Any]:
@@ -74,6 +75,7 @@ class FailureSignal:
             "critic_feedback": self.critic_feedback,
             "quality_score": self.quality_score,
             "source_refs": [dict(item) for item in self.source_refs],
+            "execution_trace": [dict(item) for item in self.execution_trace],
             "created_at": self.created_at,
         }
 
@@ -178,6 +180,7 @@ class ImprovementPlanner:
         critic_feedback: str,
         quality_score: float | None,
         source_refs: Iterable[Mapping[str, Any]] = (),
+        execution_trace: Iterable[Mapping[str, Any]] = (),
     ) -> FailureSignal:
         task_id = _text(task_id, "task_id", 256)
         owner_scope = _text(owner_scope, "owner_scope", 256)
@@ -204,6 +207,28 @@ class ImprovementPlanner:
             for agent_id, version in pinned_agent_versions.items()
         }
         refs = self._normalize_source_refs(source_refs)
+        trace_items: list[dict[str, Any]] = []
+        for index, raw_event in enumerate(execution_trace):
+            if index >= 128:
+                break
+            if not isinstance(raw_event, Mapping):
+                raise ImprovementPlannerError("execution_trace entries must be mappings")
+            event = dict(raw_event)
+            # Keep only trace metadata; event payloads are never accepted.
+            clean_event = {
+                key: event[key]
+                for key in (
+                    "sequence", "event_type", "timestamp", "node_id",
+                    "depth", "elapsed_ms", "details",
+                )
+                if key in event
+            }
+            details = clean_event.get("details", {})
+            if not isinstance(details, Mapping):
+                raise ImprovementPlannerError("execution_trace.details must be a mapping")
+            clean_event["details"] = dict(details)
+            _canonical(clean_event)
+            trace_items.append(clean_event)
         signal_id = hashlib.sha256(
             f"{owner_scope}:{task_id}".encode("utf-8")
         ).hexdigest()
@@ -217,6 +242,7 @@ class ImprovementPlanner:
             critic_feedback=critic_feedback,
             quality_score=quality_score,
             source_refs=refs,
+            execution_trace=tuple(trace_items),
             created_at=datetime.now(timezone.utc).isoformat(),
         )
         with self._lock:
@@ -444,6 +470,9 @@ class ImprovementPlanner:
                 critic_feedback=_text(raw.get("critic_feedback"), "critic_feedback", 8192),
                 quality_score=float(quality) if quality is not None else None,
                 source_refs=refs,
+                execution_trace=tuple(
+                    dict(item) for item in raw.get("execution_trace", [])
+                ),
                 created_at=parsed_time.isoformat(),
             )
             if signal.signal_id in planner._signals:
