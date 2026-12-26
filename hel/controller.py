@@ -518,6 +518,10 @@ class HELController:
             improvement_sources = tuple(dict(item) for item in source_refs)
             if task.input_ref is not None:
                 improvement_sources = (dict(task.input_ref),) + improvement_sources
+            if context_pack is not None:
+                improvement_sources += tuple(
+                    dict(segment.data_ref) for segment in context_pack.segments
+                )
             try:
                 failure_signal = self.improvement_planner.record_failure(
                     task_id=task.task_id,
@@ -529,16 +533,19 @@ class HELController:
                     quality_score=final_quality,
                     source_refs=improvement_sources,
                     execution_trace=(
-                        [
-                            event.to_dict()
-                            for event in (
-                                list(steps[-1].reasoning.trace)
-                                + (
-                                    list(steps[-1].critic.trace)
-                                    if steps[-1].critic is not None else []
-                                )
-                            )[-128:]
-                        ]
+                        (
+                            [
+                                {"phase": "reasoning", **event.to_dict()}
+                                for event in steps[-1].reasoning.trace
+                            ]
+                            + (
+                                [
+                                    {"phase": "critic", **event.to_dict()}
+                                    for event in steps[-1].critic.trace
+                                ]
+                                if steps[-1].critic is not None else []
+                            )
+                        )[-128:]
                         if steps else []
                     ),
                 )
