@@ -13,6 +13,7 @@ This document supersedes the earlier next-boundary wording in RFS2_FAMILY_COMPUT
 | rfs2/family_graph.py | Versioned sidecar RFS2-FAMILY-GRAPH schema; typed data and compute nodes; typed edge semantics; separate data-lineage and compute/control DAG checks; SHA-256 envelope; atomic save/load; graph revision fork. |
 | rfs2/family_catalog.py | Immutable multi-revision catalog per family; parent lineage validation; graph file URI/hash pinning; candidate/validated/published/deprecated lifecycle; explicit validation gates; active revision and rollback. |
 | rfs2/family_providers.py | Lazy tensor views for .rfsrf, standard .rfs2, and existing .rfs2 RFS2-FAMILY-XOR; block iteration; SHA/schema checks; pooled archive readers. |
+| rfs2/streaming_ops.py | Bounded row-block iteration and streaming `W @ X` over lazy `.rfsrf`, `.rfs2` and Family XOR views; CPU NumPy reference kernels and trusted accelerator callback/output-sink interfaces; cancellation checkpoints. |
 | rfs2/blob_provider.py | Allowlisted local blob reader/writer for artifact, token, context, KV-cache and generic state references; bounded reads; hash verification; atomic writes. |
 | rfs2/builtin_providers.py | Registration bundle for rfsrf, rfs2, rfs2_family_xor, and optional allowlisted blob provider. |
 | rfs2/agent_registry.py | Immutable agent versions, provenance, validation evidence, publish/deprecate/reject/rollback lifecycle; atomic JSON persistence. |
@@ -124,7 +125,7 @@ No tests were added or run, as requested.
 
 ## 11. Final request-path wiring in this implementation pass
 
-- rfs2/compute_runtime.py now resolves external input/memory/context references through the same provider allowlist as graph READS edges. Executors receive request-scoped services through ExecutionContext.services.
+- rfs2/compute_runtime.py now resolves external input/memory/context references through the same provider allowlist as graph READS edges. Executors receive request-scoped services through ExecutionContext.services. The runtime emits bounded metadata-only node/data/route/failure trace events; `stream_linear()` enables row-block matrix operations directly over lazy storage views.
 - rfs2/family_catalog.py stores immutable graph revisions, parent lineage, graph file hash/URI, candidate/validation/publication state and active family head. HELService requires the serving revision to be published or retained for an already pinned generation.
 - hel/serving.py and hel/kv_cache.py expose lease renewal. Long-running model backends should call ExecutionContext.check_deadline() at safe checkpoints to renew serving leases and observe cancellation; KV-cache leases are renewed explicitly through KVCacheCatalog.
 - hel/controller.py composes ContextCatalog packs, lazy data views for task refs, memory refs and context segments, TTL-scoped working state, total request call/time budgets, and pinned agent versions for both reasoning and critic calls. Rejected requests with explicit required capabilities append metadata-only failure signals to the ImprovementPlanner; repeated gaps can be proposed for a new specialist.
