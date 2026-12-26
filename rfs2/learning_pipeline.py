@@ -232,6 +232,13 @@ class LearningPipeline:
             raise LearningPipelineError(
                 "Training and held-out evaluation sources must be disjoint: " + ", ".join(sorted(overlap))
             )
+        training_hashes = {source.sha256.lower() for source in clean_sources}
+        evaluation_hashes = {source.sha256.lower() for source in clean_evaluation_sources}
+        content_overlap = training_hashes.intersection(evaluation_hashes)
+        if content_overlap:
+            raise LearningPipelineError(
+                "Training and held-out evaluation content hashes must be disjoint"
+            )
         with self._lock:
             trainer = self._trainers.get(spec.trainer_id)
             evaluator = self._evaluators.get(spec.evaluator_id)
