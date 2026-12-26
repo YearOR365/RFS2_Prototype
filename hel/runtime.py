@@ -444,6 +444,35 @@ class HELRuntime:
                 "persisted_state": persisted,
             }
 
+    def add_context_segment(self, segment_id: str, **segment_fields: Any) -> Any:
+        with self._deployment_lock:
+            self._ensure_open()
+            return self.context_catalog.add(segment_id, **segment_fields)
+
+    def add_memory_record(self, record_id: str, **record_fields: Any) -> Any:
+        with self._deployment_lock:
+            self._ensure_open()
+            return self.memory.add(record_id, **record_fields)
+
+    def promote_memory_record(
+        self,
+        source_record_id: str,
+        target_record_id: str,
+        *,
+        target_kind: str,
+        summary: str | None = None,
+        additional_provenance: Mapping[str, Any] | None = None,
+    ) -> Any:
+        with self._deployment_lock:
+            self._ensure_open()
+            return self.memory.promote(
+                source_record_id,
+                target_record_id,
+                target_kind=target_kind,
+                summary=summary,
+                additional_provenance=additional_provenance,
+            )
+
     def propose_skill_gap(
         self,
         capability: str,
