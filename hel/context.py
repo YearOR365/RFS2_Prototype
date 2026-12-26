@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
+import os
+import tempfile
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 
@@ -152,6 +156,7 @@ class ContextCatalog:
         priority: float = 0.5,
         provenance: Mapping[str, Any],
         derived_from: Iterable[str] = (),
+        created_at: str | None = None,
     ) -> ContextSegment:
         segment_id = _text(segment_id, "segment_id", 128)
         owner_scope = _text(owner_scope, "owner_scope", 256)
@@ -173,7 +178,13 @@ class ContextCatalog:
         _jsonable(clean_provenance, "provenance")
         clean_tags = tuple(sorted(set(_text(tag, "tag", 128) for tag in tags)))
         parents = tuple(sorted(set(_text(item, "derived_from id", 128) for item in derived_from)))
-        now = datetime.now(timezone.utc).isoformat()
+        timestamp = created_at or datetime.now(timezone.utc).isoformat()
+        try:
+            parsed_timestamp = datetime.fromisoformat(timestamp)
+            if parsed_timestamp.tzinfo is None:
+                raise ValueError("naive timestamp")
+        except (TypeError, ValueError):
+            raise ContextError("created_at must be an offset-aware ISO-8601 timestamp")
         segment = ContextSegment(
             segment_id=segment_id,
             owner_scope=owner_scope,
@@ -188,7 +199,7 @@ class ContextCatalog:
             summary=summary,
             tags=clean_tags,
             priority=float(priority),
-            created_at=now,
+            created_at=parsed_timestamp.isoformat(),
             provenance=clean_provenance,
             derived_from=parents,
         )
@@ -342,6 +353,103 @@ class ContextCatalog:
                 (item for item in self._segments.values() if item.owner_scope == owner_scope),
                 key=lambda item: (item.source_id, item.token_start, item.created_at, item.segment_id),
             )
+
+    def to_dict(self) -> dict[str, Any]:
+        with self._lock:
+            segments = [
+                item.to_dict()
+                for item in sorted(
+                    self._segments.values(),
+                    key=lambda item: (item.created_at, item.segment_id),
+                )
+            ]
+        body = {
+            "format": "HEL-CONTEXT-CATALOG",
+            "schema_version": 1,
+            "segments": segments,
+        }
+        digest = hashlib.sha256(
+            json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        ).hexdigest()
+        return {"catalog": body, "sha256": digest}
+
+    @classmethod
+    def from_dict(cls, envelope: Mapping[str, Any]) -> "ContextCatalog":
+        body = envelope.get("catalog")
+        digest = envelope.get("sha256")
+        if not isinstance(body, Mapping) or not isinstance(digest, str):
+            raise ContextError("Invalid context catalog envelope")
+        canonical = json.dumps(
+            dict(body), ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8")
+        if hashlib.sha256(canonical).hexdigest() != digest:
+            raise ContextError("Context catalog SHA-256 mismatch")
+        if body.get("format") != "HEL-CONTEXT-CATALOG" or body.get("schema_version") != 1:
+            raise ContextError("Unsupported context catalog schema")
+        raw_segments = body.get("segments")
+        if not isinstance(raw_segments, list):
+            raise ContextError("Context catalog segments must be an array")
+        catalog = cls()
+        for raw in raw_segments:
+            if not isinstance(raw, Mapping):
+                raise ContextError("Context catalog entries must be objects")
+            catalog.add(
+                str(raw["segment_id"]),
+                owner_scope=str(raw["owner_scope"]),
+                source_id=str(raw["source_id"]),
+                segment_kind=str(raw["segment_kind"]),
+                data_ref=dict(raw["data_ref"]),
+                tokenizer_id=str(raw["tokenizer_id"]),
+                tokenizer_version=str(raw["tokenizer_version"]),
+                token_start=int(raw["token_start"]),
+                token_count=int(raw["token_count"]),
+                content_sha256=str(raw["content_sha256"]),
+                summary=str(raw["summary"]),
+                tags=tuple(raw.get("tags", [])),
+                priority=float(raw.get("priority", 0.5)),
+                provenance=dict(raw["provenance"]),
+                derived_from=tuple(raw.get("derived_from", [])),
+                created_at=str(raw["created_at"]),
+            )
+        return catalog
+
+    def save(self, path: str | os.PathLike[str]) -> dict[str, Any]:
+        destination = Path(path)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(
+            self.to_dict(), ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8")
+        descriptor, temporary = tempfile.mkstemp(
+            prefix=destination.name + ".", suffix=".tmp", dir=str(destination.parent)
+        )
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, destination)
+        except Exception:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
+            raise
+        return {
+            "ok": True,
+            "path": str(destination),
+            "bytes": len(payload),
+            "sha256": hashlib.sha256(payload).hexdigest(),
+        }
+
+    @classmethod
+    def load(cls, path: str | os.PathLike[str]) -> "ContextCatalog":
+        source = Path(path)
+        if source.stat().st_size > 64 * 1024 * 1024:
+            raise ContextError("Context catalog exceeds 64 MiB")
+        try:
+            return cls.from_dict(json.loads(source.read_text(encoding="utf-8")))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ContextError("Context catalog is not valid UTF-8 JSON") from exc
 
 
 __all__ = ["ContextCatalog", "ContextError", "ContextPack", "ContextSegment"]
