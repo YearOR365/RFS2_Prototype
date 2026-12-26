@@ -4,6 +4,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
+from rfs2.agent_graph import add_published_agent_to_graph
+from rfs2.family_graph import FamilyGraph
+
 from rfs2.agent_registry import AgentCatalog
 from rfs2.builtin_providers import BuiltInFamilyProviders
 from rfs2.compute_runtime import (
@@ -39,6 +42,7 @@ class HELRuntime:
         *,
         archive_roots: Iterable[str | Path],
         graph_roots: Iterable[str | Path],
+        state_dir: str | Path | None = None,
         blob_roots: Iterable[str | Path] | None = None,
         route_weights: RouteWeights | None = None,
         rfsrf_cache_bytes: int = 64 * 1024 * 1024,
@@ -53,9 +57,27 @@ class HELRuntime:
         if not self.graph_roots:
             raise ValueError("graph_roots must include at least one allowlisted directory")
 
-        self.agent_catalog = AgentCatalog()
-        self.memory = HELMemoryCatalog()
-        self.context_catalog = ContextCatalog()
+        self.state_dir = Path(state_dir).expanduser().resolve() if state_dir is not None else None
+        if self.state_dir is not None:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+        agents_path = self.state_dir / "agents.json" if self.state_dir is not None else None
+        memory_path = self.state_dir / "memory.json" if self.state_dir is not None else None
+        context_path = self.state_dir / "context.json" if self.state_dir is not None else None
+        self.agent_catalog = (
+            AgentCatalog.load(agents_path)
+            if agents_path is not None and agents_path.is_file()
+            else AgentCatalog()
+        )
+        self.memory = (
+            HELMemoryCatalog.load(memory_path)
+            if memory_path is not None and memory_path.is_file()
+            else HELMemoryCatalog()
+        )
+        self.context_catalog = (
+            ContextCatalog.load(context_path)
+            if context_path is not None and context_path.is_file()
+            else ContextCatalog()
+        )
         self.kv_cache = KVCacheCatalog()
         self.serving_registry = HELServingRegistry()
 
@@ -105,6 +127,46 @@ class HELRuntime:
             graph_roots=self.graph_roots,
         )
         self._closed = False
+
+    def extend_graph_with_published_agent(
+        self,
+        graph: FamilyGraph,
+        agent_id: str,
+        version: str,
+        *,
+        new_revision: str,
+        node_id: str,
+        router_node_ids: Iterable[str],
+        provenance: Mapping[str, Any] | None = None,
+    ) -> FamilyGraph:
+        self._ensure_open()
+        return add_published_agent_to_graph(
+            graph,
+            self.agent_catalog,
+            agent_id,
+            version,
+            new_revision=new_revision,
+            node_id=node_id,
+            router_node_ids=router_node_ids,
+            provenance=provenance,
+        )
+
+    def save_persistent_state(
+        self,
+        *,
+        include_working_memory: bool = False,
+    ) -> dict[str, Any]:
+        self._ensure_open()
+        if self.state_dir is None:
+            raise RuntimeError("HELRuntime was created without state_dir")
+        return {
+            "agents": self.agent_catalog.save(self.state_dir / "agents.json"),
+            "memory": self.memory.save(
+                self.state_dir / "memory.json",
+                include_working=include_working_memory,
+            ),
+            "context": self.context_catalog.save(self.state_dir / "context.json"),
+        }
 
     def register_executor(
         self,
