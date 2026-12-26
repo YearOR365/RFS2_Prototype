@@ -175,6 +175,14 @@ class DataProviderRegistry:
             raise ComputeRuntimeError(f"No data provider registered for {provider_id!r}")
         return provider[0](node, context)
 
+    def contains(self, provider_id: str) -> bool:
+        with self._lock:
+            return provider_id in self._providers
+
+    def provider_ids(self) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(sorted(self._providers))
+
     def write(self, node: GraphNode, value: Any, context: ExecutionContext) -> Any:
         provider_id = str(node.spec["provider"])
         with self._lock:
