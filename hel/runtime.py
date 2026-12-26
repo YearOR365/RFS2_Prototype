@@ -559,12 +559,10 @@ class HELRuntime:
         self,
         executor_id: str,
         handler: Callable[..., Any],
-        *,
-        replace: bool = False,
     ) -> None:
         with self._deployment_lock:
             self._ensure_open()
-            self.executors.register(executor_id, handler, replace=replace)
+            self.executors.register(executor_id, handler)
 
     def modality_adapter_manifest(
         self,
