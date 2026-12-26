@@ -1,0 +1,220 @@
+"""Unified HEL application runtime wiring all RFS2/HEL subsystems."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping
+
+from rfs2.agent_registry import AgentCatalog
+from rfs2.builtin_providers import BuiltInFamilyProviders
+from rfs2.compute_runtime import (
+    ComputeGraphRuntime,
+    DataProviderRegistry,
+    ExecutionBudget,
+    ExecutorRegistry,
+)
+from rfs2.hel_memory import HELMemoryCatalog
+from rfs2.learning_pipeline import LearningPipeline, TrainerCallable, EvaluatorCallable
+from rfs2.moe import MoERouter, RouteWeights
+
+from .controller import HELController, HELTask
+from .kv_cache import KVCacheCatalog
+from .modalities import ModalityAdapterRegistry, ModalityPipeline, register_text_utf8
+from .model_adapter import ModelContract, ModelExecutorAdapter
+from .serving import HELServingRegistry
+from .service import HELService, HELServiceResponse
+
+
+class HELRuntime:
+    """Owns the shared registries and runtime lifecycle for one HEL process.
+
+    The caller supplies real model backends, trusted executors, trainer and
+    evaluator callbacks. This class wires them to one AgentCatalog, one data
+    provider registry, one memory catalog and one serving generation registry.
+    """
+
+    def __init__(
+        self,
+        *,
+        archive_roots: Iterable[str | Path],
+        graph_roots: Iterable[str | Path],
+        blob_roots: Iterable[str | Path] | None = None,
+        route_weights: RouteWeights | None = None,
+        rfsrf_cache_bytes: int = 64 * 1024 * 1024,
+        max_blob_bytes: int = 1024 * 1024 * 1024,
+        max_controller_wall_time_ms: int = 60_000,
+        max_controller_executor_calls: int = 256,
+    ) -> None:
+        self.archive_roots = tuple(Path(root).expanduser().resolve() for root in archive_roots)
+        self.graph_roots = tuple(Path(root).expanduser().resolve() for root in graph_roots)
+        if not self.archive_roots:
+            raise ValueError("archive_roots must include at least one allowlisted directory")
+        if not self.graph_roots:
+            raise ValueError("graph_roots must include at least one allowlisted directory")
+
+        self.agent_catalog = AgentCatalog()
+        self.memory = HELMemoryCatalog()
+        self.kv_cache = KVCacheCatalog()
+        self.serving_registry = HELServingRegistry()
+
+        self.executors = ExecutorRegistry()
+        self.data_providers = DataProviderRegistry()
+        self.builtin_providers = BuiltInFamilyProviders(
+            archive_roots=self.archive_roots,
+            rfsrf_cache_bytes=rfsrf_cache_bytes,
+            blob_roots=blob_roots,
+            max_blob_bytes=max_blob_bytes,
+        )
+        self.builtin_providers.register(self.data_providers)
+
+        self.router = MoERouter(weights=route_weights)
+        self.compute_runtime = ComputeGraphRuntime(
+            self.executors,
+            self.data_providers,
+            agent_catalog=self.agent_catalog,
+            router=self.router,
+        )
+
+        self.modality_adapters = ModalityAdapterRegistry()
+        register_text_utf8(self.modality_adapters)
+        self.modality_pipeline = ModalityPipeline(self.modality_adapters)
+
+        self.controller = HELController(
+            self.compute_runtime,
+            self.agent_catalog,
+            self.memory,
+            modality_pipeline=self.modality_pipeline,
+            max_total_wall_time_ms=max_controller_wall_time_ms,
+            max_total_executor_calls=max_controller_executor_calls,
+        )
+        self.learning = LearningPipeline(self.agent_catalog)
+        self.service = HELService(
+            self.serving_registry,
+            self.controller,
+            self.agent_catalog,
+            graph_roots=self.graph_roots,
+        )
+        self._closed = False
+
+    def register_executor(
+        self,
+        executor_id: str,
+        handler: Callable[..., Any],
+        *,
+        replace: bool = False,
+    ) -> None:
+        self._ensure_open()
+        self.executors.register(executor_id, handler, replace=replace)
+
+    def bind_model(
+        self,
+        graph: Any,
+        contract: ModelContract,
+        backend: Any,
+        *,
+        executor_id: str,
+        node_id: str = "hel.model_executor",
+        provenance: Mapping[str, Any] | None = None,
+        resources: Mapping[str, Any] | None = None,
+    ) -> str:
+        self._ensure_open()
+        adapter = ModelExecutorAdapter(
+            contract,
+            backend,
+            executor_id=executor_id,
+        )
+        return adapter.attach(
+            graph,
+            self.executors,
+            node_id=node_id,
+            provenance=provenance,
+            resources=resources,
+        )
+
+    def register_input_modality(
+        self,
+        modality: str,
+        adapter_id: str,
+        handler: Callable[..., Any],
+        *,
+        replace: bool = False,
+    ) -> None:
+        self._ensure_open()
+        self.modality_adapters.register_input(
+            modality, adapter_id, handler, replace=replace
+        )
+
+    def register_output_modality(
+        self,
+        modality: str,
+        adapter_id: str,
+        handler: Callable[..., Any],
+        *,
+        replace: bool = False,
+    ) -> None:
+        self._ensure_open()
+        self.modality_adapters.register_output(
+            modality, adapter_id, handler, replace=replace
+        )
+
+    def register_trainer(
+        self,
+        trainer_id: str,
+        handler: TrainerCallable,
+        *,
+        replace: bool = False,
+    ) -> None:
+        self._ensure_open()
+        self.learning.register_trainer(trainer_id, handler, replace=replace)
+
+    def register_evaluator(
+        self,
+        evaluator_id: str,
+        handler: EvaluatorCallable,
+        *,
+        replace: bool = False,
+    ) -> None:
+        self._ensure_open()
+        self.learning.register_evaluator(evaluator_id, handler, replace=replace)
+
+    def handle(
+        self,
+        task: HELTask,
+        *,
+        lease_seconds: int = 300,
+        execution_budget: ExecutionBudget | None = None,
+        **controller_options: Any,
+    ) -> HELServiceResponse:
+        self._ensure_open()
+        return self.service.handle(
+            task,
+            lease_seconds=lease_seconds,
+            execution_budget=execution_budget,
+            **controller_options,
+        )
+
+    def provider_inventory(self) -> dict[str, Any]:
+        return {
+            "data_providers": list(self.data_providers.provider_ids()),
+            "modality_adapters": self.modality_adapters.describe(),
+            "executor_ids": sorted(self.executors._executors.keys()),
+        }
+
+    def _ensure_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("HELRuntime is closed")
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self.builtin_providers.close()
+        self._closed = True
+
+    def __enter__(self) -> "HELRuntime":
+        self._ensure_open()
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+
+__all__ = ["HELRuntime"]
