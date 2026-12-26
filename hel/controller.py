@@ -528,6 +528,19 @@ class HELController:
                     critic_feedback=steps[-1].feedback if steps else "No reflection step produced",
                     quality_score=final_quality,
                     source_refs=improvement_sources,
+                    execution_trace=(
+                        [
+                            event.to_dict()
+                            for event in (
+                                list(steps[-1].reasoning.trace)
+                                + (
+                                    list(steps[-1].critic.trace)
+                                    if steps[-1].critic is not None else []
+                                )
+                            )[-128:]
+                        ]
+                        if steps else []
+                    ),
                 )
                 improvement_signal_id = failure_signal.signal_id
             except ImprovementPlannerError:
