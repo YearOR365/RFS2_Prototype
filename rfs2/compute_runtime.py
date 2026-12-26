@@ -82,6 +82,13 @@ class ExecutionContext:
     def release(self, amount: int) -> None:
         self.reserved_memory_bytes = max(0, self.reserved_memory_bytes - amount)
 
+    def check_deadline(self) -> None:
+        elapsed_ms = (time.monotonic() - self.started_at) * 1000.0
+        if elapsed_ms > self.budget.max_wall_time_ms:
+            raise ExecutionBudgetExceeded("Maximum execution wall time exceeded")
+        if self.cancellation_check is not None and self.cancellation_check():
+            raise ComputeRuntimeError("Execution was cancelled")
+
 
 @dataclass(frozen=True)
 class ComputeRequest:
@@ -235,6 +242,7 @@ class ComputeGraphRuntime:
             cancellation_check=cancellation_check,
         )
         output = self._run_node(graph, entry_node_id, inputs, context, routing_request, depth=0)
+        context.check_deadline()
         elapsed_ms = (time.monotonic() - context.started_at) * 1000.0
         return ComputeExecutionResult(
             entry_node_id=entry_node_id,
