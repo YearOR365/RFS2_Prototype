@@ -453,6 +453,19 @@ class AgentCatalog:
                 and self._active.get(agent_id) == version
             )
 
+    def is_runnable(self, agent_id: str, version: str, *, pinned: bool = False) -> bool:
+        """Check active publication, or a retained validated version pinned by a serving generation."""
+        with self._lock:
+            item = self._agents.get((agent_id, version))
+            if item is None:
+                return False
+            if item.status == "published" and self._active.get(agent_id) == version:
+                return True
+            if not pinned or item.status != "deprecated" or not item.validation_evidence:
+                return False
+            gates = item.validation_evidence.get("gates", {})
+            return all(gates.get(gate) is True for gate in _REQUIRED_GATES)
+
     def list_agents(self, *, status: str | None = None) -> list[AgentVersion]:
         with self._lock:
             items = list(self._agents.values())
