@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import threading
 import time
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
@@ -39,6 +40,30 @@ class ExecutionBudget:
                 raise ValueError(f"{name} must be a positive integer")
 
 
+@dataclass(frozen=True)
+class ExecutionTraceEvent:
+    sequence: int
+    request_id: str
+    event_type: str
+    timestamp: str
+    node_id: str | None = None
+    depth: int | None = None
+    elapsed_ms: float | None = None
+    details: Mapping[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "sequence": self.sequence,
+            "request_id": self.request_id,
+            "event_type": self.event_type,
+            "timestamp": self.timestamp,
+            "node_id": self.node_id,
+            "depth": self.depth,
+            "elapsed_ms": self.elapsed_ms,
+            "details": dict(self.details),
+        }
+
+
 @dataclass
 class ExecutionContext:
     budget: ExecutionBudget
@@ -53,9 +78,33 @@ class ExecutionContext:
     active_nodes: set[str] = field(default_factory=set)
     outputs: dict[str, Any] = field(default_factory=dict)
     route_decisions: list[RoutingDecision] = field(default_factory=list)
+    trace: list[ExecutionTraceEvent] = field(default_factory=list)
     calls: int = 0
     reserved_memory_bytes: int = 0
     peak_reserved_memory_bytes: int = 0
+
+    def record_event(
+        self,
+        event_type: str,
+        *,
+        node_id: str | None = None,
+        depth: int | None = None,
+        elapsed_ms: float | None = None,
+        details: Mapping[str, Any] | None = None,
+    ) -> ExecutionTraceEvent:
+        safe_details = dict(details or {})
+        event = ExecutionTraceEvent(
+            sequence=len(self.trace) + 1,
+            request_id=self.request_id,
+            event_type=event_type,
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            node_id=node_id,
+            depth=depth,
+            elapsed_ms=elapsed_ms,
+            details=safe_details,
+        )
+        self.trace.append(event)
+        return event
 
     def check(self, depth: int, *, starting_node: bool = True) -> None:
         if depth > self.budget.max_depth:
@@ -116,6 +165,7 @@ class ComputeExecutionResult:
     output: Any
     node_outputs: Mapping[str, Any]
     route_decisions: tuple[RoutingDecision, ...]
+    trace: tuple[ExecutionTraceEvent, ...]
     metrics: Mapping[str, Any]
 
 
@@ -313,7 +363,34 @@ class ComputeGraphRuntime:
             required_capabilities=frozenset(required_capabilities),
             services=dict(request_services or {}),
         )
-        output = self._run_node(graph, entry_node_id, inputs, context, routing_request, depth=0)
+        context.record_event(
+            "request_started",
+            node_id=entry_node_id,
+            details={
+                "family_id": graph.family_id,
+                "graph_revision": graph.revision,
+                "max_nodes": context.budget.max_nodes,
+                "max_depth": context.budget.max_depth,
+                "max_calls": context.budget.max_calls,
+                "max_wall_time_ms": context.budget.max_wall_time_ms,
+                "max_estimated_memory_bytes": context.budget.max_estimated_memory_bytes,
+            },
+        )
+        try:
+            output = self._run_node(
+                graph, entry_node_id, inputs, context, routing_request, depth=0
+            )
+        except Exception as exc:
+            context.record_event(
+                "request_failed",
+                node_id=entry_node_id,
+                elapsed_ms=(time.monotonic() - context.started_at) * 1000.0,
+                details={
+                    "error_type": type(exc).__name__,
+                    "error": str(exc)[:512],
+                },
+            )
+            raise
         context.check_deadline()
         elapsed_ms = (time.monotonic() - context.started_at) * 1000.0
         return ComputeExecutionResult(
@@ -321,6 +398,7 @@ class ComputeGraphRuntime:
             output=output,
             node_outputs=dict(context.outputs),
             route_decisions=tuple(context.route_decisions),
+            trace=tuple(context.trace),
             metrics={
                 "request_id": request_id,
                 "executed_node_count": len(context.executed_nodes),
