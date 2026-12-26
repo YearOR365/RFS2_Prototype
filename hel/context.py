@@ -52,6 +52,7 @@ def _jsonable(value: Any, path: str = "value", depth: int = 0) -> None:
 class ContextSegment:
     segment_id: str
     owner_scope: str
+    source_id: str
     segment_kind: str
     data_ref: Mapping[str, Any]
     tokenizer_id: str
@@ -74,6 +75,7 @@ class ContextSegment:
         return {
             "segment_id": self.segment_id,
             "owner_scope": self.owner_scope,
+            "source_id": self.source_id,
             "segment_kind": self.segment_kind,
             "data_ref": dict(self.data_ref),
             "tokenizer_id": self.tokenizer_id,
@@ -137,6 +139,7 @@ class ContextCatalog:
         segment_id: str,
         *,
         owner_scope: str,
+        source_id: str,
         segment_kind: str,
         data_ref: Mapping[str, Any],
         tokenizer_id: str,
@@ -152,6 +155,7 @@ class ContextCatalog:
     ) -> ContextSegment:
         segment_id = _text(segment_id, "segment_id", 128)
         owner_scope = _text(owner_scope, "owner_scope", 256)
+        source_id = _text(source_id, "source_id", 512)
         segment_kind = _text(segment_kind, "segment_kind", 64)
         tokenizer_id = _text(tokenizer_id, "tokenizer_id", 256)
         tokenizer_version = _text(tokenizer_version, "tokenizer_version", 128)
@@ -173,6 +177,7 @@ class ContextCatalog:
         segment = ContextSegment(
             segment_id=segment_id,
             owner_scope=owner_scope,
+            source_id=source_id,
             segment_kind=segment_kind,
             data_ref=clean_ref,
             tokenizer_id=tokenizer_id,
@@ -234,20 +239,23 @@ class ContextCatalog:
                 if item.owner_scope == owner_scope
                 and item.tokenizer_id == tokenizer_id
                 and item.tokenizer_version == tokenizer_version
-                and all_tags.issubset(item.tags)
-                and (not any_tags or bool(any_tags.intersection(item.tags)))
             ]
             by_id = {item.segment_id: item for item in scoped}
             missing = [item for item in required if item not in by_id]
             if missing:
                 raise ContextError("Required context segments are unavailable: " + ", ".join(missing))
             required_segments = [by_id[item] for item in required]
+            optional_scoped = [
+                item for item in scoped
+                if all_tags.issubset(item.tags)
+                and (not any_tags or bool(any_tags.intersection(item.tags)))
+            ]
             required_tokens = sum(item.token_count for item in required_segments)
             if required_tokens > token_budget:
                 raise ContextError("Required context segments exceed the token budget")
             if len(required_segments) > limit:
                 raise ContextError("Required context segments exceed the segment-count limit")
-            optional = [item for item in scoped if item.segment_id not in set(required)]
+            optional = [item for item in optional_scoped if item.segment_id not in set(required)]
             optional.sort(key=lambda item: (item.created_at, item.segment_id), reverse=True)
             optional.sort(key=lambda item: item.priority, reverse=True)
             selected = list(required_segments)
@@ -258,7 +266,7 @@ class ContextCatalog:
                 if item.token_count <= remaining:
                     selected.append(item)
                     remaining -= item.token_count
-            selected.sort(key=lambda item: (item.token_start, item.created_at, item.segment_id))
+            selected.sort(key=lambda item: (item.source_id, item.token_start, item.created_at, item.segment_id))
             selected_ids = {item.segment_id for item in selected}
             omitted = tuple(sorted(item.segment_id for item in scoped if item.segment_id not in selected_ids))
             return ContextPack(
@@ -276,6 +284,7 @@ class ContextCatalog:
         source_segment_ids: Iterable[str],
         *,
         new_segment_id: str,
+        source_id: str,
         data_ref: Mapping[str, Any],
         content_sha256: str,
         summary: str,
@@ -312,6 +321,7 @@ class ContextCatalog:
         return self.add(
             new_segment_id,
             owner_scope=first.owner_scope,
+            source_id=source_id,
             segment_kind="summary",
             data_ref=data_ref,
             tokenizer_id=first.tokenizer_id,
@@ -330,7 +340,7 @@ class ContextCatalog:
         with self._lock:
             return sorted(
                 (item for item in self._segments.values() if item.owner_scope == owner_scope),
-                key=lambda item: (item.token_start, item.created_at, item.segment_id),
+                key=lambda item: (item.source_id, item.token_start, item.created_at, item.segment_id),
             )
 
 
