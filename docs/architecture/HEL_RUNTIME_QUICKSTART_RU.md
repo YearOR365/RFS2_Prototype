@@ -135,7 +135,7 @@ from rfs2.learning_pipeline import SkillTrainingSpec
 runtime.register_trainer("reasoning-trainer-v1", trusted_trainer)
 runtime.register_evaluator("reasoning-evaluator-v1", trusted_evaluator)
 
-runtime.learning.create_candidate(
+runtime.create_agent_candidate(
     SkillTrainingSpec(
         skill_id="reasoning",
         version="1",
@@ -215,7 +215,7 @@ runtime.publish_graph_revision("hel-core", "r1")
 Новая версия агента не редактирует опубликованный артефакт. Она создаётся как новый immutable key agent_id@version, оценивается на независимом наборе, а затем публикуется отдельной командой.
 
 ~~~python
-runtime.learning.create_candidate(
+runtime.create_agent_candidate(
     SkillTrainingSpec(
         skill_id="reasoning",
         version="2",
@@ -283,8 +283,7 @@ proposal = runtime.propose_skill_gap(
 )
 
 if proposal is not None:
-    candidate = runtime.improvement_planner.create_candidate(
-        runtime.learning,
+    candidate = runtime.create_agent_candidate_from_proposal(
         proposal,
         version="1",
         trainer_id="reasoning-specialist-trainer-v1",
