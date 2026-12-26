@@ -73,6 +73,20 @@ class ModelContract:
             json.dumps(dict(self.metadata), ensure_ascii=False, sort_keys=True, allow_nan=False)
         except (TypeError, ValueError) as exc:
             raise ModelAdapterError("Model contract metadata must be JSON serializable") from exc
+        cache_contract = self.kv_cache_compatibility
+        if cache_contract is not None:
+            required_cache_identity = {
+                "model_id": self.model_id,
+                "model_version": self.model_version,
+                "architecture": self.architecture,
+                "tokenizer_id": self.tokenizer_id,
+                "tokenizer_version": self.tokenizer_version,
+            }
+            for field_name, expected_value in required_cache_identity.items():
+                if getattr(cache_contract, field_name, None) != expected_value:
+                    raise ModelAdapterError(
+                        f"KV-cache compatibility {field_name} does not match ModelContract"
+                    )
         if (
             isinstance(self.max_context_tokens, bool)
             or not isinstance(self.max_context_tokens, int)
