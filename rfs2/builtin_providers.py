@@ -1,8 +1,10 @@
 """Convenience bundle for registering built-in RFS2 data providers."""
 from __future__ import annotations
 
-from typing import Any
+from pathlib import Path
+from typing import Any, Iterable
 
+from .blob_provider import AllowlistedBlobProvider
 from .family_providers import (
     RFS2ArchiveDataProvider,
     RFS2FamilyXORDataProvider,
@@ -11,13 +13,15 @@ from .family_providers import (
 
 
 class BuiltInFamilyProviders:
-    """Owns the reader pools installed into a DataProviderRegistry."""
+    """Owns archive and optional local-blob readers installed in a registry."""
 
     def __init__(
         self,
         *,
         rfsrf_verify_footer: bool = True,
         rfsrf_cache_bytes: int = 64 * 1024 * 1024,
+        blob_roots: Iterable[str | Path] | None = None,
+        max_blob_bytes: int = 1024 * 1024 * 1024,
     ) -> None:
         self.rfsrf = RFSRFDataProvider(
             verify_footer=rfsrf_verify_footer,
@@ -25,15 +29,21 @@ class BuiltInFamilyProviders:
         )
         self.rfs2 = RFS2ArchiveDataProvider()
         self.rfs2_family_xor = RFS2FamilyXORDataProvider()
+        self.blob = (
+            AllowlistedBlobProvider(list(blob_roots), max_blob_bytes=max_blob_bytes)
+            if blob_roots is not None else None
+        )
         self._installed = False
 
     def register(self, registry: Any, *, replace: bool = False) -> Any:
-        """Register provider ids rfsrf, rfs2 and rfs2_family_xor."""
+        """Register rfsrf, rfs2, rfs2_family_xor and optional blob providers."""
         if self._installed:
             raise RuntimeError("Built-in Family providers are already installed")
         registry.register("rfsrf", self.rfsrf.read, replace=replace)
         registry.register("rfs2", self.rfs2.read, replace=replace)
         registry.register("rfs2_family_xor", self.rfs2_family_xor.read, replace=replace)
+        if self.blob is not None:
+            registry.register("blob", self.blob.read, self.blob.write, replace=replace)
         self._installed = True
         return registry
 
