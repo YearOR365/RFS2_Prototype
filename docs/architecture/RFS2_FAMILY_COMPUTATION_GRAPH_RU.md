@@ -205,6 +205,7 @@ graph.save("hel.family-graph.json")
 | Файл | Ответственность |
 |---|---|
 | rfs2/family_graph.py | Типизированные узлы/связи, lineage, ревизии, JSON envelope, SHA-256, атомарное сохранение |
+| rfs2/family_catalog.py | Immutable revisions per family, parent-lineage validation, validation gates, active head, publication/deprecation/rollback |
 | rfs2/agent_registry.py | Версии агентов, validation evidence, публикация, deprecation и rollback |
 | rfs2/moe.py | Детерминированная маршрутизация по capabilities/quality/resources |
 | rfs2/compute_runtime.py | Исполнитель графа, registry, data providers, budgets и request context |
