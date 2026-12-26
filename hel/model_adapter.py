@@ -59,7 +59,11 @@ class ModelContract:
             raise ModelAdapterError("Model contract has no supported input modalities")
         if not self.output_modalities or not self.output_modalities.issubset(allowed_modalities):
             raise ModelAdapterError("Model contract has no supported output modalities")
-        if isinstance(self.max_context_tokens, bool) or self.max_context_tokens < 0:
+        if (
+            isinstance(self.max_context_tokens, bool)
+            or not isinstance(self.max_context_tokens, int)
+            or self.max_context_tokens < 0
+        ):
             raise ModelAdapterError("max_context_tokens must be a non-negative integer")
         if not self.tensor_bindings:
             raise ModelAdapterError("Model contract must bind at least one tensor")
@@ -126,6 +130,8 @@ class ModelExecutorAdapter:
     ) -> str:
         if node_id in graph.nodes:
             raise ModelAdapterError(f"Model executor node already exists: {node_id}")
+        if registry.contains(self.executor_id):
+            raise ModelAdapterError(f"Executor id is already registered: {self.executor_id}")
         bindings: dict[str, TensorBinding] = {}
         for binding in self.contract.tensor_bindings:
             data_node = graph.nodes.get(binding.data_node_id)
