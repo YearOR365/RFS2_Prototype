@@ -62,6 +62,7 @@ class ServingGeneration:
     model_contract_sha256: str
     agent_versions: Mapping[str, str]
     route_policy_id: str
+    route_policy_sha256: str
     input_modalities: tuple[str, ...]
     output_modalities: tuple[str, ...]
     status: str
@@ -82,6 +83,7 @@ class ServingGeneration:
             "model_contract_sha256": self.model_contract_sha256,
             "agent_versions": dict(self.agent_versions),
             "route_policy_id": self.route_policy_id,
+            "route_policy_sha256": self.route_policy_sha256,
             "input_modalities": list(self.input_modalities),
             "output_modalities": list(self.output_modalities),
             "status": self.status,
@@ -136,6 +138,7 @@ class HELServingRegistry:
         model_contract_sha256: str,
         agent_versions: Mapping[str, str],
         route_policy_id: str,
+        route_policy_sha256: str,
         input_modalities: tuple[str, ...],
         output_modalities: tuple[str, ...],
         provenance: Mapping[str, Any],
@@ -147,6 +150,7 @@ class HELServingRegistry:
         model_id = _text(model_id, "model_id", 256)
         model_version = _text(model_version, "model_version", 128)
         route_policy_id = _text(route_policy_id, "route_policy_id", 256)
+        route_policy_sha256 = _hash(route_policy_sha256, "route_policy_sha256")
         graph_sha256 = _hash(graph_sha256, "graph_sha256")
         model_contract_sha256 = _hash(model_contract_sha256, "model_contract_sha256")
         if not input_modalities or not output_modalities:
@@ -173,6 +177,7 @@ class HELServingRegistry:
             model_contract_sha256=model_contract_sha256,
             agent_versions=clean_agents,
             route_policy_id=route_policy_id,
+            route_policy_sha256=route_policy_sha256,
             input_modalities=tuple(sorted(set(input_modalities))),
             output_modalities=tuple(sorted(set(output_modalities))),
             status="candidate",
