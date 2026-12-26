@@ -256,12 +256,13 @@ class HELRuntime:
         *,
         include_working_memory: bool = False,
     ) -> dict[str, Any]:
-        self._ensure_open()
-        if self.state_dir is None:
-            raise RuntimeError("HELRuntime was created without state_dir")
-        return self._save_persistent_state(
-            include_working_memory=include_working_memory
-        )
+        with self._deployment_lock:
+            self._ensure_open()
+            if self.state_dir is None:
+                raise RuntimeError("HELRuntime was created without state_dir")
+            return self._save_persistent_state(
+                include_working_memory=include_working_memory
+            )
 
     def _validate_serving_generation_inputs(self, generation: Any) -> None:
         active_graph = self.family_graph_catalog.active_revision(generation.family_id)
@@ -410,8 +411,9 @@ class HELRuntime:
         *,
         replace: bool = False,
     ) -> None:
-        self._ensure_open()
-        self.executors.register(executor_id, handler, replace=replace)
+        with self._deployment_lock:
+            self._ensure_open()
+            self.executors.register(executor_id, handler, replace=replace)
 
     def modality_adapter_manifest(
         self,
@@ -461,51 +463,52 @@ class HELRuntime:
         provenance: Mapping[str, Any] | None = None,
         resources: Mapping[str, Any] | None = None,
     ) -> str:
-        self._ensure_open()
-        adapter_manifest = self.modality_adapter_manifest(
-            contract.input_modalities,
-            contract.output_modalities,
-        )
-        adapter_manifest_sha256 = hashlib.sha256(
-            json.dumps(
-                adapter_manifest,
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
-                allow_nan=False,
-            ).encode("utf-8")
-        ).hexdigest()
-        declared_manifest = contract.metadata.get("modality_adapter_manifest")
-        if declared_manifest is not None and declared_manifest != adapter_manifest:
-            raise ValueError("ModelContract modality adapter manifest differs from registered adapters")
-        if (
-            contract.kv_cache_compatibility is not None
-            and contract.kv_cache_compatibility.adapter_set_sha256 != adapter_manifest_sha256
-        ):
-            raise ValueError("KV-cache adapter_set_sha256 does not match registered modality adapters")
-        pinned_contract = replace(
-            contract,
-            metadata={
-                **dict(contract.metadata),
-                "modality_adapter_manifest": adapter_manifest,
-                "modality_adapter_set_sha256": adapter_manifest_sha256,
-            },
-        )
-        adapter = ModelExecutorAdapter(
-            pinned_contract,
-            backend,
-            executor_id=executor_id,
-            tokenizer_registry=self.tokenizers,
-        )
-        node = adapter.attach(
-            graph,
-            self.executors,
-            node_id=node_id,
-            provenance=provenance,
-            resources=resources,
-        )
-        self.modality_adapters.freeze()
-        return node
+        with self._deployment_lock:
+            self._ensure_open()
+            adapter_manifest = self.modality_adapter_manifest(
+                contract.input_modalities,
+                contract.output_modalities,
+            )
+            adapter_manifest_sha256 = hashlib.sha256(
+                json.dumps(
+                    adapter_manifest,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                ).encode("utf-8")
+            ).hexdigest()
+            declared_manifest = contract.metadata.get("modality_adapter_manifest")
+            if declared_manifest is not None and declared_manifest != adapter_manifest:
+                raise ValueError("ModelContract modality adapter manifest differs from registered adapters")
+            if (
+                contract.kv_cache_compatibility is not None
+                and contract.kv_cache_compatibility.adapter_set_sha256 != adapter_manifest_sha256
+            ):
+                raise ValueError("KV-cache adapter_set_sha256 does not match registered modality adapters")
+            pinned_contract = replace(
+                contract,
+                metadata={
+                    **dict(contract.metadata),
+                    "modality_adapter_manifest": adapter_manifest,
+                    "modality_adapter_set_sha256": adapter_manifest_sha256,
+                },
+            )
+            adapter = ModelExecutorAdapter(
+                pinned_contract,
+                backend,
+                executor_id=executor_id,
+                tokenizer_registry=self.tokenizers,
+            )
+            node = adapter.attach(
+                graph,
+                self.executors,
+                node_id=node_id,
+                provenance=provenance,
+                resources=resources,
+            )
+            self.modality_adapters.freeze()
+            return node
 
     def register_tokenizer(
         self,
@@ -515,11 +518,12 @@ class HELRuntime:
         *,
         vocab_size: int,
     ) -> None:
-        self._ensure_open()
-        self.tokenizers.register(
-            tokenizer_id, version, backend,
-            vocab_size=vocab_size,
-        )
+        with self._deployment_lock:
+            self._ensure_open()
+            self.tokenizers.register(
+                tokenizer_id, version, backend,
+                vocab_size=vocab_size,
+            )
 
     def register_input_modality(
         self,
@@ -529,10 +533,11 @@ class HELRuntime:
         *,
         replace: bool = False,
     ) -> None:
-        self._ensure_open()
-        self.modality_adapters.register_input(
-            modality, adapter_id, handler, replace=replace
-        )
+        with self._deployment_lock:
+            self._ensure_open()
+            self.modality_adapters.register_input(
+                modality, adapter_id, handler, replace=replace
+            )
 
     def register_output_modality(
         self,
@@ -542,10 +547,11 @@ class HELRuntime:
         *,
         replace: bool = False,
     ) -> None:
-        self._ensure_open()
-        self.modality_adapters.register_output(
-            modality, adapter_id, handler, replace=replace
-        )
+        with self._deployment_lock:
+            self._ensure_open()
+            self.modality_adapters.register_output(
+                modality, adapter_id, handler, replace=replace
+            )
 
     def register_trainer(
         self,
@@ -554,8 +560,9 @@ class HELRuntime:
         *,
         replace: bool = False,
     ) -> None:
-        self._ensure_open()
-        self.learning.register_trainer(trainer_id, handler, replace=replace)
+        with self._deployment_lock:
+            self._ensure_open()
+            self.learning.register_trainer(trainer_id, handler, replace=replace)
 
     def register_evaluator(
         self,
@@ -564,8 +571,9 @@ class HELRuntime:
         *,
         replace: bool = False,
     ) -> None:
-        self._ensure_open()
-        self.learning.register_evaluator(evaluator_id, handler, replace=replace)
+        with self._deployment_lock:
+            self._ensure_open()
+            self.learning.register_evaluator(evaluator_id, handler, replace=replace)
 
     def handle(
         self,
