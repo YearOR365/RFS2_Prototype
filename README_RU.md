@@ -54,6 +54,18 @@
 - Workflow definitions имеются, но commit без опубликованных workflow runs/status checks нельзя обозначать как CI PASS.
 - Два исторических Windows download launchers и PowerShell runner пока используют анонимные raw/codeload URL; перед переводом репозитория в Private их нужно заменить на загрузку через GitHub API с пользовательским токеном/GitHub CLI. W16.10 source-intake workflow уже использует authenticated Contents API.
 
+## HEL + RFS2 Family Compute — feature branch
+
+В feature-ветке `feature/rfs2-family-compute-graph-2026-12-26` добавлен отдельный слой HEL/RFS2 поверх текущего archive/runtime ядра. Это **implementation baseline и интеграционные контракты**, а не заявление о production-ready нейронном backend-е или distributed serving.
+
+- [RFS2 Family Data + Compute Graph](docs/architecture/RFS2_FAMILY_COMPUTATION_GRAPH_RU.md) — типизированный family graph, agent lifecycle, MoE routing и compute runtime.
+- [Implementation Status](docs/architecture/RFS2_FAMILY_COMPUTATION_GRAPH_IMPLEMENTATION_STATUS_RU.md) — фактический состав модулей и оставшиеся integration gaps.
+- [HEL Runtime Quickstart](docs/architecture/HEL_RUNTIME_QUICKSTART_RU.md) — единая сборка через `HELRuntime`, модельный контракт, token/context flow и serving activation.
+- [HEL Runtime Integration](docs/architecture/HEL_RUNTIME_INTEGRATION_RU.md) — model executor, modalities, memory и KV-cache contracts.
+- [HEL Serving Lifecycle](docs/architecture/HEL_SERVING_LIFECYCLE_RU.md) — generation pinning, drain и rollback.
+
+Новая реализация разделяет Data Graph (`SPLIT/LEAF/XOR/REF` и data lineage) и Compute Graph (agents/experts/routers/executors). Реальные веса/нейронный backend, learned MoE, мультимодальные encoder/decoder модели, обучение/evaluation algorithms и distributed serving остаются подключаемыми или последующими слоями. В этой ветке тесты не добавлялись и не запускались.
+
 ## Охват RFS2 и форматы
 
 Полная гипотеза включает веса моделей, токены, иерархический контекст, KV-cache/вычислительные состояния и операции над компактным представлением. Текущая реализация сосредоточена прежде всего на модельных весах и Archive/Family/Reader/Runtime; остальные домены — исследовательские этапы.
