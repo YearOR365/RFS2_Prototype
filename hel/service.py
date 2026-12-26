@@ -175,6 +175,31 @@ class HELService:
                 raise HELServiceError(f"{label} entrypoint is not a compute node in the pinned graph: {node_id}")
 
     @staticmethod
+    def _validate_reasoning_route_reachability(
+        graph: FamilyGraph,
+        reasoning_entry: str,
+        router_node_ids: set[str],
+    ) -> None:
+        pending = [reasoning_entry]
+        visited: set[str] = set()
+        control_types = {"DEPENDS_ON", "CALLS", "HANDOFF_TO"}
+        while pending:
+            node_id = pending.pop()
+            if node_id in visited:
+                continue
+            visited.add(node_id)
+            if node_id in router_node_ids:
+                return
+            pending.extend(
+                edge.target
+                for edge in graph.edges_from(node_id, control_types)
+                if edge.target not in visited
+            )
+        raise HELServiceError(
+            "Reasoning entrypoint cannot reach a router using the serving route policy"
+        )
+
+    @staticmethod
     def _entrypoints(generation: ServingGeneration) -> tuple[str, str | None]:
         entrypoints = generation.provenance.get("entrypoints")
         if not isinstance(entrypoints, dict):
@@ -216,6 +241,14 @@ class HELService:
             self._validate_generation_graph_contract(graph, generation)
             reasoning_entry, critic_entry = self._entrypoints(generation)
             self._validate_entrypoints(graph, reasoning_entry, critic_entry)
+            matching_routers = {
+                node.node_id for node in graph.nodes.values()
+                if node.node_type == "router"
+                and node.spec.get("policy_id") == generation.route_policy_id
+            }
+            self._validate_reasoning_route_reachability(
+                graph, reasoning_entry, matching_routers
+            )
             result = self.controller.process(
                 graph,
                 task,
