@@ -160,6 +160,8 @@ class HELMemoryCatalog:
             raise MemoryCatalogError("Memory provenance must not be empty")
         _jsonable(clean_provenance, "provenance")
         clean_tags = tuple(sorted(set(_text(tag, "tag", 128) for tag in tags)))
+        if kind == "working" and ttl_seconds is None:
+            raise MemoryCatalogError("Working memory requires an explicit TTL")
         if ttl_seconds is not None:
             if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) or ttl_seconds <= 0:
                 raise MemoryCatalogError("ttl_seconds must be a positive integer")
@@ -326,11 +328,15 @@ class HELMemoryCatalog:
             record = MemoryRecord.from_dict(raw)
             if record.kind not in _MEMORY_KINDS or record.record_id in catalog._records:
                 raise MemoryCatalogError("Invalid or duplicate memory record")
+            if not _ID_RE.fullmatch(record.record_id):
+                raise MemoryCatalogError("Invalid memory record id")
+            _text(record.owner_scope, "owner_scope")
+            _text(record.summary, "summary")
             catalog._validate_ref(record.data_ref, "data_ref")
             for ref in record.source_refs:
                 catalog._validate_ref(ref, "source_ref")
             _jsonable(record.provenance, "provenance")
-            if not 0 <= record.confidence <= 1:
+            if not math_isfinite_score(record.confidence):
                 raise MemoryCatalogError("Invalid memory confidence")
             if record.kind == "working" and record.expires_at is None:
                 raise MemoryCatalogError("Persisted working memory must have an expiry")
@@ -372,6 +378,16 @@ class HELMemoryCatalog:
             return cls.from_dict(json.loads(source.read_text(encoding="utf-8")))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise MemoryCatalogError("Memory catalog is not valid UTF-8 JSON") from exc
+
+
+def math_isfinite_score(value: Any) -> bool:
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and value == value
+        and value not in (float("inf"), float("-inf"))
+        and 0 <= value <= 1
+    )
 
 
 __all__ = ["HELMemoryCatalog", "MemoryCatalogError", "MemoryRecord"]
