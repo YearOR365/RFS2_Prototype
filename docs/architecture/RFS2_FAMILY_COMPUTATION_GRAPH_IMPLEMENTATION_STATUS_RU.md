@@ -18,11 +18,11 @@ This document supersedes the earlier next-boundary wording in RFS2_FAMILY_COMPUT
 | rfs2/agent_registry.py | Immutable agent versions, provenance, validation evidence, publish/deprecate/reject/rollback lifecycle; atomic JSON persistence. |
 | rfs2/agent_graph.py | Adds an active published agent as an expert node in a new Family Graph revision and attaches explicit ROUTES_TO edges. |
 | rfs2/moe.py | Deterministic capability/quality/latency/memory/cost/reliability router with hard eligibility filters and top-k selection. |
-| rfs2/compute_runtime.py | Explicit executor/provider registries; graph execution; declared read/write edges; agent publication check; node/depth/call/time/estimated-memory budgets; cancellation hook. |
+| rfs2/compute_runtime.py | Explicit executor/provider registries; graph execution; declared read/write edges; agent publication check; node/depth/call/time/estimated-memory budgets; cancellation hook; bounded metadata-only node/data/route/failure execution trace. |
 | rfs2/hel_memory.py | Reference-only working/episodic/semantic/skill memory catalog; owner scopes; provenance; explicit promotion; working-memory TTL; atomic persistence. |
 | rfs2/learning_pipeline.py | Provenance/license-purpose gated training; separate held-out evaluation sources with disjoint IDs and content SHA-256; six required validation gates; candidate creation without automatic publication. |
 | hel/controller.py | Request-scoped HEL controller with bounded reasoning → critic → refine cycles over acyclic graph entrypoints; memory recall; optional explicit episodic output reference. |
-| hel/improvement.py | Owner-scoped failure ledger; aggregates repeated capability failures into SkillProposal; generates SkillTrainingSpec for explicit trainer/evaluator callbacks; never trains or publishes automatically. |
+| hel/improvement.py | Owner-scoped failure ledger; stores compact critic/quality/source refs plus the last 128 metadata-only execution trace events; aggregates repeated capability failures into SkillProposal; never trains or publishes automatically. |
 | rfs2/__init__.py, hel/__init__.py | Lazy public RFS2 exports and HEL package entry point. |
 
 ## 2. Data providers and reference contracts
