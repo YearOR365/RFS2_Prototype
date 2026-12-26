@@ -164,3 +164,20 @@ docs/
 7. После этого расширять систему на token/context/KV domains и native compressed operations.
 
 См. [Research Vision](RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md) и [Master Roadmap](../roadmap/RFS2_MASTER_ROADMAP_RU.md).
+
+## 11. Дополнение feature-ветки: HEL + Family Compute Graph (2026-12-26)
+
+Разделы 1–10 выше фиксируют аудит базовой ветки `main` на 2026-12-20 и не переписываются задним числом. В отдельной ветке `feature/rfs2-family-compute-graph-2026-12-26` появился интеграционный слой HEL/RFS2 со следующими модулями:
+
+- `rfs2/family_graph.py` — версионируемый типизированный sidecar Family Graph с отдельными data-lineage и compute/control DAGs.
+- `rfs2/family_providers.py`, `blob_provider.py`, `builtin_providers.py` — lazy providers для `.rfsrf`, `.rfs2`, `RFS2-FAMILY-XOR` и allowlisted blob refs.
+- `rfs2/agent_registry.py`, `agent_graph.py`, `learning_pipeline.py` — candidate/validation/publish lifecycle, independent held-out sources, rollback и binding published experts в новую графовую ревизию.
+- `rfs2/moe.py`, `compute_runtime.py` — deterministic budget-aware routing, explicit executor registry, request budgets, typed reads/writes и request-pinned agent versions.
+- `rfs2/hel_memory.py`, `hel/context.py`, `hel/tokenizers.py`, `hel/kv_cache.py` — раздельная память, source-aware token context, tokenizer identity и compatibility-bound KV-cache leases.
+- `hel/model_adapter.py`, `modalities.py`, `controller.py`, `serving.py`, `service.py`, `runtime.py` — model/tensor binding, modality contracts, bounded reflection, generation pinning и единая app facade `HELRuntime`.
+
+Новая архитектура принципиально разделяет физический Data Graph восстановления (`SPLIT/LEAF/XOR/REF`) и Compute Graph агентов/операций/MoE/executors. Они связаны family/revision/provenance contracts, но не используют один и тот же набор edge semantics.
+
+Полный список реализации и gaps: [RFS2 Family Compute Implementation Status](RFS2_FAMILY_COMPUTATION_GRAPH_IMPLEMENTATION_STATUS_RU.md). Сквозной запуск: [HEL Runtime Quickstart](HEL_RUNTIME_QUICKSTART_RU.md). Serving lifecycle: [HEL Serving Lifecycle](HEL_SERVING_LIFECYCLE_RU.md).
+
+**Границы:** фактический neural backend и model weights, tokenizer vocabulary/алгоритм, image/audio/video encoders/decoders, learned MoE, training/evaluation jobs и distributed multi-process serving не поставляются этой feature-веткой. `AgentCatalog`, `KVCacheCatalog` и `HELServingRegistry` остаются process-local; `state_dir` сохраняет agent/memory/context catalogs. Тесты в этом implementation pass не добавлялись и не запускались.
