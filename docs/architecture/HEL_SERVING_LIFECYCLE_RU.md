@@ -37,9 +37,11 @@ HELService.handle() performs the following for each request:
 4. Verify all pinned agent versions are active or are retained, previously validated versions.
 5. Resolve graph_uri under configured allowlisted graph roots.
 6. Verify graph file SHA-256, load the Family Graph and check family_id/revision.
-7. Verify the graph contains the exact model executor contract, route policy and all pinned agent versions.
-8. Execute HEL reasoning and critic entrypoints with the pinned agent_version_pins.
-9. Release the serving lease in a finally block.
+7. Verify the graph contains the exact model executor contract, including modality-adapter manifest and KV-cache fingerprint, and a router matching the route policy.
+8. Verify the reasoning entrypoint can reach that router through control dependencies.
+9. Verify every pinned agent node has the expected catalog executor ID and artifact SHA-256 and is reachable from a router with the pinned route policy.
+10. Execute HEL reasoning and critic entrypoints with the pinned agent_version_pins.
+11. Release the serving lease in a finally block.
 
 An already leased request may finish on the old generation while it is draining. New requests are routed only to the new active generation.
 
