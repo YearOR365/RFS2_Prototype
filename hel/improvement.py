@@ -102,6 +102,27 @@ class SkillProposal:
         training_config: Mapping[str, Any] | None = None,
         resource_estimates: Mapping[str, Any] | None = None,
     ) -> SkillTrainingSpec:
+        proposal_metadata = {
+            "proposal_id": self.proposal_id,
+            "capability": self.capability,
+            "owner_scope": self.owner_scope,
+            "support_count": self.support_count,
+            "supporting_signal_ids": list(self.supporting_signal_ids),
+            "pinned_agent_versions": dict(self.pinned_agent_versions),
+            "source_refs": [dict(item) for item in self.source_refs],
+            "average_failure_quality": self.average_quality_score,
+            "rationale": self.rationale,
+        }
+        merged_training_config = {
+            **dict(training_config or {}),
+            "improvement_proposal": proposal_metadata,
+        }
+        parent_agent_id = None
+        parent_agent_version = None
+        if len(self.pinned_agent_versions) == 1:
+            parent_agent_id, parent_agent_version = next(
+                iter(self.pinned_agent_versions.items())
+            )
         return SkillTrainingSpec(
             skill_id="skill." + hashlib.sha256(self.capability.encode("utf-8")).hexdigest()[:16],
             version=version,
@@ -113,9 +134,11 @@ class SkillProposal:
             trainer_id=trainer_id,
             evaluator_id=evaluator_id,
             executor_id=executor_id,
-            training_config=dict(training_config or {}),
+            training_config=merged_training_config,
             resource_estimates=dict(resource_estimates or {}),
             min_quality_score=min_quality_score,
+            parent_agent_id=parent_agent_id,
+            parent_agent_version=parent_agent_version,
         )
 
 
