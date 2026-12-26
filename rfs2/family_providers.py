@@ -9,7 +9,7 @@ import hashlib
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
 from .family_graph import GraphNode
 from .format import DTYPE_SIZES
