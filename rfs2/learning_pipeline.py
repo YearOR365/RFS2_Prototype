@@ -98,6 +98,43 @@ class TrainingSource:
 
 
 @dataclass(frozen=True)
+class EvaluationSource:
+    source_id: str
+    uri: str
+    sha256: str
+    license_id: str
+    permitted_purposes: frozenset[str]
+    attribution: str
+    provenance: Mapping[str, Any] = field(default_factory=dict)
+
+    def validate_for_evaluation(self) -> None:
+        _text(self.source_id, "evaluation source_id", 256)
+        _text(self.uri, "evaluation source uri", 4096)
+        _text(self.license_id, "evaluation license_id", 256)
+        _text(self.attribution, "evaluation attribution", 2048)
+        if len(self.sha256) != 64 or any(ch not in "0123456789abcdef" for ch in self.sha256.lower()):
+            raise LearningPipelineError(f"Evaluation source {self.source_id} has invalid SHA-256")
+        if not ({"evaluation", "validation"} & set(self.permitted_purposes)):
+            raise LearningPipelineError(
+                f"Evaluation source {self.source_id} is not explicitly permitted for evaluation/validation"
+            )
+        if not self.provenance:
+            raise LearningPipelineError(f"Evaluation source {self.source_id} is missing provenance")
+        _jsonable(dict(self.provenance), f"evaluation_source[{self.source_id}].provenance")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "source_id": self.source_id,
+            "uri": self.uri,
+            "sha256": self.sha256.lower(),
+            "license_id": self.license_id,
+            "permitted_purposes": sorted(self.permitted_purposes),
+            "attribution": self.attribution,
+            "provenance": dict(self.provenance),
+        }
+
+
+@dataclass(frozen=True)
 class SkillTrainingSpec:
     skill_id: str
     version: str
@@ -133,7 +170,7 @@ class TrainingArtifact:
 
 TrainerCallable = Callable[[SkillTrainingSpec, tuple[TrainingSource, ...]], TrainingArtifact]
 EvaluatorCallable = Callable[
-    [SkillTrainingSpec, TrainingArtifact, tuple[TrainingSource, ...]],
+    [SkillTrainingSpec, TrainingArtifact, tuple[EvaluationSource, ...]],
     Mapping[str, Any],
 ]
 
@@ -170,6 +207,7 @@ class LearningPipeline:
         spec: SkillTrainingSpec,
         sources: Iterable[TrainingSource],
         *,
+        evaluation_sources: Iterable[EvaluationSource],
         quality_score_hint: float = 0.0,
     ) -> AgentVersion:
         spec.validate()
@@ -181,6 +219,19 @@ class LearningPipeline:
         source_ids = [source.source_id for source in clean_sources]
         if len(set(source_ids)) != len(source_ids):
             raise LearningPipelineError("Training source IDs must be unique")
+        clean_evaluation_sources = tuple(evaluation_sources)
+        if not clean_evaluation_sources:
+            raise LearningPipelineError("At least one independent held-out evaluation source is required")
+        for source in clean_evaluation_sources:
+            source.validate_for_evaluation()
+        evaluation_ids = [source.source_id for source in clean_evaluation_sources]
+        if len(set(evaluation_ids)) != len(evaluation_ids):
+            raise LearningPipelineError("Evaluation source IDs must be unique")
+        overlap = set(source_ids).intersection(evaluation_ids)
+        if overlap:
+            raise LearningPipelineError(
+                "Training and held-out evaluation sources must be disjoint: " + ", ".join(sorted(overlap))
+            )
         with self._lock:
             trainer = self._trainers.get(spec.trainer_id)
             evaluator = self._evaluators.get(spec.evaluator_id)
@@ -200,7 +251,7 @@ class LearningPipeline:
         _jsonable(dict(artifact.training_report), "training_report")
         _jsonable(dict(artifact.resources), "artifact.resources")
 
-        evaluation = dict(evaluator(spec, artifact, clean_sources))
+        evaluation = dict(evaluator(spec, artifact, clean_evaluation_sources))
         gates = evaluation.get("gates")
         if not isinstance(gates, Mapping):
             raise LearningPipelineError("Evaluator must return a gates mapping")
@@ -229,6 +280,9 @@ class LearningPipeline:
             "trainer_id": spec.trainer_id,
             "evaluator_id": spec.evaluator_id,
             "training_sources": [source.to_dict() for source in clean_sources],
+            "held_out_evaluation_sources": [
+                source.to_dict() for source in clean_evaluation_sources
+            ],
             "parent_agent": (
                 {"agent_id": spec.parent_agent_id, "version": spec.parent_agent_version}
                 if spec.parent_agent_id else None
@@ -253,7 +307,8 @@ class LearningPipeline:
                     "skill_id": spec.skill_id,
                     "version": spec.version,
                     "artifact_sha256": artifact.artifact_sha256,
-                    "sources": source_ids,
+                    "training_sources": source_ids,
+                    "evaluation_sources": evaluation_ids,
                 }, sort_keys=True).encode("utf-8")
             ).hexdigest()),
             "evaluator": spec.evaluator_id,
@@ -275,5 +330,5 @@ class LearningPipeline:
 
 __all__ = [
     "LearningPipeline", "LearningPipelineError", "SkillTrainingSpec",
-    "TrainingArtifact", "TrainingSource",
+    "EvaluationSource", "TrainingArtifact", "TrainingSource",
 ]
