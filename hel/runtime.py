@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
@@ -138,6 +139,9 @@ class HELRuntime:
             graph_roots=self.graph_roots,
             family_graph_catalog=self.family_graph_catalog,
         )
+        self._condition = threading.Condition(threading.RLock())
+        self._active_requests = 0
+        self._closing = False
         self._closed = False
 
     def register_graph_revision(
@@ -219,14 +223,9 @@ class HELRuntime:
             provenance=provenance,
         )
 
-    def save_persistent_state(
-        self,
-        *,
-        include_working_memory: bool = False,
-    ) -> dict[str, Any]:
-        self._ensure_open()
+    def _save_persistent_state(self, *, include_working_memory: bool = False) -> dict[str, Any]:
         if self.state_dir is None:
-            raise RuntimeError("HELRuntime was created without state_dir")
+            return {"persisted": False, "reason": "state_dir_not_configured"}
         return {
             "agents": self.agent_catalog.save(self.state_dir / "agents.json"),
             "family_graphs": self.family_graph_catalog.to_dict(),
@@ -236,6 +235,18 @@ class HELRuntime:
             ),
             "context": self.context_catalog.save(self.state_dir / "context.json"),
         }
+
+    def save_persistent_state(
+        self,
+        *,
+        include_working_memory: bool = False,
+    ) -> dict[str, Any]:
+        self._ensure_open()
+        if self.state_dir is None:
+            raise RuntimeError("HELRuntime was created without state_dir")
+        return self._save_persistent_state(
+            include_working_memory=include_working_memory
+        )
 
     def register_executor(
         self,
@@ -409,13 +420,20 @@ class HELRuntime:
         execution_budget: ExecutionBudget | None = None,
         **controller_options: Any,
     ) -> HELServiceResponse:
-        self._ensure_open()
-        return self.service.handle(
-            task,
-            lease_seconds=lease_seconds,
-            execution_budget=execution_budget,
-            **controller_options,
-        )
+        with self._condition:
+            self._ensure_open()
+            self._active_requests += 1
+        try:
+            return self.service.handle(
+                task,
+                lease_seconds=lease_seconds,
+                execution_budget=execution_budget,
+                **controller_options,
+            )
+        finally:
+            with self._condition:
+                self._active_requests = max(0, self._active_requests - 1)
+                self._condition.notify_all()
 
     def provider_inventory(self) -> dict[str, Any]:
         return {
@@ -429,14 +447,26 @@ class HELRuntime:
         }
 
     def _ensure_open(self) -> None:
-        if self._closed:
-            raise RuntimeError("HELRuntime is closed")
+        if self._closed or self._closing:
+            raise RuntimeError("HELRuntime is closing or closed")
 
-    def close(self) -> None:
-        if self._closed:
-            return
+    def close(self, *, include_working_memory: bool = False) -> dict[str, Any]:
+        with self._condition:
+            if self._closed:
+                return {"closed": True, "already_closed": True}
+            self._closing = True
+            while self._active_requests:
+                self._condition.wait()
+
+        persisted = self._save_persistent_state(
+            include_working_memory=include_working_memory
+        )
         self.builtin_providers.close()
-        self._closed = True
+        with self._condition:
+            self._closed = True
+            self._closing = False
+            self._condition.notify_all()
+        return {"closed": True, "persisted_state": persisted}
 
     def __enter__(self) -> "HELRuntime":
         self._ensure_open()
