@@ -1,0 +1,62 @@
+# HEL Serving generations: pinning, rollout, drain and rollback
+
+## 1. Generation manifest
+
+A serving generation pins one immutable runtime composition:
+
+- Family Graph family ID, revision, URI and SHA-256;
+- model ID, model version and ModelContract SHA-256;
+- exact active agent version map (agent_id → version);
+- route policy ID;
+- accepted input and output modalities;
+- provenance and entrypoint IDs (reasoning and optional critic).
+
+The generation is a deployable snapshot, not a mutable pointer to "latest model" or "latest agent".
+
+## 2. Validation and activation
+
+HELServingRegistry.register_candidate() creates an immutable candidate. record_validation() requires all gates:
+
+- graph_schema;
+- model_contract;
+- agent_versions;
+- held_out_quality;
+- regression;
+- safety;
+- resource_budget.
+
+Only a candidate whose complete gate set is true can be activated. The new generation becomes active atomically within the serving process. The previous active generation becomes draining.
+
+## 3. Request pinning
+
+HELService.handle() performs the following for each request:
+
+1. Acquire a lease from the current active generation.
+2. Resolve that exact lease again, so a concurrent generation switch cannot change the request's selected graph.
+3. Check that the input/output modality is supported by the pinned model contract.
+4. Verify all pinned agent versions are active or are retained, previously validated versions.
+5. Resolve graph_uri under configured allowlisted graph roots.
+6. Verify graph file SHA-256, load the Family Graph and check family_id/revision.
+7. Verify the graph contains the exact model executor contract, route policy and all pinned agent versions.
+8. Execute HEL reasoning and critic entrypoints with the pinned agent_version_pins.
+9. Release the serving lease in a finally block.
+
+An already leased request may finish on the old generation while it is draining. New requests are routed only to the new active generation.
+
+## 4. Retained agent versions
+
+When a new version of an agent is published in AgentCatalog, the old one becomes deprecated. New unpinned routing selects only active published versions.
+
+A request whose serving generation pins an older version may still execute that exact version if it is retained as deprecated and its original validation gates remain passing. The compute runtime checks the generation's explicit agent_version_pins before allowing that version. Candidate, rejected or never-validated versions remain non-runnable.
+
+This avoids changing the meaning of an in-flight request because a new agent was published concurrently.
+
+## 5. Drain and rollback
+
+When a generation is superseded, it enters draining. After all request leases are released or expire, the registry can retire it. A previously validated draining/retired generation can be reactivated through rollback(). The generation's graph and model hashes are not rewritten during rollback.
+
+## 6. Operational boundary
+
+HELServingRegistry is currently process-local. It does not provide durable distributed CAS, fencing epochs, cross-process locks, crash recovery or multi-host lease renewal. Those require a deployment coordinator and persistent catalog backend. It is an in-process reference implementation of the generation lifecycle, not a claim that distributed serving is complete.
+
+No tests were added or run during this implementation pass.
