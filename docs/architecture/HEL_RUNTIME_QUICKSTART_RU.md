@@ -390,7 +390,7 @@ if proposal is not None:
 Сегменты регистрируются в `runtime.context_catalog`. Каждый сегмент содержит `source_id`, token offsets/count, tokenizer ID/version, SHA-256 исходных данных, data reference и provenance.
 
 ~~~python
-runtime.context_catalog.add(
+runtime.add_context_segment(
     "doc-001-part-03",
     owner_scope="workspace",
     source_id="document:architecture-notes",
