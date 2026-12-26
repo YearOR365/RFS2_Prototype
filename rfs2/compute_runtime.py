@@ -10,7 +10,6 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
-from types import SimpleNamespace
 
 from .agent_registry import AgentCatalog
 from .family_graph import CONTROL_EDGE_TYPES, FamilyGraph, FamilyGraphError, GraphDomain, GraphNode
@@ -230,7 +229,7 @@ class DataProviderRegistry:
             provider = self._providers.get(provider_id)
         if provider is None:
             raise ComputeRuntimeError(f"No data provider registered for {provider_id!r}")
-        node = SimpleNamespace(
+        node = GraphNode(
             node_id=ref_id,
             node_type=node_type,
             version=str(data_ref["version"]),
