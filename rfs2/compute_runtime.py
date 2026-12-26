@@ -32,9 +32,13 @@ class ExecutionBudget:
     max_calls: int = 128
     max_wall_time_ms: int = 30_000
     max_estimated_memory_bytes: int = 8 * 1024**3
+    max_trace_events: int = 20_000
 
     def __post_init__(self) -> None:
-        for name in ("max_nodes", "max_depth", "max_calls", "max_wall_time_ms", "max_estimated_memory_bytes"):
+        for name in (
+            "max_nodes", "max_depth", "max_calls", "max_wall_time_ms",
+            "max_estimated_memory_bytes", "max_trace_events",
+        ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
@@ -79,6 +83,7 @@ class ExecutionContext:
     outputs: dict[str, Any] = field(default_factory=dict)
     route_decisions: list[RoutingDecision] = field(default_factory=list)
     trace: list[ExecutionTraceEvent] = field(default_factory=list)
+    trace_truncated: bool = False
     calls: int = 0
     reserved_memory_bytes: int = 0
     peak_reserved_memory_bytes: int = 0
@@ -92,7 +97,20 @@ class ExecutionContext:
         elapsed_ms: float | None = None,
         details: Mapping[str, Any] | None = None,
     ) -> ExecutionTraceEvent:
-        safe_details = dict(details or {})
+        if self.trace_truncated:
+            return self.trace[-1]
+        if len(self.trace) >= self.budget.max_trace_events - 1:
+            self.trace_truncated = True
+            event_type = "trace_truncated"
+            safe_details = {
+                "max_trace_events": self.budget.max_trace_events,
+                "reason": "execution trace event limit reached",
+            }
+            node_id = None
+            depth = None
+            elapsed_ms = None
+        else:
+            safe_details = dict(details or {})
         event = ExecutionTraceEvent(
             sequence=len(self.trace) + 1,
             request_id=self.request_id,
@@ -374,6 +392,7 @@ class ComputeGraphRuntime:
                 "max_calls": context.budget.max_calls,
                 "max_wall_time_ms": context.budget.max_wall_time_ms,
                 "max_estimated_memory_bytes": context.budget.max_estimated_memory_bytes,
+                "max_trace_events": context.budget.max_trace_events,
             },
         )
         try:
@@ -428,6 +447,8 @@ class ComputeGraphRuntime:
                 "executor_call_count": context.calls,
                 "elapsed_ms": elapsed_ms,
                 "peak_estimated_working_memory_bytes": context.peak_reserved_memory_bytes,
+                "trace_event_count": len(context.trace),
+                "trace_truncated": context.trace_truncated,
                 "completed": True,
             },
         )
