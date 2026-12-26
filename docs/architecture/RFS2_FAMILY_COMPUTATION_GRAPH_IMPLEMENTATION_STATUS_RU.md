@@ -11,6 +11,7 @@ This document supersedes the earlier next-boundary wording in RFS2_FAMILY_COMPUT
 | File | Current implementation |
 |---|---|
 | rfs2/family_graph.py | Versioned sidecar RFS2-FAMILY-GRAPH schema; typed data and compute nodes; typed edge semantics; separate data-lineage and compute/control DAG checks; SHA-256 envelope; atomic save/load; graph revision fork. |
+| rfs2/family_catalog.py | Immutable multi-revision catalog per family; parent lineage validation; graph file URI/hash pinning; candidate/validated/published/deprecated lifecycle; explicit validation gates; active revision and rollback. |
 | rfs2/family_providers.py | Lazy tensor views for .rfsrf, standard .rfs2, and existing .rfs2 RFS2-FAMILY-XOR; block iteration; SHA/schema checks; pooled archive readers. |
 | rfs2/blob_provider.py | Allowlisted local blob reader/writer for artifact, token, context, KV-cache and generic state references; bounded reads; hash verification; atomic writes. |
 | rfs2/builtin_providers.py | Registration bundle for rfsrf, rfs2, rfs2_family_xor, and optional allowlisted blob provider. |
@@ -124,9 +125,11 @@ No tests were added or run, as requested.
 
 - rfs2/compute_runtime.py now resolves external input/memory/context references through the same provider allowlist as graph READS edges. Executors receive request-scoped services through ExecutionContext.services.
 - hel/controller.py composes ContextCatalog packs, lazy data views for task refs, memory refs and context segments, TTL-scoped working state, total request call/time budgets, and pinned agent versions for both reasoning and critic calls.
-- hel/service.py validates model contract hash and modalities, route policy, reasoning entrypoint reachability to the selected router, pinned agent artifact/executor identity, and ROUTES_TO reachability before dispatch.
+- hel/service.py validates model contract hash and modalities, graph catalog publication/retention state, route policy, reasoning entrypoint reachability to the selected router, pinned agent artifact/executor identity, and ROUTES_TO reachability before dispatch.
 - hel/runtime.py can restore/save agent, long-term memory and context catalogs under state_dir, expose the canonical modality adapter-set fingerprint, and add a published agent into a new graph revision.
 - hel/model_adapter.py includes the KV-cache compatibility fingerprint and modality adapter manifest in the model contract hash, and checks known input-plus-context token counts against the model context window.
 - hel/modalities.py freezes adapter registrations after the first successful model binding. hel/tokenizers.py treats each tokenizer ID/version as immutable.
 
 KVCacheCatalog and HELServingRegistry remain process-local. There is no distributed fencing, persistent multi-host lease store or multi-process coordinator in this implementation pass.
+
+The FamilyGraphCatalog persists immutable graph revisions and the active revision pointer in state_dir; request serving verifies catalog URI/hash and permits deprecated revisions only for already pinned generations.
