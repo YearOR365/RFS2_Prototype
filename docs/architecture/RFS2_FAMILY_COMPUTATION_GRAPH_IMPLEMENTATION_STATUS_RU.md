@@ -1,0 +1,94 @@
+# RFS2 Family Graph / HEL Compute — implementation status
+
+**Branch:** feature/rfs2-family-compute-graph-2026-12-26  
+**Status:** implementation baseline in progress; not production-certified.  
+**Tests:** none created or executed in this implementation pass, as requested.
+
+This document supersedes the earlier next-boundary wording in RFS2_FAMILY_COMPUTATION_GRAPH_RU.md where the corresponding components below have since been implemented.
+
+## 1. Implemented code layers
+
+| File | Current implementation |
+|---|---|
+| rfs2/family_graph.py | Versioned sidecar RFS2-FAMILY-GRAPH schema; typed data and compute nodes; typed edge semantics; separate data-lineage and compute/control DAG checks; SHA-256 envelope; atomic save/load; graph revision fork. |
+| rfs2/family_providers.py | Lazy tensor views for .rfsrf, standard .rfs2, and existing .rfs2 RFS2-FAMILY-XOR; block iteration; SHA/schema checks; pooled archive readers. |
+| rfs2/blob_provider.py | Allowlisted local blob reader/writer for artifact, token, context, KV-cache and generic state references; bounded reads; hash verification; atomic writes. |
+| rfs2/builtin_providers.py | Registration bundle for rfsrf, rfs2, rfs2_family_xor, and optional allowlisted blob provider. |
+| rfs2/agent_registry.py | Immutable agent versions, provenance, validation evidence, publish/deprecate/reject/rollback lifecycle; atomic JSON persistence. |
+| rfs2/agent_graph.py | Adds an active published agent as an expert node in a new Family Graph revision and attaches explicit ROUTES_TO edges. |
+| rfs2/moe.py | Deterministic capability/quality/latency/memory/cost/reliability router with hard eligibility filters and top-k selection. |
+| rfs2/compute_runtime.py | Explicit executor/provider registries; graph execution; declared read/write edges; agent publication check; node/depth/call/time/estimated-memory budgets; cancellation hook. |
+| rfs2/hel_memory.py | Reference-only working/episodic/semantic/skill memory catalog; owner scopes; provenance; explicit promotion; working-memory TTL; atomic persistence. |
+| rfs2/learning_pipeline.py | Provenance and license-purpose gated candidate training/evaluation callbacks; six required validation gates; candidate creation without automatic publication. |
+| hel/controller.py | Request-scoped HEL controller with bounded reasoning → critic → refine cycles over acyclic graph entrypoints; memory recall; optional explicit episodic output reference. |
+| rfs2/__init__.py, hel/__init__.py | Lazy public RFS2 exports and HEL package entry point. |
+
+## 2. Data providers and reference contracts
+
+Provider identifiers:
+
+- rfsrf — .rfsrf Recursive Family archives. References use the logical tensor key and selected family version. Full tensors can stream as blocks; rectangular regions can be addressed through metadata.region as [[start, stop], ...].
+- rfs2 — ordinary .rfs2 archives. Use version="archive" and the physical tensor key.
+- rfs2_family_xor — existing .rfs2 RFS2-FAMILY-XOR archives. version must equal the manifest's base or target version. Target is reconstructed from bytewise Base XOR Delta using chunk-boundary alignment.
+- blob — optional local file objects beneath explicitly configured roots. Use for binary token streams, context segments, model/agent artifacts, KV-cache snapshots or generic state. Blob root allowlisting is mandatory.
+
+Example installation:
+
+~~~python
+from rfs2.compute_runtime import DataProviderRegistry
+from rfs2.builtin_providers import BuiltInFamilyProviders
+
+providers = BuiltInFamilyProviders(
+    blob_roots=["D:/HEL/data", "D:/HEL/artifacts"]
+)
+data_registry = providers.register(DataProviderRegistry())
+# Keep providers alive while requests can read from these archives.
+~~~
+
+The blob provider is not automatically enabled unless blob_roots is supplied. Relative blob URIs resolve beneath the first configured root; absolute URIs must still fall inside one configured root.
+
+## 3. Agent growth path
+
+The implemented candidate path is:
+
+1. TrainingSource describes source identity, URI, SHA-256, license and permitted purposes. Training is rejected unless a source explicitly permits training or fine_tuning.
+2. Application registers a trusted trainer callback and evaluator callback by ID.
+3. LearningPipeline.create_candidate() runs the trainer and evaluator callbacks, stores artifact URI/hash, source lineage and report, then creates a candidate version and records the six validation gates: provenance, schema, held-out quality, regression, safety and resource budget.
+4. Only a candidate with all gates passing becomes validated.
+5. publish_candidate() is an explicit separate call. It does not happen inside candidate creation.
+6. add_published_agent_to_graph() forks a graph revision and connects the active published expert to the chosen router nodes.
+
+The callbacks are trusted application code registered in process memory; callback identifiers in graph/catalog metadata never trigger imports or arbitrary execution.
+
+## 4. HEL control loop
+
+HELController.process() accepts a HELTask, a reasoning graph entrypoint and an optional critic entrypoint.
+
+For each bounded cycle it:
+1. gathers matching episodic/semantic/skill memory references within the task's owner scope;
+2. invokes the reasoning entrypoint, optionally with MoE routing;
+3. sends the candidate output to a separately registered critic entrypoint;
+4. reads the critic's accepted, quality_score and feedback fields;
+5. stops on acceptance or at the configured reasoning-step limit.
+
+The graph itself remains acyclic. Reflection is an outer controller loop, not a cycle in the compute DAG. Optional episodic memory insertion stores only a supplied remember_output_ref; it does not copy an answer into model weights or silently persist raw chat data.
+
+## 5. Meaningful limits still open
+
+These are the next implementation layers, not evidence that the current contracts are broken:
+
+- An actual HEL model adapter for the project's target model/runtime, including tensor binding, prefill/decode, tokenizer and modality handlers.
+- A concrete model-quality critic/evaluator and task-specific held-out datasets; current registries only supply the trusted callback interfaces.
+- Tokenizer-aware token store and source-offset context compaction; the blob provider supplies byte addressing but not semantic token/context policies.
+- KV-cache compatibility rules for model/layer/head/dtype/position/RoPE/mask/adapter state and request-scoped lifetime.
+- Learned MoE gating; current routing is deterministic and interpretable.
+- Parallel scheduling and proper concurrent reservation of memory budgets.
+- Distributed catalog CAS/fencing, request generation pinning, leases, draining and crash recovery.
+- Persistent blob lifecycle: object versioning, retention, garbage collection, encryption policy and multi-process locks.
+- Model/agent training infrastructure itself: datasets, optimizers, checkpoints, training jobs and evaluator implementation are registered integrations, not implemented model-training algorithms in this layer.
+
+The current working-memory limit counts declared estimates and active execution reservations; it does not measure process RAM or CUDA VRAM. The current provider pool is process-local. Do not describe this branch as production-ready until the relevant integration and operational gates have been completed.
+
+## 6. Scope of this pass
+
+No tests were added or run. This status is a source-level implementation inventory only. The next phase, after the implementation scope is complete, is to repair integration defects and build the requested test/validation matrix.
