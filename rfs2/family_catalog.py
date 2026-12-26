@@ -402,6 +402,23 @@ class FamilyGraphCatalog:
             revision = self._active.get(family_id)
             return self._revisions.get((family_id, revision)) if revision is not None else None
 
+    def is_runnable(
+        self,
+        family_id: str,
+        revision: str,
+        *,
+        pinned: bool = False,
+    ) -> bool:
+        with self._lock:
+            record = self._revisions.get((family_id, revision))
+            if record is None:
+                return False
+            if record.status == "published" and self._active.get(family_id) == revision:
+                return True
+            if not pinned or record.status != "deprecated":
+                return False
+            return all(record.gates.get(gate) is True for gate in _REQUIRED_GATES)
+
     def list_revisions(
         self,
         family_id: str | None = None,
