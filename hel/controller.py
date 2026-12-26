@@ -144,6 +144,13 @@ class HELResponse:
                     "feedback": item.feedback,
                     "reasoning_metrics": dict(item.reasoning.metrics),
                     "critic_metrics": dict(item.critic.metrics) if item.critic else None,
+                    "reasoning_trace": [
+                        event.to_dict() for event in item.reasoning.trace
+                    ],
+                    "critic_trace": (
+                        [event.to_dict() for event in item.critic.trace]
+                        if item.critic else []
+                    ),
                     "route_decisions": [
                         decision.to_dict() for decision in item.reasoning.route_decisions
                     ],
@@ -570,6 +577,15 @@ class HELController:
                 "reasoning_steps": len(steps),
                 "executor_calls": total_calls,
                 "executed_nodes": total_nodes,
+                "trace_event_count": sum(
+                    len(step.reasoning.trace) + (len(step.critic.trace) if step.critic else 0)
+                    for step in steps
+                ),
+                "trace_truncated": any(
+                    bool(result.metrics.get("trace_truncated", False))
+                    for step in steps
+                    for result in ((step.reasoning, step.critic) if step.critic else (step.reasoning,))
+                ),
                 "sum_cycle_elapsed_ms": total_elapsed,
                 "total_wall_time_ms": (time.monotonic() - started) * 1000.0,
                 "max_reasoning_steps": task.max_reasoning_steps,
