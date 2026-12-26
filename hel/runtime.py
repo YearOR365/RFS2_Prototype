@@ -653,7 +653,10 @@ class HELRuntime:
                 provenance=provenance,
                 resources=resources,
             )
-            self.modality_adapters.freeze()
+            self.modality_adapters.freeze(
+                contract.input_modalities,
+                contract.output_modalities,
+            )
             return node
 
     def register_tokenizer(
