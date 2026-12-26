@@ -85,6 +85,74 @@ class HELService:
                 )
 
     @staticmethod
+    def _validate_generation_graph_contract(
+        graph: FamilyGraph,
+        generation: ServingGeneration,
+    ) -> None:
+        model_matches: list[Mapping[str, Any]] = []
+        router_matches: list[str] = []
+        graph_agent_versions: set[tuple[str, str]] = set()
+        for node in graph.nodes.values():
+            if node.node_type == "model_executor":
+                config = dict(node.spec.get("config", {}))
+                if (
+                    config.get("model_id") == generation.model_id
+                    and config.get("model_version") == generation.model_version
+                    and config.get("contract_sha256") == generation.model_contract_sha256
+                ):
+                    model_matches.append(config)
+            elif node.node_type == "router":
+                if node.spec.get("policy_id") == generation.route_policy_id:
+                    router_matches.append(node.node_id)
+            elif node.node_type in {"agent", "expert"}:
+                graph_agent_versions.add((
+                    str(node.spec.get("agent_id", "")),
+                    str(node.spec.get("agent_version", node.version)),
+                ))
+
+        if not model_matches:
+            raise HELServiceError(
+                "Pinned graph has no model_executor matching model_id, model_version and contract SHA-256"
+            )
+        expected_inputs = set(generation.input_modalities)
+        expected_outputs = set(generation.output_modalities)
+        if not any(
+            set(config.get("input_modalities", [])) == expected_inputs
+            and set(config.get("output_modalities", [])) == expected_outputs
+            for config in model_matches
+        ):
+            raise HELServiceError(
+                "Serving generation modalities do not match the pinned model executor contract"
+            )
+        if not router_matches:
+            raise HELServiceError(
+                "Pinned graph has no router matching the serving route policy"
+            )
+
+        missing_agents = [
+            f"{agent_id}@{version}"
+            for agent_id, version in generation.agent_versions.items()
+            if (agent_id, version) not in graph_agent_versions
+        ]
+        if missing_agents:
+            raise HELServiceError(
+                "Pinned graph is missing declared agent versions: " + ", ".join(sorted(missing_agents))
+            )
+
+    @staticmethod
+    def _validate_entrypoints(
+        graph: FamilyGraph,
+        reasoning_entry: str,
+        critic_entry: str | None,
+    ) -> None:
+        for label, node_id in (("reasoning", reasoning_entry), ("critic", critic_entry)):
+            if node_id is None:
+                continue
+            node = graph.nodes.get(node_id)
+            if node is None or node.domain.value != "compute":
+                raise HELServiceError(f"{label} entrypoint is not a compute node in the pinned graph: {node_id}")
+
+    @staticmethod
     def _entrypoints(generation: ServingGeneration) -> tuple[str, str | None]:
         entrypoints = generation.provenance.get("entrypoints")
         if not isinstance(entrypoints, dict):
@@ -98,6 +166,7 @@ class HELService:
         return reasoning, critic
 
     def handle(self, task: HELTask, *, lease_seconds: int = 300, **controller_options: Any) -> HELServiceResponse:
+        task.validate()
         lease = self.serving.acquire(
             request_id=task.task_id,
             owner_scope=task.owner_scope,
@@ -122,7 +191,9 @@ class HELService:
                 )
             self._validate_pinned_agents(generation)
             graph = self._load_generation_graph(generation)
+            self._validate_generation_graph_contract(graph, generation)
             reasoning_entry, critic_entry = self._entrypoints(generation)
+            self._validate_entrypoints(graph, reasoning_entry, critic_entry)
             result = self.controller.process(
                 graph,
                 task,
