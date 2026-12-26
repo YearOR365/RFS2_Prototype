@@ -129,6 +129,7 @@ No tests were added or run, as requested.
 - hel/serving.py and hel/kv_cache.py expose lease renewal. Long-running model backends should call ExecutionContext.check_deadline() at safe checkpoints to renew serving leases and observe cancellation; KV-cache leases are renewed explicitly through KVCacheCatalog.
 - hel/controller.py composes ContextCatalog packs, lazy data views for task refs, memory refs and context segments, TTL-scoped working state, total request call/time budgets, and pinned agent versions for both reasoning and critic calls. Rejected requests with explicit required capabilities append metadata-only failure signals to the ImprovementPlanner; repeated gaps can be proposed for a new specialist.
 - hel/service.py validates model contract hash and modalities, graph catalog publication/retention state, route policy, reasoning entrypoint reachability to the selected router, pinned agent artifact/executor identity, and ROUTES_TO reachability before dispatch.
+- Serving generations now pin `route_policy_sha256`, derived from all matching router node configs and normalized MoE runtime weights; a policy ID cannot silently keep its identity after `top_k`, constraints or scoring weights change.
 - hel/runtime.py can restore/save agent, long-term memory and context catalogs under state_dir, expose the canonical modality adapter-set fingerprint, and add a published agent into a new graph revision.
 - hel/model_adapter.py includes the KV-cache compatibility fingerprint and modality adapter manifest in the model contract hash, and checks known input-plus-context token counts against the model context window.
 - hel/modalities.py freezes adapter registrations after the first successful model binding. hel/tokenizers.py treats each tokenizer ID/version as immutable.
@@ -139,7 +140,7 @@ The FamilyGraphCatalog persists immutable graph revisions and the active revisio
 
 ## 12. Deployment and shutdown coordination
 
-`HELRuntime` serializes graph/agent/serving publication and rollback through one deployment lock. New serving generations are validated against the current published Family Graph head, model contract, route reachability and active agent versions before activation. In-flight requests keep their serving lease and may complete on retained deprecated graph/agent versions.
+`HELRuntime` serializes graph/agent/serving publication and rollback through one deployment lock. It exposes `route_policy_sha256()` so deployment metadata uses the exact fingerprint checked by HELService. New serving generations are validated against the current published Family Graph head, model contract, route reachability and active agent versions before activation. In-flight requests keep their serving lease and may complete on retained deprecated graph/agent versions.
 
 `HELRuntime.close()` blocks new requests/configuration mutations, waits for in-flight requests and deployment transitions, saves persistent catalogs and closes archive/blob readers. Request-scoped provider/KV/serving operations are protected by request lifecycle; direct access to exposed internal catalogs should be avoided for offline mutations—use the HELRuntime wrapper methods.
 
