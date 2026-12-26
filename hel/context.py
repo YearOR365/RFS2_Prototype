@@ -213,6 +213,16 @@ class ContextCatalog:
             ]
             if missing:
                 raise ContextError("Context derivation references missing/foreign segments: " + ", ".join(missing))
+            for parent_id in parents:
+                parent = self._segments[parent_id]
+                if (
+                    parent.source_id != source_id
+                    or parent.tokenizer_id != tokenizer_id
+                    or parent.tokenizer_version != tokenizer_version
+                ):
+                    raise ContextError(
+                        "Derived context segments must preserve source and tokenizer identity"
+                    )
             self._segments[segment_id] = segment
         return segment
 
@@ -266,16 +276,41 @@ class ContextCatalog:
                 raise ContextError("Required context segments exceed the token budget")
             if len(required_segments) > limit:
                 raise ContextError("Required context segments exceed the segment-count limit")
-            optional = [item for item in optional_scoped if item.segment_id not in set(required)]
+            required_ids = set(required)
+            optional = [item for item in optional_scoped if item.segment_id not in required_ids]
             optional.sort(key=lambda item: (item.created_at, item.segment_id), reverse=True)
             optional.sort(key=lambda item: item.priority, reverse=True)
             selected = list(required_segments)
+            selected_ids = {item.segment_id for item in selected}
+            blocked_parent_ids: set[str] = set()
+
+            def ancestors(segment: ContextSegment) -> set[str]:
+                found: set[str] = set()
+                pending = list(segment.derived_from)
+                while pending:
+                    parent_id = pending.pop()
+                    if parent_id in found:
+                        continue
+                    found.add(parent_id)
+                    parent = self._segments.get(parent_id)
+                    if parent is not None:
+                        pending.extend(parent.derived_from)
+                return found
+
+            for chosen in selected:
+                blocked_parent_ids.update(ancestors(chosen))
             remaining = token_budget - required_tokens
             for item in optional:
                 if len(selected) >= limit:
                     break
+                if item.segment_id in blocked_parent_ids:
+                    continue
+                if item.derived_from and selected_ids.intersection(ancestors(item)):
+                    continue
                 if item.token_count <= remaining:
                     selected.append(item)
+                    selected_ids.add(item.segment_id)
+                    blocked_parent_ids.update(ancestors(item))
                     remaining -= item.token_count
             selected.sort(key=lambda item: (item.source_id, item.token_start, item.created_at, item.segment_id))
             selected_ids = {item.segment_id for item in selected}
