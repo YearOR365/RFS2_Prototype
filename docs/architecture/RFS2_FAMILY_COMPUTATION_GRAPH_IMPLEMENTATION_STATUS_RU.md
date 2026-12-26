@@ -89,7 +89,7 @@ These are the next implementation layers, not evidence that the current contract
 - Persistent blob lifecycle: object versioning, retention, garbage collection, encryption policy and multi-process locks.
 - Model/agent training infrastructure itself: datasets, optimizers, checkpoints, training jobs and evaluator implementation are registered integrations, not implemented model-training algorithms in this layer.
 
-The current working-memory limit counts declared estimates and active execution reservations; it does not measure process RAM or CUDA VRAM. The current provider pool is process-local. Do not describe this branch as production-ready until the relevant integration and operational gates have been completed.
+The current working-memory limit counts declared estimates and active execution reservations; it does not measure process RAM or CUDA VRAM. The current provider pool, KVCacheCatalog and HELServingRegistry are process-local. HELRuntime.close() stops new requests, waits for in-flight requests to release serving leases, persists agent/graph/memory/context metadata under state_dir, then closes archive/blob providers. Do not describe this branch as production-ready until the relevant integration and operational gates have been completed.
 
 ## 6. Scope of this pass
 
