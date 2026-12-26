@@ -289,6 +289,7 @@ class HELRuntime:
             graph,
             reasoning_entry,
             matching_routers,
+            generation.agent_versions,
         )
 
     def validate_serving_generation(
