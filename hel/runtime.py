@@ -419,6 +419,11 @@ class HELRuntime:
             self._ensure_open()
             return self.learning.publish_candidate(agent_id, version)
 
+    def route_policy_sha256(self, graph: FamilyGraph, route_policy_id: str) -> str:
+        self._ensure_open()
+        graph.validate()
+        return self.service.route_policy_sha256(graph, route_policy_id)
+
     def validate_serving_generation(
         self,
         generation_id: str,
