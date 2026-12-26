@@ -353,7 +353,7 @@ if proposal is not None:
             },
             route_policy_id="deterministic-capability-v1",
             route_policy_sha256=runtime.route_policy_sha256(
-                graph_v2, "deterministic-capability-v1"
+                graph_v3, "deterministic-capability-v1"
             ),
             input_modalities=("text",),
             output_modalities=("text",),
@@ -444,7 +444,7 @@ generation = runtime.serving_registry.register_candidate(
     agent_versions={"reasoning": "2"},
     route_policy_id="deterministic-capability-v1",
     route_policy_sha256=runtime.route_policy_sha256(
-        graph_v3, "deterministic-capability-v1"
+        graph_v2, "deterministic-capability-v1"
     ),
     input_modalities=("text",),
     output_modalities=("text",),
