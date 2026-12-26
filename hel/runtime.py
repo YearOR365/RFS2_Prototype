@@ -105,7 +105,12 @@ class HELRuntime:
             else ImprovementPlanner()
         )
         self.kv_cache = KVCacheCatalog()
-        self.serving_registry = HELServingRegistry()
+        self.serving_registry = HELServingRegistry(
+            catalog_path=(
+                self.state_dir / "serving_generations.json"
+                if self.state_dir is not None else None
+            )
+        )
 
         self.executors = ExecutorRegistry()
         self.data_providers = DataProviderRegistry()
@@ -328,6 +333,9 @@ class HELRuntime:
             ),
             "context": self.context_catalog.save(self.state_dir / "context.json"),
             "improvement": self.improvement_planner.save(self.state_dir / "improvement.json"),
+            "serving_generations": self.serving_registry.save(
+                self.state_dir / "serving_generations.json"
+            ),
         }
 
     def save_persistent_state(
