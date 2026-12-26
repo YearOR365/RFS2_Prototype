@@ -337,6 +337,51 @@ if proposal is not None:
             },
         )
         runtime.publish_graph_revision("hel-core", "r3")
+
+        generation_id = f"hel-gen-skill-{proposal.proposal_id[:8]}"
+        runtime.serving_registry.register_candidate(
+            generation_id=generation_id,
+            family_id="hel-core",
+            graph_revision="r3",
+            graph_sha256=graph_r3_record.sha256,
+            graph_uri=graph_r3_record.uri,
+            model_id="hel-base",
+            model_version="v1",
+            model_contract_sha256=graph_v3.nodes["model.executor.v1"].spec["config"]["contract_sha256"],
+            agent_versions={
+                "reasoning": "2",
+                candidate.agent_id: candidate.version,
+            },
+            route_policy_id="deterministic-capability-v1",
+            input_modalities=("text",),
+            output_modalities=("text",),
+            provenance={
+                "entrypoints": {
+                    "reasoning": "router.cognition",
+                    "critic": None,
+                },
+                "improvement_proposal_id": proposal.proposal_id,
+            },
+        )
+        runtime.validate_serving_generation(
+            generation_id,
+            evidence_id=f"validation-{generation_id}",
+            evaluator="hel-release-evaluator-v1",
+            gates={
+                "graph_schema": True,
+                "model_contract": True,
+                "agent_versions": True,
+                "held_out_quality": True,
+                "regression": True,
+                "safety": True,
+                "resource_budget": True,
+            },
+        )
+        runtime.activate_serving_generation(generation_id)
+
+        # A previous active generation can be restored while retaining
+        # the already-pinned in-flight requests.
+        # runtime.rollback_serving_generation("hel-gen-2")
 ~~~
 
 Новый skill получает ID вида `skill.<capability-hash>`; pinned agent versions и supporting failure-signal IDs входят в training provenance. FailureSignal сам по себе не запускает trainer, не меняет weights, не обновляет router и не публикует агента. Training/evaluation sources по-прежнему должны быть независимо подготовлены, лицензированы и разделены по SHA-256.
