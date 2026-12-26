@@ -386,7 +386,7 @@ KV-cache reuse — отдельный контракт: `KVCacheCompatibility`, 
 runtime.close()
 ~~~
 
-Закрывает пул archive readers/blob providers. Agent catalog, memory и context metadata восстанавливаются из `state_dir`. KVCacheCatalog и HELServingRegistry пока process-local; для multi-process/multi-host deployments требуется внешний durable coordinator, CAS/fencing epochs, lease renewal, crash recovery и persistent object store.
+close() прекращает принимать новые запросы, дожидается завершения уже запущенных HELService requests, сохраняет agent/graph/memory/context catalogs в state_dir и затем закрывает archive readers/blob providers. Рабочую память по умолчанию не сериализует; передайте include_working_memory=True только когда это осознанно нужно. Agent catalog, FamilyGraphCatalog, долговременная memory и context metadata восстанавливаются при старте. KVCacheCatalog и HELServingRegistry пока process-local; для multi-process/multi-host deployments требуется внешний durable coordinator, CAS/fencing epochs, lease renewal, crash recovery и persistent object store.
 
 Этот runtime не поставляет фактические веса модели, tokenizer vocabulary, CUDA kernels, multimodal encoders/decoders, learned MoE gate или готовый trainer. Он задаёт единые контракты хранения, маршрутизации, безопасного исполнения, памяти, кандидатов агентов и serving. Модельный backend, тренировка и evaluation jobs остаются подключаемыми trusted integrations.
 
