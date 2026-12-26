@@ -47,6 +47,7 @@ class ExecutionContext:
     cancellation_check: Callable[[], bool] | None = None
     agent_version_pins: Mapping[str, str] = field(default_factory=dict)
     required_capabilities: frozenset[str] = frozenset()
+    services: Mapping[str, Any] = field(default_factory=dict)
     started_at: float = field(default_factory=time.monotonic)
     started_nodes: set[str] = field(default_factory=set)
     executed_nodes: set[str] = field(default_factory=set)
@@ -293,6 +294,7 @@ class ComputeGraphRuntime:
         cancellation_check: Callable[[], bool] | None = None,
         agent_version_pins: Mapping[str, str] | None = None,
         required_capabilities: frozenset[str] = frozenset(),
+        request_services: Mapping[str, Any] | None = None,
     ) -> ComputeExecutionResult:
         try:
             graph.validate()
@@ -308,6 +310,7 @@ class ComputeGraphRuntime:
             cancellation_check=cancellation_check,
             agent_version_pins=dict(agent_version_pins or {}),
             required_capabilities=frozenset(required_capabilities),
+            services=dict(request_services or {}),
         )
         output = self._run_node(graph, entry_node_id, inputs, context, routing_request, depth=0)
         context.check_deadline()
