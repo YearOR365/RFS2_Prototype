@@ -579,14 +579,24 @@ class ComputeGraphRuntime:
         if aggregation_id:
             aggregation = self.executors.get(str(aggregation_id))
             context.check(depth + 1, starting_node=False)
+            resources = dict(node.spec.get("resources", {}))
+            memory = resources.get("estimated_memory_bytes", 0)
+            if isinstance(memory, bool) or not isinstance(memory, int) or memory < 0:
+                raise ComputeRuntimeError(
+                    f"Invalid router aggregation memory estimate on {node.node_id}"
+                )
+            context.reserve(memory)
             context.calls += 1
-            return aggregation(ComputeRequest(
-                node=node,
-                inputs=inputs,
-                dependencies={**dict(dependencies), **expert_outputs},
-                data=dict(data_inputs),
-                context=context,
-            ))
+            try:
+                return aggregation(ComputeRequest(
+                    node=node,
+                    inputs=inputs,
+                    dependencies={**dict(dependencies), **expert_outputs},
+                    data=dict(data_inputs),
+                    context=context,
+                ))
+            finally:
+                context.release(memory)
         return {
             "routing": decision.to_dict(),
             "expert_outputs": expert_outputs,
