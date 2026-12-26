@@ -36,6 +36,7 @@ _LAZY_EXPORTS = {
     "LearningPipeline": ".learning_pipeline",
     "LearningPipelineError": ".learning_pipeline",
     "SkillTrainingSpec": ".learning_pipeline",
+    "EvaluationSource": ".learning_pipeline",
     "TrainingArtifact": ".learning_pipeline",
     "TrainingSource": ".learning_pipeline",
     # Deterministic MoE router
