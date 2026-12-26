@@ -17,6 +17,7 @@ from rfs2.learning_pipeline import LearningPipeline, TrainerCallable, EvaluatorC
 from rfs2.moe import MoERouter, RouteWeights
 
 from .controller import HELController, HELTask
+from .context import ContextCatalog
 from .kv_cache import KVCacheCatalog
 from .modalities import ModalityAdapterRegistry, ModalityPipeline, register_text_utf8
 from .model_adapter import ModelContract, ModelExecutorAdapter
@@ -54,6 +55,7 @@ class HELRuntime:
 
         self.agent_catalog = AgentCatalog()
         self.memory = HELMemoryCatalog()
+        self.context_catalog = ContextCatalog()
         self.kv_cache = KVCacheCatalog()
         self.serving_registry = HELServingRegistry()
 
@@ -84,6 +86,7 @@ class HELRuntime:
             self.compute_runtime,
             self.agent_catalog,
             self.memory,
+            context_catalog=self.context_catalog,
             modality_pipeline=self.modality_pipeline,
             max_total_wall_time_ms=max_controller_wall_time_ms,
             max_total_executor_calls=max_controller_executor_calls,
