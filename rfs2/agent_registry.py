@@ -512,7 +512,12 @@ class AgentCatalog:
         if body.get("format") != "RFS2-AGENT-CATALOG" or body.get("schema_version") != 1:
             raise AgentLifecycleError("Unsupported agent catalog schema")
         catalog = cls()
-        for raw in body.get("agents", []):
+        raw_agents = body.get("agents", [])
+        if not isinstance(raw_agents, list):
+            raise AgentLifecycleError("Agent catalog agents must be an array")
+        for raw in raw_agents:
+            if not isinstance(raw, Mapping):
+                raise AgentLifecycleError("Agent catalog entries must be objects")
             item = AgentVersion.from_dict(raw)
             catalog._validate_loaded_agent(item)
             key = (item.agent_id, item.version)
@@ -551,9 +556,18 @@ class AgentCatalog:
         except (TypeError, ValueError) as exc:
             raise AgentLifecycleError(f"Non-JSON metadata for {item.key}") from exc
         if item.validation_evidence is not None:
+            if not isinstance(item.validation_evidence, dict):
+                raise AgentLifecycleError(f"Invalid validation evidence object for {item.key}")
             gates = item.validation_evidence.get("gates", {})
             if not isinstance(gates, dict) or any(not isinstance(value, bool) for value in gates.values()):
                 raise AgentLifecycleError(f"Invalid validation gates for {item.key}")
+            missing = [gate for gate in _REQUIRED_GATES if gate not in gates]
+            if item.status in {"validated", "published", "deprecated"} and missing:
+                raise AgentLifecycleError(f"Missing publication gates for {item.key}")
+            try:
+                _canonical(item.validation_evidence)
+            except (TypeError, ValueError) as exc:
+                raise AgentLifecycleError(f"Invalid validation metadata for {item.key}") from exc
         if item.status in {"validated", "published", "deprecated"}:
             if not isinstance(item.validation_evidence, dict):
                 raise AgentLifecycleError(f"Missing validation evidence for {item.key}")
