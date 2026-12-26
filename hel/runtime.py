@@ -88,6 +88,12 @@ class HELRuntime:
             self.memory,
             context_catalog=self.context_catalog,
             modality_pipeline=self.modality_pipeline,
+            request_services={
+                "kv_cache_catalog": self.kv_cache,
+                "tokenizer_registry": self.tokenizers,
+                "modality_adapter_registry": self.modality_adapters,
+                "serving_registry": self.serving_registry,
+            },
             max_total_wall_time_ms=max_controller_wall_time_ms,
             max_total_executor_calls=max_controller_executor_calls,
         )
