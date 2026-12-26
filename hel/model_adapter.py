@@ -81,6 +81,7 @@ class ModelContract:
                 "architecture": self.architecture,
                 "tokenizer_id": self.tokenizer_id,
                 "tokenizer_version": self.tokenizer_version,
+                "tokenizer_artifact_sha256": self.tokenizer_artifact_sha256.lower(),
             }
             for field_name, expected_value in required_cache_identity.items():
                 if getattr(cache_contract, field_name, None) != expected_value:
