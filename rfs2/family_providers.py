@@ -46,21 +46,27 @@ def _reader_tensor_descriptor(reader: Any, tensor_name: str) -> dict[str, Any] |
     if isinstance(descriptors, Mapping):
         value = descriptors.get(tensor_name)
         if isinstance(value, Mapping):
-            return dict(value)
+            result = dict(value)
+            result.setdefault("name", tensor_name)
+            return result
     manifest = getattr(reader, "manifest", None)
     if isinstance(manifest, Mapping):
         items = manifest.get("tensors")
         if isinstance(items, Mapping):
             value = items.get(tensor_name)
             if isinstance(value, Mapping):
-                return dict(value)
+                result = dict(value)
+                result.setdefault("name", tensor_name)
+                return result
         if isinstance(items, list):
             matches = [
                 item for item in items
                 if isinstance(item, Mapping) and item.get("name") == tensor_name
             ]
             if len(matches) == 1:
-                return dict(matches[0])
+                result = dict(matches[0])
+                result.setdefault("name", tensor_name)
+                return result
     return None
 
 
@@ -309,7 +315,7 @@ class RFS2TensorView:
         self.dtype = str(descriptor["dtype"])
         self.shape = list(descriptor["shape"])
         self.nbytes = int(descriptor["nbytes"])
-        self.expected_sha256 = expected_sha256 or descriptor.get("raw_sha256")
+        self.expected_sha256 = expected_sha256 or descriptor.get("raw_sha256") or descriptor.get("sha256")
 
     def iter_blocks(self) -> Iterator[bytes]:
         digest = hashlib.sha256()
