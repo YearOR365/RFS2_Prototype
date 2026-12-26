@@ -41,6 +41,8 @@ class HELTask:
     max_reasoning_steps: int = 3
     min_accepted_quality: float = 0.0
     output_modality: str | None = None
+    working_memory_ref: Mapping[str, Any] | None = None
+    working_memory_ttl_seconds: int = 900
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
     def validate(self) -> None:
@@ -65,11 +67,15 @@ class HELTask:
             raise HELControllerError("min_accepted_quality must be between 0 and 1")
         if not all(isinstance(item, str) and item for item in self.required_capabilities):
             raise HELControllerError("required_capabilities must contain non-empty strings")
-        if self.input_ref is not None:
-            required = {"provider", "uri", "key", "version", "data_kind"}
-            missing = required - set(self.input_ref)
-            if missing:
-                raise HELControllerError("input_ref is missing fields: " + ", ".join(sorted(missing)))
+        if isinstance(self.working_memory_ttl_seconds, bool) or not isinstance(self.working_memory_ttl_seconds, int) or self.working_memory_ttl_seconds <= 0:
+            raise HELControllerError("working_memory_ttl_seconds must be a positive integer")
+        for ref_name in ("input_ref", "working_memory_ref"):
+            ref = getattr(self, ref_name)
+            if ref is not None:
+                required = {"provider", "uri", "key", "version", "data_kind"}
+                missing = required - set(ref)
+                if missing:
+                    raise HELControllerError(f"{ref_name} is missing fields: " + ", ".join(sorted(missing)))
 
 
 @dataclass(frozen=True)
@@ -178,6 +184,27 @@ class HELController:
             input_data_refs = envelope.data_refs
             modality_metadata = envelope.metadata
 
+        working_memory_record_id = None
+        if task.working_memory_ref is not None:
+            working_memory_record_id = hashlib.sha256(
+                f"{task.task_id}:{task.owner_scope}:working".encode("utf-8")
+            ).hexdigest()[:32]
+            self.memory.add(
+                working_memory_record_id,
+                kind="working",
+                owner_scope=task.owner_scope,
+                data_ref=task.working_memory_ref,
+                summary=f"Working state for HEL task: {task.objective[:256]}",
+                tags=task.required_capabilities,
+                source_refs=(dict(task.input_ref),) if task.input_ref else (),
+                provenance={
+                    "task_id": task.task_id,
+                    "memory_role": "request_working_state",
+                    "controller": "HELController-v1",
+                },
+                ttl_seconds=task.working_memory_ttl_seconds,
+            )
+
         prior_attempt: Any = None
         critic_feedback = ""
         steps: list[HELReflectionStep] = []
@@ -202,7 +229,7 @@ class HELController:
                 record.to_dict()
                 for record in self.memory.search(
                     owner_scope=task.owner_scope,
-                    kinds=("episodic", "semantic", "skill"),
+                    kinds=("working", "episodic", "semantic", "skill"),
                     tags_any=task.required_capabilities,
                     limit=32,
                 )
@@ -356,6 +383,7 @@ class HELController:
                 "total_wall_time_ms": (time.monotonic() - started) * 1000.0,
                 "max_reasoning_steps": task.max_reasoning_steps,
                 "accepted": accepted,
+                "working_memory_record_id": working_memory_record_id,
                 "input_modality": task.modality,
                 "output_modality": task.output_modality,
             },
