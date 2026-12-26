@@ -490,7 +490,8 @@ class RFS2FamilyXORDataProvider:
             model = entry.reader.manifest.get("model", {})
             if model.get("family_format") != "RFS2-FAMILY-XOR":
                 raise DataProviderError("Archive is not an RFS2-FAMILY-XOR container")
-            if model.get("family_version") != 1:
+            family_version = model.get("family_version")
+            if isinstance(family_version, bool) or family_version != 1:
                 raise DataProviderError("Unsupported RFS2 Family format version")
             if model.get("delta_encoding") != "bytewise_xor":
                 raise DataProviderError("Unsupported RFS2 Family delta encoding")
@@ -506,7 +507,12 @@ class RFS2FamilyXORDataProvider:
             pairs = model.get("tensor_pairs")
             if not isinstance(pairs, list) or not pairs:
                 raise DataProviderError("RFS2 Family manifest is missing tensor_pairs")
-            if model.get("tensor_count") != len(pairs):
+            tensor_count = model.get("tensor_count")
+            if (
+                isinstance(tensor_count, bool)
+                or not isinstance(tensor_count, int)
+                or tensor_count != len(pairs)
+            ):
                 raise DataProviderError("RFS2 Family tensor_count does not match tensor_pairs")
 
             logical_names: set[str] = set()
@@ -531,7 +537,7 @@ class RFS2FamilyXORDataProvider:
                     raise DataProviderError(f"RFS2 Family physical tensor names are invalid: {logical_name}")
                 if base_name in physical_names or delta_name in physical_names:
                     raise DataProviderError(f"RFS2 Family physical tensor name is reused: {logical_name}")
-                if dtype not in DTYPE_SIZES:
+                if not isinstance(dtype, str) or dtype not in DTYPE_SIZES:
                     raise DataProviderError(f"RFS2 Family dtype is unsupported: {logical_name}")
                 if not isinstance(shape, list) or len(shape) > 32:
                     raise DataProviderError(f"RFS2 Family tensor shape is invalid: {logical_name}")
