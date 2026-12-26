@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import threading
+from itertools import product
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
@@ -85,6 +86,8 @@ def _verify_reader_integrity(reader: Any) -> None:
         method = getattr(reader, method_name, None)
         if callable(method):
             report = method()
+            if report is False:
+                raise DataProviderError("RFS2 reader reported failed archive integrity")
             if isinstance(report, Mapping) and report.get("ok") is False:
                 raise DataProviderError("RFS2 reader reported failed archive integrity")
             return
@@ -157,18 +160,24 @@ class RFSRFDataView:
                 region = (slice(position, min(stop, position + items_per_block)),)
                 yield self.reader.read_region_bytes(self.version, self.tensor_name, region)[0]
             return
-        row_bytes = self.itemsize
-        for dimension in self.shape[1:]:
-            row_bytes *= int(dimension)
-        rows_per_block = max(1, max_block_bytes // max(1, row_bytes))
-        row_start = int(base[0].start)
-        row_stop = int(base[0].stop)
-        for position in range(row_start, row_stop, rows_per_block):
-            region = (
-                slice(position, min(row_stop, position + rows_per_block)),
-                *base[1:],
-            )
-            yield self.reader.read_region_bytes(self.version, self.tensor_name, region)[0]
+        # Walk each prefix coordinate and split the final axis into byte-bounded
+        # slices. This preserves C-order byte layout while also bounding very
+        # wide rows that would exceed max_block_bytes as a single row block.
+        prefix_ranges = [
+            range(int(part.start), int(part.stop))
+            for part in base[:-1]
+        ]
+        items_per_block = max(1, max_block_bytes // self.itemsize)
+        last_start = int(base[-1].start)
+        last_stop = int(base[-1].stop)
+        for prefix in product(*prefix_ranges):
+            for position in range(last_start, last_stop, items_per_block):
+                region = tuple(
+                    slice(index, index + 1) for index in prefix
+                ) + (
+                    slice(position, min(last_stop, position + items_per_block)),
+                )
+                yield self.reader.read_region_bytes(self.version, self.tensor_name, region)[0]
 
     def iter_blocks(self, *, max_block_bytes: int = 4 * 1024 * 1024) -> Iterator[bytes]:
         if max_block_bytes <= 0:
