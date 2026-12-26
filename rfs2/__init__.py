@@ -55,6 +55,7 @@ _LAZY_EXPORTS = {
     "ComputeGraphRuntime": ".compute_runtime",
     "ComputeRequest": ".compute_runtime",
     "ComputeRuntimeError": ".compute_runtime",
+    "ExecutionTraceEvent": ".compute_runtime",
     "DataProviderRegistry": ".compute_runtime",
     "ExecutionBudget": ".compute_runtime",
     "ExecutionBudgetExceeded": ".compute_runtime",
