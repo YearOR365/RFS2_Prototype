@@ -297,9 +297,49 @@ if proposal is not None:
     # Publish only as a separate explicit action after validation.
     if candidate.status == "validated":
         runtime.publish_agent_candidate(candidate.agent_id, candidate.version)
+        runtime.register_executor(
+            candidate.executor_id,
+            specialist_reasoning_handler,
+        )
+
+        graph_v3 = runtime.extend_graph_with_published_agent(
+            graph_v2,
+            candidate.agent_id,
+            candidate.version,
+            new_revision="r3",
+            node_id=f"expert.{candidate.agent_id}.v{candidate.version}",
+            router_node_ids=("router.cognition",),
+        )
+        graph_v3.add_edge(
+            "DEPENDS_ON",
+            f"expert.{candidate.agent_id}.v{candidate.version}",
+            "model.executor.v1",
+        )
+        graph_v3_record = runtime.register_graph_revision(
+            graph_v3,
+            "hel-core-r3.json",
+            provenance={
+                "purpose": "failure-driven-specialist",
+                "improvement_proposal_id": proposal.proposal_id,
+            },
+        )
+        runtime.validate_graph_revision(
+            "hel-core", "r3",
+            evidence_id="graph-r3-validation",
+            evaluator="hel-graph-evaluator-v1",
+            gates={
+                "graph_schema": True,
+                "data_refs": True,
+                "compute_dag": True,
+                "agent_versions": True,
+                "resource_budget": True,
+                "security": True,
+            },
+        )
+        runtime.publish_graph_revision("hel-core", "r3")
 ~~~
 
-После публикации новый эксперт добавляется через FamilyGraph revision flow из раздела 4. FailureSignal сам по себе не запускает trainer, не меняет weights, не обновляет router и не публикует агента. Training/evaluation sources по-прежнему должны быть независимо подготовлены, лицензированы и разделены по SHA-256.
+Новый skill получает ID вида `skill.<capability-hash>`; pinned agent versions и supporting failure-signal IDs входят в training provenance. FailureSignal сам по себе не запускает trainer, не меняет weights, не обновляет router и не публикует агента. Training/evaluation sources по-прежнему должны быть независимо подготовлены, лицензированы и разделены по SHA-256.
 
 ## 6. Token-aware context
 
