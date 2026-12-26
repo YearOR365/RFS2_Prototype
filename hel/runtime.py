@@ -622,22 +622,25 @@ class HELRuntime:
         persisted: dict[str, Any]
         persistence_error: Exception | None = None
         provider_error: Exception | None = None
-        try:
-            persisted = self._save_persistent_state(
-                include_working_memory=include_working_memory
-            )
-        except Exception as exc:
-            persisted = {"persisted": False, "error": str(exc)}
-            persistence_error = exc
-        try:
-            self.builtin_providers.close()
-        except Exception as exc:
-            provider_error = exc
-        finally:
-            with self._condition:
-                self._closed = True
-                self._closing = False
-                self._condition.notify_all()
+        # Wait for any deployment transition that began before closing. New
+        # transitions acquire this lock and then fail _ensure_open().
+        with self._deployment_lock:
+            try:
+                persisted = self._save_persistent_state(
+                    include_working_memory=include_working_memory
+                )
+            except Exception as exc:
+                persisted = {"persisted": False, "error": str(exc)}
+                persistence_error = exc
+            try:
+                self.builtin_providers.close()
+            except Exception as exc:
+                provider_error = exc
+            finally:
+                with self._condition:
+                    self._closed = True
+                    self._closing = False
+                    self._condition.notify_all()
 
         if persistence_error is not None:
             raise RuntimeError(
