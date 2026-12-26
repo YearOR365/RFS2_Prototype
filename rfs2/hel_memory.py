@@ -195,7 +195,9 @@ class HELMemoryCatalog:
         current = now or datetime.now(timezone.utc)
         try:
             expiry = datetime.fromisoformat(record.expires_at)
-        except ValueError:
+            if expiry.tzinfo is None:
+                return True
+        except (TypeError, ValueError):
             return True
         return expiry <= current
 
@@ -324,7 +326,12 @@ class HELMemoryCatalog:
         if body.get("format") != "HEL-MEMORY-CATALOG" or body.get("schema_version") != 1:
             raise MemoryCatalogError("Unsupported memory catalog schema")
         catalog = cls()
-        for raw in body.get("records", []):
+        raw_records = body.get("records", [])
+        if not isinstance(raw_records, list):
+            raise MemoryCatalogError("Memory catalog records must be an array")
+        for raw in raw_records:
+            if not isinstance(raw, Mapping):
+                raise MemoryCatalogError("Memory catalog entries must be objects")
             record = MemoryRecord.from_dict(raw)
             if record.kind not in _MEMORY_KINDS or record.record_id in catalog._records:
                 raise MemoryCatalogError("Invalid or duplicate memory record")
@@ -338,6 +345,16 @@ class HELMemoryCatalog:
             _jsonable(record.provenance, "provenance")
             if not math_isfinite_score(record.confidence):
                 raise MemoryCatalogError("Invalid memory confidence")
+            try:
+                created = datetime.fromisoformat(record.created_at)
+                if created.tzinfo is None:
+                    raise ValueError("naive timestamp")
+                if record.expires_at is not None:
+                    expiry = datetime.fromisoformat(record.expires_at)
+                    if expiry.tzinfo is None:
+                        raise ValueError("naive expiry")
+            except (TypeError, ValueError):
+                raise MemoryCatalogError("Invalid memory record timestamp")
             if record.kind == "working" and record.expires_at is None:
                 raise MemoryCatalogError("Persisted working memory must have an expiry")
             catalog._records[record.record_id] = record
