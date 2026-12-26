@@ -104,9 +104,9 @@ Additional implementation modules added after the initial status snapshot:
 
 | File | Current implementation |
 |---|---|
-| hel/model_adapter.py | ModelContract pins model/version/tokenizer/modality contract; TensorBinding maps exact named model parameters to graph tensor refs; ModelExecutorAdapter creates model_executor and READS edges and registers a trusted backend handler that receives lazy data views. |
+| hel/model_adapter.py | ModelContract pins model/version, tokenizer ID/version/artifact SHA-256/vocab size, KV compatibility, modality adapter manifest and exact named tensor bindings; ModelExecutorAdapter creates model_executor/READS edges and registers a trusted backend handler. |
 | hel/modalities.py | Registry and pipeline for text, image, audio, video, document and structured modalities. Built-in UTF-8 text boundary adapter; other preprocessors/renderers are explicit backend integrations. |
-| hel/kv_cache.py | KV-cache compatibility fingerprint, immutable snapshots, prefix/position checks, owner-scoped renewable leases, monotonic snapshot advancement, expiry and SHA-256 persistence under state_dir; leases are not restored. |
+| hel/kv_cache.py | KV-cache compatibility pins model/architecture, tokenizer ID/version/artifact SHA-256/vocab size, KV layout, RoPE, dtype and adapter set; immutable snapshots, prefix/position checks, renewable owner-scoped leases and SHA-256 persistence under state_dir; live leases are not restored. |
 | hel/serving.py | Immutable serving generations, route-policy hash, validation gates, atomic activation, renewable request leases, draining, retirement, rollback and SHA-256 persistence under state_dir; leases are not restored. |
 | hel/service.py | End-to-end HEL service: generation lease, allowlisted graph path, graph SHA/family/revision validation, model-contract/router/agent pin checks, HEL execution and lease release. |
 | hel/controller.py | Optional modality preparation/rendering, explicit TTL-scoped working-memory reference, long-term memory recall, bounded reasoning/critic loop and generation-pinned agent versions. |
