@@ -304,6 +304,37 @@ class HELServingRegistry:
                 expires_at=expiry.isoformat(),
             )
 
+    def renew(
+        self,
+        lease_token: str,
+        *,
+        owner_scope: str,
+        lease_seconds: int = 300,
+    ) -> ServingLease:
+        owner_scope = _text(owner_scope, "owner_scope", 256)
+        if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int) or lease_seconds <= 0:
+            raise ServingError("lease_seconds must be a positive integer")
+        now = self._now()
+        with self._lock:
+            lease = self._leases.get(lease_token)
+            if lease is None or lease.expires_at <= now:
+                self._leases.pop(lease_token, None)
+                raise ServingError("Serving lease is missing or expired")
+            if lease.owner_scope != owner_scope:
+                raise ServingError("Serving lease belongs to another owner scope")
+            generation = self._generations.get(lease.generation_id)
+            if generation is None or generation.status not in {"active", "draining"}:
+                raise ServingError("Pinned serving generation is no longer available")
+            expiry = now + timedelta(seconds=lease_seconds)
+            lease.expires_at = expiry
+            return ServingLease(
+                lease_token=lease_token,
+                request_id=lease.request_id,
+                owner_scope=lease.owner_scope,
+                generation=generation,
+                expires_at=expiry.isoformat(),
+            )
+
     def resolve_lease(self, lease_token: str, *, owner_scope: str) -> ServingGeneration:
         with self._lock:
             lease = self._leases.get(lease_token)
