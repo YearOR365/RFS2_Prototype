@@ -175,6 +175,49 @@ class HELRuntime:
                 provenance=provenance,
             )
 
+    def _validate_graph_agent_references(self, graph: FamilyGraph) -> None:
+        required_gates = (
+            "provenance",
+            "schema",
+            "held_out_quality",
+            "regression",
+            "safety",
+            "resource_budget",
+        )
+        for node in graph.nodes.values():
+            if node.node_type not in {"agent", "expert"}:
+                continue
+            agent_id = str(node.spec.get("agent_id", ""))
+            version = str(node.spec.get("agent_version", node.version))
+            try:
+                agent = self.agent_catalog.get(agent_id, version)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Graph references an unknown agent version: {agent_id}@{version}"
+                ) from exc
+            if agent.status not in {"published", "deprecated"}:
+                raise RuntimeError(
+                    f"Graph references a candidate/rejected agent version: {agent_id}@{version}"
+                )
+            if agent.executor_id != node.spec.get("executor_id"):
+                raise RuntimeError(
+                    f"Graph agent executor_id differs from AgentCatalog: {agent_id}@{version}"
+                )
+            if (
+                node.spec.get("artifact_sha256") is not None
+                and node.spec.get("artifact_sha256") != agent.artifact_sha256
+            ):
+                raise RuntimeError(
+                    f"Graph agent artifact SHA-256 differs from AgentCatalog: {agent_id}@{version}"
+                )
+            if not isinstance(agent.validation_evidence, Mapping) or not all(
+                agent.validation_evidence.get("gates", {}).get(gate) is True
+                for gate in required_gates
+            ):
+                raise RuntimeError(
+                    f"Graph references an agent version without passing validation gates: {agent_id}@{version}"
+                )
+
     def validate_graph_revision(
         self,
         family_id: str,
@@ -188,6 +231,8 @@ class HELRuntime:
     ) -> FamilyGraphRevision:
         with self._deployment_lock:
             self._ensure_open()
+            graph = self.family_graph_catalog.load_revision(family_id, revision)
+            self._validate_graph_agent_references(graph)
             return self.family_graph_catalog.record_validation(
                 family_id,
                 revision,
