@@ -149,6 +149,10 @@ class ExecutorRegistry:
         with self._lock:
             return executor_id in self._executors
 
+    def executor_ids(self) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(sorted(self._executors))
+
 
 class DataProviderRegistry:
     """Explicit reader/writer adapters for data-reference providers."""
