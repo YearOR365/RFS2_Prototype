@@ -41,6 +41,50 @@ def _resolve_archive_path(uri: str, allowed_roots: tuple[Path, ...], provider_na
     raise DataProviderError(f"{provider_name} archive URI resolves outside configured roots")
 
 
+def _reader_tensor_descriptor(reader: Any, tensor_name: str) -> dict[str, Any] | None:
+    descriptors = getattr(reader, "tensors", None)
+    if isinstance(descriptors, Mapping):
+        value = descriptors.get(tensor_name)
+        if isinstance(value, Mapping):
+            return dict(value)
+    manifest = getattr(reader, "manifest", None)
+    if isinstance(manifest, Mapping):
+        items = manifest.get("tensors")
+        if isinstance(items, Mapping):
+            value = items.get(tensor_name)
+            if isinstance(value, Mapping):
+                return dict(value)
+        if isinstance(items, list):
+            matches = [
+                item for item in items
+                if isinstance(item, Mapping) and item.get("name") == tensor_name
+            ]
+            if len(matches) == 1:
+                return dict(matches[0])
+    return None
+
+
+def _iter_reader_tensor_chunks(reader: Any, tensor_name: str) -> Iterator[bytes]:
+    for method_name in ("iter_tensor_chunks", "iter_tensor_blocks"):
+        method = getattr(reader, method_name, None)
+        if callable(method):
+            return iter(method(tensor_name))
+    raise DataProviderError(
+        f"RFS2 reader does not expose a supported tensor chunk iterator for {tensor_name!r}"
+    )
+
+
+def _verify_reader_integrity(reader: Any) -> None:
+    for method_name in ("verify_integrity", "verify_all"):
+        method = getattr(reader, method_name, None)
+        if callable(method):
+            report = method()
+            if isinstance(report, Mapping) and report.get("ok") is False:
+                raise DataProviderError("RFS2 reader reported failed archive integrity")
+            return
+    raise DataProviderError("RFS2 reader does not expose an integrity verification method")
+
+
 def _region_from_metadata(metadata: dict[str, Any], full_shape: Sequence[int]) -> tuple[slice, ...] | None:
     raw_region = metadata.get("region")
     if raw_region is None:
@@ -246,7 +290,7 @@ class _RFS2Entry:
 
 
 def _locked_tensor_chunks(entry: _RFS2Entry, tensor_name: str) -> Iterator[bytes]:
-    iterator = entry.reader.iter_tensor_chunks(tensor_name)
+    iterator = _iter_reader_tensor_chunks(entry.reader, tensor_name)
     while True:
         with entry.lock:
             block = next(iterator, None)
@@ -298,7 +342,7 @@ class RFS2ArchiveDataProvider:
             if entry is not None:
                 return entry
             reader = RFS2Reader(path)
-            reader.verify_integrity()
+            _verify_reader_integrity(reader)
             entry = _RFS2Entry(reader=reader, lock=threading.RLock())
             self._entries[path] = entry
             return entry
@@ -307,7 +351,7 @@ class RFS2ArchiveDataProvider:
         spec = node.spec
         entry = self._get_entry(str(spec["uri"]))
         tensor_name = str(spec["key"])
-        descriptor = entry.reader.tensors.get(tensor_name)
+        descriptor = _reader_tensor_descriptor(entry.reader, tensor_name)
         if descriptor is None:
             raise DataProviderError(f"Unknown RFS2 tensor: {tensor_name}")
         if str(descriptor["dtype"]) != str(spec.get("dtype")):
@@ -434,7 +478,7 @@ class RFS2FamilyXORDataProvider:
             if entry is not None:
                 return entry
             reader = RFS2Reader(path)
-            reader.verify_integrity()
+            _verify_reader_integrity(reader)
             entry = _RFS2Entry(reader=reader, lock=threading.RLock())
             self._entries[path] = entry
             return entry
@@ -468,8 +512,8 @@ class RFS2FamilyXORDataProvider:
             pair["base_sha256"] if version == base_version else pair["target_sha256"]
         ):
             raise DataProviderError(f"RFS2 Family reference SHA-256 mismatch: {logical_name}")
-        base_desc = entry.reader.tensors.get(pair["base_tensor"])
-        delta_desc = entry.reader.tensors.get(pair["delta_tensor"])
+        base_desc = _reader_tensor_descriptor(entry.reader, str(pair["base_tensor"]))
+        delta_desc = _reader_tensor_descriptor(entry.reader, str(pair["delta_tensor"]))
         if base_desc is None or delta_desc is None:
             raise DataProviderError(f"RFS2 Family physical tensors are missing: {logical_name}")
         for descriptor in (base_desc, delta_desc):
