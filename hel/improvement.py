@@ -103,7 +103,7 @@ class SkillProposal:
         resource_estimates: Mapping[str, Any] | None = None,
     ) -> SkillTrainingSpec:
         return SkillTrainingSpec(
-            skill_id=f"skill.{self.capability}",
+            skill_id="skill." + hashlib.sha256(self.capability.encode("utf-8")).hexdigest()[:16],
             version=version,
             goal=(
                 f"Improve HEL capability '{self.capability}' based on "
