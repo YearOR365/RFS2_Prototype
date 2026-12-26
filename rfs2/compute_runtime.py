@@ -131,14 +131,16 @@ class ExecutorRegistry:
         self._lock = threading.RLock()
         self._executors: dict[str, ExecutorCallable] = {}
 
-    def register(self, executor_id: str, handler: ExecutorCallable, *, replace: bool = False) -> None:
+    def register(self, executor_id: str, handler: ExecutorCallable) -> None:
         if not isinstance(executor_id, str) or not executor_id.strip():
             raise ValueError("executor_id must be a non-empty string")
         if not callable(handler):
             raise TypeError("executor handler must be callable")
         with self._lock:
-            if executor_id in self._executors and not replace:
-                raise ComputeRuntimeError(f"Executor is already registered: {executor_id}")
+            if executor_id in self._executors:
+                raise ComputeRuntimeError(
+                    f"Executor identity is immutable and already registered: {executor_id}"
+                )
             self._executors[executor_id] = handler
 
     def get(self, executor_id: str) -> ExecutorCallable:
