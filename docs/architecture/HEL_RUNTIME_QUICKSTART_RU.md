@@ -60,6 +60,7 @@ contract = ModelContract(
     architecture="custom-transformer",
     tokenizer_id="hel-bpe",
     tokenizer_version="v1",
+    tokenizer_artifact_sha256="<sha256-of-exact-tokenizer-vocabulary-and-merges>",
     input_modalities=frozenset({"text"}),
     output_modalities=frozenset({"text"}),
     max_context_tokens=8192,
@@ -81,6 +82,18 @@ contract = ModelContract(
 `runtime.bind_model(graph, contract, backend, executor_id=...)` создаёт узел `model_executor`, проверяет dtype/shape всех bindings, добавляет `READS` edges и регистрирует доверенный backend callback.
 
 Backend implements `execute(contract, inputs, tensors, dependencies, context)`. Он получает lazy RFS2 tensor views. Через `context.services` доступны `kv_cache_catalog`, `tokenizer_registry`, `modality_adapter_registry`, `agent_catalog`, `memory_catalog` и `context_catalog`. Backend отвечает за реальные prefill/decode, tokenizer, attention, rotary positions, normalization и CPU/CUDA kernels.
+
+До bind_model зарегистрируйте точную реализацию tokenizer-а под тем же ID/version и artifact digest:
+
+~~~python
+runtime.register_tokenizer(
+    "hel-bpe",
+    "v1",
+    trusted_tokenizer_backend,
+    vocab_size=32000,
+    artifact_sha256="<sha256-of-exact-tokenizer-vocabulary-and-merges>",
+)
+~~~
 
 ## 3. Базовый Family Graph и первая опубликованная версия агента
 
