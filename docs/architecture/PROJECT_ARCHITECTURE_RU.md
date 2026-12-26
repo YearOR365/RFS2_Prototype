@@ -174,7 +174,7 @@ docs/
 - `rfs2/agent_registry.py`, `agent_graph.py`, `learning_pipeline.py` — candidate/validation/publish lifecycle, independent held-out sources, rollback и binding published experts в новую графовую ревизию.
 - `rfs2/moe.py`, `compute_runtime.py` — deterministic budget-aware routing, explicit executor registry, request budgets, typed reads/writes и request-pinned agent versions.
 - `rfs2/hel_memory.py`, `hel/context.py`, `hel/tokenizers.py`, `hel/kv_cache.py` — раздельная память, source-aware token context, tokenizer identity и compatibility-bound KV-cache leases.
-- `hel/model_adapter.py`, `modalities.py`, `controller.py`, `serving.py`, `service.py`, `runtime.py` — model/tensor binding, modality contracts, bounded reflection, generation pinning и единая app facade `HELRuntime`.
+- `hel/model_adapter.py`, `modalities.py`, `controller.py`, `serving.py`, `service.py`, `runtime.py` — model/tensor binding, modality contracts, bounded reflection, generation pinning и единая app facade `HELRuntime`. `hel/improvement.py` превращает повторяющиеся rejected-task capability gaps в явные skill proposals.
 
 Новая архитектура принципиально разделяет физический Data Graph восстановления (`SPLIT/LEAF/XOR/REF`) и Compute Graph агентов/операций/MoE/executors. Они связаны family/revision/provenance contracts, но не используют один и тот же набор edge semantics.
 
