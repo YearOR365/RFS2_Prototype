@@ -173,6 +173,7 @@ class HELController:
         *,
         context_catalog: ContextCatalog | None = None,
         improvement_planner: ImprovementPlanner | None = None,
+        runtime_services: Mapping[str, Any] | None = None,
         modality_pipeline: ModalityPipeline | None = None,
         request_services: Mapping[str, Any] | None = None,
         max_total_wall_time_ms: int = 60_000,
@@ -198,6 +199,7 @@ class HELController:
         self.improvement_planner = (
             improvement_planner if improvement_planner is not None else ImprovementPlanner()
         )
+        self.runtime_services = dict(runtime_services or {})
         self.modality_pipeline = modality_pipeline
         self.request_services = dict(request_services or {})
         self.max_total_wall_time_ms = max_total_wall_time_ms
