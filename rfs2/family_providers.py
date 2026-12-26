@@ -538,6 +538,12 @@ class RFS2FamilyXORDataProvider:
                 or int(descriptor["nbytes"]) != int(pair["nbytes"])
             ):
                 raise DataProviderError(f"RFS2 Family physical schema mismatch: {logical_name}")
+        if base_desc.get("raw_sha256") != pair.get("base_sha256"):
+            raise DataProviderError(f"RFS2 Family Base descriptor SHA-256 mismatch: {logical_name}")
+        if delta_desc.get("raw_sha256") != pair.get("delta_sha256"):
+            raise DataProviderError(f"RFS2 Family Delta descriptor SHA-256 mismatch: {logical_name}")
+        if not isinstance(pair.get("target_sha256"), str) or len(pair["target_sha256"]) != 64:
+            raise DataProviderError(f"RFS2 Family Target SHA-256 metadata is missing: {logical_name}")
         return RFS2FamilyXORView(
             entry, pair, version, base_version, target_version, spec.get("sha256")
         )
