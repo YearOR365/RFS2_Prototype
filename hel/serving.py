@@ -364,8 +364,11 @@ class HELServingRegistry:
             target = self._generations.get(generation_id)
             if target is None:
                 raise ServingError(f"Unknown generation: {generation_id}")
-            if target.status not in {"draining", "retired", "validated"}:
-                raise ServingError(f"Generation cannot be used for rollback from state {target.status}")
+            if target.status not in {"draining", "retired"}:
+                raise ServingError(
+                    "Rollback target must be a previously active generation; "
+                    f"got state {target.status}. Use activate() for a validated candidate."
+                )
             if not all(target.gates.get(gate) is True for gate in _REQUIRED_GATES):
                 raise ServingError("Rollback generation no longer satisfies validation gates")
             current_id = self._active_generation_id
