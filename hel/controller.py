@@ -396,6 +396,7 @@ class HELController:
             cycle_input = {
                 "task": {
                     "task_id": task.task_id,
+                    "owner_scope": task.owner_scope,
                     "objective": task.objective,
                     "modality": task.modality,
                     "output_modality": task.output_modality,
