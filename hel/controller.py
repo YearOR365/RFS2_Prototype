@@ -396,6 +396,7 @@ class HELController:
                     "task_id": task.task_id,
                     "objective": task.objective,
                     "modality": task.modality,
+                    "output_modality": task.output_modality,
                     "payload": input_payload,
                     "input_ref": dict(task.input_ref) if task.input_ref else None,
                     "resolved_input_ref": resolved_input_ref,
