@@ -43,7 +43,7 @@ HELService.handle() performs the following for each request:
 10. Execute HEL reasoning and critic entrypoints with the pinned agent_version_pins.
 11. Release the serving lease in a finally block.
 
-An already leased request may finish on the old generation while it is draining. New requests are routed only to the new active generation.
+An already leased request may finish on the old generation while it is draining. New requests are routed only to the new active generation. The HELService renews the generation lease through runtime cancellation/checkpoint callbacks; long-running backend loops and native-kernel sequences must call `ExecutionContext.check_deadline()` periodically so the checkpoint can renew the lease and observe cancellation.
 
 ## 4. Retained agent versions
 
