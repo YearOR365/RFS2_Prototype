@@ -10,6 +10,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
+from types import SimpleNamespace
 
 from .agent_registry import AgentCatalog
 from .family_graph import CONTROL_EDGE_TYPES, FamilyGraph, FamilyGraphError, GraphDomain, GraphNode
@@ -44,6 +45,8 @@ class ExecutionContext:
     budget: ExecutionBudget
     request_id: str
     cancellation_check: Callable[[], bool] | None = None
+    agent_version_pins: Mapping[str, str] = field(default_factory=dict)
+    required_capabilities: frozenset[str] = frozenset()
     started_at: float = field(default_factory=time.monotonic)
     started_nodes: set[str] = field(default_factory=set)
     executed_nodes: set[str] = field(default_factory=set)
@@ -186,6 +189,55 @@ class DataProviderRegistry:
             raise ComputeRuntimeError(f"No data provider registered for {provider_id!r}")
         return provider[0](node, context)
 
+    def read_ref(
+        self,
+        data_ref: Mapping[str, Any],
+        *,
+        context: ExecutionContext | None = None,
+        ref_id: str = "external-data-ref",
+    ) -> Any:
+        if not isinstance(data_ref, Mapping):
+            raise ComputeRuntimeError("External data reference must be a mapping")
+        required = ("provider", "uri", "key", "version", "data_kind")
+        missing = [
+            key for key in required
+            if not isinstance(data_ref.get(key), str) or not data_ref.get(key).strip()
+        ]
+        if missing:
+            raise ComputeRuntimeError(
+                "External data reference is missing fields: " + ", ".join(missing)
+            )
+        node_types = {
+            "tensor": "tensor_ref",
+            "artifact": "artifact_ref",
+            "token": "token_ref",
+            "context": "context_ref",
+            "kv_cache": "kv_cache_ref",
+            "state": "state_ref",
+        }
+        node_type = node_types.get(str(data_ref["data_kind"]))
+        if node_type is None:
+            raise ComputeRuntimeError("External data reference has an unsupported data_kind")
+        if "sha256" in data_ref:
+            digest = str(data_ref["sha256"]).lower()
+            if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+                raise ComputeRuntimeError("External data reference has an invalid SHA-256")
+        if not isinstance(ref_id, str) or not ref_id.strip():
+            raise ComputeRuntimeError("External data reference id must be non-empty")
+        provider_id = str(data_ref["provider"])
+        with self._lock:
+            provider = self._providers.get(provider_id)
+        if provider is None:
+            raise ComputeRuntimeError(f"No data provider registered for {provider_id!r}")
+        node = SimpleNamespace(
+            node_id=ref_id,
+            node_type=node_type,
+            version=str(data_ref["version"]),
+            spec=dict(data_ref),
+            provenance={},
+        )
+        return provider[0](node, context)
+
     def contains(self, provider_id: str) -> bool:
         with self._lock:
             return provider_id in self._providers
@@ -221,6 +273,14 @@ class ComputeGraphRuntime:
         self.agent_catalog = agent_catalog
         self.router = router or MoERouter()
 
+    def read_data_ref(
+        self,
+        data_ref: Mapping[str, Any],
+        *,
+        ref_id: str = "external-data-ref",
+    ) -> Any:
+        return self.data_providers.read_ref(data_ref, ref_id=ref_id)
+
     def execute(
         self,
         graph: FamilyGraph,
@@ -231,6 +291,8 @@ class ComputeGraphRuntime:
         budget: ExecutionBudget | None = None,
         request_id: str = "request",
         cancellation_check: Callable[[], bool] | None = None,
+        agent_version_pins: Mapping[str, str] | None = None,
+        required_capabilities: frozenset[str] = frozenset(),
     ) -> ComputeExecutionResult:
         try:
             graph.validate()
@@ -244,6 +306,8 @@ class ComputeGraphRuntime:
             budget=budget or ExecutionBudget(),
             request_id=request_id,
             cancellation_check=cancellation_check,
+            agent_version_pins=dict(agent_version_pins or {}),
+            required_capabilities=frozenset(required_capabilities),
         )
         output = self._run_node(graph, entry_node_id, inputs, context, routing_request, depth=0)
         context.check_deadline()
@@ -333,7 +397,7 @@ class ComputeGraphRuntime:
         context: ExecutionContext,
     ) -> Any:
         if node.node_type in {"agent", "expert"}:
-            self._require_published_agent(node)
+            self._require_published_agent(node, context)
         executor_id = str(node.spec["executor_id"])
         handler = self.executors.get(executor_id)
         resources = dict(node.spec.get("resources", {}))
@@ -354,15 +418,20 @@ class ComputeGraphRuntime:
         finally:
             context.release(memory)
 
-    def _require_published_agent(self, node: GraphNode) -> None:
+    def _require_published_agent(self, node: GraphNode, context: ExecutionContext) -> None:
         if node.spec.get("status") != "published":
             raise ComputeRuntimeError(f"Agent node is not published: {node.node_id}")
         if self.agent_catalog is None:
             raise ComputeRuntimeError("AgentCatalog is required to execute agent/expert nodes")
         agent_id = str(node.spec.get("agent_id", ""))
         version = str(node.spec.get("agent_version", node.version))
-        if not self.agent_catalog.is_published(agent_id, version):
-            raise ComputeRuntimeError(f"Agent version is not active in catalog: {agent_id}@{version}")
+        pinned = context.agent_version_pins.get(agent_id)
+        if context.agent_version_pins and pinned != version:
+            raise ComputeRuntimeError(
+                f"Agent version is not part of this serving generation: {agent_id}@{version}"
+            )
+        if not self.agent_catalog.is_runnable(agent_id, version, pinned=bool(pinned)):
+            raise ComputeRuntimeError(f"Agent version is not runnable: {agent_id}@{version}")
         registered = self.agent_catalog.get(agent_id, version)
         if registered.executor_id != node.spec.get("executor_id"):
             raise ComputeRuntimeError(f"Executor identity mismatch for agent {agent_id}@{version}")
@@ -391,11 +460,17 @@ class ComputeGraphRuntime:
             expert_node = graph.nodes[edge.target]
             spec = expert_node.spec
             active = False
+            agent_id = str(spec.get("agent_id", ""))
+            agent_version = str(spec.get("agent_version", expert_node.version))
             if self.agent_catalog is not None:
-                active = self.agent_catalog.is_published(
-                    str(spec.get("agent_id", "")),
-                    str(spec.get("agent_version", expert_node.version)),
-                )
+                pinned = context.agent_version_pins.get(agent_id)
+                if context.agent_version_pins:
+                    active = (
+                        pinned == agent_version
+                        and self.agent_catalog.is_runnable(agent_id, agent_version, pinned=True)
+                    )
+                else:
+                    active = self.agent_catalog.is_published(agent_id, agent_version)
             resources = dict(spec.get("resources", {}))
             profile = ExpertProfile(
                 agent_id=str(spec.get("agent_id", expert_node.node_id)),
@@ -419,7 +494,33 @@ class ComputeGraphRuntime:
                 )
             node_by_identity[identity] = expert_node.node_id
 
-        request = routing_request or self._routing_request_from_node(node)
+        node_request = self._routing_request_from_node(
+            node, context.required_capabilities
+        )
+        if routing_request is None:
+            request = node_request
+        else:
+            request = RoutingRequest(
+                required_capabilities=frozenset(
+                    set(node_request.required_capabilities)
+                    | set(routing_request.required_capabilities)
+                ),
+                top_k=min(node_request.top_k, routing_request.top_k),
+                max_latency_ms=self._stricter_max(
+                    node_request.max_latency_ms, routing_request.max_latency_ms
+                ),
+                max_memory_bytes=self._stricter_max(
+                    node_request.max_memory_bytes, routing_request.max_memory_bytes
+                ),
+                max_cost_units=self._stricter_max(
+                    node_request.max_cost_units, routing_request.max_cost_units
+                ),
+                min_quality=max(node_request.min_quality, routing_request.min_quality),
+                min_reliability=max(
+                    node_request.min_reliability, routing_request.min_reliability
+                ),
+                weights=routing_request.weights,
+            )
         local_router = MoERouter(
             policy_id=str(node.spec.get("policy_id", self.router.policy_id)),
             weights=self.router.weights,
@@ -461,10 +562,24 @@ class ComputeGraphRuntime:
             "expert_outputs": expert_outputs,
         }
 
-    def _routing_request_from_node(self, node: GraphNode) -> RoutingRequest:
+    @staticmethod
+    def _stricter_max(left: Any, right: Any) -> Any:
+        if left is None:
+            return right
+        if right is None:
+            return left
+        return min(left, right)
+
+    def _routing_request_from_node(
+        self,
+        node: GraphNode,
+        task_capabilities: frozenset[str] = frozenset(),
+    ) -> RoutingRequest:
         config = dict(node.spec.get("routing", {}))
         return RoutingRequest(
-            required_capabilities=frozenset(config.get("required_capabilities", [])),
+            required_capabilities=frozenset(
+                set(config.get("required_capabilities", [])) | set(task_capabilities)
+            ),
             top_k=int(config.get("top_k", node.spec.get("top_k", 1))),
             max_latency_ms=config.get("max_latency_ms"),
             max_memory_bytes=config.get("max_memory_bytes"),
