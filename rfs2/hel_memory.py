@@ -212,6 +212,13 @@ class HELMemoryCatalog:
     ) -> MemoryRecord:
         if target_kind not in {"episodic", "semantic", "skill"}:
             raise MemoryCatalogError("Working memory can be promoted only to episodic, semantic or skill")
+        target_record_id = _text(target_record_id, "target_record_id", 128)
+        if not _ID_RE.fullmatch(target_record_id):
+            raise MemoryCatalogError("target_record_id contains unsupported characters")
+        if summary is not None:
+            summary = _text(summary, "summary", 8192)
+        clean_additional_provenance = dict(additional_provenance or {})
+        _jsonable(clean_additional_provenance, "additional_provenance")
         with self._lock:
             source = self._records.get(source_record_id)
             if source is None or self._is_expired(source):
@@ -219,14 +226,15 @@ class HELMemoryCatalog:
             if target_record_id in self._records:
                 raise MemoryCatalogError(f"Memory record already exists: {target_record_id}")
             provenance = {
+                **clean_additional_provenance,
                 **source.provenance,
                 "promotion": {
                     "source_record_id": source.record_id,
                     "source_kind": source.kind,
                     "promoted_at": datetime.now(timezone.utc).isoformat(),
                 },
-                **dict(additional_provenance or {}),
             }
+            _jsonable(provenance, "promotion_provenance")
             record = MemoryRecord(
                 record_id=target_record_id,
                 kind=target_kind,
