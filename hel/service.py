@@ -149,8 +149,8 @@ class HELService:
             "routers": [
                 {
                     "node_id": node.node_id,
-                    "top_k": node.spec.get("top_k"),
-                    "routing": dict(node.spec.get("routing", {})),
+                    "node_version": node.version,
+                    "spec": dict(node.spec),
                 }
                 for node in routers
             ],
