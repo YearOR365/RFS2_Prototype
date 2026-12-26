@@ -26,10 +26,18 @@ _LAZY_EXPORTS = {
     "GraphDomain": ".family_graph",
     "GraphEdge": ".family_graph",
     "GraphNode": ".family_graph",
-    # Agent version lifecycle
+    # Agent version lifecycle and graph binding
     "AgentCatalog": ".agent_registry",
     "AgentLifecycleError": ".agent_registry",
     "AgentVersion": ".agent_registry",
+    "AgentGraphBindingError": ".agent_graph",
+    "add_published_agent_to_graph": ".agent_graph",
+    # Controlled skill/agent learning
+    "LearningPipeline": ".learning_pipeline",
+    "LearningPipelineError": ".learning_pipeline",
+    "SkillTrainingSpec": ".learning_pipeline",
+    "TrainingArtifact": ".learning_pipeline",
+    "TrainingSource": ".learning_pipeline",
     # Deterministic MoE router
     "ExpertProfile": ".moe",
     "MoERouter": ".moe",
@@ -58,6 +66,13 @@ _LAZY_EXPORTS = {
     "RFSRFDataProvider": ".family_providers",
     "RFSRFDataView": ".family_providers",
     "BuiltInFamilyProviders": ".builtin_providers",
+    "AllowlistedBlobProvider": ".blob_provider",
+    "BlobProviderError": ".blob_provider",
+    "BlobView": ".blob_provider",
+    # HEL memory index
+    "HELMemoryCatalog": ".hel_memory",
+    "MemoryCatalogError": ".hel_memory",
+    "MemoryRecord": ".hel_memory",
 }
 
 
