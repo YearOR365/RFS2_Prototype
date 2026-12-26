@@ -394,7 +394,13 @@ class ModelExecutorAdapter:
                 request.dependencies, request.context,
             )
 
-        registry.register(self.executor_id, handler)
+        try:
+            registry.register(self.executor_id, handler)
+        except Exception:
+            graph.nodes.pop(node_id, None)
+            graph.edges = graph.edges[:edge_count_before]
+            graph._rebuild_edge_indexes()
+            raise
         return node_id
 
 
