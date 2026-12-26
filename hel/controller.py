@@ -161,6 +161,7 @@ class HELController:
         cancellation_check: Callable[[], bool] | None = None,
         remember_output_ref: Mapping[str, Any] | None = None,
         source_refs: tuple[Mapping[str, Any], ...] = (),
+        agent_version_pins: Mapping[str, str] | None = None,
     ) -> HELResponse:
         task.validate()
         graph_report = graph.validate()
@@ -215,6 +216,7 @@ class HELController:
         final_output: Any = None
         final_quality: float | None = None
         started = time.monotonic()
+        self.memory.purge_expired_working()
 
         for index in range(1, task.max_reasoning_steps + 1):
             elapsed_ms = (time.monotonic() - started) * 1000.0
@@ -261,6 +263,7 @@ class HELController:
                 budget=execution_budget or ExecutionBudget(),
                 request_id=f"{task.task_id}:reason:{index}",
                 cancellation_check=cancellation_check,
+                agent_version_pins=agent_version_pins,
             )
             total_calls += int(reasoning.metrics.get("executor_call_count", 0))
             total_nodes += int(reasoning.metrics.get("executed_node_count", 0))
@@ -288,6 +291,7 @@ class HELController:
                     budget=execution_budget or ExecutionBudget(),
                     request_id=f"{task.task_id}:critic:{index}",
                     cancellation_check=cancellation_check,
+                    agent_version_pins=agent_version_pins,
                 )
                 total_calls += int(critic_result.metrics.get("executor_call_count", 0))
                 total_nodes += int(critic_result.metrics.get("executed_node_count", 0))
