@@ -435,6 +435,42 @@ class FamilyGraph:
                     raise FamilyGraphError(f"Duplicate capabilities on compute node {node.node_id}")
                 if not isinstance(spec.get("config", {}), dict) or not isinstance(spec.get("resources", {}), dict):
                     raise FamilyGraphError(f"config and resources must be objects on compute node {node.node_id}")
+                resources = spec.get("resources", {})
+                for resource_key in ("estimated_latency_ms", "cost_units"):
+                    if resource_key in resources:
+                        resource_value = resources[resource_key]
+                        if (
+                            isinstance(resource_value, bool)
+                            or not isinstance(resource_value, (int, float))
+                            or not math.isfinite(float(resource_value))
+                            or float(resource_value) < 0
+                        ):
+                            raise FamilyGraphError(
+                                f"{resource_key} must be finite and non-negative on {node.node_id}"
+                            )
+                if "estimated_memory_bytes" in resources:
+                    memory_value = resources["estimated_memory_bytes"]
+                    if (
+                        isinstance(memory_value, bool)
+                        or not isinstance(memory_value, int)
+                        or memory_value < 0
+                    ):
+                        raise FamilyGraphError(
+                            f"estimated_memory_bytes must be a non-negative integer on {node.node_id}"
+                        )
+                if "reliability_score" in resources:
+                    reliability = resources["reliability_score"]
+                    if (
+                        isinstance(reliability, bool)
+                        or not isinstance(reliability, (int, float))
+                        or not math.isfinite(float(reliability))
+                        or not 0 <= float(reliability) <= 1
+                    ):
+                        raise FamilyGraphError(
+                            f"reliability_score must be between 0 and 1 on {node.node_id}"
+                        )
+                if "available" in resources and not isinstance(resources["available"], bool):
+                    raise FamilyGraphError(f"resources.available must be boolean on {node.node_id}")
             if node.node_type in {"agent", "expert"}:
                 for key in ("agent_id", "agent_version"):
                     _non_empty_string(spec.get(key), f"{node.node_id}.{key}")
