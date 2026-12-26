@@ -36,6 +36,13 @@ from .serving import (
 )
 from .service import HELService, HELServiceError, HELServiceResponse
 from .runtime import HELRuntime
+from .tokenizers import (
+    TokenSequence,
+    TokenizerBackend,
+    TokenizerDescriptor,
+    TokenizerError,
+    TokenizerRegistry,
+)
 
 __all__ = [
     "HELController",
@@ -67,4 +74,9 @@ __all__ = [
     "HELServiceError",
     "HELServiceResponse",
     "HELRuntime",
+    "TokenSequence",
+    "TokenizerBackend",
+    "TokenizerDescriptor",
+    "TokenizerError",
+    "TokenizerRegistry",
 ]
