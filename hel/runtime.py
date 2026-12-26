@@ -576,6 +576,7 @@ class HELRuntime:
                 self._condition.notify_all()
 
     def provider_inventory(self) -> dict[str, Any]:
+        self._ensure_open()
         return {
             "data_providers": list(self.data_providers.provider_ids()),
             "modality_adapters": self.modality_adapters.describe(),
@@ -587,25 +588,50 @@ class HELRuntime:
         }
 
     def _ensure_open(self) -> None:
-        if self._closed or self._closing:
-            raise RuntimeError("HELRuntime is closing or closed")
+        with self._condition:
+            if self._closed or self._closing:
+                raise RuntimeError("HELRuntime is closing or closed")
 
     def close(self, *, include_working_memory: bool = False) -> dict[str, Any]:
         with self._condition:
             if self._closed:
                 return {"closed": True, "already_closed": True}
+            if self._closing:
+                while not self._closed:
+                    self._condition.wait()
+                return {"closed": True, "already_closed": True}
             self._closing = True
             while self._active_requests:
                 self._condition.wait()
 
-        persisted = self._save_persistent_state(
-            include_working_memory=include_working_memory
-        )
-        self.builtin_providers.close()
-        with self._condition:
-            self._closed = True
-            self._closing = False
-            self._condition.notify_all()
+        persisted: dict[str, Any]
+        persistence_error: Exception | None = None
+        provider_error: Exception | None = None
+        try:
+            persisted = self._save_persistent_state(
+                include_working_memory=include_working_memory
+            )
+        except Exception as exc:
+            persisted = {"persisted": False, "error": str(exc)}
+            persistence_error = exc
+        try:
+            self.builtin_providers.close()
+        except Exception as exc:
+            provider_error = exc
+        finally:
+            with self._condition:
+                self._closed = True
+                self._closing = False
+                self._condition.notify_all()
+
+        if persistence_error is not None:
+            raise RuntimeError(
+                "HELRuntime closed, but persistent state could not be fully saved"
+            ) from persistence_error
+        if provider_error is not None:
+            raise RuntimeError(
+                "HELRuntime state was saved, but one or more data providers failed to close"
+            ) from provider_error
         return {"closed": True, "persisted_state": persisted}
 
     def __enter__(self) -> "HELRuntime":
