@@ -154,14 +154,14 @@ class HELRuntime:
         self._closed = False
 
     def register_graph_revision(
+        self,
+        graph: FamilyGraph,
+        uri: str,
+        *,
+        provenance: Mapping[str, Any] | None = None,
+    ) -> FamilyGraphRevision:
+        self._ensure_open()
         with self._deployment_lock:
-            self,
-            graph: FamilyGraph,
-            uri: str,
-            *,
-            provenance: Mapping[str, Any] | None = None,
-        ) -> FamilyGraphRevision:
-            self._ensure_open()
             return self.family_graph_catalog.register_revision(
                 graph,
                 uri,
@@ -169,18 +169,18 @@ class HELRuntime:
             )
 
     def validate_graph_revision(
+        self,
+        family_id: str,
+        revision: str,
+        *,
+        evidence_id: str,
+        evaluator: str,
+        gates: Mapping[str, bool],
+        metrics: Mapping[str, Any] | None = None,
+        notes: str = "",
+    ) -> FamilyGraphRevision:
+        self._ensure_open()
         with self._deployment_lock:
-            self,
-            family_id: str,
-            revision: str,
-            *,
-            evidence_id: str,
-            evaluator: str,
-            gates: Mapping[str, bool],
-            metrics: Mapping[str, Any] | None = None,
-            notes: str = "",
-        ) -> FamilyGraphRevision:
-            self._ensure_open()
             return self.family_graph_catalog.record_validation(
                 family_id,
                 revision,
@@ -192,21 +192,21 @@ class HELRuntime:
             )
 
     def publish_graph_revision(
+        self,
+        family_id: str,
+        revision: str,
+    ) -> dict[str, Any]:
+        self._ensure_open()
         with self._deployment_lock:
-            self,
-            family_id: str,
-            revision: str,
-        ) -> dict[str, Any]:
-            self._ensure_open()
             return self.family_graph_catalog.publish(family_id, revision)
 
     def rollback_graph_revision(
+        self,
+        family_id: str,
+        revision: str,
+    ) -> dict[str, Any]:
+        self._ensure_open()
         with self._deployment_lock:
-            self,
-            family_id: str,
-            revision: str,
-        ) -> dict[str, Any]:
-            self._ensure_open()
             return self.family_graph_catalog.rollback(family_id, revision)
 
     def load_graph_revision(self, family_id: str, revision: str) -> FamilyGraph:
@@ -214,18 +214,18 @@ class HELRuntime:
         return self.family_graph_catalog.load_revision(family_id, revision)
 
     def extend_graph_with_published_agent(
+        self,
+        graph: FamilyGraph,
+        agent_id: str,
+        version: str,
+        *,
+        new_revision: str,
+        node_id: str,
+        router_node_ids: Iterable[str],
+        provenance: Mapping[str, Any] | None = None,
+    ) -> FamilyGraph:
+        self._ensure_open()
         with self._deployment_lock:
-            self,
-            graph: FamilyGraph,
-            agent_id: str,
-            version: str,
-            *,
-            new_revision: str,
-            node_id: str,
-            router_node_ids: Iterable[str],
-            provenance: Mapping[str, Any] | None = None,
-        ) -> FamilyGraph:
-            self._ensure_open()
             return add_published_agent_to_graph(
                 graph,
                 self.agent_catalog,
@@ -304,16 +304,16 @@ class HELRuntime:
             return self.learning.publish_candidate(agent_id, version)
 
     def validate_serving_generation(
+        self,
+        generation_id: str,
+        *,
+        evidence_id: str,
+        evaluator: str,
+        gates: Mapping[str, bool],
+        metrics: Mapping[str, Any] | None = None,
+    ) -> Any:
+        self._ensure_open()
         with self._deployment_lock:
-            self,
-            generation_id: str,
-            *,
-            evidence_id: str,
-            evaluator: str,
-            gates: Mapping[str, bool],
-            metrics: Mapping[str, Any] | None = None,
-        ) -> Any:
-            self._ensure_open()
             generation = self.serving_registry.get_generation(generation_id)
             self._validate_serving_generation_inputs(generation)
             return self.serving_registry.record_validation(
@@ -325,46 +325,46 @@ class HELRuntime:
             )
 
     def activate_serving_generation(self, generation_id: str) -> dict[str, Any]:
+        self._ensure_open()
         with self._deployment_lock:
-            self._ensure_open()
             generation = self.serving_registry.get_generation(generation_id)
             self._validate_serving_generation_inputs(generation)
             return self.serving_registry.activate(generation_id)
 
     def rollback_serving_generation(self, generation_id: str) -> dict[str, Any]:
         self._ensure_open()
-        generation = self.serving_registry.get_generation(generation_id)
-        if generation.status not in {"draining", "retired"}:
-            raise RuntimeError(
-                "Serving rollback target must be a previously active draining/retired generation"
-            )
-
-        graph_record = self.family_graph_catalog.get(
-            generation.family_id,
-            generation.graph_revision,
-        )
-        if graph_record.status not in {"published", "deprecated"}:
-            raise RuntimeError(
-                f"Family Graph revision is not rollback-eligible: {generation.family_id}@{generation.graph_revision}"
-            )
-        if not all(graph_record.gates.get(gate) is True for gate in (
-            "graph_schema", "data_refs", "compute_dag",
-            "agent_versions", "resource_budget", "security",
-        )):
         with self._deployment_lock:
+            generation = self.serving_registry.get_generation(generation_id)
+            if generation.status not in {"draining", "retired"}:
+                raise RuntimeError(
+                    "Serving rollback target must be a previously active draining/retired generation"
+                )
+
+            graph_record = self.family_graph_catalog.get(
+                generation.family_id,
+                generation.graph_revision,
+            )
+            if graph_record.status not in {"published", "deprecated"}:
+                raise RuntimeError(
+                    f"Family Graph revision is not rollback-eligible: {generation.family_id}@{generation.graph_revision}"
+                )
+            if not all(graph_record.gates.get(gate) is True for gate in (
+                "graph_schema", "data_refs", "compute_dag",
+                "agent_versions", "resource_budget", "security",
+            )):
                 raise RuntimeError("Family Graph rollback target has failing validation gates")
 
-            agent_records = {}
             for agent_id, version in generation.agent_versions.items():
                 agent = self.agent_catalog.get(agent_id, version)
                 if agent.status not in {"published", "deprecated"} or not agent.validation_evidence:
-                    raise RuntimeError(f"Agent rollback target is not previously validated: {agent_id}@{version}")
+                    raise RuntimeError(
+                        f"Agent rollback target is not previously validated: {agent_id}@{version}"
+                    )
                 if not all(agent.validation_evidence.get("gates", {}).get(gate) is True for gate in (
                     "provenance", "schema", "held_out_quality",
                     "regression", "safety", "resource_budget",
                 )):
                     raise RuntimeError(f"Agent rollback target has failing gates: {agent_id}@{version}")
-                agent_records[agent_id] = agent
 
             # All targets are preflighted before mutating either catalog.
             graph_result = self.family_graph_catalog.rollback(
