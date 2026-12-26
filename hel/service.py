@@ -1,0 +1,148 @@
+"""End-to-end HEL serving facade with graph hash and generation pinning."""
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterable
+
+from rfs2.agent_registry import AgentCatalog
+from rfs2.family_graph import FamilyGraph
+
+from .controller import HELController, HELResponse, HELTask
+from .serving import HELServingRegistry, ServingError, ServingGeneration
+
+
+class HELServiceError(RuntimeError):
+    """Raised when a pinned HEL serving generation cannot handle the request."""
+
+
+@dataclass(frozen=True)
+class HELServiceResponse:
+    result: HELResponse
+    generation_id: str
+    graph_sha256: str
+    pinned_agent_versions: dict[str, str]
+
+
+class HELService:
+    """Load an immutable graph generation and execute each request on that pin."""
+
+    def __init__(
+        self,
+        serving: HELServingRegistry,
+        controller: HELController,
+        agent_catalog: AgentCatalog,
+        *,
+        graph_roots: Iterable[str | Path],
+    ) -> None:
+        roots = tuple(Path(root).expanduser().resolve() for root in graph_roots)
+        if not roots:
+            raise ValueError("HELService requires at least one allowlisted graph root")
+        if controller.agent_catalog is not agent_catalog:
+            raise ValueError("HELService and HELController must share the same AgentCatalog")
+        self.serving = serving
+        self.controller = controller
+        self.agent_catalog = agent_catalog
+        self.graph_roots = roots
+
+    def _resolve_graph_path(self, uri: str) -> Path:
+        candidate = Path(uri).expanduser()
+        if not candidate.is_absolute():
+            candidate = self.graph_roots[0] / candidate
+        resolved = candidate.resolve(strict=True)
+        for root in self.graph_roots:
+            try:
+                resolved.relative_to(root)
+                return resolved
+            except ValueError:
+                continue
+        raise HELServiceError("Generation graph URI resolves outside configured graph roots")
+
+    def _load_generation_graph(self, generation: ServingGeneration) -> FamilyGraph:
+        path = self._resolve_graph_path(generation.graph_uri)
+        if not path.is_file():
+            raise HELServiceError(f"Generation graph file is missing: {path.name}")
+        raw = path.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest != generation.graph_sha256:
+            raise HELServiceError("Serving generation graph SHA-256 mismatch")
+        try:
+            graph = FamilyGraph.load(path)
+        except Exception as exc:
+            raise HELServiceError(f"Serving generation graph cannot be loaded: {exc}") from exc
+        if graph.family_id != generation.family_id:
+            raise HELServiceError("Loaded graph family_id does not match the serving generation")
+        if graph.revision != generation.graph_revision:
+            raise HELServiceError("Loaded graph revision does not match the serving generation")
+        return graph
+
+    def _validate_pinned_agents(self, generation: ServingGeneration) -> None:
+        for agent_id, version in generation.agent_versions.items():
+            if not self.agent_catalog.is_published(agent_id, version):
+                raise HELServiceError(
+                    f"Pinned agent version is not active and published: {agent_id}@{version}"
+                )
+
+    @staticmethod
+    def _entrypoints(generation: ServingGeneration) -> tuple[str, str | None]:
+        entrypoints = generation.provenance.get("entrypoints")
+        if not isinstance(entrypoints, dict):
+            raise HELServiceError("Serving generation provenance must contain an entrypoints object")
+        reasoning = entrypoints.get("reasoning")
+        critic = entrypoints.get("critic")
+        if not isinstance(reasoning, str) or not reasoning.strip():
+            raise HELServiceError("Serving generation is missing a reasoning entrypoint")
+        if critic is not None and (not isinstance(critic, str) or not critic.strip()):
+            raise HELServiceError("Serving generation critic entrypoint is invalid")
+        return reasoning, critic
+
+    def handle(self, task: HELTask, *, lease_seconds: int = 300, **controller_options: Any) -> HELServiceResponse:
+        lease = self.serving.acquire(
+            request_id=task.task_id,
+            owner_scope=task.owner_scope,
+            lease_seconds=lease_seconds,
+        )
+        generation = lease.generation
+        try:
+            # Resolve the current lease, rather than a potentially changed active generation.
+            pinned = self.serving.resolve_lease(
+                lease.lease_token,
+                owner_scope=task.owner_scope,
+            )
+            if pinned.generation_id != generation.generation_id:
+                raise HELServiceError("Serving lease generation pin changed unexpectedly")
+            if task.modality not in generation.input_modalities:
+                raise HELServiceError(
+                    f"Active generation does not accept input modality {task.modality!r}"
+                )
+            if task.output_modality is not None and task.output_modality not in generation.output_modalities:
+                raise HELServiceError(
+                    f"Active generation does not produce output modality {task.output_modality!r}"
+                )
+            self._validate_pinned_agents(generation)
+            graph = self._load_generation_graph(generation)
+            reasoning_entry, critic_entry = self._entrypoints(generation)
+            result = self.controller.process(
+                graph,
+                task,
+                reasoning_entry_node_id=reasoning_entry,
+                critic_entry_node_id=critic_entry,
+                **controller_options,
+            )
+            return HELServiceResponse(
+                result=result,
+                generation_id=generation.generation_id,
+                graph_sha256=generation.graph_sha256,
+                pinned_agent_versions=dict(generation.agent_versions),
+            )
+        except ServingError as exc:
+            raise HELServiceError(str(exc)) from exc
+        finally:
+            self.serving.release(
+                lease.lease_token,
+                owner_scope=task.owner_scope,
+            )
+
+
+__all__ = ["HELService", "HELServiceError", "HELServiceResponse"]
