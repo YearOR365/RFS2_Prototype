@@ -236,10 +236,7 @@ class HELService:
                 and tuple(node.spec.get("capabilities", [])) == tuple(sorted(catalog_version.capabilities))
                 and float(node.spec.get("quality_score", -1.0)) == float(catalog_version.quality_score)
                 and dict(node.spec.get("resources", {})) == dict(catalog_version.resources)
-                and (
-                    node.spec.get("artifact_sha256") is None
-                    or node.spec.get("artifact_sha256") == catalog_version.artifact_sha256
-                )
+                and node.spec.get("artifact_sha256") == catalog_version.artifact_sha256
             ]
             if not valid_nodes:
                 raise HELServiceError(
