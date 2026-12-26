@@ -299,6 +299,9 @@ class LearningPipeline:
             "held_out_evaluation_sources": [
                 source.to_dict() for source in clean_evaluation_sources
             ],
+            "training_config": dict(spec.training_config),
+            "resource_estimates": dict(spec.resource_estimates),
+            "min_quality_score": float(spec.min_quality_score),
             "parent_agent": (
                 {"agent_id": spec.parent_agent_id, "version": spec.parent_agent_version}
                 if spec.parent_agent_id else None
