@@ -1,0 +1,305 @@
+# HEL Runtime — сквозная интеграция RFS2 и когнитивного слоя
+
+Этот quickstart описывает сборку одного процесса HEL через \`hel.HELRuntime\`. Он соединяет RFS2 providers, Family Graph executor, модельный backend, агентный каталог, MoE, память, token-aware context, KV-cache и serving generations. Конкретный нейронный backend, его веса и модальные энкодеры подключаются приложением.
+
+## 1. Создание runtime
+
+~~~python
+from hel import HELRuntime
+
+runtime = HELRuntime(
+    archive_roots=["D:/HEL/models", "D:/HEL/checkpoints"],
+    graph_roots=["D:/HEL/graphs"],
+    blob_roots=["D:/HEL/data", "D:/HEL/artifacts", "D:/HEL/kv"],
+    state_dir="D:/HEL/state",
+)
+~~~
+
+\`archive_roots\` и \`graph_roots\` обязательны. Archive/blob providers не читают произвольные локальные пути из графа: путь должен находиться внутри настроенного allowlist-каталога. \`blob_roots\` включает provider \`blob\` для token/context/artifact/KV/state объектов. \`state_dir\` восстанавливает и сохраняет agent catalog, долговременную memory и context index.
+
+## 2. Регистрация tokenizer и привязка модели
+
+Реализация tokenizer регистрируется под неизменяемой парой \`tokenizer_id@version\`:
+
+~~~python
+class HelTokenizer:
+    vocab_size = 16000
+
+    def encode(self, text: str):
+        # Return exact token IDs from this tokenizer version.
+        ...
+
+    def decode(self, token_ids):
+        # Return decoded text.
+        ...
+
+runtime.register_tokenizer("hel-bpe", "v1", HelTokenizer(), vocab_size=16000)
+~~~
+
+Модельный контракт закрепляет architecture, tokenizer, modality, context window и точные tensor bindings:
+
+~~~python
+from hel import ModelContract, TensorBinding
+
+contract = ModelContract(
+    model_id="hel-base",
+    model_version="v1",
+    architecture="custom-transformer",
+    tokenizer_id="hel-bpe",
+    tokenizer_version="v1",
+    input_modalities=frozenset({"text"}),
+    output_modalities=frozenset({"text"}),
+    max_context_tokens=8192,
+    compute_dtype="F16",
+    tensor_bindings=(
+        TensorBinding(
+            parameter_name="model.embed_tokens.weight",
+            data_node_id="weights.embed",
+            dtype="F16",
+            shape=(16000, 2048),
+        ),
+        # Bind every other required model parameter explicitly.
+    ),
+)
+~~~
+
+Для модели с KV-cache добавьте \`kv_cache_compatibility=KVCacheCompatibility(...)\` в \`ModelContract\`. Этот объект закрепляет модель/tokenizer, KV head layout, dtype, attention layout, RoPE config hash и adapter-set hash.
+
+\`runtime.bind_model(graph, contract, backend, executor_id=...)\` создаёт узел \`model_executor\`, проверяет dtype/shape всех bindings, добавляет \`READS\` edges и регистрирует доверенный backend callback.
+
+Backend implements \`execute(contract, inputs, tensors, dependencies, context)\`. Он получает lazy RFS2 tensor views. Через \`context.services\` доступны \`kv_cache_catalog\`, \`tokenizer_registry\`, \`modality_adapter_registry\`, \`agent_catalog\`, \`memory_catalog\` и \`context_catalog\`. Backend отвечает за реальные prefill/decode, tokenizer, attention, rotary positions, normalization и CPU/CUDA kernels.
+
+## 3. Сборка compute graph
+
+Ниже — форма графа после добавления модельного executor-а и опубликованного reasoning expert:
+
+~~~python
+from rfs2.family_graph import FamilyGraph
+
+graph = FamilyGraph(
+    family_id="hel-core",
+    revision="r1",
+    metadata={"system": "HEL"},
+)
+
+graph.add_data_ref(
+    "weights.embed",
+    provider="rfsrf",
+    uri="models/hel/weights.rfsrf",
+    key="model.embed_tokens.weight",
+    version="base",
+    data_kind="tensor",
+    dtype="F16",
+    shape=[16000, 2048],
+)
+
+runtime.bind_model(
+    graph,
+    contract,
+    model_backend,
+    executor_id="hel.model.v1",
+    node_id="model.executor.v1",
+)
+
+graph.add_compute_node(
+    "expert.reasoning.v1",
+    node_type="expert",
+    executor_id="hel.reasoning.v1",
+    agent_id="reasoning",
+    agent_version="1",
+    capabilities=["reasoning", "planning"],
+    status="published",
+    quality_score=0.9,
+    resources={"estimated_memory_bytes": 536870912},
+)
+graph.add_edge("DEPENDS_ON", "expert.reasoning.v1", "model.executor.v1")
+
+graph.add_router_node(
+    "router.cognition",
+    top_k=1,
+    policy_id="deterministic-capability-v1",
+    routing={
+        "required_capabilities": ["reasoning"],
+        "max_latency_ms": 500,
+        "max_memory_bytes": 2147483648,
+        "min_quality": 0.75,
+    },
+)
+graph.add_edge("ROUTES_TO", "router.cognition", "expert.reasoning.v1")
+graph.validate()
+~~~
+
+Экспертный callback регистрируется как доверенная функция приложения:
+
+~~~python
+runtime.register_executor("hel.reasoning.v1", reasoning_handler)
+~~~
+
+Граф содержит две разные семантики: data refs и lineage остаются data graph; операции, dependencies, experts и routing остаются compute graph. Связи данных и вычислений типизированы, а обе части используют общий \`family_id/revision/provenance\`.
+
+## 4. Создание и публикация нового агента
+
+Training sources и held-out evaluation sources передаются отдельно. Оба набора должны иметь hash, license, permitted purposes, attribution и provenance; совпадение ID или SHA-256 между train/evaluation запрещено.
+
+~~~python
+from rfs2.learning_pipeline import (
+    SkillTrainingSpec,
+    TrainingSource,
+    EvaluationSource,
+)
+
+runtime.register_trainer("reasoning-trainer-v1", trusted_trainer)
+runtime.register_evaluator("reasoning-evaluator-v1", trusted_evaluator)
+
+candidate = runtime.learning.create_candidate(
+    SkillTrainingSpec(
+        skill_id="reasoning",
+        version="2",
+        goal="Improve multi-step reasoning",
+        capabilities=("reasoning", "planning"),
+        trainer_id="reasoning-trainer-v1",
+        evaluator_id="reasoning-evaluator-v1",
+        executor_id="hel.reasoning.v1",
+        min_quality_score=0.8,
+    ),
+    sources=training_sources,
+    evaluation_sources=held_out_sources,
+)
+
+# Publish is deliberately a separate explicit operation.
+runtime.learning.publish_candidate("reasoning", "2")
+
+graph_v2 = runtime.extend_graph_with_published_agent(
+    graph,
+    "reasoning",
+    "2",
+    new_revision="r2",
+    node_id="expert.reasoning.v2",
+    router_node_ids=("router.cognition",),
+)
+~~~
+
+\`create_candidate\` не публикует агента. Для публикации нужны все шесть gates: provenance, schema, held-out quality, regression, safety и resource budget. Новая версия попадает в следующую Family Graph revision; предыдущие версии остаются доступными для pinned serving generations и rollback.
+
+## 5. Token-aware context
+
+Сегменты регистрируются в \`runtime.context_catalog\`. Каждый сегмент содержит \`source_id\`, token offsets/count, tokenizer ID/version, SHA-256 исходных данных, data reference и provenance.
+
+~~~python
+runtime.context_catalog.add(
+    "doc-001-part-03",
+    owner_scope="workspace",
+    source_id="document:architecture-notes",
+    segment_kind="document",
+    data_ref={
+        "provider": "blob",
+        "uri": "context/architecture-part-03.tokens",
+        "key": "document:architecture-notes:part-03",
+        "version": "v1",
+        "data_kind": "token",
+        "sha256": "<sha256-of-token-payload>",
+    },
+    tokenizer_id="hel-bpe",
+    tokenizer_version="v1",
+    token_start=4096,
+    token_count=768,
+    content_sha256="<sha256-of-original-text>",
+    summary="Part 3: graph and runtime architecture",
+    tags=("architecture", "rfs2"),
+    priority=0.9,
+    provenance={"source": "local-document", "revision": "v1"},
+)
+~~~
+
+Задача задаёт \`context_budget_tokens\`, обязательные \`required_context_segment_ids\` и фильтры тегов. HELController выбирает только сегменты с tokenizer ID/version текущего model executor, затем передаёт backend-у manifest pack и lazy data views. Compaction создаёт новый summary segment с \`derived_from\`; исходные сегменты не удаляются.
+
+## 6. Serving generation
+
+Перед активацией graph сохраняется в одном из \`graph_roots\`:
+
+~~~python
+save_info = graph.save("D:/HEL/graphs/hel-core-r2.json")
+graph_sha256 = save_info["sha256"]
+~~~
+
+Generation закрепляет точный graph URI/hash, Family ID/revision, model ID/version/contract hash, route policy, agent-version map и modality contract. В \`provenance\` поколения указываются entrypoints:
+
+~~~python
+generation = runtime.serving_registry.register_candidate(
+    generation_id="hel-gen-2",
+    family_id=graph.family_id,
+    graph_revision=graph.revision,
+    graph_sha256=graph_sha256,
+    graph_uri="hel-core-r2.json",
+    model_id="hel-base",
+    model_version="v1",
+    model_contract_sha256=graph.nodes["model.executor.v1"].spec["config"]["contract_sha256"],
+    agent_versions={"reasoning": "2"},
+    route_policy_id="deterministic-capability-v1",
+    input_modalities=("text",),
+    output_modalities=("text",),
+    provenance={
+        "entrypoints": {
+            "reasoning": "router.cognition",
+            "critic": None,
+        }
+    },
+)
+
+runtime.serving_registry.record_validation(
+    "hel-gen-2",
+    evidence_id="validation-hel-gen-2",
+    evaluator="hel-release-evaluator-v1",
+    gates={
+        "graph_schema": True,
+        "model_contract": True,
+        "agent_versions": True,
+        "held_out_quality": True,
+        "regression": True,
+        "safety": True,
+        "resource_budget": True,
+    },
+)
+runtime.serving_registry.activate("hel-gen-2")
+~~~
+
+До запуска запроса HELService проверяет graph SHA-256, Family ID/revision, model contract, route policy, pinned experts, artifact hashes, executor IDs и modality contract. Запрос закрепляет одну generation lease; после switch уже идущий запрос завершится на своей версии, новые запросы получат новую.
+
+## 7. Запрос и сохранение состояния
+
+~~~python
+from hel import HELTask
+
+response = runtime.handle(
+    HELTask(
+        task_id="req-001",
+        objective="Summarize the supplied text",
+        modality="text",
+        payload="...",
+        owner_scope="workspace",
+        required_capabilities=("reasoning", "summarization"),
+        max_reasoning_steps=3,
+        context_budget_tokens=4096,
+        context_tags_any=("architecture",),
+    )
+)
+
+# Persist long-term agents, memory and context metadata.
+runtime.save_persistent_state()
+~~~
+
+Рабочую память нужно привязать явным \`working_memory_ref\` и TTL. Долгосрочную память можно пополнять только явными data references через \`remember_output_ref\`; чаты и ответы не записываются автоматически в веса.
+
+KV-cache reuse — отдельный контракт: \`KVCacheCompatibility\`, prefix SHA-256, sequence position, owner scope и lease должны совпасть. KV-cache snapshots — самостоятельные versioned data resources; catalog доступен backend-у через request-scoped services.
+
+## 8. Жизненный цикл и границы текущего слоя
+
+~~~python
+runtime.close()
+~~~
+
+Закрывает пул archive readers/blob providers. Agent catalog, memory и context metadata восстанавливаются из \`state_dir\`. KVCacheCatalog и HELServingRegistry пока process-local; для multi-process/multi-host deployments требуется внешний durable coordinator, CAS/fencing epochs, lease renewal, crash recovery и persistent object store.
+
+Этот runtime не поставляет фактические веса модели, tokenizer vocabulary, CUDA kernels, multimodal encoders/decoders, learned MoE gate или готовый trainer. Он задаёт единые контракты хранения, маршрутизации, безопасного исполнения, памяти, кандидатов агентов и serving. Модельный backend, тренировка и evaluation jobs остаются подключаемыми trusted integrations.
+
+Тесты в этом implementation pass не создавались и не запускались.
