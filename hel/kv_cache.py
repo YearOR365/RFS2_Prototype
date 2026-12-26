@@ -202,6 +202,8 @@ class KVCacheCatalog:
                     raise KVCacheError("Parent KV-cache belongs to another owner scope")
                 if parent.compatibility.compatibility_key() != compatibility.compatibility_key():
                     raise KVCacheError("Parent KV-cache compatibility contract does not match")
+                if sequence_length < parent.sequence_length:
+                    raise KVCacheError("Child KV-cache sequence length cannot move backwards")
             self._snapshots[cache_id] = snapshot
         return snapshot
 
@@ -285,10 +287,8 @@ class KVCacheCatalog:
                 raise KVCacheError("KV-cache lease token is invalid")
             if parent is None or self._expired(parent, now):
                 raise KVCacheError("Parent KV-cache snapshot is missing or expired")
-            if active.request_id != parent.request_id:
-                # A lease belongs to the caller, while the parent can have been
-                # created by a previous request; lease request owns this advance.
-                pass
+            if isinstance(new_sequence_length, bool) or not isinstance(new_sequence_length, int) or new_sequence_length < 0:
+                raise KVCacheError("new_sequence_length must be a non-negative integer")
             if new_sequence_length < parent.sequence_length:
                 raise KVCacheError("KV-cache sequence length cannot move backwards")
             child_version = parent.version + 1
