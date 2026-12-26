@@ -184,6 +184,9 @@ class HELService:
                 node for node in matching_nodes
                 if node.spec.get("status") == "published"
                 and node.spec.get("executor_id") == catalog_version.executor_id
+                and tuple(node.spec.get("capabilities", [])) == tuple(sorted(catalog_version.capabilities))
+                and float(node.spec.get("quality_score", -1.0)) == float(catalog_version.quality_score)
+                and dict(node.spec.get("resources", {})) == dict(catalog_version.resources)
                 and (
                     node.spec.get("artifact_sha256") is None
                     or node.spec.get("artifact_sha256") == catalog_version.artifact_sha256
