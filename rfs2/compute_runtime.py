@@ -391,8 +391,30 @@ class ComputeGraphRuntime:
                 },
             )
             raise
-        context.check_deadline()
+        try:
+            context.check_deadline()
+        except Exception as exc:
+            context.record_event(
+                "request_failed",
+                node_id=entry_node_id,
+                elapsed_ms=(time.monotonic() - context.started_at) * 1000.0,
+                details={
+                    "error_type": type(exc).__name__,
+                    "error": str(exc)[:512],
+                },
+            )
+            raise
         elapsed_ms = (time.monotonic() - context.started_at) * 1000.0
+        context.record_event(
+            "request_completed",
+            node_id=entry_node_id,
+            elapsed_ms=elapsed_ms,
+            details={
+                "executed_node_count": len(context.executed_nodes),
+                "executor_call_count": context.calls,
+                "route_decision_count": len(context.route_decisions),
+            },
+        )
         return ComputeExecutionResult(
             entry_node_id=entry_node_id,
             output=output,
@@ -421,8 +443,18 @@ class ComputeGraphRuntime:
         depth: int,
     ) -> Any:
         if node_id in context.outputs:
+            context.record_event(
+                "node_cache_hit",
+                node_id=node_id,
+                depth=depth,
+            )
             return context.outputs[node_id]
         if node_id in context.active_nodes:
+            context.record_event(
+                "node_cycle_detected",
+                node_id=node_id,
+                depth=depth,
+            )
             raise ComputeRuntimeError(f"Runtime recursion cycle detected at {node_id}")
         context.check(depth)
         node = graph.nodes[node_id]
@@ -430,10 +462,30 @@ class ComputeGraphRuntime:
             raise ComputeRuntimeError(f"Cannot execute data node directly: {node_id}")
         context.started_nodes.add(node_id)
         context.active_nodes.add(node_id)
+        node_started_at = time.monotonic()
+        context.record_event(
+            "node_started",
+            node_id=node_id,
+            depth=depth,
+            details={
+                "node_type": node.node_type,
+                "version": node.version,
+                "executor_id": node.spec.get("executor_id"),
+            },
+        )
         try:
             dependency_outputs: dict[str, Any] = {}
             control_edges = graph.edges_from(node_id, CONTROL_EDGE_TYPES)
             for edge in control_edges:
+                context.record_event(
+                    "dependency_wait",
+                    node_id=node_id,
+                    depth=depth,
+                    details={
+                        "edge_type": edge.edge_type,
+                        "dependency_node_id": edge.target,
+                    },
+                )
                 context.check(depth + 1, starting_node=False)
                 dependency_outputs[edge.target] = self._run_node(
                     graph, edge.target, inputs, context, routing_request, depth=depth + 1
@@ -443,6 +495,20 @@ class ComputeGraphRuntime:
             for edge in graph.edges_from(node_id, {"READS"}):
                 data_node = graph.nodes[edge.target]
                 data_inputs[edge.target] = self.data_providers.read(data_node, context)
+                context.record_event(
+                    "data_read",
+                    node_id=node_id,
+                    depth=depth,
+                    details={
+                        "data_node_id": data_node.node_id,
+                        "provider": data_node.spec.get("provider"),
+                        "key": data_node.spec.get("key"),
+                        "version": data_node.spec.get("version"),
+                        "data_kind": data_node.spec.get("data_kind"),
+                        "dtype": data_node.spec.get("dtype"),
+                        "shape": data_node.spec.get("shape"),
+                    },
+                )
 
             if node.node_type == "router":
                 result = self._run_router(
@@ -466,7 +532,31 @@ class ComputeGraphRuntime:
                 value = result
             context.outputs[node_id] = value
             context.executed_nodes.add(node_id)
+            context.record_event(
+                "node_completed",
+                node_id=node_id,
+                depth=depth,
+                elapsed_ms=(time.monotonic() - node_started_at) * 1000.0,
+                details={
+                    "node_type": node.node_type,
+                    "declared_write_count": len(declared_writes),
+                    "dependency_count": len(control_edges),
+                    "read_count": len(data_inputs),
+                },
+            )
             return value
+        except Exception as exc:
+            context.record_event(
+                "node_failed",
+                node_id=node_id,
+                depth=depth,
+                elapsed_ms=(time.monotonic() - node_started_at) * 1000.0,
+                details={
+                    "error_type": type(exc).__name__,
+                    "error": str(exc)[:512],
+                },
+            )
+            raise
         finally:
             context.active_nodes.discard(node_id)
 
