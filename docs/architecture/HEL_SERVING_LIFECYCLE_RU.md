@@ -7,13 +7,15 @@ A serving generation pins one immutable runtime composition:
 - Family Graph family ID, revision, URI and SHA-256;
 - model ID, model version and ModelContract SHA-256;
 - exact active agent version map (agent_id → version);
-- route policy ID;
+- route policy ID and exact router/config/score-weight SHA-256;
 - accepted input and output modalities;
 - provenance and entrypoint IDs (reasoning and optional critic).
 
 The generation is a deployable snapshot, not a mutable pointer to "latest model" or "latest agent".
 
 ## 2. Validation and activation
+A serving generation pins `route_policy_sha256`, derived from every router node using the selected policy (`top_k` and routing constraints) plus the normalized global MoE score weights. Reusing the same policy ID with changed settings is a different serving contract.
+
 
 HELServingRegistry.register_candidate() creates an immutable candidate. record_validation() requires all gates:
 
