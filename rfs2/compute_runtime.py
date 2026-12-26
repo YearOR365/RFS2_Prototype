@@ -1,0 +1,485 @@
+"""Bounded execution runtime for the typed RFS2 Family Graph.
+
+Graph metadata never imports or evaluates code. Applications explicitly
+register trusted executor callables and data-provider adapters. Agent nodes
+must be published in AgentCatalog before the runtime will execute them.
+"""
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Mapping
+
+from .agent_registry import AgentCatalog
+from .family_graph import CONTROL_EDGE_TYPES, FamilyGraph, FamilyGraphError, GraphDomain, GraphNode
+from .moe import ExpertProfile, MoERouter, RoutingDecision, RoutingRequest
+
+
+class ComputeRuntimeError(RuntimeError):
+    """Raised when graph execution cannot proceed safely."""
+
+
+class ExecutionBudgetExceeded(ComputeRuntimeError):
+    """Raised when an execution budget is exceeded."""
+
+
+@dataclass(frozen=True)
+class ExecutionBudget:
+    max_nodes: int = 256
+    max_depth: int = 32
+    max_calls: int = 128
+    max_wall_time_ms: int = 30_000
+    max_estimated_memory_bytes: int = 8 * 1024**3
+
+    def __post_init__(self) -> None:
+        for name in ("max_nodes", "max_depth", "max_calls", "max_wall_time_ms", "max_estimated_memory_bytes"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError(f"{name} must be a positive integer")
+
+
+@dataclass
+class ExecutionContext:
+    budget: ExecutionBudget
+    request_id: str
+    cancellation_check: Callable[[], bool] | None = None
+    started_at: float = field(default_factory=time.monotonic)
+    started_nodes: set[str] = field(default_factory=set)
+    executed_nodes: set[str] = field(default_factory=set)
+    active_nodes: set[str] = field(default_factory=set)
+    outputs: dict[str, Any] = field(default_factory=dict)
+    route_decisions: list[RoutingDecision] = field(default_factory=list)
+    calls: int = 0
+    reserved_memory_bytes: int = 0
+    peak_reserved_memory_bytes: int = 0
+
+    def check(self, depth: int, *, starting_node: bool = True) -> None:
+        if depth > self.budget.max_depth:
+            raise ExecutionBudgetExceeded("Maximum graph execution depth exceeded")
+        if starting_node and len(self.started_nodes) >= self.budget.max_nodes:
+            raise ExecutionBudgetExceeded("Maximum started node count exceeded")
+        if self.calls >= self.budget.max_calls:
+            raise ExecutionBudgetExceeded("Maximum executor call count exceeded")
+        elapsed_ms = (time.monotonic() - self.started_at) * 1000.0
+        if elapsed_ms > self.budget.max_wall_time_ms:
+            raise ExecutionBudgetExceeded("Maximum execution wall time exceeded")
+        if self.cancellation_check is not None and self.cancellation_check():
+            raise ComputeRuntimeError("Execution was cancelled")
+
+    def reserve(self, amount: int) -> None:
+        if isinstance(amount, bool) or not isinstance(amount, int) or amount < 0:
+            raise ComputeRuntimeError("Node memory estimate must be a non-negative integer")
+        projected = self.reserved_memory_bytes + amount
+        if projected > self.budget.max_estimated_memory_bytes:
+            raise ExecutionBudgetExceeded(
+                f"Estimated working-memory budget exceeded: {projected} > "
+                f"{self.budget.max_estimated_memory_bytes} bytes"
+            )
+        self.reserved_memory_bytes = projected
+        self.peak_reserved_memory_bytes = max(self.peak_reserved_memory_bytes, projected)
+
+    def release(self, amount: int) -> None:
+        self.reserved_memory_bytes = max(0, self.reserved_memory_bytes - amount)
+
+
+@dataclass(frozen=True)
+class ComputeRequest:
+    node: GraphNode
+    inputs: Any
+    dependencies: Mapping[str, Any]
+    data: Mapping[str, Any]
+    context: ExecutionContext
+
+
+@dataclass(frozen=True)
+class ExecutionProduct:
+    """Executor return type for an output value plus explicit data writes."""
+
+    value: Any
+    writes: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ComputeExecutionResult:
+    entry_node_id: str
+    output: Any
+    node_outputs: Mapping[str, Any]
+    route_decisions: tuple[RoutingDecision, ...]
+    metrics: Mapping[str, Any]
+
+
+ExecutorCallable = Callable[[ComputeRequest], Any]
+DataReaderCallable = Callable[[GraphNode, ExecutionContext], Any]
+DataWriterCallable = Callable[[GraphNode, Any, ExecutionContext], Any]
+
+
+class ExecutorRegistry:
+    """Allowlist of application-owned executor functions."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._executors: dict[str, ExecutorCallable] = {}
+
+    def register(self, executor_id: str, handler: ExecutorCallable, *, replace: bool = False) -> None:
+        if not isinstance(executor_id, str) or not executor_id.strip():
+            raise ValueError("executor_id must be a non-empty string")
+        if not callable(handler):
+            raise TypeError("executor handler must be callable")
+        with self._lock:
+            if executor_id in self._executors and not replace:
+                raise ComputeRuntimeError(f"Executor is already registered: {executor_id}")
+            self._executors[executor_id] = handler
+
+    def get(self, executor_id: str) -> ExecutorCallable:
+        with self._lock:
+            try:
+                return self._executors[executor_id]
+            except KeyError as exc:
+                raise ComputeRuntimeError(f"No trusted executor registered for {executor_id!r}") from exc
+
+    def contains(self, executor_id: str) -> bool:
+        with self._lock:
+            return executor_id in self._executors
+
+
+class DataProviderRegistry:
+    """Explicit reader/writer adapters for data-reference providers."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._providers: dict[str, tuple[DataReaderCallable, DataWriterCallable | None]] = {}
+
+    def register(
+        self,
+        provider_id: str,
+        reader: DataReaderCallable,
+        writer: DataWriterCallable | None = None,
+        *,
+        replace: bool = False,
+    ) -> None:
+        if not isinstance(provider_id, str) or not provider_id.strip():
+            raise ValueError("provider_id must be a non-empty string")
+        if not callable(reader) or (writer is not None and not callable(writer)):
+            raise TypeError("data provider handlers must be callable")
+        with self._lock:
+            if provider_id in self._providers and not replace:
+                raise ComputeRuntimeError(f"Data provider is already registered: {provider_id}")
+            self._providers[provider_id] = (reader, writer)
+
+    def read(self, node: GraphNode, context: ExecutionContext) -> Any:
+        provider_id = str(node.spec["provider"])
+        with self._lock:
+            provider = self._providers.get(provider_id)
+        if provider is None:
+            raise ComputeRuntimeError(f"No data provider registered for {provider_id!r}")
+        return provider[0](node, context)
+
+    def write(self, node: GraphNode, value: Any, context: ExecutionContext) -> Any:
+        provider_id = str(node.spec["provider"])
+        with self._lock:
+            provider = self._providers.get(provider_id)
+        if provider is None or provider[1] is None:
+            raise ComputeRuntimeError(f"No writable data provider registered for {provider_id!r}")
+        if not node.spec.get("writable", False):
+            raise ComputeRuntimeError(f"Data reference is not writable: {node.node_id}")
+        return provider[1](node, value, context)
+
+
+class ComputeGraphRuntime:
+    """Execute a Family Graph through explicit executor/provider registries."""
+
+    def __init__(
+        self,
+        executors: ExecutorRegistry,
+        data_providers: DataProviderRegistry,
+        *,
+        agent_catalog: AgentCatalog | None = None,
+        router: MoERouter | None = None,
+    ) -> None:
+        self.executors = executors
+        self.data_providers = data_providers
+        self.agent_catalog = agent_catalog
+        self.router = router or MoERouter()
+
+    def execute(
+        self,
+        graph: FamilyGraph,
+        entry_node_id: str,
+        inputs: Any = None,
+        *,
+        routing_request: RoutingRequest | None = None,
+        budget: ExecutionBudget | None = None,
+        request_id: str = "request",
+        cancellation_check: Callable[[], bool] | None = None,
+    ) -> ComputeExecutionResult:
+        try:
+            graph.validate()
+        except FamilyGraphError as exc:
+            raise ComputeRuntimeError(f"Family Graph validation failed: {exc}") from exc
+        if entry_node_id not in graph.nodes:
+            raise ComputeRuntimeError(f"Unknown entry node: {entry_node_id}")
+        if graph.nodes[entry_node_id].domain is not GraphDomain.COMPUTE:
+            raise ComputeRuntimeError("Execution entry must be a compute node")
+        context = ExecutionContext(
+            budget=budget or ExecutionBudget(),
+            request_id=request_id,
+            cancellation_check=cancellation_check,
+        )
+        output = self._run_node(graph, entry_node_id, inputs, context, routing_request, depth=0)
+        elapsed_ms = (time.monotonic() - context.started_at) * 1000.0
+        return ComputeExecutionResult(
+            entry_node_id=entry_node_id,
+            output=output,
+            node_outputs=dict(context.outputs),
+            route_decisions=tuple(context.route_decisions),
+            metrics={
+                "request_id": request_id,
+                "executed_node_count": len(context.executed_nodes),
+                "started_node_count": len(context.started_nodes),
+                "executor_call_count": context.calls,
+                "elapsed_ms": elapsed_ms,
+                "peak_estimated_working_memory_bytes": context.peak_reserved_memory_bytes,
+                "completed": True,
+            },
+        )
+
+    def _run_node(
+        self,
+        graph: FamilyGraph,
+        node_id: str,
+        inputs: Any,
+        context: ExecutionContext,
+        routing_request: RoutingRequest | None,
+        *,
+        depth: int,
+    ) -> Any:
+        if node_id in context.outputs:
+            return context.outputs[node_id]
+        if node_id in context.active_nodes:
+            raise ComputeRuntimeError(f"Runtime recursion cycle detected at {node_id}")
+        context.check(depth)
+        node = graph.nodes[node_id]
+        if node.domain is not GraphDomain.COMPUTE:
+            raise ComputeRuntimeError(f"Cannot execute data node directly: {node_id}")
+        context.started_nodes.add(node_id)
+        context.active_nodes.add(node_id)
+        try:
+            dependency_outputs: dict[str, Any] = {}
+            control_edges = graph.edges_from(node_id, CONTROL_EDGE_TYPES)
+            for edge in control_edges:
+                context.check(depth + 1, starting_node=False)
+                dependency_outputs[edge.target] = self._run_node(
+                    graph, edge.target, inputs, context, routing_request, depth=depth + 1
+                )
+
+            data_inputs: dict[str, Any] = {}
+            for edge in graph.edges_from(node_id, {"READS"}):
+                data_node = graph.nodes[edge.target]
+                data_inputs[edge.target] = self.data_providers.read(data_node, context)
+
+            if node.node_type == "router":
+                result = self._run_router(
+                    graph, node, inputs, dependency_outputs, data_inputs,
+                    context, routing_request, depth=depth,
+                )
+            else:
+                result = self._run_executor(
+                    node, inputs, dependency_outputs, data_inputs, context
+                )
+
+            if isinstance(result, ExecutionProduct):
+                self._apply_writes(graph, node, result.writes, context)
+                value = result.value
+            else:
+                value = result
+            context.outputs[node_id] = value
+            context.executed_nodes.add(node_id)
+            return value
+        finally:
+            context.active_nodes.discard(node_id)
+
+    def _run_executor(
+        self,
+        node: GraphNode,
+        inputs: Any,
+        dependencies: Mapping[str, Any],
+        data_inputs: Mapping[str, Any],
+        context: ExecutionContext,
+    ) -> Any:
+        if node.node_type in {"agent", "expert"}:
+            self._require_published_agent(node)
+        executor_id = str(node.spec["executor_id"])
+        handler = self.executors.get(executor_id)
+        resources = dict(node.spec.get("resources", {}))
+        memory = resources.get("estimated_memory_bytes", 0)
+        if isinstance(memory, bool) or not isinstance(memory, int) or memory < 0:
+            raise ComputeRuntimeError(f"Invalid estimated_memory_bytes on {node.node_id}")
+        context.check(0, starting_node=False)
+        context.reserve(memory)
+        context.calls += 1
+        try:
+            return handler(ComputeRequest(
+                node=node,
+                inputs=inputs,
+                dependencies=dict(dependencies),
+                data=dict(data_inputs),
+                context=context,
+            ))
+        finally:
+            context.release(memory)
+
+    def _require_published_agent(self, node: GraphNode) -> None:
+        if node.spec.get("status") != "published":
+            raise ComputeRuntimeError(f"Agent node is not published: {node.node_id}")
+        if self.agent_catalog is None:
+            raise ComputeRuntimeError("AgentCatalog is required to execute agent/expert nodes")
+        agent_id = str(node.spec.get("agent_id", ""))
+        version = str(node.spec.get("agent_version", node.version))
+        if not self.agent_catalog.is_published(agent_id, version):
+            raise ComputeRuntimeError(f"Agent version is not active in catalog: {agent_id}@{version}")
+        registered = self.agent_catalog.get(agent_id, version)
+        if registered.executor_id != node.spec.get("executor_id"):
+            raise ComputeRuntimeError(f"Executor identity mismatch for agent {agent_id}@{version}")
+        expected_hash = node.spec.get("artifact_sha256")
+        if expected_hash is not None and expected_hash != registered.artifact_sha256:
+            raise ComputeRuntimeError(f"Agent artifact hash mismatch for {agent_id}@{version}")
+
+    def _run_router(
+        self,
+        graph: FamilyGraph,
+        node: GraphNode,
+        inputs: Any,
+        dependencies: Mapping[str, Any],
+        data_inputs: Mapping[str, Any],
+        context: ExecutionContext,
+        routing_request: RoutingRequest | None,
+        *,
+        depth: int,
+    ) -> Any:
+        route_edges = graph.edges_from(node.node_id, {"ROUTES_TO"})
+        if not route_edges:
+            raise ComputeRuntimeError(f"Router has no ROUTES_TO expert edges: {node.node_id}")
+        profiles: list[ExpertProfile] = []
+        node_by_identity: dict[tuple[str, str], str] = {}
+        for edge in route_edges:
+            expert_node = graph.nodes[edge.target]
+            spec = expert_node.spec
+            active = False
+            if self.agent_catalog is not None:
+                active = self.agent_catalog.is_published(
+                    str(spec.get("agent_id", "")),
+                    str(spec.get("agent_version", expert_node.version)),
+                )
+            resources = dict(spec.get("resources", {}))
+            profile = ExpertProfile(
+                agent_id=str(spec.get("agent_id", expert_node.node_id)),
+                version=str(spec.get("agent_version", expert_node.version)),
+                executor_id=str(spec.get("executor_id", "")),
+                capabilities=frozenset(spec.get("capabilities", [])),
+                quality_score=float(spec.get("quality_score", 0.0)),
+                estimated_latency_ms=float(resources.get("estimated_latency_ms", 0.0)),
+                estimated_memory_bytes=int(resources.get("estimated_memory_bytes", 0)),
+                cost_units=float(resources.get("cost_units", 0.0)),
+                reliability_score=float(resources.get("reliability_score", 1.0)),
+                available=bool(resources.get("available", True)) and active,
+                status="published" if spec.get("status") == "published" and active else "candidate",
+                metadata={"graph_node_id": expert_node.node_id},
+            )
+            profiles.append(profile)
+            identity = (profile.agent_id, profile.version)
+            if identity in node_by_identity:
+                raise ComputeRuntimeError(
+                    f"Router {node.node_id} contains duplicate agent target {profile.agent_id}@{profile.version}"
+                )
+            node_by_identity[identity] = expert_node.node_id
+
+        request = routing_request or self._routing_request_from_node(node)
+        local_router = MoERouter(
+            policy_id=str(node.spec.get("policy_id", self.router.policy_id)),
+            weights=self.router.weights,
+        )
+        decision = local_router.route(profiles, request)
+        context.route_decisions.append(decision)
+        if not decision.selected:
+            raise ComputeRuntimeError(
+                f"No published expert satisfies router {node.node_id}; "
+                f"rejected={len(decision.rejected)}"
+            )
+
+        expert_outputs: dict[str, Any] = {}
+        for candidate in decision.selected:
+            target_id = node_by_identity[(candidate.agent_id, candidate.version)]
+            expert_outputs[f"{candidate.agent_id}@{candidate.version}"] = self._run_node(
+                graph,
+                target_id,
+                inputs,
+                context,
+                routing_request,
+                depth=depth + 1,
+            )
+
+        aggregation_id = node.spec.get("aggregation_executor_id")
+        if aggregation_id:
+            aggregation = self.executors.get(str(aggregation_id))
+            context.check(depth + 1, starting_node=False)
+            context.calls += 1
+            return aggregation(ComputeRequest(
+                node=node,
+                inputs=inputs,
+                dependencies={**dict(dependencies), **expert_outputs},
+                data=dict(data_inputs),
+                context=context,
+            ))
+        return {
+            "routing": decision.to_dict(),
+            "expert_outputs": expert_outputs,
+        }
+
+    def _routing_request_from_node(self, node: GraphNode) -> RoutingRequest:
+        config = dict(node.spec.get("routing", {}))
+        return RoutingRequest(
+            required_capabilities=frozenset(config.get("required_capabilities", [])),
+            top_k=int(config.get("top_k", node.spec.get("top_k", 1))),
+            max_latency_ms=config.get("max_latency_ms"),
+            max_memory_bytes=config.get("max_memory_bytes"),
+            max_cost_units=config.get("max_cost_units"),
+            min_quality=float(config.get("min_quality", 0.0)),
+            min_reliability=float(config.get("min_reliability", 0.0)),
+            weights=self.router.weights,
+        )
+
+    def _apply_writes(
+        self,
+        graph: FamilyGraph,
+        node: GraphNode,
+        writes: Mapping[str, Any],
+        context: ExecutionContext,
+    ) -> None:
+        if not isinstance(writes, Mapping):
+            raise ComputeRuntimeError("ExecutionProduct.writes must map data node ids to values")
+        write_edges = {
+            edge.target
+            for edge in graph.edges_from(node.node_id, {"WRITES", "PRODUCES"})
+        }
+        for target_id in writes:
+            if target_id not in write_edges:
+                raise ComputeRuntimeError(
+                    f"Executor attempted an undeclared graph write: {node.node_id} -> {target_id}"
+                )
+        missing = write_edges - set(writes)
+        if missing:
+            raise ComputeRuntimeError(
+                "Executor did not provide values for declared data writes: " + ", ".join(sorted(missing))
+            )
+        for target_id in sorted(write_edges):
+            data_node = graph.nodes[target_id]
+            self.data_providers.write(data_node, writes[target_id], context)
+
+
+__all__ = [
+    "ComputeExecutionResult", "ComputeGraphRuntime", "ComputeRequest",
+    "ComputeRuntimeError", "DataProviderRegistry", "ExecutionBudget",
+    "ExecutionBudgetExceeded", "ExecutionContext", "ExecutionProduct",
+    "ExecutorRegistry",
+]
