@@ -186,6 +186,18 @@ class ComputeExecutionResult:
     trace: tuple[ExecutionTraceEvent, ...]
     metrics: Mapping[str, Any]
 
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize execution metadata without materializing arbitrary outputs."""
+        return {
+            "entry_node_id": self.entry_node_id,
+            "node_output_ids": sorted(self.node_outputs),
+            "route_decisions": [
+                decision.to_dict() for decision in self.route_decisions
+            ],
+            "trace": [event.to_dict() for event in self.trace],
+            "metrics": dict(self.metrics),
+        }
+
 
 ExecutorCallable = Callable[[ComputeRequest], Any]
 DataReaderCallable = Callable[[GraphNode, ExecutionContext], Any]
