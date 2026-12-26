@@ -547,7 +547,9 @@ class ComputeGraphRuntime:
                 min_reliability=max(
                     node_request.min_reliability, routing_request.min_reliability
                 ),
-                weights=routing_request.weights,
+                # Scoring weights are runtime deployment policy, not a
+                # per-request override; generation fingerprint pins them.
+                weights=self.router.weights,
             )
         local_router = MoERouter(
             policy_id=str(node.spec.get("policy_id", self.router.policy_id)),
