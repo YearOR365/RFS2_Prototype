@@ -611,6 +611,20 @@ class HELRuntime:
     ) -> str:
         with self._deployment_lock:
             self._ensure_open()
+            missing_input_adapters = [
+                modality for modality in contract.input_modalities
+                if not self.modality_adapters.has_input(modality)
+            ]
+            missing_output_adapters = [
+                modality for modality in contract.output_modalities
+                if not self.modality_adapters.has_output(modality)
+            ]
+            if missing_input_adapters or missing_output_adapters:
+                missing = sorted(set(missing_input_adapters + missing_output_adapters))
+                raise ValueError(
+                    "Model modality adapters must be registered before bind_model: "
+                    + ", ".join(missing)
+                )
             adapter_manifest = self.modality_adapter_manifest(
                 contract.input_modalities,
                 contract.output_modalities,
