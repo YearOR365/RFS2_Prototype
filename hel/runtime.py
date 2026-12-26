@@ -348,13 +348,11 @@ class HELRuntime:
         backend: TokenizerBackend,
         *,
         vocab_size: int,
-        replace: bool = False,
     ) -> None:
         self._ensure_open()
         self.tokenizers.register(
             tokenizer_id, version, backend,
             vocab_size=vocab_size,
-            replace=replace,
         )
 
     def register_input_modality(
