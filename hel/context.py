@@ -245,10 +245,11 @@ class ContextCatalog:
             required_tokens = sum(item.token_count for item in required_segments)
             if required_tokens > token_budget:
                 raise ContextError("Required context segments exceed the token budget")
+            if len(required_segments) > limit:
+                raise ContextError("Required context segments exceed the segment-count limit")
             optional = [item for item in scoped if item.segment_id not in set(required)]
-            optional.sort(
-                key=lambda item: (-item.priority, -item.created_at.__len__(), item.created_at, item.segment_id)
-            )
+            optional.sort(key=lambda item: (item.created_at, item.segment_id), reverse=True)
+            optional.sort(key=lambda item: item.priority, reverse=True)
             selected = list(required_segments)
             remaining = token_budget - required_tokens
             for item in optional:
@@ -286,7 +287,12 @@ class ContextCatalog:
         source_ids = tuple(dict.fromkeys(_text(item, "source segment id", 128) for item in source_segment_ids))
         if not source_ids:
             raise ContextError("Context compaction requires at least one source segment")
-        first = self.get(source_ids[0], owner_scope=self._segments[source_ids[0]].owner_scope)
+        with self._lock:
+            first_stored = self._segments.get(source_ids[0])
+            if first_stored is None:
+                raise ContextError(f"Unknown context segment: {source_ids[0]}")
+            first_owner_scope = first_stored.owner_scope
+        first = self.get(source_ids[0], owner_scope=first_owner_scope)
         for source_id in source_ids[1:]:
             item = self.get(source_id, owner_scope=first.owner_scope)
             if (
@@ -294,12 +300,14 @@ class ContextCatalog:
                 or item.tokenizer_version != first.tokenizer_version
             ):
                 raise ContextError("Context compaction sources must use one tokenizer version")
+        clean_provenance = dict(provenance)
+        _jsonable(clean_provenance, "compaction_provenance")
         derived_provenance = {
+            **clean_provenance,
             "context_compaction": {
                 "source_segment_ids": list(source_ids),
                 "source_token_count": sum(self.get(item, owner_scope=first.owner_scope).token_count for item in source_ids),
             },
-            **dict(provenance),
         }
         return self.add(
             new_segment_id,
