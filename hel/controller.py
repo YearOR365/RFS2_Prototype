@@ -165,6 +165,7 @@ class HELController:
         *,
         context_catalog: ContextCatalog | None = None,
         modality_pipeline: ModalityPipeline | None = None,
+        request_services: Mapping[str, Any] | None = None,
         max_total_wall_time_ms: int = 60_000,
         max_total_executor_calls: int = 256,
     ) -> None:
@@ -186,6 +187,7 @@ class HELController:
         self.memory = memory if memory is not None else HELMemoryCatalog()
         self.context_catalog = context_catalog if context_catalog is not None else ContextCatalog()
         self.modality_pipeline = modality_pipeline
+        self.request_services = dict(request_services or {})
         self.max_total_wall_time_ms = max_total_wall_time_ms
         self.max_total_executor_calls = max_total_executor_calls
 
@@ -323,6 +325,12 @@ class HELController:
             )
 
         base_budget = execution_budget or ExecutionBudget()
+        request_services = {
+            **self.request_services,
+            "agent_catalog": self.agent_catalog,
+            "memory_catalog": self.memory,
+            "context_catalog": self.context_catalog,
+        }
         prior_attempt: Any = None
         critic_feedback = ""
         steps: list[HELReflectionStep] = []
@@ -404,6 +412,7 @@ class HELController:
                 cancellation_check=cancellation_check,
                 agent_version_pins=agent_version_pins,
                 required_capabilities=frozenset(task.required_capabilities),
+                request_services=request_services,
             )
             total_calls += int(reasoning.metrics.get("executor_call_count", 0))
             total_nodes += int(reasoning.metrics.get("executed_node_count", 0))
@@ -436,6 +445,7 @@ class HELController:
                     cancellation_check=cancellation_check,
                     agent_version_pins=agent_version_pins,
                     required_capabilities=frozenset(task.required_capabilities),
+                    request_services=request_services,
                 )
                 total_calls += int(critic_result.metrics.get("executor_call_count", 0))
                 total_nodes += int(critic_result.metrics.get("executed_node_count", 0))
