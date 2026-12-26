@@ -313,6 +313,9 @@ class ContextCatalog:
                 raise ContextError(f"Unknown context segment: {source_ids[0]}")
             first_owner_scope = first_stored.owner_scope
         first = self.get(source_ids[0], owner_scope=first_owner_scope)
+        source_id = _text(source_id, "source_id", 512)
+        if source_id != first.source_id:
+            raise ContextError("Compacted context must retain the original source_id")
         for parent_id in source_ids[1:]:
             item = self.get(parent_id, owner_scope=first.owner_scope)
             if (
