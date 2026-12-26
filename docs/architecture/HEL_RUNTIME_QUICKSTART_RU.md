@@ -269,7 +269,39 @@ runtime.publish_graph_revision("hel-core", "r2")
 
 create_candidate не публикует агента. Для публикации нужны все шесть gates: provenance, schema, held-out quality, regression, safety и resource budget. Для graph revision применяется отдельный набор gates: graph schema, data refs, compute DAG, agent versions, resource budget и security. Предыдущие agent versions и Family Graph revisions остаются доступными для pinned serving generations и rollback.
 
-## 5. Token-aware context
+## 5. Failure → skill proposal → новый эксперт
+
+Если задача отклонена critic-ом и у неё заданы required capabilities, HELController сохраняет компактный FailureSignal: owner scope, objective summary, capability labels, pinned agent versions, critic feedback, quality score и source references. Payload запроса в improvement ledger не копируется.
+
+После накопления повторных сигналов можно сформировать proposal:
+
+~~~python
+proposal = runtime.propose_skill_gap(
+    "reasoning",
+    owner_scope="workspace",
+    min_support=3,
+)
+
+if proposal is not None:
+    candidate = runtime.improvement_planner.create_candidate(
+        runtime.learning,
+        proposal,
+        version="1",
+        trainer_id="reasoning-specialist-trainer-v1",
+        evaluator_id="reasoning-specialist-evaluator-v1",
+        executor_id="hel.reasoning.specialist.v1",
+        training_sources=specialist_training_sources,
+        evaluation_sources=specialist_held_out_sources,
+        min_quality_score=0.85,
+    )
+    # Publish only as a separate explicit action after validation.
+    if candidate.status == "validated":
+        runtime.learning.publish_candidate(candidate.agent_id, candidate.version)
+~~~
+
+После публикации новый эксперт добавляется через FamilyGraph revision flow из раздела 4. FailureSignal сам по себе не запускает trainer, не меняет weights, не обновляет router и не публикует агента. Training/evaluation sources по-прежнему должны быть независимо подготовлены, лицензированы и разделены по SHA-256.
+
+## 6. Token-aware context
 
 Сегменты регистрируются в `runtime.context_catalog`. Каждый сегмент содержит `source_id`, token offsets/count, tokenizer ID/version, SHA-256 исходных данных, data reference и provenance.
 
@@ -301,7 +333,7 @@ runtime.context_catalog.add(
 
 Задача задаёт `context_budget_tokens`, обязательные `required_context_segment_ids` и фильтры тегов. HELController выбирает только сегменты с tokenizer ID/version текущего model executor, затем передаёт backend-у manifest pack и lazy data views. Compaction создаёт новый summary segment с `derived_from`; исходные сегменты не удаляются.
 
-## 6. Serving generation
+## 7. Serving generation
 
 Serving использует immutable revision, уже зарегистрированную и опубликованную в FamilyGraphCatalog. Каталог сохраняет файл внутри настроенного graph_roots и возвращает точные URI и SHA-256:
 
@@ -353,7 +385,7 @@ runtime.serving_registry.activate("hel-gen-2")
 
 До запуска запроса HELService проверяет graph SHA-256, Family ID/revision и published/retained статус FamilyGraphCatalog, model contract, route policy, pinned experts, artifact hashes, executor IDs и modality contract. Запрос закрепляет одну generation lease; после switch уже идущий запрос завершится на своей версии, новые запросы получат новую.
 
-## 7. Запрос и сохранение состояния
+## 8. Запрос и сохранение состояния
 
 ~~~python
 from hel import HELTask
@@ -380,7 +412,7 @@ runtime.save_persistent_state()
 
 KV-cache reuse — отдельный контракт: `KVCacheCompatibility`, prefix SHA-256, sequence position, owner scope и lease должны совпасть. KV-cache snapshots — самостоятельные versioned data resources; catalog доступен backend-у через request-scoped services.
 
-## 8. Жизненный цикл и границы текущего слоя
+## 9. Жизненный цикл и границы текущего слоя
 
 ~~~python
 runtime.close()
