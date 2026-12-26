@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from rfs2.agent_registry import AgentCatalog
 from rfs2.family_graph import FamilyGraph
@@ -91,7 +91,7 @@ class HELService:
     ) -> None:
         model_matches: list[Mapping[str, Any]] = []
         router_matches: list[str] = []
-        graph_agent_versions: set[tuple[str, str]] = set()
+        graph_agents: dict[tuple[str, str], list[Any]] = {}
         for node in graph.nodes.values():
             if node.node_type == "model_executor":
                 config = dict(node.spec.get("config", {}))
@@ -105,10 +105,11 @@ class HELService:
                 if node.spec.get("policy_id") == generation.route_policy_id:
                     router_matches.append(node.node_id)
             elif node.node_type in {"agent", "expert"}:
-                graph_agent_versions.add((
+                identity = (
                     str(node.spec.get("agent_id", "")),
                     str(node.spec.get("agent_version", node.version)),
-                ))
+                )
+                graph_agents.setdefault(identity, []).append(node)
 
         if not model_matches:
             raise HELServiceError(
@@ -129,15 +130,36 @@ class HELService:
                 "Pinned graph has no router matching the serving route policy"
             )
 
-        missing_agents = [
-            f"{agent_id}@{version}"
-            for agent_id, version in generation.agent_versions.items()
-            if (agent_id, version) not in graph_agent_versions
-        ]
-        if missing_agents:
-            raise HELServiceError(
-                "Pinned graph is missing declared agent versions: " + ", ".join(sorted(missing_agents))
+        for agent_id, version in generation.agent_versions.items():
+            matching_nodes = graph_agents.get((agent_id, version), [])
+            if not matching_nodes:
+                raise HELServiceError(
+                    f"Pinned graph is missing agent version {agent_id}@{version}"
+                )
+            catalog_version = self.agent_catalog.get(agent_id, version)
+            valid_nodes = [
+                node for node in matching_nodes
+                if node.spec.get("status") == "published"
+                and node.spec.get("executor_id") == catalog_version.executor_id
+                and (
+                    node.spec.get("artifact_sha256") is None
+                    or node.spec.get("artifact_sha256") == catalog_version.artifact_sha256
+                )
+            ]
+            if not valid_nodes:
+                raise HELServiceError(
+                    f"Graph metadata does not match the published artifact/executor for {agent_id}@{version}"
+                )
+            reachable = any(
+                edge.edge_type == "ROUTES_TO"
+                and edge.target in {node.node_id for node in valid_nodes}
+                and edge.source in router_matches
+                for edge in graph.edges
             )
+            if not reachable:
+                raise HELServiceError(
+                    f"Pinned agent {agent_id}@{version} is not reachable from the serving route policy"
+                )
 
     @staticmethod
     def _validate_entrypoints(
