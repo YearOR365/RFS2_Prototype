@@ -872,7 +872,7 @@ class ComputeGraphRuntime:
                 "data_kind": data_node.spec.get("data_kind"),
             }
             if isinstance(write_result, Mapping):
-                for key in ("bytes", "sha256", "uri"):
+                for key in ("bytes", "sha256"):
                     if key in write_result:
                         details[key] = write_result[key]
             context.record_event(
