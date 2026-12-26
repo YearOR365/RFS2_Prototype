@@ -264,6 +264,17 @@ class ModelExecutorAdapter:
                 raise ModelAdapterError(
                     f"Model {self.contract.model_id} does not accept modality {modality!r}"
                 )
+            requested_output_modality = (
+                task.get("output_modality") if isinstance(task, Mapping) else None
+            )
+            if (
+                requested_output_modality is not None
+                and requested_output_modality not in self.contract.output_modalities
+            ):
+                raise ModelAdapterError(
+                    f"Model {self.contract.model_id} does not produce modality "
+                    f"{requested_output_modality!r}"
+                )
             task_metadata = task.get("metadata", {}) if isinstance(task, Mapping) else {}
             explicit_token_count = None
             if isinstance(task_metadata, Mapping):
