@@ -66,7 +66,7 @@ hel.kv_cache provides compatibility-aware snapshot metadata and request-scoped l
 The compatibility key includes:
 
 - model id/version and architecture;
-- tokenizer id/version;
+- tokenizer id/version, exact tokenizer artifact SHA-256 and vocabulary size;
 - layer count, KV head count and head dimension;
 - KV dtype and attention layout;
 - RoPE scheme/configuration hash;
