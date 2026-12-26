@@ -169,7 +169,7 @@ docs/
 
 Разделы 1–10 выше фиксируют аудит базовой ветки `main` на 2026-12-20 и не переписываются задним числом. В отдельной ветке `feature/rfs2-family-compute-graph-2026-12-26` появился интеграционный слой HEL/RFS2 со следующими модулями:
 
-- `rfs2/family_graph.py` — версионируемый типизированный sidecar Family Graph с отдельными data-lineage и compute/control DAGs.
+- `rfs2/family_graph.py` / `family_catalog.py` — типизированный sidecar Family Graph плюс immutable multi-revision catalog, parent lineage, publication gates и active head.
 - `rfs2/family_providers.py`, `blob_provider.py`, `builtin_providers.py` — lazy providers для `.rfsrf`, `.rfs2`, `RFS2-FAMILY-XOR` и allowlisted blob refs.
 - `rfs2/agent_registry.py`, `agent_graph.py`, `learning_pipeline.py` — candidate/validation/publish lifecycle, independent held-out sources, rollback и binding published experts в новую графовую ревизию.
 - `rfs2/moe.py`, `compute_runtime.py` — deterministic budget-aware routing, explicit executor registry, request budgets, typed reads/writes и request-pinned agent versions.
