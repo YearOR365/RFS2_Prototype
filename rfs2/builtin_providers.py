@@ -39,6 +39,15 @@ class BuiltInFamilyProviders:
         """Register rfsrf, rfs2, rfs2_family_xor and optional blob providers."""
         if self._installed:
             raise RuntimeError("Built-in Family providers are already installed")
+        provider_ids = ["rfsrf", "rfs2", "rfs2_family_xor"]
+        if self.blob is not None:
+            provider_ids.append("blob")
+        if not replace:
+            conflicts = [provider_id for provider_id in provider_ids if registry.contains(provider_id)]
+            if conflicts:
+                raise RuntimeError(
+                    "Provider IDs are already registered: " + ", ".join(sorted(conflicts))
+                )
         registry.register("rfsrf", self.rfsrf.read, replace=replace)
         registry.register("rfs2", self.rfs2.read, replace=replace)
         registry.register("rfs2_family_xor", self.rfs2_family_xor.read, replace=replace)
