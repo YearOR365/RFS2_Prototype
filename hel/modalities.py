@@ -68,6 +68,14 @@ class ModalityAdapterRegistry:
     def __init__(self) -> None:
         self._inputs: dict[str, tuple[str, InputAdapter]] = {}
         self._outputs: dict[str, tuple[str, OutputAdapter]] = {}
+        self._frozen = False
+
+    def freeze(self) -> None:
+        self._frozen = True
+
+    @property
+    def frozen(self) -> bool:
+        return self._frozen
 
     def register_input(
         self,
@@ -77,6 +85,8 @@ class ModalityAdapterRegistry:
         *,
         replace: bool = False,
     ) -> None:
+        if self._frozen:
+            raise ModalityError("Modality adapter registry is frozen after model binding")
         if modality not in SUPPORTED_MODALITIES:
             raise ModalityError(f"Unsupported input modality: {modality}")
         if not isinstance(adapter_id, str) or not adapter_id.strip() or not callable(adapter):
@@ -93,6 +103,8 @@ class ModalityAdapterRegistry:
         *,
         replace: bool = False,
     ) -> None:
+        if self._frozen:
+            raise ModalityError("Modality adapter registry is frozen after model binding")
         if modality not in SUPPORTED_MODALITIES:
             raise ModalityError(f"Unsupported output modality: {modality}")
         if not isinstance(adapter_id, str) or not adapter_id.strip() or not callable(adapter):
