@@ -363,21 +363,65 @@ class ImprovementPlanner:
         raw_signals = body.get("signals")
         if not isinstance(raw_signals, list):
             raise ImprovementPlannerError("Improvement ledger signals must be an array")
+        if len(raw_signals) > 100_000:
+            raise ImprovementPlannerError("Improvement ledger exceeds signal count limit")
         planner = cls(max_signals=max(1, len(raw_signals)))
         for raw in raw_signals:
             if not isinstance(raw, Mapping):
                 raise ImprovementPlannerError("Improvement ledger entries must be objects")
+            raw_capabilities = raw.get("requested_capabilities", [])
+            raw_agents = raw.get("pinned_agent_versions", {})
+            raw_refs = raw.get("source_refs", [])
+            if not isinstance(raw_capabilities, list):
+                raise ImprovementPlannerError("requested_capabilities must be an array")
+            if not isinstance(raw_agents, Mapping):
+                raise ImprovementPlannerError("pinned_agent_versions must be an object")
+            if not isinstance(raw_refs, list) or any(not isinstance(item, Mapping) for item in raw_refs):
+                raise ImprovementPlannerError("source_refs must be an array of objects")
+            task_id = _text(raw.get("task_id"), "task_id", 256)
+            owner_scope = _text(raw.get("owner_scope"), "owner_scope", 256)
+            signal_id = _text(raw.get("signal_id"), "signal_id", 128)
+            expected_signal_id = hashlib.sha256(
+                f"{owner_scope}:{task_id}".encode("utf-8")
+            ).hexdigest()
+            if signal_id != expected_signal_id:
+                raise ImprovementPlannerError("Failure signal identity hash mismatch")
+            created_at = _text(raw.get("created_at"), "created_at", 128)
+            try:
+                parsed_time = datetime.fromisoformat(created_at)
+                if parsed_time.tzinfo is None:
+                    raise ValueError("naive timestamp")
+            except ValueError:
+                raise ImprovementPlannerError("Failure signal timestamp is invalid")
+            capabilities = tuple(sorted(set(
+                _text(item, "requested capability", 128)
+                for item in raw_capabilities
+            )))
+            if not capabilities:
+                raise ImprovementPlannerError("Failure signal has no capability labels")
+            clean_agents = {
+                _text(agent_id, "agent_id", 128): _text(version, "agent_version", 128)
+                for agent_id, version in raw_agents.items()
+            }
+            refs = cls._normalize_source_refs(tuple(raw_refs))
+            quality = raw.get("quality_score")
+            if quality is not None and (
+                isinstance(quality, bool)
+                or not isinstance(quality, (int, float))
+                or not 0.0 <= float(quality) <= 1.0
+            ):
+                raise ImprovementPlannerError("Failure signal quality_score is invalid")
             signal = FailureSignal(
-                signal_id=_text(raw.get("signal_id"), "signal_id", 128),
-                task_id=_text(raw.get("task_id"), "task_id", 256),
-                owner_scope=_text(raw.get("owner_scope"), "owner_scope", 256),
+                signal_id=signal_id,
+                task_id=task_id,
+                owner_scope=owner_scope,
                 objective_summary=_text(raw.get("objective_summary"), "objective_summary", 2048),
-                requested_capabilities=tuple(raw.get("requested_capabilities", [])),
-                pinned_agent_versions=dict(raw.get("pinned_agent_versions", {})),
+                requested_capabilities=capabilities,
+                pinned_agent_versions=clean_agents,
                 critic_feedback=_text(raw.get("critic_feedback"), "critic_feedback", 8192),
-                quality_score=raw.get("quality_score"),
-                source_refs=tuple(dict(item) for item in raw.get("source_refs", [])),
-                created_at=_text(raw.get("created_at"), "created_at", 128),
+                quality_score=float(quality) if quality is not None else None,
+                source_refs=refs,
+                created_at=parsed_time.isoformat(),
             )
             if signal.signal_id in planner._signals:
                 raise ImprovementPlannerError(f"Duplicate failure signal: {signal.signal_id}")
