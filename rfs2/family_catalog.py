@@ -487,20 +487,41 @@ class FamilyGraphCatalog:
         for raw in raw_revisions:
             if not isinstance(raw, Mapping):
                 raise FamilyGraphCatalogError("Family Graph catalog records must be objects")
+            parent_revision = raw.get("parent_revision")
+            if parent_revision is not None:
+                parent_revision = _text(parent_revision, "parent_revision", 128)
+            raw_gates = raw.get("gates", {})
+            raw_provenance = raw.get("provenance", {})
+            if not isinstance(raw_gates, Mapping) or not isinstance(raw_provenance, Mapping):
+                raise FamilyGraphCatalogError("Revision gates/provenance must be objects")
+            published_at = raw.get("published_at")
+            if published_at is not None:
+                published_at = _text(published_at, "published_at", 128)
             record = FamilyGraphRevision(
                 family_id=_text(raw.get("family_id"), "family_id", 128),
                 revision=_text(raw.get("revision"), "revision", 128),
-                parent_revision=raw.get("parent_revision"),
+                parent_revision=parent_revision,
                 uri=_text(raw.get("uri"), "uri", 4096),
                 sha256=_sha256(raw.get("sha256"), "sha256"),
                 status=_text(raw.get("status"), "status", 32),
-                gates=dict(raw.get("gates", {})),
-                provenance=dict(raw.get("provenance", {})),
+                gates=dict(raw_gates),
+                provenance=dict(raw_provenance),
                 created_at=_text(raw.get("created_at"), "created_at", 128),
-                published_at=raw.get("published_at"),
+                published_at=published_at,
             )
             if record.status not in _STATES:
                 raise FamilyGraphCatalogError(f"Invalid revision status: {record.status}")
+            self._resolve_uri(record.uri)
+            try:
+                created_at = datetime.fromisoformat(record.created_at)
+                if created_at.tzinfo is None:
+                    raise ValueError("naive timestamp")
+                if record.published_at is not None:
+                    published_timestamp = datetime.fromisoformat(record.published_at)
+                    if published_timestamp.tzinfo is None:
+                        raise ValueError("naive timestamp")
+            except ValueError:
+                raise FamilyGraphCatalogError(f"Invalid timestamps for {record.key}")
             if any(not isinstance(value, bool) for value in record.gates.values()):
                 raise FamilyGraphCatalogError(f"Invalid revision gates: {record.key}")
             _canonical(dict(record.provenance))
@@ -518,6 +539,8 @@ class FamilyGraphCatalog:
                     raise FamilyGraphCatalogError(f"Published lineage record has failing gates: {record.key}")
         clean_active: dict[str, str] = {}
         for family_id, revision in active.items():
+            family_id = _text(family_id, "active family_id", 128)
+            revision = _text(revision, "active revision", 128)
             record = records.get((family_id, revision))
             if record is None or record.status != "published":
                 raise FamilyGraphCatalogError(f"Active revision pointer is invalid: {family_id}@{revision}")
