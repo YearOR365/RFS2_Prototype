@@ -196,7 +196,7 @@ class HELRuntime:
         return {
             "data_providers": list(self.data_providers.provider_ids()),
             "modality_adapters": self.modality_adapters.describe(),
-            "executor_ids": sorted(self.executors._executors.keys()),
+            "executor_ids": list(self.executors.executor_ids()),
         }
 
     def _ensure_open(self) -> None:
