@@ -21,6 +21,13 @@ from .modalities import (
     TextUtf8Adapter,
     register_text_utf8,
 )
+from .kv_cache import (
+    KVCacheCatalog,
+    KVCacheCompatibility,
+    KVCacheError,
+    KVCacheLease,
+    KVCacheSnapshot,
+)
 
 __all__ = [
     "HELController",
@@ -39,4 +46,9 @@ __all__ = [
     "SUPPORTED_MODALITIES",
     "TextUtf8Adapter",
     "register_text_utf8",
+    "KVCacheCatalog",
+    "KVCacheCompatibility",
+    "KVCacheError",
+    "KVCacheLease",
+    "KVCacheSnapshot",
 ]
