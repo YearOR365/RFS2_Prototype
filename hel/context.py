@@ -266,6 +266,16 @@ class ContextCatalog:
             if missing:
                 raise ContextError("Required context segments are unavailable: " + ", ".join(missing))
             required_segments = [by_id[item] for item in required]
+            for index, left in enumerate(required_segments):
+                for right in required_segments[index + 1:]:
+                    if (
+                        left.source_id == right.source_id
+                        and max(left.token_start, right.token_start) < min(left.token_stop, right.token_stop)
+                    ):
+                        raise ContextError(
+                            "Required context segments overlap in source token offsets: "
+                            f"{left.segment_id} / {right.segment_id}"
+                        )
             optional_scoped = [
                 item for item in scoped
                 if all_tags.issubset(item.tags)
@@ -306,6 +316,14 @@ class ContextCatalog:
                 if item.segment_id in blocked_parent_ids:
                     continue
                 if item.derived_from and selected_ids.intersection(ancestors(item)):
+                    continue
+                overlaps_selected = any(
+                    selected_item.source_id == item.source_id
+                    and max(selected_item.token_start, item.token_start)
+                    < min(selected_item.token_stop, item.token_stop)
+                    for selected_item in selected
+                )
+                if overlaps_selected:
                     continue
                 if item.token_count <= remaining:
                     selected.append(item)
