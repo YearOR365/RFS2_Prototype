@@ -11,6 +11,7 @@ from rfs2.compute_runtime import ComputeRequest, ExecutorRegistry
 from rfs2.family_graph import FamilyGraph, GraphDomain
 
 from .tokenizers import TokenizerRegistry
+from .kv_cache import KVCacheCompatibility
 
 
 class ModelAdapterError(RuntimeError):
@@ -50,6 +51,7 @@ class ModelContract:
     max_context_tokens: int = 0
     compute_dtype: str = "F32"
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    kv_cache_compatibility: KVCacheCompatibility | None = None
 
     def validate(self) -> None:
         for name in ("model_id", "model_version", "architecture", "tokenizer_id", "tokenizer_version", "compute_dtype"):
@@ -77,6 +79,20 @@ class ModelContract:
             or self.max_context_tokens < 0
         ):
             raise ModelAdapterError("max_context_tokens must be a non-negative integer")
+        if self.kv_cache_compatibility is not None:
+            cache = self.kv_cache_compatibility
+            expected = (
+                self.model_id, self.model_version, self.architecture,
+                self.tokenizer_id, self.tokenizer_version,
+            )
+            observed = (
+                cache.model_id, cache.model_version, cache.architecture,
+                cache.tokenizer_id, cache.tokenizer_version,
+            )
+            if observed != expected:
+                raise ModelAdapterError(
+                    "KV-cache compatibility contract does not match model/tokenizer identity"
+                )
         if not self.tensor_bindings:
             raise ModelAdapterError("Model contract must bind at least one tensor")
         names: set[str] = set()
@@ -186,6 +202,10 @@ class ModelExecutorAdapter:
             "max_context_tokens": self.contract.max_context_tokens,
             "compute_dtype": self.contract.compute_dtype,
             "metadata": dict(self.contract.metadata),
+            "kv_cache_compatibility": (
+                self.contract.kv_cache_compatibility.compatibility_key()
+                if self.contract.kv_cache_compatibility is not None else None
+            ),
         })
         graph.add_compute_node(
             node_id,
@@ -210,6 +230,13 @@ class ModelExecutorAdapter:
                 "contract_sha256": contract_hash,
                 "tensor_bindings": binding_manifest,
                 "metadata": dict(self.contract.metadata),
+                "kv_cache_compatibility": (
+                    {
+                        **self.contract.kv_cache_compatibility.__dict__,
+                        "compatibility_key": self.contract.kv_cache_compatibility.compatibility_key(),
+                    }
+                    if self.contract.kv_cache_compatibility is not None else None
+                ),
             },
             resources=resources,
             provenance={
@@ -243,15 +270,26 @@ class ModelExecutorAdapter:
                 explicit_token_count = task_metadata.get("token_count")
             if explicit_token_count is None and isinstance(task, Mapping):
                 explicit_token_count = task.get("token_count")
+            context_pack = request.inputs.get("context_pack", {}) if isinstance(request.inputs, Mapping) else {}
+            context_token_count = (
+                context_pack.get("token_count", 0) if isinstance(context_pack, Mapping) else 0
+            )
+            if (
+                isinstance(context_token_count, bool)
+                or not isinstance(context_token_count, int)
+                or context_token_count < 0
+            ):
+                raise ModelAdapterError("Context pack token_count must be a non-negative integer")
             if explicit_token_count is not None:
                 if isinstance(explicit_token_count, bool) or not isinstance(explicit_token_count, int) or explicit_token_count < 0:
                     raise ModelAdapterError("Explicit token_count must be a non-negative integer")
+                total_tokens = explicit_token_count + context_token_count
                 if (
                     self.contract.max_context_tokens > 0
-                    and explicit_token_count > self.contract.max_context_tokens
+                    and total_tokens > self.contract.max_context_tokens
                 ):
                     raise ModelAdapterError(
-                        f"Input token count {explicit_token_count} exceeds model context "
+                        f"Input plus context token count {total_tokens} exceeds model context "
                         f"{self.contract.max_context_tokens}"
                     )
             backend_inputs = request.inputs
@@ -268,12 +306,13 @@ class ModelExecutorAdapter:
                     self.contract.tokenizer_version,
                     task["payload"],
                 )
+                total_tokens = token_sequence.token_count + context_token_count
                 if (
                     self.contract.max_context_tokens > 0
-                    and token_sequence.token_count > self.contract.max_context_tokens
+                    and total_tokens > self.contract.max_context_tokens
                 ):
                     raise ModelAdapterError(
-                        f"Tokenized input length {token_sequence.token_count} exceeds "
+                        f"Tokenized input plus context length {total_tokens} exceeds "
                         f"model context {self.contract.max_context_tokens}"
                     )
                 backend_inputs = dict(request.inputs)
