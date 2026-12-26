@@ -79,9 +79,9 @@ class HELService:
 
     def _validate_pinned_agents(self, generation: ServingGeneration) -> None:
         for agent_id, version in generation.agent_versions.items():
-            if not self.agent_catalog.is_published(agent_id, version):
+            if not self.agent_catalog.is_runnable(agent_id, version, pinned=True):
                 raise HELServiceError(
-                    f"Pinned agent version is not active and published: {agent_id}@{version}"
+                    f"Pinned agent version is not published/retained for this generation: {agent_id}@{version}"
                 )
 
     @staticmethod
@@ -128,6 +128,7 @@ class HELService:
                 task,
                 reasoning_entry_node_id=reasoning_entry,
                 critic_entry_node_id=critic_entry,
+                agent_version_pins=dict(generation.agent_versions),
                 **controller_options,
             )
             return HELServiceResponse(
