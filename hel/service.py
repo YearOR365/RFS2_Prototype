@@ -110,6 +110,35 @@ class HELService:
             raise HELServiceError("Loaded graph revision does not match the serving generation")
         return graph
 
+    def _validate_runtime_bindings(self, graph: FamilyGraph) -> None:
+        runtime = self.controller.runtime
+        for node in graph.nodes.values():
+            if node.node_type in {"agent", "expert", "operation", "model_executor"}:
+                executor_id = str(node.spec.get("executor_id", ""))
+                if not runtime.executors.contains(executor_id):
+                    raise HELServiceError(
+                        f"Graph executor is not registered: {node.node_id} -> {executor_id}"
+                    )
+            if node.node_type == "router":
+                aggregation_id = node.spec.get("aggregation_executor_id")
+                if aggregation_id and not runtime.executors.contains(str(aggregation_id)):
+                    raise HELServiceError(
+                        f"Router aggregation executor is not registered: {node.node_id} -> {aggregation_id}"
+                    )
+        for edge in graph.edges:
+            if edge.edge_type not in {"READS", "WRITES", "PRODUCES"}:
+                continue
+            data_node = graph.nodes[edge.target]
+            provider_id = str(data_node.spec.get("provider", ""))
+            if not runtime.data_providers.contains(provider_id):
+                raise HELServiceError(
+                    f"Graph data provider is not registered: {data_node.node_id} -> {provider_id}"
+                )
+            if edge.edge_type in {"WRITES", "PRODUCES"} and not runtime.data_providers.can_write(provider_id):
+                raise HELServiceError(
+                    f"Graph data provider has no writer: {data_node.node_id} -> {provider_id}"
+                )
+
     def _validate_pinned_agents(
         self,
         generation: ServingGeneration,
@@ -392,6 +421,7 @@ class HELService:
                 generation,
                 allow_deprecated=allow_deprecated,
             )
+            self._validate_runtime_bindings(graph)
             self._validate_generation_graph_contract(graph, generation)
             reasoning_entry, critic_entry = self._entrypoints(generation)
             self._validate_entrypoints(graph, reasoning_entry, critic_entry)
