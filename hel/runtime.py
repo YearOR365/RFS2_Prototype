@@ -22,6 +22,7 @@ from .modalities import ModalityAdapterRegistry, ModalityPipeline, register_text
 from .model_adapter import ModelContract, ModelExecutorAdapter
 from .serving import HELServingRegistry
 from .service import HELService, HELServiceResponse
+from .tokenizers import TokenizerBackend, TokenizerRegistry
 
 
 class HELRuntime:
@@ -74,6 +75,7 @@ class HELRuntime:
             router=self.router,
         )
 
+        self.tokenizers = TokenizerRegistry()
         self.modality_adapters = ModalityAdapterRegistry()
         register_text_utf8(self.modality_adapters)
         self.modality_pipeline = ModalityPipeline(self.modality_adapters)
@@ -121,6 +123,7 @@ class HELRuntime:
             contract,
             backend,
             executor_id=executor_id,
+            tokenizer_registry=self.tokenizers,
         )
         return adapter.attach(
             graph,
@@ -128,6 +131,22 @@ class HELRuntime:
             node_id=node_id,
             provenance=provenance,
             resources=resources,
+        )
+
+    def register_tokenizer(
+        self,
+        tokenizer_id: str,
+        version: str,
+        backend: TokenizerBackend,
+        *,
+        vocab_size: int,
+        replace: bool = False,
+    ) -> None:
+        self._ensure_open()
+        self.tokenizers.register(
+            tokenizer_id, version, backend,
+            vocab_size=vocab_size,
+            replace=replace,
         )
 
     def register_input_modality(
@@ -196,6 +215,10 @@ class HELRuntime:
         return {
             "data_providers": list(self.data_providers.provider_ids()),
             "modality_adapters": self.modality_adapters.describe(),
+            "tokenizers": [
+                {"tokenizer_id": tokenizer_id, "version": version}
+                for tokenizer_id, version in self.tokenizers.list_tokenizers()
+            ],
             "executor_ids": list(self.executors.executor_ids()),
         }
 
