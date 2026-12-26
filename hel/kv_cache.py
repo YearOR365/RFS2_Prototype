@@ -42,6 +42,7 @@ class KVCacheCompatibility:
     tokenizer_id: str
     tokenizer_version: str
     tokenizer_artifact_sha256: str
+    tokenizer_vocab_size: int
     layer_count: int
     num_kv_heads: int
     head_dim: int
@@ -59,6 +60,12 @@ class KVCacheCompatibility:
             "rope_scheme", "attention_layout", "cache_format",
         ):
             _required_text(getattr(self, name), name)
+        if (
+            isinstance(self.tokenizer_vocab_size, bool)
+            or not isinstance(self.tokenizer_vocab_size, int)
+            or self.tokenizer_vocab_size <= 0
+        ):
+            raise KVCacheError("tokenizer_vocab_size must be a positive integer")
         for name in ("layer_count", "num_kv_heads", "head_dim"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
@@ -75,6 +82,7 @@ class KVCacheCompatibility:
             "tokenizer_id": self.tokenizer_id,
             "tokenizer_version": self.tokenizer_version,
             "tokenizer_artifact_sha256": self.tokenizer_artifact_sha256,
+            "tokenizer_vocab_size": self.tokenizer_vocab_size,
             "layer_count": self.layer_count,
             "num_kv_heads": self.num_kv_heads,
             "head_dim": self.head_dim,
