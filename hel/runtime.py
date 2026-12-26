@@ -9,6 +9,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from rfs2.agent_graph import add_published_agent_to_graph
 from rfs2.family_graph import FamilyGraph
+from rfs2.family_catalog import FamilyGraphCatalog, FamilyGraphRevision
 
 from rfs2.agent_registry import AgentCatalog
 from rfs2.builtin_providers import BuiltInFamilyProviders
@@ -66,6 +67,13 @@ class HELRuntime:
         agents_path = self.state_dir / "agents.json" if self.state_dir is not None else None
         memory_path = self.state_dir / "memory.json" if self.state_dir is not None else None
         context_path = self.state_dir / "context.json" if self.state_dir is not None else None
+        self.family_graph_catalog = FamilyGraphCatalog(
+            self.graph_roots,
+            catalog_path=(
+                self.state_dir / "family_graphs.json"
+                if self.state_dir is not None else None
+            ),
+        )
         self.agent_catalog = (
             AgentCatalog.load(agents_path)
             if agents_path is not None and agents_path.is_file()
@@ -131,6 +139,62 @@ class HELRuntime:
         )
         self._closed = False
 
+    def register_graph_revision(
+        self,
+        graph: FamilyGraph,
+        uri: str,
+        *,
+        provenance: Mapping[str, Any] | None = None,
+    ) -> FamilyGraphRevision:
+        self._ensure_open()
+        return self.family_graph_catalog.register_revision(
+            graph,
+            uri,
+            provenance=provenance,
+        )
+
+    def validate_graph_revision(
+        self,
+        family_id: str,
+        revision: str,
+        *,
+        evidence_id: str,
+        evaluator: str,
+        gates: Mapping[str, bool],
+        metrics: Mapping[str, Any] | None = None,
+        notes: str = "",
+    ) -> FamilyGraphRevision:
+        self._ensure_open()
+        return self.family_graph_catalog.record_validation(
+            family_id,
+            revision,
+            evidence_id=evidence_id,
+            evaluator=evaluator,
+            gates=gates,
+            metrics=metrics,
+            notes=notes,
+        )
+
+    def publish_graph_revision(
+        self,
+        family_id: str,
+        revision: str,
+    ) -> dict[str, Any]:
+        self._ensure_open()
+        return self.family_graph_catalog.publish(family_id, revision)
+
+    def rollback_graph_revision(
+        self,
+        family_id: str,
+        revision: str,
+    ) -> dict[str, Any]:
+        self._ensure_open()
+        return self.family_graph_catalog.rollback(family_id, revision)
+
+    def load_graph_revision(self, family_id: str, revision: str) -> FamilyGraph:
+        self._ensure_open()
+        return self.family_graph_catalog.load_revision(family_id, revision)
+
     def extend_graph_with_published_agent(
         self,
         graph: FamilyGraph,
@@ -164,6 +228,7 @@ class HELRuntime:
             raise RuntimeError("HELRuntime was created without state_dir")
         return {
             "agents": self.agent_catalog.save(self.state_dir / "agents.json"),
+            "family_graphs": self.family_graph_catalog.to_dict(),
             "memory": self.memory.save(
                 self.state_dir / "memory.json",
                 include_working=include_working_memory,
