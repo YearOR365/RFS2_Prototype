@@ -27,6 +27,7 @@ from rfs2.moe import MoERouter, RouteWeights
 from .controller import HELController, HELTask
 from .context import ContextCatalog
 from .kv_cache import KVCacheCatalog
+from .improvement import ImprovementPlanner, SkillProposal
 from .modalities import ModalityAdapterRegistry, ModalityPipeline, register_text_utf8
 from .model_adapter import ModelContract, ModelExecutorAdapter
 from .serving import HELServingRegistry
@@ -68,6 +69,7 @@ class HELRuntime:
         agents_path = self.state_dir / "agents.json" if self.state_dir is not None else None
         memory_path = self.state_dir / "memory.json" if self.state_dir is not None else None
         context_path = self.state_dir / "context.json" if self.state_dir is not None else None
+        improvement_path = self.state_dir / "improvement.json" if self.state_dir is not None else None
         self.family_graph_catalog = FamilyGraphCatalog(
             self.graph_roots,
             catalog_path=(
@@ -89,6 +91,11 @@ class HELRuntime:
             ContextCatalog.load(context_path)
             if context_path is not None and context_path.is_file()
             else ContextCatalog()
+        )
+        self.improvement_planner = (
+            ImprovementPlanner.load(improvement_path)
+            if improvement_path is not None and improvement_path.is_file()
+            else ImprovementPlanner()
         )
         self.kv_cache = KVCacheCatalog()
         self.serving_registry = HELServingRegistry()
@@ -121,6 +128,7 @@ class HELRuntime:
             self.agent_catalog,
             self.memory,
             context_catalog=self.context_catalog,
+            improvement_planner=self.improvement_planner,
             modality_pipeline=self.modality_pipeline,
             request_services={
                 "kv_cache_catalog": self.kv_cache,
@@ -234,6 +242,7 @@ class HELRuntime:
                 include_working=include_working_memory,
             ),
             "context": self.context_catalog.save(self.state_dir / "context.json"),
+            "improvement": self.improvement_planner.save(self.state_dir / "improvement.json"),
         }
 
     def save_persistent_state(
@@ -246,6 +255,22 @@ class HELRuntime:
             raise RuntimeError("HELRuntime was created without state_dir")
         return self._save_persistent_state(
             include_working_memory=include_working_memory
+        )
+
+    def propose_skill_gap(
+        self,
+        capability: str,
+        *,
+        owner_scope: str,
+        min_support: int = 3,
+        max_signals: int = 100,
+    ) -> SkillProposal | None:
+        self._ensure_open()
+        return self.improvement_planner.propose_skill(
+            capability,
+            owner_scope=owner_scope,
+            min_support=min_support,
+            max_signals=max_signals,
         )
 
     def register_executor(
