@@ -43,6 +43,7 @@ class TokenizerDescriptor:
     tokenizer_id: str
     version: str
     vocab_size: int
+    artifact_sha256: str
     backend: TokenizerBackend
 
     def __post_init__(self) -> None:
@@ -50,6 +51,9 @@ class TokenizerDescriptor:
             raise TokenizerError("tokenizer_id must be a non-empty string")
         if not isinstance(self.version, str) or not self.version.strip():
             raise TokenizerError("tokenizer version must be a non-empty string")
+        digest = str(self.artifact_sha256).lower()
+        if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+            raise TokenizerError("tokenizer artifact_sha256 must be a 64-character hexadecimal SHA-256")
         if isinstance(self.vocab_size, bool) or not isinstance(self.vocab_size, int) or self.vocab_size <= 0:
             raise TokenizerError("vocab_size must be a positive integer")
         if not callable(getattr(self.backend, "encode", None)) or not callable(getattr(self.backend, "decode", None)):
@@ -72,11 +76,13 @@ class TokenizerRegistry:
         backend: TokenizerBackend,
         *,
         vocab_size: int,
+        artifact_sha256: str,
     ) -> TokenizerDescriptor:
         descriptor = TokenizerDescriptor(
             tokenizer_id=tokenizer_id,
             version=version,
             vocab_size=vocab_size,
+            artifact_sha256=artifact_sha256,
             backend=backend,
         )
         key = (tokenizer_id, version)
@@ -140,6 +146,9 @@ class TokenizerRegistry:
 
     def contains(self, tokenizer_id: str, version: str) -> bool:
         return (tokenizer_id, version) in self._tokenizers
+
+    def artifact_sha256(self, tokenizer_id: str, version: str) -> str:
+        return self.get(tokenizer_id, version).artifact_sha256
 
     def list_tokenizers(self) -> tuple[tuple[str, str], ...]:
         return tuple(sorted(self._tokenizers))
