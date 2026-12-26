@@ -418,7 +418,6 @@ class ComputeGraphRuntime:
                 elapsed_ms=(time.monotonic() - context.started_at) * 1000.0,
                 details={
                     "error_type": type(exc).__name__,
-                    "error": str(exc)[:512],
                 },
             )
             raise
@@ -431,7 +430,6 @@ class ComputeGraphRuntime:
                 elapsed_ms=(time.monotonic() - context.started_at) * 1000.0,
                 details={
                     "error_type": type(exc).__name__,
-                    "error": str(exc)[:512],
                 },
             )
             raise
