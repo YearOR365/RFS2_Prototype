@@ -288,10 +288,15 @@ class ComputeGraphRuntime:
                     node, inputs, dependency_outputs, data_inputs, context
                 )
 
+            declared_writes = graph.edges_from(node_id, {"WRITES", "PRODUCES"})
             if isinstance(result, ExecutionProduct):
                 self._apply_writes(graph, node, result.writes, context)
                 value = result.value
             else:
+                if declared_writes:
+                    raise ComputeRuntimeError(
+                        f"Node {node_id} declares WRITES/PRODUCES and must return ExecutionProduct"
+                    )
                 value = result
             context.outputs[node_id] = value
             context.executed_nodes.add(node_id)
