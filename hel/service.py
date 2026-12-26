@@ -243,7 +243,30 @@ class HELService:
             lease_seconds=lease_seconds,
         )
         generation = lease.generation
+        external_cancellation_check = controller_options.get("cancellation_check")
+        if external_cancellation_check is not None and not callable(external_cancellation_check):
+            self.serving.release(lease.lease_token, owner_scope=task.owner_scope)
+            raise HELServiceError("cancellation_check must be callable")
+
+        def renew_generation_lease() -> bool:
+            self.serving.renew(
+                lease.lease_token,
+                owner_scope=task.owner_scope,
+                lease_seconds=lease_seconds,
+            )
+            return bool(
+                external_cancellation_check()
+                if external_cancellation_check is not None
+                else False
+            )
+
         try:
+            self.serving.renew(
+                lease.lease_token,
+                owner_scope=task.owner_scope,
+                lease_seconds=lease_seconds,
+            )
+            controller_options["cancellation_check"] = renew_generation_lease
             # Resolve the current lease, rather than a potentially changed active generation.
             pinned = self.serving.resolve_lease(
                 lease.lease_token,
