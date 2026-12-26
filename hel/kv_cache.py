@@ -176,27 +176,20 @@ class KVCacheCatalog:
             raise KVCacheError("sequence_length must be a non-negative integer")
         if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) or ttl_seconds <= 0:
             raise KVCacheError("ttl_seconds must be a positive integer")
+        if parent_cache_id is not None:
+            parent_cache_id = _required_text(parent_cache_id, "parent_cache_id", 128)
         clean_ref = self._validate_data_ref(data_ref)
         now = self._now()
-        snapshot = KVCacheSnapshot(
-            cache_id=cache_id,
-            version=1,
-            owner_scope=owner_scope,
-            request_id=request_id,
-            compatibility=compatibility,
-            prefix_sha256=prefix_sha256,
-            sequence_length=sequence_length,
-            data_ref=clean_ref,
-            created_at=now.isoformat(),
-            expires_at=(now + timedelta(seconds=ttl_seconds)).isoformat(),
-            parent_cache_id=parent_cache_id,
-        )
+
+        # Parent validation, version assignment and insertion are one atomic
+        # operation so concurrent purge/advance requests cannot fork stale ids.
         with self._lock:
             if cache_id in self._snapshots:
                 raise KVCacheError(f"KV-cache snapshot already exists: {cache_id}")
+            parent_version = 0
             if parent_cache_id is not None:
                 parent = self._snapshots.get(parent_cache_id)
-                if parent is None or self._expired(parent):
+                if parent is None or self._expired(parent, now):
                     raise KVCacheError("Parent KV-cache snapshot is missing or expired")
                 if parent.owner_scope != owner_scope:
                     raise KVCacheError("Parent KV-cache belongs to another owner scope")
@@ -204,14 +197,31 @@ class KVCacheCatalog:
                     raise KVCacheError("Parent KV-cache compatibility contract does not match")
                 if sequence_length < parent.sequence_length:
                     raise KVCacheError("Child KV-cache sequence length cannot move backwards")
+                parent_version = parent.version
+
+            snapshot = KVCacheSnapshot(
+                cache_id=cache_id,
+                version=parent_version + 1,
+                owner_scope=owner_scope,
+                request_id=request_id,
+                compatibility=compatibility,
+                prefix_sha256=prefix_sha256,
+                sequence_length=sequence_length,
+                data_ref=clean_ref,
+                created_at=now.isoformat(),
+                expires_at=(now + timedelta(seconds=ttl_seconds)).isoformat(),
+                parent_cache_id=parent_cache_id,
+            )
             self._snapshots[cache_id] = snapshot
-        return snapshot
+            return snapshot
 
     @staticmethod
     def _expired(snapshot: KVCacheSnapshot, now: datetime | None = None) -> bool:
         try:
             expiry = datetime.fromisoformat(snapshot.expires_at)
-        except ValueError:
+            if expiry.tzinfo is None:
+                return True
+        except (TypeError, ValueError):
             return True
         return expiry <= (now or datetime.now(timezone.utc))
 
