@@ -260,6 +260,8 @@ class FamilyGraphCatalog:
             raise FamilyGraphCatalogError("Validation gate values must be boolean")
         clean_metrics = dict(metrics or {})
         _canonical(clean_metrics)
+        # Re-read the immutable graph file before accepting external evidence.
+        self.load_revision(family_id, revision)
         clean_gates = {key: bool(value) for key, value in gates.items()}
         passed = all(clean_gates[gate] for gate in _REQUIRED_GATES)
 
@@ -296,6 +298,7 @@ class FamilyGraphCatalog:
         family_id = _text(family_id, "family_id", 128)
         revision = _text(revision, "revision", 128)
         key = (family_id, revision)
+        self.load_revision(family_id, revision)
         with self._lock:
             candidate = self._revisions.get(key)
             if candidate is None:
@@ -330,6 +333,7 @@ class FamilyGraphCatalog:
 
     def rollback(self, family_id: str, revision: str) -> dict[str, Any]:
         key = (_text(family_id, "family_id", 128), _text(revision, "revision", 128))
+        self.load_revision(key[0], key[1])
         with self._lock:
             target = self._revisions.get(key)
             if target is None:
