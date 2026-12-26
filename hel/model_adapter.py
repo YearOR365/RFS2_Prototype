@@ -282,6 +282,14 @@ class ModelExecutorAdapter:
             if explicit_token_count is None and isinstance(task, Mapping):
                 explicit_token_count = task.get("token_count")
             context_pack = request.inputs.get("context_pack", {}) if isinstance(request.inputs, Mapping) else {}
+            if isinstance(context_pack, Mapping) and context_pack:
+                if (
+                    context_pack.get("tokenizer_id") != self.contract.tokenizer_id
+                    or context_pack.get("tokenizer_version") != self.contract.tokenizer_version
+                ):
+                    raise ModelAdapterError(
+                        "Context pack tokenizer identity/version does not match ModelContract"
+                    )
             context_token_count = (
                 context_pack.get("token_count", 0) if isinstance(context_pack, Mapping) else 0
             )
