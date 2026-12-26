@@ -545,12 +545,24 @@ class FamilyGraphCatalog:
             if record is None or record.status != "published":
                 raise FamilyGraphCatalogError(f"Active revision pointer is invalid: {family_id}@{revision}")
             clean_active[str(family_id)] = str(revision)
+        published_by_family: dict[str, list[str]] = {}
+        for record in records.values():
+            if record.status == "published":
+                published_by_family.setdefault(record.family_id, []).append(record.revision)
+        for family_id, published_revisions in published_by_family.items():
+            if len(published_revisions) != 1:
+                raise FamilyGraphCatalogError(
+                    f"Family {family_id} must have exactly one published revision"
+                )
+            if clean_active.get(family_id) != published_revisions[0]:
+                raise FamilyGraphCatalogError(
+                    f"Published revision has no matching active pointer for family {family_id}"
+                )
         for family_id, revision in clean_active.items():
-            for record in records.values():
-                if record.family_id == family_id and record.status == "published" and record.revision != revision:
-                    raise FamilyGraphCatalogError(
-                        f"Multiple published revisions are marked active for family {family_id}"
-                    )
+            if published_by_family.get(family_id) != [revision]:
+                raise FamilyGraphCatalogError(
+                    f"Active pointer is inconsistent with published revisions for family {family_id}"
+                )
         self._revisions = records
         self._active = clean_active
         for record in records.values():
