@@ -55,10 +55,20 @@ class ModelContract:
             if not isinstance(value, str) or not value.strip():
                 raise ModelAdapterError(f"{name} must be a non-empty string")
         allowed_modalities = {"text", "image", "audio", "video", "document", "structured"}
-        if not self.input_modalities or not self.input_modalities.issubset(allowed_modalities):
-            raise ModelAdapterError("Model contract has no supported input modalities")
-        if not self.output_modalities or not self.output_modalities.issubset(allowed_modalities):
-            raise ModelAdapterError("Model contract has no supported output modalities")
+        if not isinstance(self.input_modalities, (set, frozenset)) or not self.input_modalities:
+            raise ModelAdapterError("Model contract input_modalities must be a non-empty set")
+        if not self.input_modalities.issubset(allowed_modalities):
+            raise ModelAdapterError("Model contract contains an unsupported input modality")
+        if not isinstance(self.output_modalities, (set, frozenset)) or not self.output_modalities:
+            raise ModelAdapterError("Model contract output_modalities must be a non-empty set")
+        if not self.output_modalities.issubset(allowed_modalities):
+            raise ModelAdapterError("Model contract contains an unsupported output modality")
+        if not isinstance(self.metadata, Mapping):
+            raise ModelAdapterError("Model contract metadata must be a mapping")
+        try:
+            json.dumps(dict(self.metadata), ensure_ascii=False, sort_keys=True, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ModelAdapterError("Model contract metadata must be JSON serializable") from exc
         if (
             isinstance(self.max_context_tokens, bool)
             or not isinstance(self.max_context_tokens, int)
@@ -223,6 +233,23 @@ class ModelExecutorAdapter:
                 raise ModelAdapterError(
                     f"Model {self.contract.model_id} does not accept modality {modality!r}"
                 )
+            task_metadata = task.get("metadata", {}) if isinstance(task, Mapping) else {}
+            explicit_token_count = None
+            if isinstance(task_metadata, Mapping):
+                explicit_token_count = task_metadata.get("token_count")
+            if explicit_token_count is None and isinstance(task, Mapping):
+                explicit_token_count = task.get("token_count")
+            if explicit_token_count is not None:
+                if isinstance(explicit_token_count, bool) or not isinstance(explicit_token_count, int) or explicit_token_count < 0:
+                    raise ModelAdapterError("Explicit token_count must be a non-negative integer")
+                if (
+                    self.contract.max_context_tokens > 0
+                    and explicit_token_count > self.contract.max_context_tokens
+                ):
+                    raise ModelAdapterError(
+                        f"Input token count {explicit_token_count} exceeds model context "
+                        f"{self.contract.max_context_tokens}"
+                    )
             tensors: dict[str, Any] = {}
             for parameter_name, binding in bindings.items():
                 try:
