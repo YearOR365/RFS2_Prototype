@@ -199,9 +199,25 @@ class HELRuntime:
                 raise RuntimeError(
                     f"Graph references a candidate/rejected agent version: {agent_id}@{version}"
                 )
+            if node.spec.get("status") != "published":
+                raise RuntimeError(
+                    f"Graph agent node is not marked published: {agent_id}@{version}"
+                )
             if agent.executor_id != node.spec.get("executor_id"):
                 raise RuntimeError(
                     f"Graph agent executor_id differs from AgentCatalog: {agent_id}@{version}"
+                )
+            if tuple(node.spec.get("capabilities", [])) != tuple(sorted(agent.capabilities)):
+                raise RuntimeError(
+                    f"Graph agent capabilities differ from AgentCatalog: {agent_id}@{version}"
+                )
+            if float(node.spec.get("quality_score", -1.0)) != float(agent.quality_score):
+                raise RuntimeError(
+                    f"Graph agent quality_score differs from AgentCatalog: {agent_id}@{version}"
+                )
+            if dict(node.spec.get("resources", {})) != dict(agent.resources):
+                raise RuntimeError(
+                    f"Graph agent resource estimates differ from AgentCatalog: {agent_id}@{version}"
                 )
             if (
                 node.spec.get("artifact_sha256") is not None
