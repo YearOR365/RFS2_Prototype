@@ -460,6 +460,44 @@ class ImprovementPlanner:
                 or not 0.0 <= float(quality) <= 1.0
             ):
                 raise ImprovementPlannerError("Failure signal quality_score is invalid")
+            raw_trace = raw.get("execution_trace", [])
+            if not isinstance(raw_trace, list) or len(raw_trace) > 128:
+                raise ImprovementPlannerError("Failure signal execution_trace must be a bounded array")
+            clean_trace: list[dict[str, Any]] = []
+            allowed_trace_keys = {
+                "sequence", "event_type", "timestamp", "node_id",
+                "depth", "elapsed_ms", "details",
+            }
+            for event_index, raw_event in enumerate(raw_trace):
+                if not isinstance(raw_event, Mapping):
+                    raise ImprovementPlannerError("Failure trace entries must be objects")
+                if not set(raw_event).issubset(allowed_trace_keys):
+                    raise ImprovementPlannerError("Failure trace contains unsupported fields")
+                sequence = raw_event.get("sequence")
+                if isinstance(sequence, bool) or not isinstance(sequence, int) or sequence <= 0:
+                    raise ImprovementPlannerError("Failure trace sequence must be a positive integer")
+                event_type = _text(raw_event.get("event_type"), "trace event_type", 64)
+                event_timestamp = _text(raw_event.get("timestamp"), "trace timestamp", 128)
+                try:
+                    parsed_event_time = datetime.fromisoformat(event_timestamp)
+                    if parsed_event_time.tzinfo is None:
+                        raise ValueError("naive timestamp")
+                except ValueError:
+                    raise ImprovementPlannerError("Failure trace timestamp is invalid")
+                details = raw_event.get("details", {})
+                if not isinstance(details, Mapping):
+                    raise ImprovementPlannerError("Failure trace details must be an object")
+                clean_event = {
+                    "sequence": sequence,
+                    "event_type": event_type,
+                    "timestamp": parsed_event_time.isoformat(),
+                    "details": dict(details),
+                }
+                for optional_key in ("node_id", "depth", "elapsed_ms"):
+                    if optional_key in raw_event:
+                        clean_event[optional_key] = raw_event[optional_key]
+                _canonical(clean_event)
+                clean_trace.append(clean_event)
             signal = FailureSignal(
                 signal_id=signal_id,
                 task_id=task_id,
@@ -470,9 +508,7 @@ class ImprovementPlanner:
                 critic_feedback=_text(raw.get("critic_feedback"), "critic_feedback", 8192),
                 quality_score=float(quality) if quality is not None else None,
                 source_refs=refs,
-                execution_trace=tuple(
-                    dict(item) for item in raw.get("execution_trace", [])
-                ),
+                execution_trace=tuple(clean_trace),
                 created_at=parsed_time.isoformat(),
             )
             if signal.signal_id in planner._signals:
