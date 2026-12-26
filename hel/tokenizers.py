@@ -81,8 +81,10 @@ class TokenizerRegistry:
             backend=backend,
         )
         key = (tokenizer_id, version)
-        if key in self._tokenizers and not replace:
-            raise TokenizerError(f"Tokenizer identity is already registered: {tokenizer_id}@{version}")
+        if key in self._tokenizers:
+            raise TokenizerError(
+                f"Tokenizer identity/version is immutable and already registered: {tokenizer_id}@{version}"
+            )
         self._tokenizers[key] = descriptor
         return descriptor
 
