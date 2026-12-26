@@ -8,7 +8,7 @@ A ModelContract pins:
 
 - model id and immutable model version;
 - architecture identifier;
-- tokenizer id and tokenizer version;
+- tokenizer id, tokenizer version and tokenizer artifact SHA-256;
 - accepted input modalities and produced output modalities;
 - context window limit and compute dtype;
 - a complete declared tensor-binding list.
