@@ -49,6 +49,15 @@ _LAZY_EXPORTS = {
     "ExecutionContext": ".compute_runtime",
     "ExecutionProduct": ".compute_runtime",
     "ExecutorRegistry": ".compute_runtime",
+    # Lazy archive/data providers
+    "DataProviderError": ".family_providers",
+    "RFS2ArchiveDataProvider": ".family_providers",
+    "RFS2FamilyXORDataProvider": ".family_providers",
+    "RFS2FamilyXORView": ".family_providers",
+    "RFS2TensorView": ".family_providers",
+    "RFSRFDataProvider": ".family_providers",
+    "RFSRFDataView": ".family_providers",
+    "BuiltInFamilyProviders": ".builtin_providers",
 }
 
 
