@@ -23,6 +23,9 @@ _LAZY_EXPORTS = {
     # Typed data + compute family graph
     "FamilyGraph": ".family_graph",
     "FamilyGraphError": ".family_graph",
+    "FamilyGraphCatalog": ".family_catalog",
+    "FamilyGraphCatalogError": ".family_catalog",
+    "FamilyGraphRevision": ".family_catalog",
     "GraphDomain": ".family_graph",
     "GraphEdge": ".family_graph",
     "GraphNode": ".family_graph",
