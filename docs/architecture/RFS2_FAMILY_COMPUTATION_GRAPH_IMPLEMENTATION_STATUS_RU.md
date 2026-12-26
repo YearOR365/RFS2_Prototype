@@ -39,6 +39,7 @@ from rfs2.compute_runtime import DataProviderRegistry
 from rfs2.builtin_providers import BuiltInFamilyProviders
 
 providers = BuiltInFamilyProviders(
+    archive_roots=["D:/HEL/models", "D:/HEL/checkpoints"],
     blob_roots=["D:/HEL/data", "D:/HEL/artifacts"]
 )
 data_registry = providers.register(DataProviderRegistry())
