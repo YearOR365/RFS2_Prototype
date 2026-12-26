@@ -225,6 +225,11 @@ class AgentCatalog:
         if not clean_provenance:
             raise AgentLifecycleError("Candidate provenance must not be empty")
         clean_resources = self._normalize_resources(resources)
+        try:
+            _canonical(clean_provenance)
+            _canonical(clean_resources)
+        except (TypeError, ValueError) as exc:
+            raise AgentLifecycleError("Candidate provenance/resources must be JSON serializable") from exc
         now = datetime.now(timezone.utc).isoformat()
         candidate = AgentVersion(
             agent_id=agent_id,
@@ -277,6 +282,10 @@ class AgentCatalog:
             "metrics": metrics,
             "notes": str(clean.get("notes", "")),
         }
+        try:
+            _canonical(clean_evidence)
+        except (TypeError, ValueError) as exc:
+            raise AgentLifecycleError("Validation evidence must be JSON serializable") from exc
         passed = all(clean_evidence["gates"][gate] for gate in _REQUIRED_GATES)
         with self._lock:
             current = self._agents.get(key)
@@ -523,10 +532,21 @@ class AgentCatalog:
         _score(item.quality_score, "quality_score")
         for capability in item.capabilities:
             _text(capability, "capability", 128)
+        try:
+            _canonical(item.resources)
+            _canonical(item.provenance)
+        except (TypeError, ValueError) as exc:
+            raise AgentLifecycleError(f"Non-JSON metadata for {item.key}") from exc
         if item.validation_evidence is not None:
             gates = item.validation_evidence.get("gates", {})
             if not isinstance(gates, dict) or any(not isinstance(value, bool) for value in gates.values()):
                 raise AgentLifecycleError(f"Invalid validation gates for {item.key}")
+        if item.status in {"validated", "published", "deprecated"}:
+            if not isinstance(item.validation_evidence, dict):
+                raise AgentLifecycleError(f"Missing validation evidence for {item.key}")
+            gates = item.validation_evidence.get("gates", {})
+            if not all(gates.get(gate) is True for gate in _REQUIRED_GATES):
+                raise AgentLifecycleError(f"Agent lifecycle state has failing publication gates: {item.key}")
 
     def save(self, path: str | os.PathLike[str]) -> dict[str, Any]:
         return _atomic_json_write(path, self.to_dict())
