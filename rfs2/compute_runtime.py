@@ -439,8 +439,18 @@ class ComputeGraphRuntime:
         registered = self.agent_catalog.get(agent_id, version)
         if registered.executor_id != node.spec.get("executor_id"):
             raise ComputeRuntimeError(f"Executor identity mismatch for agent {agent_id}@{version}")
+        if tuple(node.spec.get("capabilities", [])) != tuple(sorted(registered.capabilities)):
+            raise ComputeRuntimeError(f"Agent capabilities differ from catalog for {agent_id}@{version}")
+        try:
+            graph_quality = float(node.spec.get("quality_score", -1.0))
+        except (TypeError, ValueError):
+            graph_quality = -1.0
+        if graph_quality != float(registered.quality_score):
+            raise ComputeRuntimeError(f"Agent quality_score differs from catalog for {agent_id}@{version}")
+        if dict(node.spec.get("resources", {})) != dict(registered.resources):
+            raise ComputeRuntimeError(f"Agent resource estimates differ from catalog for {agent_id}@{version}")
         expected_hash = node.spec.get("artifact_sha256")
-        if expected_hash is not None and expected_hash != registered.artifact_sha256:
+        if expected_hash != registered.artifact_sha256:
             raise ComputeRuntimeError(f"Agent artifact hash mismatch for {agent_id}@{version}")
 
     def _run_router(
@@ -475,6 +485,20 @@ class ComputeGraphRuntime:
                     )
                 else:
                     active = self.agent_catalog.is_published(agent_id, agent_version)
+            catalog_version = None
+            if active and self.agent_catalog is not None:
+                catalog_version = self.agent_catalog.get(agent_id, agent_version)
+                if (
+                    tuple(spec.get("capabilities", [])) != tuple(sorted(catalog_version.capabilities))
+                    or float(spec.get("quality_score", -1.0)) != float(catalog_version.quality_score)
+                    or dict(spec.get("resources", {})) != dict(catalog_version.resources)
+                    or spec.get("artifact_sha256") != catalog_version.artifact_sha256
+                    or spec.get("executor_id") != catalog_version.executor_id
+                ):
+                    raise ComputeRuntimeError(
+                        f"Router {node.node_id} sees graph metadata that differs from "
+                        f"AgentCatalog for {agent_id}@{agent_version}"
+                    )
             resources = dict(spec.get("resources", {}))
             profile = ExpertProfile(
                 agent_id=str(spec.get("agent_id", expert_node.node_id)),
