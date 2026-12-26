@@ -136,6 +136,7 @@ class HELRuntime:
             self.controller,
             self.agent_catalog,
             graph_roots=self.graph_roots,
+            family_graph_catalog=self.family_graph_catalog,
         )
         self._closed = False
 
