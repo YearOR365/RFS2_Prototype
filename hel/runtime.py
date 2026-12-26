@@ -1,6 +1,9 @@
 """Unified HEL application runtime wiring all RFS2/HEL subsystems."""
 from __future__ import annotations
 
+import hashlib
+import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
@@ -190,19 +193,66 @@ class HELRuntime:
         resources: Mapping[str, Any] | None = None,
     ) -> str:
         self._ensure_open()
-        adapter = ModelExecutorAdapter(
+        available_adapters = self.modality_adapters.describe()
+        input_adapters = available_adapters["input_adapters"]
+        output_adapters = available_adapters["output_adapters"]
+        missing_inputs = sorted(
+            modality for modality in contract.input_modalities
+            if modality not in input_adapters
+        )
+        missing_outputs = sorted(
+            modality for modality in contract.output_modalities
+            if modality not in output_adapters
+        )
+        if missing_inputs or missing_outputs:
+            raise ValueError(
+                "Model modalities lack registered adapters; "
+                f"input_missing={missing_inputs}, output_missing={missing_outputs}"
+            )
+        adapter_manifest = {
+            "input": {key: input_adapters[key] for key in sorted(contract.input_modalities)},
+            "output": {key: output_adapters[key] for key in sorted(contract.output_modalities)},
+        }
+        adapter_manifest_sha256 = hashlib.sha256(
+            json.dumps(
+                adapter_manifest,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+        ).hexdigest()
+        declared_manifest = contract.metadata.get("modality_adapter_manifest")
+        if declared_manifest is not None and declared_manifest != adapter_manifest:
+            raise ValueError("ModelContract modality adapter manifest differs from registered adapters")
+        if (
+            contract.kv_cache_compatibility is not None
+            and contract.kv_cache_compatibility.adapter_set_sha256 != adapter_manifest_sha256
+        ):
+            raise ValueError("KV-cache adapter_set_sha256 does not match registered modality adapters")
+        pinned_contract = replace(
             contract,
+            metadata={
+                **dict(contract.metadata),
+                "modality_adapter_manifest": adapter_manifest,
+                "modality_adapter_set_sha256": adapter_manifest_sha256,
+            },
+        )
+        adapter = ModelExecutorAdapter(
+            pinned_contract,
             backend,
             executor_id=executor_id,
             tokenizer_registry=self.tokenizers,
         )
-        return adapter.attach(
+        node = adapter.attach(
             graph,
             self.executors,
             node_id=node_id,
             provenance=provenance,
             resources=resources,
         )
+        self.modality_adapters.freeze()
+        return node
 
     def register_tokenizer(
         self,
