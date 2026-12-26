@@ -222,6 +222,7 @@ class HELService:
         graph: FamilyGraph,
         reasoning_entry: str,
         router_node_ids: set[str],
+        pinned_agent_versions: Mapping[str, str],
     ) -> None:
         pending = [reasoning_entry]
         visited: set[str] = set()
@@ -231,16 +232,40 @@ class HELService:
             if node_id in visited:
                 continue
             visited.add(node_id)
-            if node_id in router_node_ids:
-                return
             pending.extend(
                 edge.target
                 for edge in graph.edges_from(node_id, control_types)
                 if edge.target not in visited
             )
-        raise HELServiceError(
-            "Reasoning entrypoint cannot reach a router using the serving route policy"
-        )
+            if node_id in router_node_ids:
+                pending.extend(
+                    edge.target
+                    for edge in graph.edges_from(node_id, {"ROUTES_TO"})
+                    if edge.target not in visited
+                )
+
+        reachable_routers = visited.intersection(router_node_ids)
+        if not reachable_routers:
+            raise HELServiceError(
+                "Reasoning entrypoint cannot reach a router using the serving route policy"
+            )
+
+        missing_agents = []
+        for agent_id, version in pinned_agent_versions.items():
+            reachable = any(
+                node_id in visited
+                and graph.nodes[node_id].node_type in {"agent", "expert"}
+                and graph.nodes[node_id].spec.get("agent_id") == agent_id
+                and graph.nodes[node_id].spec.get("agent_version", graph.nodes[node_id].version) == version
+                for node_id in visited
+            )
+            if not reachable:
+                missing_agents.append(f"{agent_id}@{version}")
+        if missing_agents:
+            raise HELServiceError(
+                "Reasoning entrypoint cannot route to pinned agents: "
+                + ", ".join(sorted(missing_agents))
+            )
 
     @staticmethod
     def _entrypoints(generation: ServingGeneration) -> tuple[str, str | None]:
@@ -327,7 +352,10 @@ class HELService:
                 and node.spec.get("policy_id") == generation.route_policy_id
             }
             self._validate_reasoning_route_reachability(
-                graph, reasoning_entry, matching_routers
+                graph,
+                reasoning_entry,
+                matching_routers,
+                generation.agent_versions,
             )
             result = self.controller.process(
                 graph,
