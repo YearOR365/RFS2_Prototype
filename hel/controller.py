@@ -265,6 +265,7 @@ class HELController:
         if critic_entry_node_id is not None and critic_entry_node_id not in graph.nodes:
             raise HELControllerError(f"Unknown critic entry node: {critic_entry_node_id}")
 
+        started = time.monotonic()
         input_payload = task.payload
         input_data_refs: tuple[Mapping[str, Any], ...] = ()
         modality_metadata: Mapping[str, Any] = {}
@@ -340,7 +341,6 @@ class HELController:
         accepted = critic_entry_node_id is None
         final_output: Any = None
         final_quality: float | None = None
-        started = time.monotonic()
         self.memory.purge_expired_working()
 
         for index in range(1, task.max_reasoning_steps + 1):
