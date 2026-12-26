@@ -2,7 +2,6 @@
 
 The data/control graph remains acyclic. Bounded reflection is an outer
 request-scoped controller loop: reasoning graph -> critic graph -> next pass.
-No graph node can mutate agent publication or model weights through this loop.
 """
 from __future__ import annotations
 
@@ -22,6 +21,7 @@ from rfs2.family_graph import FamilyGraph
 from rfs2.hel_memory import HELMemoryCatalog
 from rfs2.moe import RoutingRequest
 
+from .context import ContextCatalog, ContextPack
 from .modalities import ModalityPipeline, SUPPORTED_MODALITIES
 
 
@@ -43,6 +43,10 @@ class HELTask:
     output_modality: str | None = None
     working_memory_ref: Mapping[str, Any] | None = None
     working_memory_ttl_seconds: int = 900
+    context_budget_tokens: int = 0
+    required_context_segment_ids: tuple[str, ...] = ()
+    context_tags_all: tuple[str, ...] = ()
+    context_tags_any: tuple[str, ...] = ()
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
     def validate(self) -> None:
@@ -65,17 +69,44 @@ class HELTask:
             or not 0.0 <= float(self.min_accepted_quality) <= 1.0
         ):
             raise HELControllerError("min_accepted_quality must be between 0 and 1")
-        if not all(isinstance(item, str) and item for item in self.required_capabilities):
-            raise HELControllerError("required_capabilities must contain non-empty strings")
-        if isinstance(self.working_memory_ttl_seconds, bool) or not isinstance(self.working_memory_ttl_seconds, int) or self.working_memory_ttl_seconds <= 0:
+        if not isinstance(self.required_capabilities, (tuple, list)) or not all(
+            isinstance(item, str) and item for item in self.required_capabilities
+        ):
+            raise HELControllerError("required_capabilities must be a sequence of non-empty strings")
+        if (
+            isinstance(self.working_memory_ttl_seconds, bool)
+            or not isinstance(self.working_memory_ttl_seconds, int)
+            or self.working_memory_ttl_seconds <= 0
+        ):
             raise HELControllerError("working_memory_ttl_seconds must be a positive integer")
+        if (
+            isinstance(self.context_budget_tokens, bool)
+            or not isinstance(self.context_budget_tokens, int)
+            or self.context_budget_tokens < 0
+        ):
+            raise HELControllerError("context_budget_tokens must be a non-negative integer")
+        for values in (
+            self.required_context_segment_ids,
+            self.context_tags_all,
+            self.context_tags_any,
+        ):
+            if not isinstance(values, (tuple, list)) or any(
+                not isinstance(value, str) or not value for value in values
+            ):
+                raise HELControllerError("Context segment IDs and tags must be sequences of non-empty strings")
+        if not isinstance(self.metadata, Mapping):
+            raise HELControllerError("task metadata must be a mapping")
         for ref_name in ("input_ref", "working_memory_ref"):
             ref = getattr(self, ref_name)
             if ref is not None:
+                if not isinstance(ref, Mapping):
+                    raise HELControllerError(f"{ref_name} must be a mapping")
                 required = {"provider", "uri", "key", "version", "data_kind"}
                 missing = required - set(ref)
                 if missing:
-                    raise HELControllerError(f"{ref_name} is missing fields: " + ", ".join(sorted(missing)))
+                    raise HELControllerError(
+                        f"{ref_name} is missing fields: " + ", ".join(sorted(missing))
+                    )
 
 
 @dataclass(frozen=True)
@@ -132,22 +163,84 @@ class HELController:
         agent_catalog: AgentCatalog,
         memory: HELMemoryCatalog | None = None,
         *,
+        context_catalog: ContextCatalog | None = None,
         modality_pipeline: ModalityPipeline | None = None,
         max_total_wall_time_ms: int = 60_000,
         max_total_executor_calls: int = 256,
     ) -> None:
-        if max_total_wall_time_ms <= 0 or max_total_executor_calls <= 0:
-            raise ValueError("HEL controller limits must be positive")
+        if (
+            isinstance(max_total_wall_time_ms, bool)
+            or not isinstance(max_total_wall_time_ms, int)
+            or max_total_wall_time_ms <= 0
+            or isinstance(max_total_executor_calls, bool)
+            or not isinstance(max_total_executor_calls, int)
+            or max_total_executor_calls <= 0
+        ):
+            raise ValueError("HEL controller limits must be positive integers")
         if runtime.agent_catalog is None:
             runtime.agent_catalog = agent_catalog
         elif runtime.agent_catalog is not agent_catalog:
             raise ValueError("HELController and ComputeGraphRuntime must share one AgentCatalog instance")
         self.runtime = runtime
         self.agent_catalog = agent_catalog
-        self.memory = memory or HELMemoryCatalog()
+        self.memory = memory if memory is not None else HELMemoryCatalog()
+        self.context_catalog = context_catalog if context_catalog is not None else ContextCatalog()
         self.modality_pipeline = modality_pipeline
         self.max_total_wall_time_ms = max_total_wall_time_ms
         self.max_total_executor_calls = max_total_executor_calls
+
+    @staticmethod
+    def _resolve_context_tokenizer(
+        graph: FamilyGraph,
+        task: HELTask,
+    ) -> tuple[str, str]:
+        declared_id = task.metadata.get("context_tokenizer_id")
+        declared_version = task.metadata.get("context_tokenizer_version")
+        if declared_id is not None or declared_version is not None:
+            if (
+                not isinstance(declared_id, str) or not declared_id
+                or not isinstance(declared_version, str) or not declared_version
+            ):
+                raise HELControllerError("Both context_tokenizer_id and context_tokenizer_version are required")
+            return declared_id, declared_version
+
+        pairs = {
+            (
+                str(node.spec.get("config", {}).get("tokenizer_id", "")),
+                str(node.spec.get("config", {}).get("tokenizer_version", "")),
+            )
+            for node in graph.nodes.values()
+            if node.node_type == "model_executor"
+        }
+        pairs.discard(("", ""))
+        if len(pairs) != 1:
+            raise HELControllerError(
+                "Context packing requires one unambiguous tokenizer pair or explicit task metadata"
+            )
+        return next(iter(pairs))
+
+    def _remaining_budget(
+        self,
+        base: ExecutionBudget,
+        *,
+        started_at: float,
+        calls_used: int,
+    ) -> ExecutionBudget:
+        remaining_ms = self.max_total_wall_time_ms - int(
+            (time.monotonic() - started_at) * 1000
+        )
+        remaining_calls = self.max_total_executor_calls - calls_used
+        if remaining_ms <= 0:
+            raise HELControllerError("HEL total request wall-time budget exceeded")
+        if remaining_calls <= 0:
+            raise HELControllerError("HEL total executor-call budget exceeded")
+        return ExecutionBudget(
+            max_nodes=base.max_nodes,
+            max_depth=base.max_depth,
+            max_calls=min(base.max_calls, remaining_calls),
+            max_wall_time_ms=min(base.max_wall_time_ms, remaining_ms),
+            max_estimated_memory_bytes=base.max_estimated_memory_bytes,
+        )
 
     def process(
         self,
@@ -185,6 +278,16 @@ class HELController:
             input_data_refs = envelope.data_refs
             modality_metadata = envelope.metadata
 
+        # Resolve external input refs once; the providers return lazy views.
+        resolved_input_ref = (
+            self.runtime.read_data_ref(task.input_ref, ref_id=f"{task.task_id}:input")
+            if task.input_ref is not None else None
+        )
+        resolved_modality_refs = [
+            self.runtime.read_data_ref(ref, ref_id=f"{task.task_id}:modality:{index}")
+            for index, ref in enumerate(input_data_refs)
+        ]
+
         working_memory_record_id = None
         if task.working_memory_ref is not None:
             working_memory_record_id = hashlib.sha256(
@@ -206,6 +309,20 @@ class HELController:
                 ttl_seconds=task.working_memory_ttl_seconds,
             )
 
+        context_pack: ContextPack | None = None
+        if task.context_budget_tokens > 0:
+            tokenizer_id, tokenizer_version = self._resolve_context_tokenizer(graph, task)
+            context_pack = self.context_catalog.pack(
+                owner_scope=task.owner_scope,
+                tokenizer_id=tokenizer_id,
+                tokenizer_version=tokenizer_version,
+                token_budget=task.context_budget_tokens,
+                required_segment_ids=task.required_context_segment_ids,
+                tags_all=task.context_tags_all,
+                tags_any=task.context_tags_any,
+            )
+
+        base_budget = execution_budget or ExecutionBudget()
         prior_attempt: Any = None
         critic_feedback = ""
         steps: list[HELReflectionStep] = []
@@ -227,15 +344,32 @@ class HELController:
             if cancellation_check is not None and cancellation_check():
                 raise HELControllerError("HEL request was cancelled")
 
-            memory_context = [
-                record.to_dict()
-                for record in self.memory.search(
-                    owner_scope=task.owner_scope,
-                    kinds=("working", "episodic", "semantic", "skill"),
-                    tags_any=task.required_capabilities,
-                    limit=32,
+            memory_records = self.memory.search(
+                owner_scope=task.owner_scope,
+                kinds=("working", "episodic", "semantic", "skill"),
+                tags_any=task.required_capabilities,
+                limit=32,
+            )
+            memory_context = []
+            for record in memory_records:
+                memory_item = record.to_dict()
+                memory_item["data_view"] = self.runtime.read_data_ref(
+                    record.data_ref,
+                    ref_id=f"{task.task_id}:memory:{record.record_id}",
                 )
-            ]
+                memory_context.append(memory_item)
+
+            context_segment_views = []
+            if context_pack is not None:
+                for segment in context_pack.segments:
+                    context_segment_views.append({
+                        **segment.to_dict(),
+                        "data_view": self.runtime.read_data_ref(
+                            segment.data_ref,
+                            ref_id=f"{task.task_id}:context:{segment.segment_id}",
+                        ),
+                    })
+
             cycle_input = {
                 "task": {
                     "task_id": task.task_id,
@@ -243,33 +377,37 @@ class HELController:
                     "modality": task.modality,
                     "payload": input_payload,
                     "input_ref": dict(task.input_ref) if task.input_ref else None,
+                    "resolved_input_ref": resolved_input_ref,
                     "input_data_refs": [dict(item) for item in input_data_refs],
+                    "input_data_views": resolved_modality_refs,
                     "modality_metadata": dict(modality_metadata),
                     "required_capabilities": list(task.required_capabilities),
                     "metadata": dict(task.metadata),
                 },
                 "memory_context": memory_context,
+                "context_pack": context_pack.to_dict() if context_pack is not None else None,
+                "context_segment_views": context_segment_views,
                 "cycle": index,
                 "previous_attempt": prior_attempt,
                 "critic_feedback": critic_feedback,
             }
+            per_cycle_budget = self._remaining_budget(
+                base_budget, started_at=started, calls_used=total_calls
+            )
             reasoning = self.runtime.execute(
                 graph,
                 reasoning_entry_node_id,
                 inputs=cycle_input,
-                routing_request=routing_request or RoutingRequest(
-                    required_capabilities=frozenset(task.required_capabilities)
-                ),
-                budget=execution_budget or ExecutionBudget(),
+                routing_request=routing_request,
+                budget=per_cycle_budget,
                 request_id=f"{task.task_id}:reason:{index}",
                 cancellation_check=cancellation_check,
                 agent_version_pins=agent_version_pins,
+                required_capabilities=frozenset(task.required_capabilities),
             )
             total_calls += int(reasoning.metrics.get("executor_call_count", 0))
             total_nodes += int(reasoning.metrics.get("executed_node_count", 0))
             total_elapsed += float(reasoning.metrics.get("elapsed_ms", 0.0))
-            if total_calls > self.max_total_executor_calls:
-                raise HELControllerError("HEL total executor-call budget exceeded")
             final_output = reasoning.output
             accepted_this_step = critic_entry_node_id is None
             quality_score: float | None = None
@@ -283,21 +421,25 @@ class HELController:
                     "cycle": index,
                     "previous_feedback": critic_feedback,
                     "memory_context": memory_context,
+                    "context_pack": cycle_input["context_pack"],
+                    "context_segment_views": context_segment_views,
                 }
+                critic_budget = self._remaining_budget(
+                    base_budget, started_at=started, calls_used=total_calls
+                )
                 critic_result = self.runtime.execute(
                     graph,
                     critic_entry_node_id,
                     inputs=critic_input,
-                    budget=execution_budget or ExecutionBudget(),
+                    budget=critic_budget,
                     request_id=f"{task.task_id}:critic:{index}",
                     cancellation_check=cancellation_check,
                     agent_version_pins=agent_version_pins,
+                    required_capabilities=frozenset(task.required_capabilities),
                 )
                 total_calls += int(critic_result.metrics.get("executor_call_count", 0))
                 total_nodes += int(critic_result.metrics.get("executed_node_count", 0))
                 total_elapsed += float(critic_result.metrics.get("elapsed_ms", 0.0))
-                if total_calls > self.max_total_executor_calls:
-                    raise HELControllerError("HEL total executor-call budget exceeded")
                 if not isinstance(critic_result.output, Mapping):
                     raise HELControllerError("Critic executor must return an object with accepted/feedback")
                 raw_accepted = critic_result.output.get("accepted")
@@ -306,11 +448,14 @@ class HELController:
                 accepted_this_step = raw_accepted
                 raw_quality = critic_result.output.get("quality_score")
                 if raw_quality is not None:
-                    try:
-                        quality_score = float(raw_quality)
-                    except (TypeError, ValueError) as exc:
-                        raise HELControllerError("Critic quality_score must be numeric") from exc
-                    if not math.isfinite(quality_score) or not 0.0 <= quality_score <= 1.0:
+                    if (
+                        isinstance(raw_quality, bool)
+                        or not isinstance(raw_quality, (int, float))
+                        or not math.isfinite(float(raw_quality))
+                    ):
+                        raise HELControllerError("Critic quality_score must be finite numeric")
+                    quality_score = float(raw_quality)
+                    if not 0.0 <= quality_score <= 1.0:
                         raise HELControllerError("Critic quality_score must be between 0 and 1")
                 feedback = str(critic_result.output.get("feedback", ""))
                 if quality_score is not None and quality_score < task.min_accepted_quality:
@@ -357,6 +502,12 @@ class HELController:
                 "quality_score": final_quality,
                 "controller": "HELController-v1",
             }
+            durable_sources = tuple(dict(item) for item in source_refs)
+            if not durable_sources:
+                if task.input_ref is not None:
+                    durable_sources = (dict(task.input_ref),)
+                else:
+                    durable_sources = (dict(remember_output_ref),)
             self.memory.add(
                 record_id,
                 kind="episodic",
@@ -364,9 +515,7 @@ class HELController:
                 data_ref=remember_output_ref,
                 summary=f"HEL task result: {task.objective[:256]}",
                 tags=task.required_capabilities,
-                source_refs=source_refs or (
-                    (dict(task.input_ref),) if task.input_ref else (dict(remember_output_ref),)
-                ),
+                source_refs=durable_sources,
                 provenance=provenance,
                 confidence=final_quality if final_quality is not None else (1.0 if accepted else 0.5),
             )
@@ -388,6 +537,8 @@ class HELController:
                 "max_reasoning_steps": task.max_reasoning_steps,
                 "accepted": accepted,
                 "working_memory_record_id": working_memory_record_id,
+                "context_tokens": context_pack.token_count if context_pack is not None else 0,
+                "context_segments": len(context_pack.segments) if context_pack is not None else 0,
                 "input_modality": task.modality,
                 "output_modality": task.output_modality,
             },
