@@ -128,7 +128,7 @@ class HELService:
                     f"Pinned agent version is not {state}: {agent_id}@{version}"
                 )
 
-        def route_policy_sha256(
+    def route_policy_sha256(
         self,
         graph: FamilyGraph,
         route_policy_id: str,
