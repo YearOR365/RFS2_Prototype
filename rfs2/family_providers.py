@@ -67,10 +67,37 @@ class RFSRFDataView:
         self.expected_sha256 = expected_sha256
         self.shape = _region_shape(region, descriptor["shape"])
         self.dtype = descriptor["dtype"]
-        self.nbytes = 1
+        self.itemsize = DTYPE_SIZES[self.dtype]
+        self.nbytes = self.itemsize
         for dimension in self.shape:
             self.nbytes *= int(dimension)
-        self.nbytes *= DTYPE_SIZES[self.dtype]
+
+    def _iter_region_blocks(self, max_block_bytes: int) -> Iterator[bytes]:
+        assert self.region is not None
+        if not self.shape:
+            yield self.reader.read_region_bytes(self.version, self.tensor_name, self.region)[0]
+            return
+        base = self.region
+        if len(self.shape) == 1:
+            items_per_block = max(1, max_block_bytes // self.itemsize)
+            start = int(base[0].start)
+            stop = int(base[0].stop)
+            for position in range(start, stop, items_per_block):
+                region = (slice(position, min(stop, position + items_per_block)),)
+                yield self.reader.read_region_bytes(self.version, self.tensor_name, region)[0]
+            return
+        row_bytes = self.itemsize
+        for dimension in self.shape[1:]:
+            row_bytes *= int(dimension)
+        rows_per_block = max(1, max_block_bytes // max(1, row_bytes))
+        row_start = int(base[0].start)
+        row_stop = int(base[0].stop)
+        for position in range(row_start, row_stop, rows_per_block):
+            region = (
+                slice(position, min(row_stop, position + rows_per_block)),
+                *base[1:],
+            )
+            yield self.reader.read_region_bytes(self.version, self.tensor_name, region)[0]
 
     def iter_blocks(self, *, max_block_bytes: int = 4 * 1024 * 1024) -> Iterator[bytes]:
         if max_block_bytes <= 0:
@@ -82,9 +109,7 @@ class RFSRFDataView:
                 verify_tensor_hash=True,
             )
         else:
-            blocks = iter((self.reader.read_region_bytes(
-                self.version, self.tensor_name, self.region
-            )[0],))
+            blocks = self._iter_region_blocks(max_block_bytes)
         digest = hashlib.sha256()
         total = 0
         for block in blocks:
@@ -167,8 +192,6 @@ class RFSRFDataProvider:
             actual_sha = reader.tensors[tensor_name]["sha256"].get(version)
             if actual_sha != expected_sha256:
                 raise DataProviderError(f"RFSRF manifest SHA-256 mismatch for {tensor_name}/{version}")
-            # The reader verifies the complete tensor while iterating; this is
-            # the archive's authoritative full-tensor digest.
             expected_sha256 = None
         return RFSRFDataView(
             reader,
@@ -267,7 +290,7 @@ class RFS2ArchiveDataProvider:
             raise DataProviderError(f"RFS2 dtype mismatch for {tensor_name}")
         if list(descriptor["shape"]) != list(spec.get("shape", [])):
             raise DataProviderError(f"RFS2 shape mismatch for {tensor_name}")
-        if spec.get("version") not in {"archive", "current", "base"}:
+        if spec.get("version") != "archive":
             raise DataProviderError("Standard RFS2 archive references must use version='archive'")
         if spec.get("metadata", {}).get("region") is not None:
             raise DataProviderError("Region reads are available through the RFSRF provider")
