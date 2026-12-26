@@ -130,12 +130,26 @@ class HELRuntime:
         register_text_utf8(self.modality_adapters)
         self.modality_pipeline = ModalityPipeline(self.modality_adapters)
 
+        self.runtime_services = {
+            "agent_catalog": self.agent_catalog,
+            "family_graph_catalog": self.family_graph_catalog,
+            "memory_catalog": self.memory,
+            "context_catalog": self.context_catalog,
+            "improvement_planner": self.improvement_planner,
+            "kv_cache_catalog": self.kv_cache,
+            "tokenizer_registry": self.tokenizers,
+            "modality_adapters": self.modality_adapters,
+            "data_providers": self.data_providers,
+            "executor_registry": self.executors,
+            "serving_registry": self.serving_registry,
+        }
         self.controller = HELController(
             self.compute_runtime,
             self.agent_catalog,
             self.memory,
             context_catalog=self.context_catalog,
             improvement_planner=self.improvement_planner,
+            runtime_services=self.runtime_services,
             modality_pipeline=self.modality_pipeline,
             request_services={
                 "kv_cache_catalog": self.kv_cache,
