@@ -92,3 +92,29 @@ The current working-memory limit counts declared estimates and active execution 
 ## 6. Scope of this pass
 
 No tests were added or run. This status is a source-level implementation inventory only. The next phase, after the implementation scope is complete, is to repair integration defects and build the requested test/validation matrix.
+
+
+## 7. HEL model, modalities, KV-cache and serving continuation
+
+Additional implementation modules added after the initial status snapshot:
+
+| File | Current implementation |
+|---|---|
+| hel/model_adapter.py | ModelContract pins model/version/tokenizer/modality contract; TensorBinding maps exact named model parameters to graph tensor refs; ModelExecutorAdapter creates model_executor and READS edges and registers a trusted backend handler that receives lazy data views. |
+| hel/modalities.py | Registry and pipeline for text, image, audio, video, document and structured modalities. Built-in UTF-8 text boundary adapter; other preprocessors/renderers are explicit backend integrations. |
+| hel/kv_cache.py | KV-cache compatibility fingerprint, immutable snapshots, prefix/position checks, owner-scoped exclusive leases, monotonic snapshot advancement and expiry. Process-local. |
+| hel/serving.py | Immutable serving generations, validation gates, atomic activation, request leases, draining, retirement and rollback. Process-local. |
+| hel/service.py | End-to-end HEL service: generation lease, allowlisted graph path, graph SHA/family/revision validation, model-contract/router/agent pin checks, HEL execution and lease release. |
+| hel/controller.py | Optional modality preparation/rendering, explicit TTL-scoped working-memory reference, long-term memory recall, bounded reasoning/critic loop and generation-pinned agent versions. |
+
+### Pinned-version behavior
+
+New requests route only to active published agent versions. Requests already pinned to an older serving generation can continue to use an older agent version only when it is retained as deprecated and its original validation gates remain passing. The compute runtime receives the generation's exact agent version map; unlisted experts are not eligible in that request.
+
+### Remaining integration work
+
+The actual neural backend for the selected HEL model, its tokenizer and image/audio/video encoders/decoders are application-owned integrations and are not implemented by the model-adapter interfaces. The modality contract is present; model-specific weights and kernels are not fabricated here.
+
+Distributed serving coordination, durable multi-process AgentCatalog/KV-cache/ServingRegistry, learned MoE gating, actual training algorithms, evaluator datasets and hardware measured memory/VRAM accounting remain further integration layers.
+
+No tests were added or run, as requested.
