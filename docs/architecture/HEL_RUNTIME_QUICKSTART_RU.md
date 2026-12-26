@@ -335,7 +335,7 @@ runtime.context_catalog.add(
 
 ## 7. Serving generation
 
-Serving использует immutable revision, уже зарегистрированную и опубликованную в FamilyGraphCatalog. Каталог сохраняет файл внутри настроенного graph_roots и возвращает точные URI и SHA-256:
+Serving использует immutable revision, уже зарегистрированную и опубликованную в FamilyGraphCatalog. Новое generation validation/activation выполняйте через `runtime.validate_serving_generation()` и `runtime.activate_serving_generation()` — эти методы проверяют согласованность graph head, model contract, route policy и активных agent versions. Для отката используйте `runtime.rollback_serving_generation()`, который заранее проверяет graph/agent gates и выполняет согласованный rollback. Каталог сохраняет файл внутри настроенного graph_roots и возвращает точные URI и SHA-256:
 
 ~~~python
 graph_uri = graph_r2_record.uri
@@ -366,7 +366,7 @@ generation = runtime.serving_registry.register_candidate(
     },
 )
 
-runtime.serving_registry.record_validation(
+runtime.validate_serving_generation(
     "hel-gen-2",
     evidence_id="validation-hel-gen-2",
     evaluator="hel-release-evaluator-v1",
@@ -380,7 +380,7 @@ runtime.serving_registry.record_validation(
         "resource_budget": True,
     },
 )
-runtime.serving_registry.activate("hel-gen-2")
+runtime.activate_serving_generation("hel-gen-2")
 ~~~
 
 До запуска запроса HELService проверяет graph SHA-256, Family ID/revision и published/retained статус FamilyGraphCatalog, model contract, route policy, pinned experts, artifact hashes, executor IDs и modality contract. Запрос закрепляет одну generation lease; после switch уже идущий запрос завершится на своей версии, новые запросы получат новую.
