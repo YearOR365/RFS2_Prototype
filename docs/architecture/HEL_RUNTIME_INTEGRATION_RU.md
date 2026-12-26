@@ -74,7 +74,7 @@ The compatibility key includes:
 
 A snapshot additionally binds owner scope, request provenance, prefix hash, sequence length and a kv_cache data reference. A caller must match the entire compatibility key, prefix hash, expected sequence position and owner scope before acquiring an exclusive lease. The KVCacheCatalog exposes `renew(cache_id, lease_token, lease_seconds=...)`; model backends should renew during long prefill/decode work and release/advance the snapshot when appropriate.
 
-Advancing a cache creates a new immutable snapshot version with a new data reference; the prior snapshot is retained until expiry. This catalog is currently process-local. Durable multi-process leases, fencing epochs, crash recovery and encrypted object storage remain serving-layer work.
+Advancing a cache creates a new immutable snapshot version with a new data reference; the prior snapshot is retained until expiry. KV-cache snapshots and compatibility metadata are persisted in state_dir with integrity checks; active leases remain process-local and are intentionally cleared on restart. Durable multi-process leases, fencing epochs, crash recovery and encrypted object storage remain serving-layer work.
 
 ## 5. End-to-end request shape
 
