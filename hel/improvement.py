@@ -218,7 +218,7 @@ class ImprovementPlanner:
             clean_event = {
                 key: event[key]
                 for key in (
-                    "sequence", "event_type", "timestamp", "node_id",
+                    "phase", "sequence", "event_type", "timestamp", "node_id",
                     "depth", "elapsed_ms", "details",
                 )
                 if key in event
