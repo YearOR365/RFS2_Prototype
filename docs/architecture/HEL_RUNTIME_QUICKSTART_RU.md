@@ -82,20 +82,20 @@ contract = ModelContract(
 
 Backend implements `execute(contract, inputs, tensors, dependencies, context)`. Он получает lazy RFS2 tensor views. Через `context.services` доступны `kv_cache_catalog`, `tokenizer_registry`, `modality_adapter_registry`, `agent_catalog`, `memory_catalog` и `context_catalog`. Backend отвечает за реальные prefill/decode, tokenizer, attention, rotary positions, normalization и CPU/CUDA kernels.
 
-## 3. Сборка compute graph
+## 3. Базовый Family Graph и первая опубликованная версия агента
 
-Ниже — форма графа после добавления модельного executor-а и опубликованного reasoning expert:
+Сначала создаётся базовая ревизия r0: она содержит data refs, model executor и router, но ещё не содержит экспертного target.
 
 ~~~python
 from rfs2.family_graph import FamilyGraph
 
-graph = FamilyGraph(
+graph_base = FamilyGraph(
     family_id="hel-core",
-    revision="r1",
+    revision="r0",
     metadata={"system": "HEL"},
 )
 
-graph.add_data_ref(
+graph_base.add_data_ref(
     "weights.embed",
     provider="rfsrf",
     uri="models/hel/weights.rfsrf",
@@ -107,27 +107,14 @@ graph.add_data_ref(
 )
 
 runtime.bind_model(
-    graph,
+    graph_base,
     contract,
     model_backend,
     executor_id="hel.model.v1",
     node_id="model.executor.v1",
 )
 
-graph.add_compute_node(
-    "expert.reasoning.v1",
-    node_type="expert",
-    executor_id="hel.reasoning.v1",
-    agent_id="reasoning",
-    agent_version="1",
-    capabilities=["reasoning", "planning"],
-    status="published",
-    quality_score=0.9,
-    resources={"estimated_memory_bytes": 536870912},
-)
-graph.add_edge("DEPENDS_ON", "expert.reasoning.v1", "model.executor.v1")
-
-graph.add_router_node(
+graph_base.add_router_node(
     "router.cognition",
     top_k=1,
     policy_id="deterministic-capability-v1",
@@ -138,33 +125,97 @@ graph.add_router_node(
         "min_quality": 0.75,
     },
 )
-graph.add_edge("ROUTES_TO", "router.cognition", "expert.reasoning.v1")
-graph.validate()
 ~~~
 
-Экспертный callback регистрируется как доверенная функция приложения:
+Зарегистрируйте trainer/evaluator и создайте первую версию reasoning-агента из отдельных training и held-out sources:
 
 ~~~python
-runtime.register_executor("hel.reasoning.v1", reasoning_handler)
-~~~
-
-Граф содержит две разные семантики: data refs и lineage остаются data graph; операции, dependencies, experts и routing остаются compute graph. Связи данных и вычислений типизированы, а обе части используют общий `family_id/revision/provenance`.
-
-## 4. Создание и публикация нового агента
-
-Training sources и held-out evaluation sources передаются отдельно. Оба набора должны иметь hash, license, permitted purposes, attribution и provenance; совпадение ID или SHA-256 между train/evaluation запрещено.
-
-~~~python
-from rfs2.learning_pipeline import (
-    SkillTrainingSpec,
-    TrainingSource,
-    EvaluationSource,
-)
+from rfs2.learning_pipeline import SkillTrainingSpec
 
 runtime.register_trainer("reasoning-trainer-v1", trusted_trainer)
 runtime.register_evaluator("reasoning-evaluator-v1", trusted_evaluator)
 
-candidate = runtime.learning.create_candidate(
+runtime.learning.create_candidate(
+    SkillTrainingSpec(
+        skill_id="reasoning",
+        version="1",
+        goal="Provide the initial reasoning expert",
+        capabilities=("reasoning", "planning"),
+        trainer_id="reasoning-trainer-v1",
+        evaluator_id="reasoning-evaluator-v1",
+        executor_id="hel.reasoning.v1",
+        min_quality_score=0.8,
+    ),
+    sources=training_sources_v1,
+    evaluation_sources=held_out_sources_v1,
+)
+runtime.learning.publish_candidate("reasoning", "1")
+runtime.register_executor("hel.reasoning.v1", reasoning_handler)
+~~~
+
+Перед созданием дочерней ревизии зарегистрируйте и опубликуйте r0 в FamilyGraphCatalog. После этого опубликованный агент связывается с router-ом в новой ревизии:
+
+~~~python
+graph_base_record = runtime.register_graph_revision(
+    graph_base,
+    "hel-core-r0.json",
+    provenance={"purpose": "base-model-and-router-contract"},
+)
+runtime.validate_graph_revision(
+    "hel-core", "r0",
+    evidence_id="graph-r0-validation",
+    evaluator="hel-graph-evaluator-v1",
+    gates={
+        "graph_schema": True,
+        "data_refs": True,
+        "compute_dag": True,
+        "agent_versions": True,
+        "resource_budget": True,
+        "security": True,
+    },
+)
+runtime.publish_graph_revision("hel-core", "r0")
+
+graph = runtime.extend_graph_with_published_agent(
+    graph_base,
+    "reasoning",
+    "1",
+    new_revision="r1",
+    node_id="expert.reasoning.v1",
+    router_node_ids=("router.cognition",),
+)
+graph.add_edge("DEPENDS_ON", "expert.reasoning.v1", "model.executor.v1")
+graph.validate()
+
+graph_r1_record = runtime.register_graph_revision(
+    graph,
+    "hel-core-r1.json",
+    provenance={"purpose": "initial-reasoning-expert"},
+)
+runtime.validate_graph_revision(
+    "hel-core", "r1",
+    evidence_id="graph-r1-validation",
+    evaluator="hel-graph-evaluator-v1",
+    gates={
+        "graph_schema": True,
+        "data_refs": True,
+        "compute_dag": True,
+        "agent_versions": True,
+        "resource_budget": True,
+        "security": True,
+    },
+)
+runtime.publish_graph_revision("hel-core", "r1")
+~~~
+
+Граф содержит две разные семантики: data refs и lineage остаются data graph; операции, dependencies, experts и routing остаются compute graph. Связи данных и вычислений типизированы, а обе части используют общий family_id/revision/provenance.
+
+## 4. Рост агента и следующая graph revision
+
+Новая версия агента не редактирует опубликованный артефакт. Она создаётся как новый immutable key agent_id@version, оценивается на независимом наборе, а затем публикуется отдельной командой.
+
+~~~python
+runtime.learning.create_candidate(
     SkillTrainingSpec(
         skill_id="reasoning",
         version="2",
@@ -172,15 +223,16 @@ candidate = runtime.learning.create_candidate(
         capabilities=("reasoning", "planning"),
         trainer_id="reasoning-trainer-v1",
         evaluator_id="reasoning-evaluator-v1",
-        executor_id="hel.reasoning.v1",
-        min_quality_score=0.8,
+        executor_id="hel.reasoning.v2",
+        min_quality_score=0.85,
     ),
-    sources=training_sources,
-    evaluation_sources=held_out_sources,
+    sources=training_sources_v2,
+    evaluation_sources=held_out_sources_v2,
 )
 
 # Publish is deliberately a separate explicit operation.
 runtime.learning.publish_candidate("reasoning", "2")
+runtime.register_executor("hel.reasoning.v2", reasoning_handler_v2)
 
 graph_v2 = runtime.extend_graph_with_published_agent(
     graph,
@@ -190,9 +242,32 @@ graph_v2 = runtime.extend_graph_with_published_agent(
     node_id="expert.reasoning.v2",
     router_node_ids=("router.cognition",),
 )
+graph_v2.add_edge("DEPENDS_ON", "expert.reasoning.v2", "model.executor.v1")
+graph_v2.validate()
+
+graph_r2_record = runtime.register_graph_revision(
+    graph_v2,
+    "hel-core-r2.json",
+    provenance={"purpose": "reasoning-expert-v2"},
+)
+runtime.validate_graph_revision(
+    "hel-core", "r2",
+    evidence_id="graph-r2-validation",
+    evaluator="hel-graph-evaluator-v1",
+    gates={
+        "graph_schema": True,
+        "data_refs": True,
+        "compute_dag": True,
+        "agent_versions": True,
+        "resource_budget": True,
+        "security": True,
+    },
+)
+runtime.publish_graph_revision("hel-core", "r2")
+
 ~~~
 
-`create_candidate` не публикует агента. Для публикации нужны все шесть gates: provenance, schema, held-out quality, regression, safety и resource budget. Новая версия попадает в следующую Family Graph revision; предыдущие версии остаются доступными для pinned serving generations и rollback.
+create_candidate не публикует агента. Для публикации нужны все шесть gates: provenance, schema, held-out quality, regression, safety и resource budget. Для graph revision применяется отдельный набор gates: graph schema, data refs, compute DAG, agent versions, resource budget и security. Предыдущие agent versions и Family Graph revisions остаются доступными для pinned serving generations и rollback.
 
 ## 5. Token-aware context
 
@@ -228,25 +303,25 @@ runtime.context_catalog.add(
 
 ## 6. Serving generation
 
-Перед активацией graph сохраняется в одном из `graph_roots`:
+Serving использует immutable revision, уже зарегистрированную и опубликованную в FamilyGraphCatalog. Каталог сохраняет файл внутри настроенного graph_roots и возвращает точные URI и SHA-256:
 
 ~~~python
-save_info = graph.save("D:/HEL/graphs/hel-core-r2.json")
-graph_sha256 = save_info["sha256"]
+graph_uri = graph_r2_record.uri
+graph_sha256 = graph_r2_record.sha256
 ~~~
 
-Generation закрепляет точный graph URI/hash, Family ID/revision, model ID/version/contract hash, route policy, agent-version map и modality contract. В `provenance` поколения указываются entrypoints:
+Generation закрепляет точный graph URI/hash, Family ID/revision, model ID/version/contract hash, route policy, agent-version map и modality contract. В provenance поколения указываются entrypoints:
 
 ~~~python
 generation = runtime.serving_registry.register_candidate(
     generation_id="hel-gen-2",
-    family_id=graph.family_id,
-    graph_revision=graph.revision,
+    family_id=graph_v2.family_id,
+    graph_revision=graph_v2.revision,
     graph_sha256=graph_sha256,
-    graph_uri="hel-core-r2.json",
+    graph_uri=graph_uri,
     model_id="hel-base",
     model_version="v1",
-    model_contract_sha256=graph.nodes["model.executor.v1"].spec["config"]["contract_sha256"],
+    model_contract_sha256=graph_v2.nodes["model.executor.v1"].spec["config"]["contract_sha256"],
     agent_versions={"reasoning": "2"},
     route_policy_id="deterministic-capability-v1",
     input_modalities=("text",),
@@ -276,7 +351,7 @@ runtime.serving_registry.record_validation(
 runtime.serving_registry.activate("hel-gen-2")
 ~~~
 
-До запуска запроса HELService проверяет graph SHA-256, Family ID/revision, model contract, route policy, pinned experts, artifact hashes, executor IDs и modality contract. Запрос закрепляет одну generation lease; после switch уже идущий запрос завершится на своей версии, новые запросы получат новую.
+До запуска запроса HELService проверяет graph SHA-256, Family ID/revision и published/retained статус FamilyGraphCatalog, model contract, route policy, pinned experts, artifact hashes, executor IDs и modality contract. Запрос закрепляет одну generation lease; после switch уже идущий запрос завершится на своей версии, новые запросы получат новую.
 
 ## 7. Запрос и сохранение состояния
 
