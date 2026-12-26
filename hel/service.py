@@ -62,7 +62,12 @@ class HELService:
                 continue
         raise HELServiceError("Generation graph URI resolves outside configured graph roots")
 
-    def _load_generation_graph(self, generation: ServingGeneration) -> FamilyGraph:
+    def _load_generation_graph(
+        self,
+        generation: ServingGeneration,
+        *,
+        allow_deprecated: bool = False,
+    ) -> FamilyGraph:
         path = self._resolve_graph_path(generation.graph_uri)
         if not path.is_file():
             raise HELServiceError(f"Generation graph file is missing: {path.name}")
@@ -87,9 +92,13 @@ class HELService:
             if not self.family_graph_catalog.is_runnable(
                 generation.family_id,
                 generation.graph_revision,
-                pinned=True,
+                pinned=allow_deprecated,
             ):
-                raise HELServiceError("Serving graph revision is not published/retained")
+                state = "published" if not allow_deprecated else "published/retained"
+                raise HELServiceError(
+                    f"Serving graph revision is not {state}: "
+                    f"{generation.family_id}@{generation.graph_revision}"
+                )
         try:
             graph = FamilyGraph.load(path)
         except Exception as exc:
@@ -100,11 +109,22 @@ class HELService:
             raise HELServiceError("Loaded graph revision does not match the serving generation")
         return graph
 
-    def _validate_pinned_agents(self, generation: ServingGeneration) -> None:
+    def _validate_pinned_agents(
+        self,
+        generation: ServingGeneration,
+        *,
+        allow_deprecated: bool = False,
+    ) -> None:
         for agent_id, version in generation.agent_versions.items():
-            if not self.agent_catalog.is_runnable(agent_id, version, pinned=True):
+            runnable = (
+                self.agent_catalog.is_runnable(agent_id, version, pinned=True)
+                if allow_deprecated
+                else self.agent_catalog.is_published(agent_id, version)
+            )
+            if not runnable:
+                state = "published/retained" if allow_deprecated else "active published"
                 raise HELServiceError(
-                    f"Pinned agent version is not published/retained for this generation: {agent_id}@{version}"
+                    f"Pinned agent version is not {state}: {agent_id}@{version}"
                 )
 
     @staticmethod
@@ -282,8 +302,21 @@ class HELService:
                 raise HELServiceError(
                     f"Active generation does not produce output modality {task.output_modality!r}"
                 )
-            self._validate_pinned_agents(generation)
-            graph = self._load_generation_graph(generation)
+            # Only a request pinned before generation switch may continue on
+            # deprecated graph/agent versions while the serving generation drains.
+            allow_deprecated = pinned.status == "draining"
+            if pinned.status not in {"active", "draining"}:
+                raise HELServiceError(
+                    f"Serving generation is not runnable: {pinned.status}"
+                )
+            self._validate_pinned_agents(
+                generation,
+                allow_deprecated=allow_deprecated,
+            )
+            graph = self._load_generation_graph(
+                generation,
+                allow_deprecated=allow_deprecated,
+            )
             self._validate_generation_graph_contract(graph, generation)
             reasoning_entry, critic_entry = self._entrypoints(generation)
             self._validate_entrypoints(graph, reasoning_entry, critic_entry)
