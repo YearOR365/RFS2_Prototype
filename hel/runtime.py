@@ -219,10 +219,7 @@ class HELRuntime:
                 raise RuntimeError(
                     f"Graph agent resource estimates differ from AgentCatalog: {agent_id}@{version}"
                 )
-            if (
-                node.spec.get("artifact_sha256") is not None
-                and node.spec.get("artifact_sha256") != agent.artifact_sha256
-            ):
+            if node.spec.get("artifact_sha256") != agent.artifact_sha256:
                 raise RuntimeError(
                     f"Graph agent artifact SHA-256 differs from AgentCatalog: {agent_id}@{version}"
                 )
