@@ -352,6 +352,9 @@ if proposal is not None:
                 candidate.agent_id: candidate.version,
             },
             route_policy_id="deterministic-capability-v1",
+            route_policy_sha256=runtime.route_policy_sha256(
+                graph_v2, "deterministic-capability-v1"
+            ),
             input_modalities=("text",),
             output_modalities=("text",),
             provenance={
@@ -440,6 +443,9 @@ generation = runtime.serving_registry.register_candidate(
     model_contract_sha256=graph_v2.nodes["model.executor.v1"].spec["config"]["contract_sha256"],
     agent_versions={"reasoning": "2"},
     route_policy_id="deterministic-capability-v1",
+    route_policy_sha256=runtime.route_policy_sha256(
+        graph_v3, "deterministic-capability-v1"
+    ),
     input_modalities=("text",),
     output_modalities=("text",),
     provenance={
