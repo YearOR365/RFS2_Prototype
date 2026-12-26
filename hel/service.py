@@ -127,8 +127,8 @@ class HELService:
                     f"Pinned agent version is not {state}: {agent_id}@{version}"
                 )
 
-    @staticmethod
-    def _validate_generation_graph_contract(
+        def _validate_generation_graph_contract(
+        self,
         graph: FamilyGraph,
         generation: ServingGeneration,
     ) -> None:
