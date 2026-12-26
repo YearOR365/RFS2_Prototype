@@ -75,6 +75,8 @@ class TrainingSource:
         _text(self.uri, "source uri", 4096)
         _text(self.license_id, "license_id", 256)
         _text(self.attribution, "attribution", 2048)
+        if not self.permitted_purposes or not set(self.permitted_purposes).issubset(_ALLOWED_PURPOSES):
+            raise LearningPipelineError(f"Training source {self.source_id} has invalid permitted_purposes")
         if len(self.sha256) != 64 or any(ch not in "0123456789abcdef" for ch in self.sha256.lower()):
             raise LearningPipelineError(f"Training source {self.source_id} has invalid SHA-256")
         if "training" not in self.permitted_purposes and "fine_tuning" not in self.permitted_purposes:
@@ -112,6 +114,8 @@ class EvaluationSource:
         _text(self.uri, "evaluation source uri", 4096)
         _text(self.license_id, "evaluation license_id", 256)
         _text(self.attribution, "evaluation attribution", 2048)
+        if not self.permitted_purposes or not set(self.permitted_purposes).issubset(_ALLOWED_PURPOSES):
+            raise LearningPipelineError(f"Evaluation source {self.source_id} has invalid permitted_purposes")
         if len(self.sha256) != 64 or any(ch not in "0123456789abcdef" for ch in self.sha256.lower()):
             raise LearningPipelineError(f"Evaluation source {self.source_id} has invalid SHA-256")
         if not ({"evaluation", "validation"} & set(self.permitted_purposes)):
@@ -154,8 +158,13 @@ class SkillTrainingSpec:
             _text(getattr(self, name), name)
         if not self.capabilities or any(not isinstance(item, str) or not item for item in self.capabilities):
             raise LearningPipelineError("Skill spec must include non-empty capability labels")
-        if not 0 <= self.min_quality_score <= 1:
-            raise LearningPipelineError("min_quality_score must be between 0 and 1")
+        if (
+            isinstance(self.min_quality_score, bool)
+            or not isinstance(self.min_quality_score, (int, float))
+            or not math.isfinite(float(self.min_quality_score))
+            or not 0 <= self.min_quality_score <= 1
+        ):
+            raise LearningPipelineError("min_quality_score must be a finite number between 0 and 1")
         _jsonable(dict(self.training_config), "training_config")
         _jsonable(dict(self.resource_estimates), "resource_estimates")
 
