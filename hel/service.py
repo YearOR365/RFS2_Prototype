@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -127,7 +128,47 @@ class HELService:
                     f"Pinned agent version is not {state}: {agent_id}@{version}"
                 )
 
-        def _validate_generation_graph_contract(
+        def route_policy_sha256(
+        self,
+        graph: FamilyGraph,
+        route_policy_id: str,
+    ) -> str:
+        """Fingerprint every router spec and global MoE score weights for one policy."""
+        routers = sorted(
+            (
+                node for node in graph.nodes.values()
+                if node.node_type == "router"
+                and node.spec.get("policy_id") == route_policy_id
+            ),
+            key=lambda node: node.node_id,
+        )
+        if not routers:
+            raise HELServiceError(f"No router found for route policy {route_policy_id!r}")
+        manifest = {
+            "policy_id": route_policy_id,
+            "routers": [
+                {
+                    "node_id": node.node_id,
+                    "top_k": node.spec.get("top_k"),
+                    "routing": dict(node.spec.get("routing", {})),
+                }
+                for node in routers
+            ],
+            "weights": self.controller.runtime.router.weights.normalized(),
+        }
+        try:
+            payload = json.dumps(
+                manifest,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+        except (TypeError, ValueError) as exc:
+            raise HELServiceError("Route policy manifest is not canonical JSON") from exc
+        return hashlib.sha256(payload).hexdigest()
+
+    def _validate_generation_graph_contract(
         self,
         graph: FamilyGraph,
         generation: ServingGeneration,
@@ -171,6 +212,14 @@ class HELService:
         if not router_matches:
             raise HELServiceError(
                 "Pinned graph has no router matching the serving route policy"
+            )
+        actual_route_policy_sha256 = self.route_policy_sha256(
+            graph,
+            generation.route_policy_id,
+        )
+        if actual_route_policy_sha256 != generation.route_policy_sha256:
+            raise HELServiceError(
+                "Pinned graph/router configuration or MoE score weights differ from route policy SHA-256"
             )
 
         for agent_id, version in generation.agent_versions.items():
