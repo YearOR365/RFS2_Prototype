@@ -227,59 +227,71 @@ class ModelExecutorAdapter:
                 if self.contract.kv_cache_compatibility is not None else None
             ),
         })
-        graph.add_compute_node(
-            node_id,
-            node_type="model_executor",
-            executor_id=self.executor_id,
-            version=self.contract.model_version,
-            capabilities=sorted(
-                {f"input:{item}" for item in self.contract.input_modalities}
-                | {f"output:{item}" for item in self.contract.output_modalities}
-                | {"model_execution"}
-            ),
-            config={
-                "model_id": self.contract.model_id,
-                "model_version": self.contract.model_version,
-                "architecture": self.contract.architecture,
-                "tokenizer_id": self.contract.tokenizer_id,
-                "tokenizer_version": self.contract.tokenizer_version,
-                "input_modalities": sorted(self.contract.input_modalities),
-                "output_modalities": sorted(self.contract.output_modalities),
-                "max_context_tokens": self.contract.max_context_tokens,
-                "compute_dtype": self.contract.compute_dtype,
-                "contract_sha256": contract_hash,
-                "tensor_bindings": binding_manifest,
-                "metadata": dict(self.contract.metadata),
-            "kv_cache_compatibility": (
-                dict(self.contract.kv_cache_compatibility.__dict__)
-                if self.contract.kv_cache_compatibility is not None else None
-            ),
+        edge_count_before = len(graph.edges)
+        node_added = False
+        try:
+            graph.add_compute_node(
+                node_id,
+                node_type="model_executor",
+                executor_id=self.executor_id,
+                version=self.contract.model_version,
+                capabilities=sorted(
+                    {f"input:{item}" for item in self.contract.input_modalities}
+                    | {f"output:{item}" for item in self.contract.output_modalities}
+                    | {"model_execution"}
+                ),
+                config={
+                    "model_id": self.contract.model_id,
+                    "model_version": self.contract.model_version,
+                    "architecture": self.contract.architecture,
+                    "tokenizer_id": self.contract.tokenizer_id,
+                    "tokenizer_version": self.contract.tokenizer_version,
+                    "input_modalities": sorted(self.contract.input_modalities),
+                    "output_modalities": sorted(self.contract.output_modalities),
+                    "max_context_tokens": self.contract.max_context_tokens,
+                    "compute_dtype": self.contract.compute_dtype,
+                    "contract_sha256": contract_hash,
+                    "tensor_bindings": binding_manifest,
+                    "metadata": dict(self.contract.metadata),
                 "kv_cache_compatibility": (
-                    {
-                        **self.contract.kv_cache_compatibility.__dict__,
-                        "compatibility_key": self.contract.kv_cache_compatibility.compatibility_key(),
-                    }
+                    dict(self.contract.kv_cache_compatibility.__dict__)
                     if self.contract.kv_cache_compatibility is not None else None
                 ),
-            },
-            resources=resources,
-            provenance={
-                "model_contract_sha256": contract_hash,
-                "adapter": "HELModelExecutorAdapter-v1",
-                **dict(provenance or {}),
-            },
-        )
-        for parameter_name, binding in bindings.items():
-            graph.add_edge(
-                "READS",
-                node_id,
-                binding.data_node_id,
-                spec={
-                    "parameter_name": parameter_name,
-                    "required": binding.required,
-                    "tied_group": binding.tied_group,
+                    "kv_cache_compatibility": (
+                        {
+                            **self.contract.kv_cache_compatibility.__dict__,
+                            "compatibility_key": self.contract.kv_cache_compatibility.compatibility_key(),
+                        }
+                        if self.contract.kv_cache_compatibility is not None else None
+                    ),
+                },
+                resources=resources,
+                provenance={
+                    "model_contract_sha256": contract_hash,
+                    "adapter": "HELModelExecutorAdapter-v1",
+                    **dict(provenance or {}),
                 },
             )
+            node_added = True
+            for parameter_name, binding in bindings.items():
+                graph.add_edge(
+                    "READS",
+                    node_id,
+                    binding.data_node_id,
+                    spec={
+                        "parameter_name": parameter_name,
+                        "required": binding.required,
+                        "tied_group": binding.tied_group,
+                    },
+                )
+        except Exception:
+            if node_id in graph.nodes and not node_added:
+                graph.nodes.pop(node_id, None)
+            elif node_added:
+                graph.nodes.pop(node_id, None)
+            graph.edges = graph.edges[:edge_count_before]
+            graph._rebuild_edge_indexes()
+            raise
 
         def handler(request: ComputeRequest) -> Any:
             task = request.inputs.get("task", {}) if isinstance(request.inputs, Mapping) else {}
