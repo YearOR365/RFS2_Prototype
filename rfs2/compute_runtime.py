@@ -725,6 +725,26 @@ class ComputeGraphRuntime:
         )
         decision = local_router.route(profiles, request)
         context.route_decisions.append(decision)
+        context.record_event(
+            "route_decision",
+            node_id=node.node_id,
+            depth=depth,
+            details={
+                "policy_id": decision.policy_id,
+                "top_k": request.top_k,
+                "eligible_count": decision.eligible_count,
+                "selected": [
+                    {
+                        "agent_id": item.agent_id,
+                        "version": item.version,
+                        "executor_id": item.executor_id,
+                        "score": item.score,
+                    }
+                    for item in decision.selected
+                ],
+                "rejected": [dict(item) for item in decision.rejected],
+            },
+        )
         if not decision.selected:
             raise ComputeRuntimeError(
                 f"No published expert satisfies router {node.node_id}; "
@@ -822,7 +842,23 @@ class ComputeGraphRuntime:
             )
         for target_id in sorted(write_edges):
             data_node = graph.nodes[target_id]
-            self.data_providers.write(data_node, writes[target_id], context)
+            write_result = self.data_providers.write(data_node, writes[target_id], context)
+            details = {
+                "data_node_id": target_id,
+                "provider": data_node.spec.get("provider"),
+                "key": data_node.spec.get("key"),
+                "version": data_node.spec.get("version"),
+                "data_kind": data_node.spec.get("data_kind"),
+            }
+            if isinstance(write_result, Mapping):
+                for key in ("bytes", "sha256", "uri"):
+                    if key in write_result:
+                        details[key] = write_result[key]
+            context.record_event(
+                "data_written",
+                node_id=node.node_id,
+                details=details,
+            )
 
 
 __all__ = [
