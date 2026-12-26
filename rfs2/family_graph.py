@@ -438,8 +438,61 @@ class FamilyGraph:
                 top_k = spec.get("top_k", 1)
                 if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 1:
                     raise FamilyGraphError(f"router top_k must be a positive integer on {node.node_id}")
-                if not isinstance(spec.get("routing", {}), dict):
+                routing = spec.get("routing", {})
+                if not isinstance(routing, dict):
                     raise FamilyGraphError(f"router routing config must be an object on {node.node_id}")
+                required_capabilities = routing.get("required_capabilities", [])
+                if (
+                    not isinstance(required_capabilities, list)
+                    or any(not isinstance(item, str) or not item for item in required_capabilities)
+                    or len(set(required_capabilities)) != len(required_capabilities)
+                ):
+                    raise FamilyGraphError(
+                        f"router required_capabilities must be unique non-empty strings on {node.node_id}"
+                    )
+                configured_top_k = routing.get("top_k", top_k)
+                if (
+                    isinstance(configured_top_k, bool)
+                    or not isinstance(configured_top_k, int)
+                    or configured_top_k < 1
+                ):
+                    raise FamilyGraphError(
+                        f"router routing.top_k must be a positive integer on {node.node_id}"
+                    )
+                for budget_key in ("max_latency_ms", "max_cost_units"):
+                    if budget_key in routing:
+                        budget_value = routing[budget_key]
+                        if (
+                            isinstance(budget_value, bool)
+                            or not isinstance(budget_value, (int, float))
+                            or not math.isfinite(float(budget_value))
+                            or float(budget_value) < 0
+                        ):
+                            raise FamilyGraphError(
+                                f"router {budget_key} must be finite and non-negative on {node.node_id}"
+                            )
+                if "max_memory_bytes" in routing:
+                    memory_budget = routing["max_memory_bytes"]
+                    if (
+                        isinstance(memory_budget, bool)
+                        or not isinstance(memory_budget, int)
+                        or memory_budget < 0
+                    ):
+                        raise FamilyGraphError(
+                            f"router max_memory_bytes must be a non-negative integer on {node.node_id}"
+                        )
+                for score_key in ("min_quality", "min_reliability"):
+                    if score_key in routing:
+                        score_value = routing[score_key]
+                        if (
+                            isinstance(score_value, bool)
+                            or not isinstance(score_value, (int, float))
+                            or not math.isfinite(float(score_value))
+                            or not 0 <= float(score_value) <= 1
+                        ):
+                            raise FamilyGraphError(
+                                f"router {score_key} must be between 0 and 1 on {node.node_id}"
+                            )
                 aggregation = spec.get("aggregation_executor_id")
                 if aggregation is not None:
                     _non_empty_string(aggregation, f"{node.node_id}.aggregation_executor_id")
