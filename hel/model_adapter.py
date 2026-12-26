@@ -10,6 +10,8 @@ from typing import Any, Callable, Iterable, Mapping, Protocol
 from rfs2.compute_runtime import ComputeRequest, ExecutorRegistry
 from rfs2.family_graph import FamilyGraph, GraphDomain
 
+from .tokenizers import TokenizerRegistry
+
 
 class ModelAdapterError(RuntimeError):
     """Raised when a model contract cannot be bound to the Family Graph."""
@@ -114,6 +116,7 @@ class ModelExecutorAdapter:
         backend: ModelBackend | Callable[..., Any],
         *,
         executor_id: str,
+        tokenizer_registry: TokenizerRegistry | None = None,
     ) -> None:
         contract.validate()
         if not callable(getattr(backend, "execute", None)) and not callable(backend):
@@ -123,6 +126,7 @@ class ModelExecutorAdapter:
         self.contract = contract
         self.backend = backend
         self.executor_id = executor_id
+        self.tokenizer_registry = tokenizer_registry
 
     @staticmethod
     def _canonical_hash(value: Any) -> str:
@@ -250,6 +254,33 @@ class ModelExecutorAdapter:
                         f"Input token count {explicit_token_count} exceeds model context "
                         f"{self.contract.max_context_tokens}"
                     )
+            backend_inputs = request.inputs
+            if (
+                modality == "text"
+                and self.tokenizer_registry is not None
+                and self.tokenizer_registry.contains(
+                    self.contract.tokenizer_id, self.contract.tokenizer_version
+                )
+                and isinstance(task.get("payload"), str)
+            ):
+                token_sequence = self.tokenizer_registry.encode(
+                    self.contract.tokenizer_id,
+                    self.contract.tokenizer_version,
+                    task["payload"],
+                )
+                if (
+                    self.contract.max_context_tokens > 0
+                    and token_sequence.token_count > self.contract.max_context_tokens
+                ):
+                    raise ModelAdapterError(
+                        f"Tokenized input length {token_sequence.token_count} exceeds "
+                        f"model context {self.contract.max_context_tokens}"
+                    )
+                backend_inputs = dict(request.inputs)
+                backend_task = dict(task)
+                backend_task["token_sequence"] = token_sequence
+                backend_task["token_count"] = token_sequence.token_count
+                backend_inputs["task"] = backend_task
             tensors: dict[str, Any] = {}
             for parameter_name, binding in bindings.items():
                 try:
@@ -261,11 +292,11 @@ class ModelExecutorAdapter:
             backend_execute = getattr(self.backend, "execute", None)
             if callable(backend_execute):
                 return backend_execute(
-                    self.contract, request.inputs, tensors,
+                    self.contract, backend_inputs, tensors,
                     request.dependencies, request.context,
                 )
             return self.backend(
-                self.contract, request.inputs, tensors,
+                self.contract, backend_inputs, tensors,
                 request.dependencies, request.context,
             )
 
