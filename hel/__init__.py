@@ -22,6 +22,12 @@ from .modalities import (
     TextUtf8Adapter,
     register_text_utf8,
 )
+from .improvement import (
+    FailureSignal,
+    ImprovementPlanner,
+    ImprovementPlannerError,
+    SkillProposal,
+)
 from .kv_cache import (
     KVCacheCatalog,
     KVCacheCompatibility,
@@ -71,6 +77,10 @@ __all__ = [
     "KVCacheError",
     "KVCacheLease",
     "KVCacheSnapshot",
+    "FailureSignal",
+    "ImprovementPlanner",
+    "ImprovementPlannerError",
+    "SkillProposal",
     "HELServingRegistry",
     "ServingError",
     "ServingGeneration",
