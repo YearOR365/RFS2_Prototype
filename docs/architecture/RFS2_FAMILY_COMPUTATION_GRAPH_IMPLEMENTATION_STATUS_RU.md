@@ -19,7 +19,7 @@ This document supersedes the earlier next-boundary wording in RFS2_FAMILY_COMPUT
 | rfs2/moe.py | Deterministic capability/quality/latency/memory/cost/reliability router with hard eligibility filters and top-k selection. |
 | rfs2/compute_runtime.py | Explicit executor/provider registries; graph execution; declared read/write edges; agent publication check; node/depth/call/time/estimated-memory budgets; cancellation hook. |
 | rfs2/hel_memory.py | Reference-only working/episodic/semantic/skill memory catalog; owner scopes; provenance; explicit promotion; working-memory TTL; atomic persistence. |
-| rfs2/learning_pipeline.py | Provenance and license-purpose gated candidate training/evaluation callbacks; six required validation gates; candidate creation without automatic publication. |
+| rfs2/learning_pipeline.py | Provenance/license-purpose gated training; separate held-out evaluation sources with disjoint IDs and content SHA-256; six required validation gates; candidate creation without automatic publication. |
 | hel/controller.py | Request-scoped HEL controller with bounded reasoning → critic → refine cycles over acyclic graph entrypoints; memory recall; optional explicit episodic output reference. |
 | rfs2/__init__.py, hel/__init__.py | Lazy public RFS2 exports and HEL package entry point. |
 
