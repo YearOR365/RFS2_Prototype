@@ -150,6 +150,17 @@ class TokenizerRegistry:
     def artifact_sha256(self, tokenizer_id: str, version: str) -> str:
         return self.get(tokenizer_id, version).artifact_sha256
 
+    def describe(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "tokenizer_id": item.tokenizer_id,
+                "version": item.version,
+                "vocab_size": item.vocab_size,
+                "artifact_sha256": item.artifact_sha256,
+            }
+            for _key, item in sorted(self._tokenizers.items())
+        ]
+
     def list_tokenizers(self) -> tuple[tuple[str, str], ...]:
         return tuple(sorted(self._tokenizers))
 
