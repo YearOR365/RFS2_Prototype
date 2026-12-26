@@ -231,8 +231,8 @@ class ContextCatalog:
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 raise ContextError(f"{name} must be a positive integer")
         required = tuple(dict.fromkeys(_text(item, "required segment id", 128) for item in required_segment_ids))
-        all_tags = set(tags_all)
-        any_tags = set(tags_any)
+        all_tags = {_text(item, "tags_all value", 128) for item in tags_all}
+        any_tags = {_text(item, "tags_any value", 128) for item in tags_any}
         with self._lock:
             scoped = [
                 item for item in self._segments.values()
