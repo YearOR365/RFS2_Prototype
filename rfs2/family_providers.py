@@ -201,31 +201,53 @@ class RFSRFDataView:
             blocks = self._iter_region_blocks(max_block_bytes)
         digest = hashlib.sha256()
         total = 0
+        itemsize = DTYPE_SIZES[self.dtype]
+        largest_expected_block = itemsize
+        if self.region is None and len(self.shape) > 1:
+            for dimension in self.shape[1:]:
+                largest_expected_block *= int(dimension)
+        block_budget = max(max_block_bytes, largest_expected_block)
         iterator = iter(blocks)
         while True:
             if self.context is not None:
                 self.context.check_deadline()
-                # Region assembly may hold a decoded leaf, intermediate arrays
-                # and the final provider block at the same time.
-                self.context.reserve_external_memory(max_block_bytes * 3)
+                # Recursive region assembly can hold a leaf, intermediate
+                # arrays and the final block concurrently. Use the actual
+                # minimum row block size, not only the requested block size.
+                self.context.reserve_external_memory(block_budget * 3)
             try:
                 block = next(iterator)
             except StopIteration:
                 if self.context is not None:
-                    self.context.release_external_memory(max_block_bytes * 3)
+                    self.context.release_external_memory(block_budget * 3)
                 break
+            except Exception:
+                if self.context is not None:
+                    self.context.release_external_memory(block_budget * 3)
+                raise
             actual_size = len(block)
-            if self.context is not None and actual_size < max_block_bytes:
-                self.context.release_external_memory(max_block_bytes * 3 - actual_size)
-            elif self.context is not None and actual_size > max_block_bytes:
-                self.context.reserve_external_memory((actual_size - max_block_bytes) * 3)
+            reservation = block_budget * 3
+            if actual_size < block_budget:
+                if self.context is not None:
+                    self.context.release_external_memory(reservation - actual_size)
+                reservation = actual_size
+            elif actual_size > block_budget:
+                extra = (actual_size - block_budget) * 3
+                if self.context is not None:
+                    try:
+                        self.context.reserve_external_memory(extra)
+                    except Exception:
+                        self.context.release_external_memory(reservation)
+                        raise
+                    self.context.release_external_memory(actual_size * 3 - actual_size)
+                reservation = actual_size
             try:
                 digest.update(block)
                 total += actual_size
                 yield block
             finally:
                 if self.context is not None:
-                    self.context.release_external_memory(actual_size)
+                    self.context.release_external_memory(reservation)
         if total != self.nbytes:
             raise DataProviderError(
                 f"RFSRF tensor view size mismatch: received {total}, expected {self.nbytes}"
