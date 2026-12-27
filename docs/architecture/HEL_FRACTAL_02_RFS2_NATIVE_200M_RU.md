@@ -1,4 +1,4 @@
-# HEL Fractal 0.2 — RFS2-native 200M-class training model
+# HEL Fractal 0.2 — RFS2-aligned 200M-class training model
 
 **Статус:** готовый к запуску исследовательский Executor и trainer; обучение этой версии ещё не выполнялось.  
 **Параметры:** 199,507,201 trainable parameters при конфигурации GTX1650.  
@@ -109,12 +109,12 @@ x_{\mathrm{parent}}=\tanh(z_s)
 | Общие правые битовые факторы | [8, 768, 120] | 737,280 |
 | Бинарные атомы | [8, 2, 768] | 12,288 |
 | Базовые relation-операторы | [4, 768, 768] | 2,359,296 |
-| Level-specific low-rank operator factors | 2 × [11, 4, 768/32] в факторном виде | 2,162,688 |
+| Level-specific low-rank operator factors | [11, 4, 768, 32] + [11, 4, 32, 768] | 2,162,688 |
 | Level bias | [11, 4, 768] | 33,792 |
 | Readout | векторы и скаляр | 2,305 |
 | **Всего** | | **199,507,201** |
 
-Число 120 — бюджетная размерность low-rank адресного residual: при 119 параметров было бы примерно 197.9M, при 120 получается 199.5M. Это инженерный выбор под цель 200M, а не утверждение о фундаментальной константе RFS2.
+Число 120 — бюджетная размерность low-rank адресного residual: при domain_rank=119 было бы примерно 197.9M, при domain_rank=120 получается 199.5M. Это инженерный выбор под цель 200M, а не утверждение о фундаментальной константе RFS2.
 
 Важно честно обозначить структуру параметров: большая часть ёмкости модели находится в адресных low-rank residuals входных leaf-доменов. Они не являются независимыми dense-матрицами внутренних узлов: каждый такой residual имеет ранг не выше 120, общий правый фактор на bit-lane и повторно используется на всех обучающих примерах для своего адреса. Композиционные операторы дополнительно разделяются между всем деревом.
 
@@ -174,11 +174,9 @@ experiments/hel_fractal_01/data
 Ветка содержит модель, trainer, generator, builder и конфигурацию. При установленном проекте и Python 3.11 окружении:
 
 ~~~powershell
-$ErrorActionPreference = "Continue"
 $Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
-$Python = Join-Path $Repo ".venv-hel311\Scripts\python.exe"
 Set-Location $Repo
-& $Python -u -m experiments.HEL_FRACTAL_02_200M_TRAIN --config experiments\HEL_FRACTAL_02_200M_GTX1650.json --data-dir experiments\hel_fractal_01\data --steps 50000 --output-dir experiments\hel_fractal_02\checkpoints *> experiments\hel_fractal_02\training.log
+& .\experiments\HEL_FRACTAL_02_200M_RUN_GTX1650.ps1 -Steps 50000
 ~~~
 
 Команда запускает именно обучение с нуля. Для продолжения передайте --resume experiments\hel_fractal_02\checkpoints\latest.rfs2 и увеличьте конечное значение --steps.
