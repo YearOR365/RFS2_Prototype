@@ -202,12 +202,6 @@ def stream_linear(
     context = context if context is not None else getattr(view, "context", None)
     if output_sink is not None and not callable(output_sink):
         raise TypeError("output_sink must be callable")
-    output_bytes = rows * 4 if output_sink is None else 0
-    if output_sink is None and output_bytes > max_output_bytes:
-        raise StreamingOperationError(
-            f"Output requires {output_bytes} bytes, above max_output_bytes={max_output_bytes}; "
-            "provide output_sink to stream results"
-        )
     if accelerator is not None:
         if not callable(accelerator):
             raise TypeError("accelerator must be callable")
@@ -245,6 +239,12 @@ def stream_linear(
     if output_np_dtype.kind not in {"f", "i", "u"} or output_np_dtype.itemsize not in {1, 2, 4, 8}:
         raise StreamingOperationError(
             "CPU streaming output dtype must be a 1/2/4/8-byte real numeric dtype"
+        )
+    output_bytes = rows * output_np_dtype.itemsize if output_sink is None else 0
+    if output_sink is None and output_bytes > max_output_bytes:
+        raise StreamingOperationError(
+            f"Output requires {output_bytes} bytes, above max_output_bytes={max_output_bytes}; "
+            "provide output_sink to stream results"
         )
 
     vector_materialized = not hasattr(vector, "nbytes")
