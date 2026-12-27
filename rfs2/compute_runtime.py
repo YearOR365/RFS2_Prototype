@@ -354,8 +354,10 @@ class ExecutionContext:
 
     def consume_executor_call(self) -> None:
         assert self.budget_state is not None
-        self.budget_state.consume_executor_call()
         with self._lock:
+            if self.calls >= self.budget.max_calls:
+                raise ExecutionBudgetExceeded("Maximum phase executor call count exceeded")
+            self.budget_state.consume_executor_call()
             self.calls += 1
 
     def append_route_decision(self, decision: RoutingDecision) -> None:
@@ -408,15 +410,25 @@ class ExecutionContext:
             ),
         ))
 
-    def check(self, depth: int, *, starting_node: bool = True) -> None:
+    def check(
+        self,
+        depth: int,
+        *,
+        starting_node: bool = True,
+        node_id: str | None = None,
+    ) -> None:
         if depth > self.budget.max_depth:
             raise ExecutionBudgetExceeded("Maximum graph execution depth exceeded")
         self.check_deadline()
-        if starting_node:
-            assert self.budget_state is not None
-            self.budget_state.consume_node()
         with self._lock:
             failure = self._failure
+            if failure is None and starting_node:
+                if len(self.started_nodes) >= self.budget.max_nodes:
+                    raise ExecutionBudgetExceeded("Maximum phase started-node count exceeded")
+                assert self.budget_state is not None
+                self.budget_state.consume_node()
+                if node_id is not None:
+                    self.started_nodes.add(node_id)
         if failure is not None:
             raise ComputeRuntimeError("Execution cancelled after a concurrent node failure") from failure
 
@@ -1136,12 +1148,11 @@ class ComputeGraphRuntime:
         context._thread_local.node_stack = (*stack, node_id)
         node_started_at = time.monotonic()
         try:
-            context.check(depth)
+            context.check(depth, node_id=node_id)
             node = graph.nodes[node_id]
             if node.domain is not GraphDomain.COMPUTE:
                 raise ComputeRuntimeError(f"Cannot execute data node directly: {node_id}")
             with context._lock:
-                context.started_nodes.add(node_id)
                 context.active_nodes.add(node_id)
             context.record_event(
                 "node_started",
