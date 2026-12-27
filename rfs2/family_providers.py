@@ -344,22 +344,32 @@ def _locked_tensor_chunks(
     tensor_name: str,
     context: Any = None,
 ) -> Iterator[bytes]:
-    iterator = _iter_reader_tensor_chunks(entry.reader, tensor_name)
-    while True:
+    try:
+        tensor = entry.reader.tensors[tensor_name]
+    except KeyError as exc:
+        raise DataProviderError(f"Unknown RFS2 tensor: {tensor_name}") from exc
+    for chunk_id in tensor["chunks"]:
         if context is not None:
             context.check_deadline()
-        with entry.lock:
-            block = next(iterator, None)
-        if block is None:
-            break
+        try:
+            descriptor = entry.reader.chunks[chunk_id]
+        except KeyError as exc:
+            raise DataProviderError(f"RFS2 tensor references missing chunk: {chunk_id}") from exc
+        # The reader holds encoded and decoded bytes simultaneously during
+        # decode. Reserve both sizes before invoking read_chunk().
+        reservation = int(descriptor["stored_size"]) + int(descriptor["raw_size"])
         reserved = context is not None
         if reserved:
-            context.reserve_external_memory(len(block))
+            context.reserve_external_memory(reservation)
         try:
+            with entry.lock:
+                block = entry.reader.read_chunk(chunk_id)
+            if len(block) != int(descriptor["raw_size"]):
+                raise DataProviderError(f"RFS2 chunk decoded to an unexpected byte count: {chunk_id}")
             yield block
         finally:
             if reserved:
-                context.release_external_memory(len(block))
+                context.release_external_memory(reservation)
 
 
 class RFS2TensorView:
