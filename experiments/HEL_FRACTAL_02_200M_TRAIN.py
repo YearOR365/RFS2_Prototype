@@ -31,49 +31,32 @@ def sha256_file(path: Path) -> tuple[str, int]:
 
 
 class FractalGraphFlow:
-    """Optimizer-free update with address and scale coupling.
+    """Direct fractal-parameter flow without Adam-style state.
 
-    No Adam/AdamW moments or per-parameter variance buffers are allocated.
-    Low-rank leaf residuals are coupled along adjacent context addresses;
-    low-rank operator corrections are coupled along recursive scale.
+    The source-domain matrices and recursive composition kernels are globally
+    shared. Their gradients are updated directly; small level biases receive a
+    recursive-scale Laplacian regularizer. No node/address-specific optimizer
+    state or per-parameter variance buffers are allocated.
     """
 
     def __init__(
         self,
         *,
         max_grad_norm: float,
-        domain_l2: float,
-        position_coupling: float,
-        scale_l2: float,
+        matrix_l2: float,
+        level_bias_l2: float,
         scale_coupling: float,
-        domain_lr_scale: float,
         source_lr_scale: float,
         operator_lr_scale: float,
+        bias_lr_scale: float,
     ) -> None:
         self.max_grad_norm = max_grad_norm
-        self.domain_l2 = domain_l2
-        self.position_coupling = position_coupling
-        self.scale_l2 = scale_l2
+        self.matrix_l2 = matrix_l2
+        self.level_bias_l2 = level_bias_l2
         self.scale_coupling = scale_coupling
-        self.domain_lr_scale = domain_lr_scale
         self.source_lr_scale = source_lr_scale
         self.operator_lr_scale = operator_lr_scale
-
-    @staticmethod
-    def _add_scale_laplacian(
-        parameter: torch.Tensor,
-        gradient: torch.Tensor,
-        l2: float,
-        coupling: float,
-    ) -> None:
-        levels = parameter.shape[0]
-        for level in range(levels):
-            local = gradient[level]
-            local.add_(parameter[level], alpha=l2)
-            if coupling and level > 0:
-                local.add_(parameter[level] - parameter[level - 1], alpha=coupling)
-            if coupling and level + 1 < levels:
-                local.add_(parameter[level] - parameter[level + 1], alpha=coupling)
+        self.bias_lr_scale = bias_lr_scale
 
     def step(self, model: HELFractalModel, learning_rate: float) -> float:
         grad_norm = torch.nn.utils.clip_grad_norm_(
@@ -81,48 +64,34 @@ class FractalGraphFlow:
         )
 
         with torch.no_grad():
-            # Address graph regularization is applied in slices, avoiding a second
-            # full-size copy of the ~760 MiB leaf-domain factor tensor.
-            domain = model.leaf_domain_left
-            if domain.grad is not None:
-                gradient = domain.grad
-                for position in range(domain.shape[0]):
-                    local = gradient[position]
-                    local.add_(domain[position], alpha=self.domain_l2)
-                    if self.position_coupling and position > 0:
-                        local.add_(
-                            domain[position] - domain[position - 1],
-                            alpha=self.position_coupling,
-                        )
-                    if self.position_coupling and position + 1 < domain.shape[0]:
-                        local.add_(
-                            domain[position] - domain[position + 1],
-                            alpha=self.position_coupling,
-                        )
-
-            for parameter in (
-                model.composer.level_left,
-                model.composer.level_right,
-            ):
-                if parameter.grad is not None:
-                    self._add_scale_laplacian(
-                        parameter,
-                        parameter.grad,
-                        self.scale_l2,
-                        self.scale_coupling,
-                    )
-
             for name, parameter in model.named_parameters():
                 gradient = parameter.grad
                 if gradient is None:
                     continue
 
-                if name == "leaf_domain_left":
-                    rate = self.domain_lr_scale
-                elif name in ("bit_base_domains", "bit_shared_right"):
-                    rate = self.source_lr_scale
-                elif name.startswith("composer."):
-                    rate = self.operator_lr_scale
+                if name in ("bit_base_domains", "composer.base_kernels"):
+                    gradient.add_(parameter, alpha=self.matrix_l2)
+                    rate = (
+                        self.source_lr_scale
+                        if name == "bit_base_domains"
+                        else self.operator_lr_scale
+                    )
+                elif name == "composer.level_bias":
+                    levels = parameter.shape[0]
+                    for level in range(levels):
+                        local = gradient[level]
+                        local.add_(parameter[level], alpha=self.level_bias_l2)
+                        if self.scale_coupling and level > 0:
+                            local.add_(
+                                parameter[level] - parameter[level - 1],
+                                alpha=self.scale_coupling,
+                            )
+                        if self.scale_coupling and level + 1 < levels:
+                            local.add_(
+                                parameter[level] - parameter[level + 1],
+                                alpha=self.scale_coupling,
+                            )
+                    rate = self.bias_lr_scale
                 elif name == "logit_scale":
                     rate = 0.1
                 else:
@@ -134,7 +103,6 @@ class FractalGraphFlow:
                     parameter.clamp_(math.log(0.5), math.log(32.0))
 
         return float(grad_norm.detach().cpu())
-
 
 def load_config(path: Path) -> dict[str, Any]:
     value = json.loads(path.read_text(encoding="utf-8"))
@@ -321,7 +289,7 @@ def save_checkpoint(
         "model_format": "HEL-FRACTAL-MODEL",
         "model_version": "0.2.0",
         "model_name": "HEL Fractal",
-        "architecture": "recursive-domain-reference-low-rank-byte-composition",
+        "architecture": "globally-shared-bit-domains-recursive-four-relation-composer",
         "model_config": model.config_dict(),
         "parameter_count": model.parameter_count(),
         "parameter_report": model.parameter_report(),
@@ -342,11 +310,13 @@ def save_checkpoint(
             "transformer": False,
             "attention": False,
             "bpe": False,
-            "dense_per_context_node_operator": False,
+            "per_node_parameter_matrices": False,
+            "per_position_parameter_matrices": False,
             "adam": False,
             "adamw": False,
-            "domain_count": model.config.domain_positions * 8,
-            "domain_factorization": "shared bit source + shared right factor + address-specific low-rank left factor",
+            "shared_binary_source_domains": 16,
+            "shared_recursive_relation_kernels": 4,
+            "position_encoding": "ordered path in the recursive context tree",
         },
     }
 
@@ -479,13 +449,12 @@ def main() -> None:
 
     flow_config = {
         "max_grad_norm": float(train_config.get("max_grad_norm", 1.0)),
-        "domain_l2": float(train_config.get("domain_l2", 0.0001)),
-        "position_coupling": float(train_config.get("position_coupling", 0.00002)),
-        "scale_l2": float(train_config.get("scale_l2", 0.0001)),
+        "matrix_l2": float(train_config.get("matrix_l2", 0.00001)),
+        "level_bias_l2": float(train_config.get("level_bias_l2", 0.0001)),
         "scale_coupling": float(train_config.get("scale_coupling", 0.0002)),
-        "domain_lr_scale": float(train_config.get("domain_lr_scale", 0.25)),
         "source_lr_scale": float(train_config.get("source_lr_scale", 0.25)),
         "operator_lr_scale": float(train_config.get("operator_lr_scale", 0.25)),
+        "bias_lr_scale": float(train_config.get("bias_lr_scale", 0.5)),
     }
     flow = FractalGraphFlow(**flow_config)
 
@@ -512,14 +481,14 @@ def main() -> None:
     )
     print(
         f"context={model.config.context_bytes} bytes | width={model.config.width} | "
-        f"rank={model.config.domain_rank} | addressed_domains="
-        f"{model.config.domain_positions * 8} | batch={batch_size}",
+        f"levels={model.config.total_levels} | shared_bit_domains=16 | "
+        f"shared_relation_kernels=4 | batch={batch_size}",
         flush=True,
     )
     print(
-        "Executor: recursive bit tree + recursive context tree; shared source domains; "
-        "low-rank address residuals; shared composer; Transformer=False; Attention=False; "
-        "BPE=False; AdamW=False",
+        "Executor: one shared source bank + one shared recursive composer; "
+        "position-specific parameters=0; node-specific matrices=0; "
+        "Transformer=False; Attention=False; BPE=False; AdamW=False",
         flush=True,
     )
 
