@@ -400,6 +400,8 @@ class HELDynamicGraph:
                 byte_count INTEGER NOT NULL
             );
 
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_context_source_region
+                ON context_records(source_id,source_sha256,kind,byte_start,byte_end);
             CREATE INDEX IF NOT EXISTS idx_context_kind_epoch
                 ON context_records(kind, epoch);
             CREATE INDEX IF NOT EXISTS idx_context_parent
@@ -501,26 +503,40 @@ class HELDynamicGraph:
         content: str | None,
         epoch: int,
     ) -> int:
-        domain_id = self._new_domain(
-            f"context.{kind}", label, language, epoch=epoch
-        )
-        self.connection.execute(
-            "INSERT INTO context_records(context_domain_id,kind,parent_context_id,"
-            "source_id,source_sha256,language,byte_start,byte_end,content,epoch) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (
-                domain_id,
-                kind,
-                parent_id,
-                source_id,
-                source_sha256,
-                language,
-                byte_start,
-                byte_end,
-                content,
-                epoch,
-            ),
-        )
+        existing = self.connection.execute(
+            "SELECT context_domain_id,parent_context_id FROM context_records "
+            "WHERE source_id=? AND source_sha256=? AND kind=? "
+            "AND byte_start=? AND byte_end=?",
+            (source_id, source_sha256, kind, byte_start, byte_end),
+        ).fetchone()
+        if existing is not None:
+            domain_id = int(existing["context_domain_id"])
+            self.connection.execute(
+                "UPDATE context_records SET parent_context_id=?,language=?,content=?,epoch=? "
+                "WHERE context_domain_id=?",
+                (parent_id, language, content, epoch, domain_id),
+            )
+        else:
+            domain_id = self._new_domain(
+                f"context.{kind}", label, language, epoch=epoch
+            )
+            self.connection.execute(
+                "INSERT INTO context_records(context_domain_id,kind,parent_context_id,"
+                "source_id,source_sha256,language,byte_start,byte_end,content,epoch) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (
+                    domain_id,
+                    kind,
+                    parent_id,
+                    source_id,
+                    source_sha256,
+                    language,
+                    byte_start,
+                    byte_end,
+                    content,
+                    epoch,
+                ),
+            )
         if parent_id is not None:
             self._add_edge(parent_id, domain_id, "CONTAINS", role=kind)
         return domain_id
@@ -1443,7 +1459,6 @@ class HELDynamicGraph:
             return []
         expanded = self._expand_domains(seed_ids, depth=expansion_depth)
         placeholders = ",".join("?" for _ in expanded)
-        epoch = int(self.get_meta("active_epoch", "0") or "0")
         rows = self.connection.execute(
             f"""
             SELECT cr.context_domain_id,cr.parent_context_id,cr.source_id,
@@ -1452,24 +1467,32 @@ class HELDynamicGraph:
                    COUNT(DISTINCT cm.surface_id) AS matched_surfaces
             FROM context_records cr
             JOIN context_members cm ON cm.context_id=cr.context_domain_id
-            WHERE cr.kind='sentence' AND cr.epoch=?
+            WHERE cr.kind='sentence'
               AND (cm.domain_id IN ({placeholders}) OR cm.surface_id IN ({placeholders}))
             GROUP BY cr.context_domain_id
             ORDER BY matched_surfaces DESC,matched_domains DESC,cr.source_id
             LIMIT ?
             """,
-            (epoch, *sorted(expanded), *sorted(expanded), int(limit)),
+            (*sorted(expanded), *sorted(expanded), int(limit)),
         ).fetchall()
 
         evidence: list[dict[str, Any]] = []
         for row in rows:
             paragraph_id = row["parent_context_id"]
-            siblings = self.connection.execute(
+            sibling_rows = self.connection.execute(
                 "SELECT content,source_id,byte_start,byte_end FROM context_records "
-                "WHERE parent_context_id=? AND kind='sentence' AND epoch=? "
+                "WHERE parent_context_id=? AND kind='sentence' "
                 "AND context_domain_id<>? ORDER BY byte_start",
-                (paragraph_id, epoch, int(row["context_domain_id"])),
+                (paragraph_id, int(row["context_domain_id"])),
             ).fetchall()
+            current_offset = int(row["byte_start"])
+            previous_rows = [item for item in sibling_rows if int(item["byte_end"]) <= current_offset]
+            next_rows = [item for item in sibling_rows if int(item["byte_start"]) >= int(row["byte_end"])]
+            neighbors = []
+            if previous_rows:
+                neighbors.append(str(previous_rows[-1]["content"] or ""))
+            if next_rows:
+                neighbors.append(str(next_rows[0]["content"] or ""))
             evidence.append(
                 {
                     "source_id": str(row["source_id"]),
@@ -1478,9 +1501,7 @@ class HELDynamicGraph:
                     "matched_domains": int(row["matched_domains"]),
                     "matched_surfaces": int(row["matched_surfaces"]),
                     "sentence": row["content"] or "",
-                    "neighboring_sentences": [
-                        str(item["content"] or "") for item in siblings
-                    ],
+                    "neighboring_sentences": neighbors,
                 }
             )
         return evidence
