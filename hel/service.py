@@ -119,6 +119,32 @@ class HELService:
                     raise HELServiceError(
                         f"Graph executor is not registered: {node.node_id} -> {executor_id}"
                     )
+            if node.node_type == "model_executor":
+                config = dict(node.spec.get("config", {}))
+                tokenizer_id = config.get("tokenizer_id")
+                tokenizer_version = config.get("tokenizer_version")
+                if (
+                    not isinstance(tokenizer_id, str)
+                    or not isinstance(tokenizer_version, str)
+                    or not runtime.tokenizers.contains(tokenizer_id, tokenizer_version)
+                ):
+                    raise HELServiceError(
+                        f"Model tokenizer is not registered for {node.node_id}: "
+                        f"{tokenizer_id}@{tokenizer_version}"
+                    )
+                missing_inputs = [
+                    modality for modality in config.get("input_modalities", [])
+                    if not runtime.modality_adapters.has_input(modality)
+                ]
+                missing_outputs = [
+                    modality for modality in config.get("output_modalities", [])
+                    if not runtime.modality_adapters.has_output(modality)
+                ]
+                if missing_inputs or missing_outputs:
+                    raise HELServiceError(
+                        f"Model modality adapters are missing for {node.node_id}: "
+                        f"inputs={missing_inputs}, outputs={missing_outputs}"
+                    )
             if node.node_type == "router":
                 aggregation_id = node.spec.get("aggregation_executor_id")
                 if aggregation_id and not runtime.executors.contains(str(aggregation_id)):
