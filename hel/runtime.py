@@ -1341,6 +1341,9 @@ class HELRuntime:
                 }
             active_generation = self.serving_registry.active_generation()
             required_providers: set[str] = set()
+            required_executors: set[str] = set()
+            required_input_modalities: set[str] = set()
+            required_output_modalities: set[str] = set()
             for record in self.family_graph_catalog.list_revisions():
                 if record.status not in {"published", "deprecated"}:
                     continue
@@ -1348,14 +1351,36 @@ class HELRuntime:
                     record.family_id,
                     record.revision,
                 )
+                for node in graph.nodes.values():
+                    if node.node_type in {"agent", "expert", "operation", "model_executor"}:
+                        executor_id = str(node.spec.get("executor_id", ""))
+                        if executor_id:
+                            required_executors.add(executor_id)
+                    elif node.node_type == "router":
+                        aggregation_id = node.spec.get("aggregation_executor_id")
+                        if isinstance(aggregation_id, str) and aggregation_id:
+                            required_executors.add(aggregation_id)
+                    if node.node_type == "model_executor":
+                        config = dict(node.spec.get("config", {}))
+                        required_input_modalities.update(config.get("input_modalities", []))
+                        required_output_modalities.update(config.get("output_modalities", []))
                 for edge in graph.edges:
                     if edge.edge_type in {"READS", "WRITES", "PRODUCES"}:
-                        required_providers.add(
-                            str(graph.nodes[edge.target].spec.get("provider", ""))
-                        )
+                        provider_id = str(graph.nodes[edge.target].spec.get("provider", ""))
+                        if provider_id:
+                            required_providers.add(provider_id)
             missing_providers = sorted(
                 provider_id for provider_id in required_providers
-                if provider_id and not self.data_providers.contains(provider_id)
+                if not self.data_providers.contains(provider_id)
+            )
+            registered_executors = set(self.executors.executor_ids())
+            missing_executors = sorted(required_executors - registered_executors)
+            adapter_inventory = self.modality_adapters.describe()
+            missing_input_modalities = sorted(
+                required_input_modalities - set(adapter_inventory["input_adapters"])
+            )
+            missing_output_modalities = sorted(
+                required_output_modalities - set(adapter_inventory["output_adapters"])
             )
             return {
                 "runtime": "open",
@@ -1376,10 +1401,17 @@ class HELRuntime:
                 "data_providers": list(self.data_providers.provider_ids()),
                 "required_data_providers": sorted(required_providers),
                 "missing_data_providers": missing_providers,
-                "executor_ids": list(self.executors.executor_ids()),
+                "executor_ids": sorted(registered_executors),
+                "required_executors": sorted(required_executors),
+                "missing_executors": missing_executors,
                 "managed_backend_ids": sorted(self._managed_backends),
                 "tokenizers": self.tokenizers.describe(),
-                "modality_adapters": self.modality_adapters.describe(),
+                "modality_adapters": adapter_inventory,
+                "frozen_modalities": self.modality_adapters.frozen_modalities(),
+                "required_input_modalities": sorted(required_input_modalities),
+                "missing_input_modalities": missing_input_modalities,
+                "required_output_modalities": sorted(required_output_modalities),
+                "missing_output_modalities": missing_output_modalities,
             }
 
     def modality_adapter_manifest(
