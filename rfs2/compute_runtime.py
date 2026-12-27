@@ -397,6 +397,7 @@ class DataProviderRegistry:
             provider = self._providers.get(provider_id)
         if provider is None:
             raise ComputeRuntimeError(f"No data provider registered for {provider_id!r}")
+        context.before_data_read()
         return provider[0](node, context)
 
     def read_ref(
@@ -439,6 +440,8 @@ class DataProviderRegistry:
             provider = self._providers.get(provider_id)
         if provider is None:
             raise ComputeRuntimeError(f"No data provider registered for {provider_id!r}")
+        if context is not None:
+            context.before_data_read()
         node = GraphNode(
             node_id=ref_id,
             node_type=node_type,
@@ -469,6 +472,7 @@ class DataProviderRegistry:
             raise ComputeRuntimeError(f"No writable data provider registered for {provider_id!r}")
         if not node.spec.get("writable", False):
             raise ComputeRuntimeError(f"Data reference is not writable: {node.node_id}")
+        context.before_data_write()
         return provider[1](node, value, context)
 
 
@@ -509,6 +513,7 @@ class ComputeGraphRuntime:
         agent_version_pins: Mapping[str, str] | None = None,
         required_capabilities: frozenset[str] = frozenset(),
         request_services: Mapping[str, Any] | None = None,
+        budget_state: ExecutionBudgetState | None = None,
     ) -> ComputeExecutionResult:
         try:
             graph.validate()
@@ -525,6 +530,7 @@ class ComputeGraphRuntime:
             agent_version_pins=dict(agent_version_pins or {}),
             required_capabilities=frozenset(required_capabilities),
             services=dict(request_services or {}),
+            budget_state=budget_state,
         )
         context.record_event(
             "request_started",
@@ -538,6 +544,9 @@ class ComputeGraphRuntime:
                 "max_wall_time_ms": context.budget.max_wall_time_ms,
                 "max_estimated_memory_bytes": context.budget.max_estimated_memory_bytes,
                 "max_trace_events": context.budget.max_trace_events,
+                "max_router_candidates": context.budget.max_router_candidates,
+                "max_data_reads": context.budget.max_data_reads,
+                "max_data_writes": context.budget.max_data_writes,
             },
         )
         try:
@@ -590,6 +599,10 @@ class ComputeGraphRuntime:
                 "executor_call_count": context.calls,
                 "elapsed_ms": elapsed_ms,
                 "peak_estimated_working_memory_bytes": context.peak_reserved_memory_bytes,
+                "data_read_count": context.data_read_count,
+                "data_write_count": context.data_write_count,
+                "router_candidate_count": context.router_candidate_count,
+                "request_budget": context.budget_state.snapshot() if context.budget_state else {},
                 "trace_event_count": len(context.trace),
                 "trace_truncated": context.trace_truncated,
                 "completed": True,
@@ -742,6 +755,8 @@ class ComputeGraphRuntime:
             raise ComputeRuntimeError(f"Invalid estimated_memory_bytes on {node.node_id}")
         context.check(0, starting_node=False)
         context.reserve(memory)
+        assert context.budget_state is not None
+        context.budget_state.consume_executor_call(context.budget.max_calls)
         context.calls += 1
         try:
             return handler(ComputeRequest(
@@ -803,6 +818,7 @@ class ComputeGraphRuntime:
         profiles: list[ExpertProfile] = []
         node_by_identity: dict[tuple[str, str], str] = {}
         for edge in route_edges:
+            context.before_router_candidate()
             expert_node = graph.nodes[edge.target]
             spec = expert_node.spec
             active = False
@@ -938,6 +954,8 @@ class ComputeGraphRuntime:
                     f"Invalid router aggregation memory estimate on {node.node_id}"
                 )
             context.reserve(memory)
+            assert context.budget_state is not None
+            context.budget_state.consume_executor_call(context.budget.max_calls)
             context.calls += 1
             try:
                 return aggregation(ComputeRequest(
@@ -1028,6 +1046,6 @@ class ComputeGraphRuntime:
 __all__ = [
     "ComputeExecutionResult", "ComputeGraphRuntime", "ComputeRequest",
     "ComputeRuntimeError", "DataProviderRegistry", "ExecutionBudget",
-    "ExecutionBudgetExceeded", "ExecutionContext", "ExecutionProduct",
+    "ExecutionBudgetExceeded", "ExecutionBudgetState", "ExecutionContext", "ExecutionProduct",
     "ExecutorRegistry",
 ]
