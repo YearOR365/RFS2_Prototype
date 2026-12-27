@@ -94,6 +94,11 @@ class ExecutionBudgetState:
     def consume_data_read(self, limit: int) -> int:
         return self._consume("data_reads", 1, min(limit, self.budget.max_data_reads), "Data read")
 
+    def refund_data_read(self) -> None:
+        with self._lock:
+            if self.data_reads > 0:
+                self.data_reads -= 1
+
     def consume_data_write(self, limit: int) -> int:
         return self._consume("data_writes", 1, min(limit, self.budget.max_data_writes), "Data write")
 
@@ -205,8 +210,14 @@ class ExecutionContext:
         self.data_read_count += 1
 
     def before_data_block_read(self) -> None:
-        """Charge one physical archive/blob block read to the request budget."""
+        """Reserve one physical archive/blob block read before attempting it."""
         self.before_data_read()
+
+    def refund_empty_data_block_read(self) -> None:
+        """Refund a reserved block slot when a lazy iterator reaches EOF."""
+        assert self.budget_state is not None
+        self.budget_state.refund_data_read()
+        self.data_read_count = max(0, self.data_read_count - 1)
 
     def before_data_write(self) -> None:
         self.check_deadline()
