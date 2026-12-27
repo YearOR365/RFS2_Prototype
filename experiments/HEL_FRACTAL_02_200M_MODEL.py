@@ -524,7 +524,7 @@ class HELFractalModel(nn.Module):
             },
             "rfs2_boundary": {
                 "archive": ".rfs2 stores ordinary parameter tensor leaves and model metadata",
-                "domain_refs": "resolved by HELFractalModel from the typed executor manifest",
+                "domain_refs": "typed references are recorded in metadata; Python forward uses fixed module bindings, not a generic graph resolver",
                 "rfsrf": ".rfsrf DOMAIN_REF support is not claimed or required by this checkpoint",
                 "reader": "standard RFS2Reader verifies and reads tensors; it does not execute this graph",
             },
