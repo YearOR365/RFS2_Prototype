@@ -363,7 +363,9 @@ class HELRuntime:
         )
         self._condition = threading.Condition(threading.RLock())
         self._deployment_lock = threading.RLock()
+        self._checkpoint_lock = threading.RLock()
         self._active_requests = 0
+        self._checkpoint_in_progress = False
         self._closing = False
         self._closed = False
         self._persistence_error: Exception | None = None
@@ -746,16 +748,35 @@ class HELRuntime:
     ) -> dict[str, Any]:
         if self.state_dir is None:
             return {"persisted": False, "reason": "state_dir_not_configured"}
-        try:
-            return self._save_persistent_state(
-                include_working_memory=include_working_memory
-            )
-        except Exception as exc:
-            self._persistence_error = exc
-            raise RuntimeError(
-                "HEL runtime mutation was applied in memory but its atomic checkpoint failed; "
-                "the runtime is now fail-closed and must be restarted from the last committed checkpoint"
-            ) from exc
+
+        # Lock order is deployment -> checkpoint -> condition. Request
+        # completion decrements its active count before asking for a checkpoint,
+        # so a deployment checkpoint can safely wait for in-flight requests.
+        with self._deployment_lock:
+            with self._checkpoint_lock:
+                with self._condition:
+                    if self._persistence_error is not None:
+                        raise RuntimeError(
+                            "HELRuntime is fail-closed after a persistence error"
+                        ) from self._persistence_error
+                    self._checkpoint_in_progress = True
+                    self._condition.notify_all()
+                    while self._active_requests:
+                        self._condition.wait()
+                try:
+                    return self._save_persistent_state(
+                        include_working_memory=include_working_memory
+                    )
+                except Exception as exc:
+                    self._persistence_error = exc
+                    raise RuntimeError(
+                        "HEL runtime mutation was applied in memory but its atomic checkpoint failed; "
+                        "the runtime is now fail-closed and must be restarted from the last committed checkpoint"
+                    ) from exc
+                finally:
+                    with self._condition:
+                        self._checkpoint_in_progress = False
+                        self._condition.notify_all()
 
     def save_persistent_state(
         self,
@@ -1259,6 +1280,8 @@ class HELRuntime:
         **controller_options: Any,
     ) -> HELServiceResponse:
         with self._condition:
+            while self._checkpoint_in_progress and not self._closing:
+                self._condition.wait()
             self._ensure_open()
             self._active_requests += 1
         try:
@@ -1269,16 +1292,20 @@ class HELRuntime:
                 **controller_options,
             )
         finally:
-            # Request execution may have created KV snapshots or a failure
-            # signal. Commit before decrementing the active count so close()
-            # cannot finish while the request's checkpoint is still pending.
-            try:
-                with self._deployment_lock:
-                    self._commit_persistent_state()
-            finally:
-                with self._condition:
-                    self._active_requests = max(0, self._active_requests - 1)
-                    self._condition.notify_all()
+            with self._condition:
+                self._active_requests = max(0, self._active_requests - 1)
+                # The last request owns the request-side checkpoint. If a
+                # deployment checkpoint or close() is already in progress,
+                # that operation will include this request's mutations.
+                should_checkpoint = (
+                    self._active_requests == 0
+                    and not self._checkpoint_in_progress
+                    and not self._closing
+                    and not self._closed
+                )
+                self._condition.notify_all()
+            if should_checkpoint:
+                self._commit_persistent_state()
 
     def provider_inventory(self) -> dict[str, Any]:
         self._ensure_open()
