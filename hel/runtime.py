@@ -1501,9 +1501,44 @@ class HELRuntime:
             )
             if not isinstance(manifest, LocalTransformersManifest):
                 raise TypeError("manifest must be a LocalTransformersManifest")
+            contract.validate()
             manifest.validate_contract(contract)
+            graph.validate()
+            if node_id in graph.nodes:
+                raise RuntimeError(f"Model executor node already exists: {node_id}")
+            if self.executors.contains(executor_id):
+                raise RuntimeError(f"Executor id is already registered: {executor_id}")
+            missing_input_adapters = [
+                modality for modality in contract.input_modalities
+                if not self.modality_adapters.has_input(modality)
+            ]
+            missing_output_adapters = [
+                modality for modality in contract.output_modalities
+                if not self.modality_adapters.has_output(modality)
+            ]
+            if missing_input_adapters or missing_output_adapters:
+                missing = sorted(set(missing_input_adapters + missing_output_adapters))
+                raise RuntimeError(
+                    "Model modality adapters must be registered before local model binding: "
+                    + ", ".join(missing)
+                )
+            if provenance is not None:
+                json.dumps(dict(provenance), ensure_ascii=False, sort_keys=True, allow_nan=False)
+            if resources is not None:
+                json.dumps(dict(resources), ensure_ascii=False, sort_keys=True, allow_nan=False)
+                memory_estimate = resources.get("estimated_memory_bytes", 0)
+                if (
+                    isinstance(memory_estimate, bool)
+                    or not isinstance(memory_estimate, int)
+                    or memory_estimate < 0
+                ):
+                    raise ValueError("estimated_memory_bytes must be a non-negative integer")
 
+            # Resolve or construct the tokenizer and model adapters before the
+            # immutable registry write. All predictable graph/executor/
+            # modality collisions are rejected above, before any registration.
             tokenizer_backend = None
+            tokenizer_needs_registration = False
             if self.tokenizers.contains(contract.tokenizer_id, contract.tokenizer_version):
                 descriptor = self.tokenizers.get(
                     contract.tokenizer_id,
@@ -1520,13 +1555,7 @@ class HELRuntime:
                     tokenizer_backend = descriptor.backend
             else:
                 tokenizer_backend = TransformersTokenizerBackend(manifest)
-                self.register_tokenizer(
-                    contract.tokenizer_id,
-                    contract.tokenizer_version,
-                    tokenizer_backend,
-                    vocab_size=manifest.tokenizer_vocab_size,
-                    artifact_sha256=manifest.tokenizer_artifact_sha256,
-                )
+                tokenizer_needs_registration = True
 
             backend = TransformersCausalLMBackend(
                 manifest,
@@ -1537,6 +1566,15 @@ class HELRuntime:
                 tokenizer_backend=tokenizer_backend,
                 prompt_builder=prompt_builder,
             )
+            backend.validate_contract(contract)
+            if tokenizer_needs_registration:
+                self.register_tokenizer(
+                    contract.tokenizer_id,
+                    contract.tokenizer_version,
+                    tokenizer_backend,
+                    vocab_size=manifest.tokenizer_vocab_size,
+                    artifact_sha256=manifest.tokenizer_artifact_sha256,
+                )
             try:
                 return self.bind_model(
                     graph,
