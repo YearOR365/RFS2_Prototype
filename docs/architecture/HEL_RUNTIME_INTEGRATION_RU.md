@@ -11,11 +11,11 @@ A ModelContract pins:
 - tokenizer id, tokenizer version and tokenizer artifact SHA-256;
 - accepted input modalities and produced output modalities;
 - context window limit and compute dtype;
-- a complete declared tensor-binding list.
+- either a complete declared tensor-binding list or an external artifact-manifest SHA-256 pin for a verified local model package.
 
 Each TensorBinding maps one model parameter name to one Family Graph data node and declares exact dtype/shape. ModelExecutorAdapter.attach() creates a model_executor compute node and a READS edge for each bound tensor reference. The registered backend receives lazy RFS2 data views instead of requiring the graph layer to materialize every weight.
 
-The adapter is an integration boundary. The project still needs a concrete model backend for the selected HEL model: model structure, attention, rotary positions, normalization, prefill/decode, tokenizer and accelerator kernels. The adapter does not pretend that a Transformers/Ministral/CUDA model is already embedded in RFS2.
+The generic adapter is an integration boundary for trusted model backends. A concrete local-only Hugging Face causal-LM backend is now provided as an optional deployment integration, but the selected model weights/tokenizer files are supplied by the deployment and are not embedded in RFS2. Other architectures, optimized prefill/decode, custom attention/rotary kernels and accelerators remain application integrations.
 
 Example shape of a backend:
 
@@ -28,6 +28,13 @@ class MyHELBackend:
 ~~~
 
 Backend code is registered by the application. An executor id in the graph is only a key into ExecutorRegistry; it is never imported or evaluated dynamically from a manifest.
+
+
+## 1.1 Local Transformers backend
+
+HELRuntime can bind a local Hugging Face causal-LM checkpoint through the optional hel.backends.transformers adapter. The caller creates an explicit file/hash manifest and loads it only from an allowlisted local model directory. The manifest pins model ID/version/architecture, context window, tokenizer ID/version/vocabulary/hash, every declared artifact file and the file SHA-256 values. The loader accepts safetensors weights, requires the architecture to match config.json, runs in local_files_only mode, disables trust_remote_code, and never downloads model files. The model executor is loaded lazily at first inference and checks the pinned artifact files before loading.
+
+The local adapter currently implements text causal-LM inference only. It has a bounded prompt size and max-new-token limit, a request-deadline stopping criterion, CPU execution and optional CUDA/dtype selection. Image/audio/video/document encoders and decoders, trained weights and production deployment profiles remain application-owned. See HEL_RUNTIME_QUICKSTART_RU.md for the manifest authoring and binding example.
 
 ## 2. Modalities
 
@@ -74,7 +81,7 @@ The compatibility key includes:
 
 A snapshot additionally binds owner scope, request provenance, prefix hash, sequence length and a kv_cache data reference. A caller must match the entire compatibility key, prefix hash, expected sequence position and owner scope before acquiring an exclusive lease. The KVCacheCatalog exposes `renew(cache_id, lease_token, lease_seconds=...)`; model backends should renew during long prefill/decode work and release/advance the snapshot when appropriate.
 
-Advancing a cache creates a new immutable snapshot version with a new data reference; the prior snapshot is retained until expiry. Within HELRuntime, KV-cache metadata is included in a manifest-committed checkpoint together with the agent, FamilyGraph, memory, context, improvement and serving catalogs. Active leases remain process-local and are intentionally cleared on restart. A failed checkpoint leaves the prior manifest pointer unchanged and the runtime fails closed. Durable multi-process leases, fencing epochs, crash recovery and encrypted object storage remain serving-layer work.
+Advancing a cache creates a new immutable snapshot version with a new data reference; the prior snapshot is retained until expiry. Use HELRuntime facades create_kv_cache_snapshot(), advance_kv_cache_snapshot(), acquire_kv_cache_lease(), renew_kv_cache_lease(), release_kv_cache_lease() and purge_expired_kv_cache() for application-owned cache lifecycle operations. Snapshot mutations join the manifest-committed checkpoint together with the agent, FamilyGraph, memory, context, improvement and serving catalogs. Active leases remain process-local and are intentionally cleared on restart. A failed checkpoint leaves the prior manifest pointer unchanged and the runtime fails closed. Durable multi-process leases, fencing epochs, crash recovery and encrypted object storage remain serving-layer work.
 
 ## 5. End-to-end request shape
 
@@ -94,6 +101,6 @@ The compute graph remains acyclic. Reflection cycles belong to HELController, no
 
 ## 6. Not implemented by these contracts
 
-These files do not themselves provide trained weights, learned MoE gating, a concrete Ministral/Transformer backend, tokenizer vocabulary, image/audio encoder weights, audio speech generation, image generation, distributed serving, or durable KV-cache leases. Those are model/backend or operations components that must be connected and then validated.
+These files do not bundle trained weights/tokenizer vocabulary, learned MoE gating, image/audio/video/document encoder weights, speech/image generation, distributed serving or durable KV-cache leases. The optional local Transformers adapter can load real deployer-supplied safetensors artifacts, but this repository does not ship a selected model. Other modality encoders/decoders and production backends must be connected and validated.
 
 No tests were added or run as part of this implementation pass.
