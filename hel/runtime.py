@@ -788,6 +788,11 @@ class HELRuntime:
                         raise RuntimeError(
                             "HELRuntime is fail-closed after a persistence error"
                         ) from self._persistence_error
+                    if self._closing or self._closed:
+                        return {
+                            "persisted": False,
+                            "skipped": "runtime_closing",
+                        }
                     self._checkpoint_in_progress = True
                     self._condition.notify_all()
                     while self._active_requests:
