@@ -221,11 +221,14 @@ runtime.bind_local_transformers_model(
     node_id="model.executor.v1",
     device="cpu",
     max_new_tokens_limit=1024,
-    resources={"estimated_memory_bytes": 16 * 1024**3},
+    resources={
+        "estimated_memory_bytes": 2 * 1024**3,
+        "resident_memory_bytes": 16 * 1024**3,
+    },
 )
 ~~~
 
-Укажите точные имена файлов вашей модели; для sharded checkpoint перечислите index и каждый shard. Значение architecture должно присутствовать в config.json["architectures"]. SHA-256 manifest закрепляет точные байты, но сам по себе не подтверждает издателя модели: получайте checkpoint из доверенного источника и проверяйте его происхождение отдельно. При GPU используйте подходящий CUDA device и dtype, поддерживаемый моделью и hardware. estimated_memory_bytes — объявленная оценка для scheduler, не автоматическое измерение RAM/VRAM. Фактические веса, tokenizer files и зависимости поставляет deployment; в репозитории этих модельных артефактов нет. Если модельные веса должны храниться как RFS2 tensor refs, используйте обычный TensorBinding/provider путь вместо этого прямого локального Transformers loader.
+Укажите точные имена файлов вашей модели; для sharded checkpoint перечислите index и каждый shard. Значение architecture должно присутствовать в config.json["architectures"]. SHA-256 manifest закрепляет точные байты, но сам по себе не подтверждает издателя модели: получайте checkpoint из доверенного источника и проверяйте его происхождение отдельно. При GPU используйте подходящий CUDA device и dtype, поддерживаемый моделью и hardware. `resident_memory_bytes` — declared estimate памяти загруженных model/expert weights, резервируемый один раз на executor в рамках request; `estimated_memory_bytes` — per-call working set. Оба значения — оценки для scheduler, не автоматическое измерение RAM/VRAM. Фактические веса, tokenizer files и зависимости поставляет deployment; в репозитории этих модельных артефактов нет. Если модельные веса должны храниться как RFS2 tensor refs, используйте обычный TensorBinding/provider путь вместо этого прямого локального Transformers loader.
 
 Зарегистрируйте trainer/evaluator и создайте первую версию reasoning-агента из отдельных training и held-out sources:
 
@@ -617,6 +620,7 @@ runtime.activate_serving_generation("hel-gen-2")
 
 ~~~python
 from hel import HELTask
+from rfs2.compute_runtime import ExecutionBudget
 
 response = runtime.handle(
     HELTask(
@@ -629,7 +633,12 @@ response = runtime.handle(
         max_reasoning_steps=3,
         context_budget_tokens=4096,
         context_tags_any=("architecture",),
-    )
+    ),
+    # The default request memory budget is 8 GiB; raise it for the declared
+    # 16 GiB resident model plus per-call working set in this deployment.
+    execution_budget=ExecutionBudget(
+        max_estimated_memory_bytes=24 * 1024**3,
+    ),
 )
 
 # Persist all durable runtime catalogs; leases remain process-local.
