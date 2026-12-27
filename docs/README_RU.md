@@ -19,6 +19,11 @@
 - [Fractal Core — модельные веса и вычисления](roadmap/RFS2_FRACTAL_WEIGHTS_COMPUTE_TRACK_RU.md) — специализированная линия внутри общей RFS2-архитектуры
 
 ## Эксперименты и исходники
+- [HEL Fractal Learning Engine 0.1 — прототип обучения](architecture/HEL_FRACTAL_LEARNING_ENGINE_RU.md) — рекурсивный байтовый граф, FractalGraphFlow и RFS2 checkpoint; экспериментальная целевая линия HEL.
+- [HEL Fractal — модель](../experiments/HEL_FRACTAL_01_MODEL.py)
+- [HEL Fractal — trainer](../experiments/HEL_FRACTAL_01_TRAIN.py)
+- [HEL Fractal — сборщик данных без токенизатора](../experiments/HEL_FRACTAL_01_BUILD_DATA.py)
+- [HEL Fractal — генерация](../experiments/HEL_FRACTAL_01_GENERATE.py)
 - [HEL-LM-Zero 0.1 — инструкции и запуск](../experiments/HEL_LM_ZERO_01_README_RU.md)
 - [HEL-LM-Zero — исходная модель](../experiments/HEL_LM_ZERO_01_MODEL.py)
 - [HEL-LM-Zero — trainer](../experiments/HEL_LM_ZERO_01_TRAIN.py)
