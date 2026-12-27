@@ -1543,6 +1543,35 @@ class HELRuntime:
                     "Model modality adapters must be registered before local model binding: "
                     + ", ".join(missing)
                 )
+            if contract.tensor_bindings:
+                raise RuntimeError(
+                    "Local Transformers artifact mode uses the external manifest and requires tensor_bindings=()"
+                )
+            adapter_manifest = self.modality_adapter_manifest(
+                contract.input_modalities,
+                contract.output_modalities,
+            )
+            adapter_manifest_sha256 = hashlib.sha256(
+                json.dumps(
+                    adapter_manifest,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                ).encode("utf-8")
+            ).hexdigest()
+            declared_manifest = contract.metadata.get("modality_adapter_manifest")
+            if declared_manifest is not None and declared_manifest != adapter_manifest:
+                raise RuntimeError(
+                    "ModelContract modality adapter manifest differs from registered adapters"
+                )
+            if (
+                contract.kv_cache_compatibility is not None
+                and contract.kv_cache_compatibility.adapter_set_sha256 != adapter_manifest_sha256
+            ):
+                raise RuntimeError(
+                    "KV-cache adapter_set_sha256 differs from registered modality adapters"
+                )
             if provenance is not None:
                 json.dumps(dict(provenance), ensure_ascii=False, sort_keys=True, allow_nan=False)
             if resources is not None:
@@ -1769,6 +1798,10 @@ class HELRuntime:
                 )
             try:
                 self.register_executor(executor_id, backend)
+                self.modality_adapters.freeze(
+                    contract.input_modalities,
+                    contract.output_modalities,
+                )
             except Exception:
                 backend.close()
                 raise
