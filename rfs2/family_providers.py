@@ -386,7 +386,13 @@ class RFS2TensorView:
             raise ValueError("max_block_bytes must be a positive integer")
         digest = hashlib.sha256()
         total = 0
-        iterator = iter(_locked_tensor_chunks(self._entry, self.tensor_name))
+        iterator = iter(
+            _locked_tensor_chunks(
+                self._entry,
+                self.tensor_name,
+                context=self.context,
+            )
+        )
         while True:
             if self.context is not None:
                 self.context.before_data_block_read()
