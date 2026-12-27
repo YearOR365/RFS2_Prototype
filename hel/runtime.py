@@ -1137,6 +1137,107 @@ class HELRuntime:
             self._commit_persistent_state()
             return record
 
+    def delete_memory_record(
+        self,
+        record_id: str,
+        *,
+        owner_scope: str | None = None,
+    ) -> bool:
+        with self._deployment_lock:
+            self._ensure_open()
+            removed = self.memory.delete(record_id, owner_scope=owner_scope)
+            if removed:
+                self._commit_persistent_state()
+            return removed
+
+    def purge_expired_working_memory(self) -> int:
+        with self._deployment_lock:
+            self._ensure_open()
+            removed = self.memory.purge_expired_working()
+            if removed:
+                self._commit_persistent_state()
+            return removed
+
+    def compact_context(
+        self,
+        source_segment_ids: Iterable[str],
+        **segment_fields: Any,
+    ) -> Any:
+        with self._deployment_lock:
+            self._ensure_open()
+            segment = self.context_catalog.compact(
+                source_segment_ids,
+                **segment_fields,
+            )
+            self._commit_persistent_state()
+            return segment
+
+    def pack_context(self, **pack_fields: Any) -> Any:
+        self._ensure_open()
+        return self.context_catalog.pack(**pack_fields)
+
+    def search_memory(self, **search_fields: Any) -> Any:
+        self._ensure_open()
+        return self.memory.search(**search_fields)
+
+    def create_kv_cache_snapshot(self, **snapshot_fields: Any) -> Any:
+        with self._deployment_lock:
+            self._ensure_open()
+            snapshot = self.kv_cache.create_snapshot(**snapshot_fields)
+            self._commit_persistent_state()
+            return snapshot
+
+    def get_kv_cache_snapshot(self, cache_id: str, *, owner_scope: str) -> Any:
+        self._ensure_open()
+        return self.kv_cache.get(cache_id, owner_scope=owner_scope)
+
+    def acquire_kv_cache_lease(self, cache_id: str, **lease_fields: Any) -> Any:
+        # Live leases are process-local and deliberately excluded from checkpoints.
+        self._ensure_open()
+        return self.kv_cache.acquire(cache_id, **lease_fields)
+
+    def renew_kv_cache_lease(
+        self,
+        cache_id: str,
+        lease_token: str,
+        *,
+        lease_seconds: int = 60,
+    ) -> Any:
+        self._ensure_open()
+        return self.kv_cache.renew(
+            cache_id,
+            lease_token,
+            lease_seconds=lease_seconds,
+        )
+
+    def release_kv_cache_lease(self, cache_id: str, lease_token: str) -> bool:
+        self._ensure_open()
+        return self.kv_cache.release(cache_id, lease_token)
+
+    def advance_kv_cache_snapshot(
+        self,
+        cache_id: str,
+        lease_token: str,
+        **snapshot_fields: Any,
+    ) -> Any:
+        with self._deployment_lock:
+            self._ensure_open()
+            snapshot = self.kv_cache.advance_snapshot(
+                cache_id,
+                lease_token,
+                **snapshot_fields,
+            )
+            self._commit_persistent_state()
+            return snapshot
+
+    def purge_expired_kv_cache(self) -> dict[str, int]:
+        with self._deployment_lock:
+            self._ensure_open()
+            result = self.kv_cache.purge_expired()
+            if result["snapshots_removed"]:
+                self._commit_persistent_state()
+            return result
+
     def promote_memory_record(
         self,
         source_record_id: str,
