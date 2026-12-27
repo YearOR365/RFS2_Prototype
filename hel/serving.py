@@ -537,8 +537,15 @@ class HELServingRegistry:
         now = self._now()
         with self._lock:
             lease = self._leases.get(lease_token)
-            if lease is None or lease.expires_at <= now:
+            if lease is None:
+                raise ServingError("Serving lease is missing or expired")
+            if lease.expires_at <= now:
                 self._leases.pop(lease_token, None)
+                previous = self._generations.get(lease.generation_id)
+                self._retire_drained_locked(lease.generation_id)
+                current = self._generations.get(lease.generation_id)
+                if previous is not None and current is not None and previous.status != current.status:
+                    self._persist_locked()
                 raise ServingError("Serving lease is missing or expired")
             if lease.owner_scope != owner_scope:
                 raise ServingError("Serving lease belongs to another owner scope")
@@ -558,8 +565,15 @@ class HELServingRegistry:
     def resolve_lease(self, lease_token: str, *, owner_scope: str) -> ServingGeneration:
         with self._lock:
             lease = self._leases.get(lease_token)
-            if lease is None or lease.expires_at <= self._now():
+            if lease is None:
+                raise ServingError("Serving lease is missing or expired")
+            if lease.expires_at <= self._now():
                 self._leases.pop(lease_token, None)
+                previous = self._generations.get(lease.generation_id)
+                self._retire_drained_locked(lease.generation_id)
+                current = self._generations.get(lease.generation_id)
+                if previous is not None and current is not None and previous.status != current.status:
+                    self._persist_locked()
                 raise ServingError("Serving lease is missing or expired")
             if lease.owner_scope != owner_scope:
                 raise ServingError("Serving lease belongs to another owner scope")
