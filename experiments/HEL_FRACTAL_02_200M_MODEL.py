@@ -753,18 +753,10 @@ def load_fractal_200m_rfs2(
                     bytearray(raw), dtype=torch.uint8
                 ).clone()
 
-    if model.parameter_count() != 200_059_551:
+    if model.parameter_count() != 200_059_935:
         raise ValueError(
-            f"Expected 200,059,551 parameters, found {model.parameter_count():,}"
+            f"Expected 200,059,935 parameters, found {model.parameter_count():,}"
         )
     model.to(target_device)
     return model, metadata, runtime_state
 
-
-if __name__ == "__main__":
-    config = HELFractal200MConfig()
-    model = HELFractal200M(config)
-    print(
-        f"HEL Fractal 200M | parameters={model.parameter_count():,} "
-        f"| expected={model.expected_parameter_count():,}"
-    )
