@@ -5,12 +5,12 @@ confined to an explicitly configured root directory.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import tempfile
 import threading
 from dataclasses import dataclass
-from typing import Any
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -19,6 +19,28 @@ from .family_graph import GraphNode
 
 class BlobProviderError(RuntimeError):
     """Raised when a blob resource cannot be safely resolved or verified."""
+
+
+def _fsync_parent_directory(path: Path) -> None:
+    if os.name == "nt" or not hasattr(os, "O_DIRECTORY"):
+        return
+    try:
+        directory_fd = os.open(str(path.parent), os.O_DIRECTORY | os.O_RDONLY)
+    except OSError as exc:
+        if exc.errno in {errno.EINVAL, errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", errno.ENOTSUP)}:
+            return
+        raise
+    try:
+        os.fsync(directory_fd)
+    except OSError as exc:
+        if exc.errno not in {
+            errno.EINVAL,
+            errno.ENOTSUP,
+            getattr(errno, "EOPNOTSUPP", errno.ENOTSUP),
+        }:
+            raise
+    finally:
+        os.close(directory_fd)
 
 
 @dataclass(frozen=True)
@@ -146,6 +168,7 @@ class AllowlistedBlobProvider:
                     stream.flush()
                     os.fsync(stream.fileno())
                 os.replace(temporary, path)
+                _fsync_parent_directory(path)
             except Exception:
                 try:
                     os.unlink(temporary)
