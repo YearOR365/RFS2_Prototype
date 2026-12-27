@@ -260,6 +260,16 @@ class LocalTransformersManifest:
             total_bytes=total_bytes,
         )
 
+    def verify_current_files(self) -> None:
+        current = LocalTransformersManifest.load(
+            self.directory,
+            allowed_roots=(self.directory,),
+        )
+        if current.manifest_sha256 != self.manifest_sha256:
+            raise TransformersBackendError(
+                "Local Transformers artifact manifest changed after initial verification"
+            )
+
     def validate_contract(self, contract: ModelContract) -> None:
         contract.validate()
         identity = (
@@ -344,7 +354,15 @@ def write_local_transformers_manifest(
     }
     manifest_sha256 = hashlib.sha256(_canonical(body)).hexdigest()
     envelope = {"manifest": body, "sha256": manifest_sha256}
-    target_candidate = directory / manifest_name
+    manifest_relative = PurePosixPath(manifest_name)
+    if (
+        manifest_relative.is_absolute()
+        or len(manifest_relative.parts) != 1
+        or manifest_relative.parts[0] in {"", ".", ".."}
+        or (manifest_relative.parts and manifest_relative.parts[0].endswith(":"))
+    ):
+        raise TransformersBackendError("manifest_name must be a plain file name")
+    target_candidate = directory / manifest_relative.name
     if target_candidate.is_symlink():
         raise TransformersBackendError("Cannot replace a symlinked local model manifest")
     target = target_candidate.resolve(strict=False)
@@ -433,6 +451,7 @@ class TransformersTokenizerBackend:
 
     def __init__(self, manifest: LocalTransformersManifest) -> None:
         self.manifest = manifest
+        self.manifest.verify_current_files()
         try:
             from transformers import AutoTokenizer
         except ImportError as exc:
@@ -499,6 +518,7 @@ class TransformersCausalLMBackend:
         with self._lock:
             if self._model is not None:
                 return self._torch, self._model, self._tokenizer
+            self.manifest.verify_current_files()
             try:
                 import torch
                 from transformers import (
