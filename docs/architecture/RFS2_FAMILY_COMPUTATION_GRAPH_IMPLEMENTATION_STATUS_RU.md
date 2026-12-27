@@ -159,11 +159,11 @@ FamilyGraphCatalog revisions and the active pointer are included in the same HEL
 
 Эта очередь является рабочим порядком продолжения. Не перескакивать к следующему этапу, пока предыдущий не завершён и не подтверждён.
 
-| Порядок | Этап | Что уже есть в коде | Что ещё требуется для закрытия |
+| Порядок | Этап | Реальное состояние реализации | Что ещё требуется |
 |---|---|---|---|
-| 1 | Persistence/recovery и HELRuntime | Manifest-committed checkpoint flow, барьер запросов, SHA-256-проверки, current/previous manifest, fail-closed recovery, проверки путей/ссылок и лимитов, фасад HELRuntime. | Завершить интеграционную сверку полного пути сохранения/восстановления и реального запуска runtime на целевом локальном окружении. Пока это подтверждено на уровне исходников, а не production acceptance. |
-| 2 | RFS2 compute-layer | Family Graph/catalog, providers для RFSRF/RFS2, streaming ops, ComputeRuntime, MoE routing, ресурсные бюджеты, agent registry и learning pipeline contracts. | Закрыть оставшиеся интеграционные границы и ограничения, перечисленные в разделе 5; не выдавать оценочные RAM/VRAM-бюджеты за измеренную телеметрию и не объявлять слой production-ready без подтверждений. |
-| 3 | Реальная модель и специалисты — только после этапов 1 и 2 | Есть local-only Transformers causal-LM adapter, manifest с SHA-256 pins, safetensors-only загрузка и интерфейсы регистрации trainer/evaluator. | Подключить предоставленный пользователем реальный комплект модели/tokenizer; зарегистрировать реальные экспертные реализации; затем провести обучение и независимую оценку на непересекающемся held-out наборе. |
+| 1 | Persistence/recovery и HELRuntime | **Реализация основного механизма в исходниках завершена.** Есть manifest-committed checkpoint, согласование с активными запросами, SHA-256, current/previous manifest, fail-closed recovery, проверки путей/ссылок/лимитов, фасад HELRuntime и cross-catalog integrity validation. | Не переписывать заново. Остаётся эксплуатационное подтверждение реального сохранения/перезапуска/восстановления на целевом окружении. В этой работе оно не выполнялось; production acceptance не заявляется. |
+| 2 | RFS2 compute-layer | **Основной функциональный слой уже реализован в исходниках.** Есть Family Graph/catalog, providers RFSRF/RFS2/Family XOR, streaming ops, ComputeRuntime, request-shared budgets, MoE routing, Agent Registry и learning pipeline contracts. | Не создавать эти компоненты повторно. Закрыть оставшиеся границы из раздела 5: прежде всего bounded parallel DAG scheduling; далее — аппаратная телеметрия RAM/VRAM и распределённая координация. MoE пока детерминированный, не обучаемый. |
+| 3 | Реальная модель и специалисты — только после этапов 1 и 2 | Есть local-only Transformers causal-LM adapter, hash-pinned manifest, safetensors-only загрузка и интерфейсы регистрации trainer/evaluator. | Подключить фактический комплект модели/tokenizer, зарегистрировать реальные экспертные реализации, затем провести обучение и независимую оценку на непересекающемся held-out наборе. |
 
 ### Входные условия этапа 3
 
@@ -179,3 +179,30 @@ FamilyGraphCatalog revisions and the active pointer are included in the same HEL
 - Тесты в этой работе не создавались и не запускались по указанию пользователя. Следовательно, эта запись не является отметкой PASS и не заменяет будущую проверку.
 - Наличие реализации в feature-ветке не означает её слияния в `main`.
 - Локальные веса модели, tokenizer, обучающие и независимые оценочные данные в репозитории не заявлены как доступные артефакты.
+
+
+## 14. Read-only аудит реализации и следующий шаг
+
+**Аудит исходников:** 2026-12-27  
+**Режим:** только чтение GitHub; LocalBridge не использовался; тесты не создавались и не запускались.
+
+Проверены ключевые пути и сигнатуры в следующих файлах:
+
+- `hel/runtime.py`: инициализация/restore, `_resolve_runtime_manifest()`, `_resolve_runtime_state_source()`, `_validate_restored_state_integrity()`, `_save_persistent_state()`, `_commit_persistent_state()`, `runtime_status()`, `close()`.
+- `rfs2/compute_runtime.py`: `execute()`, `_run_node()`, `_run_executor()`, `_require_published_agent()`, `_run_router()`.
+- `rfs2/family_graph.py`, `rfs2/family_catalog.py`, `rfs2/family_providers.py`: graph schema/validation, revisions and publication gates, allowlisted lazy providers and block reads.
+
+**Вывод аудита:** предыдущая оценка была слишком осторожной в описании уже написанной реализации. Основные механизмы Persistence/Recovery/HELRuntime и ядро RFS2 Compute действительно присутствуют в коде. Повторно создавать или переписывать их без конкретного дефекта не следует. При этом source review подтверждает наличие кода, но не доказывает поведение на целевой машине после реального перезапуска или при аппаратной нагрузке.
+
+### Следующий шаг — строго по очереди
+
+1. **Закрытие этапа 1 без повторной разработки:** сохранить статус «source implementation complete / operational acceptance pending». Эксплуатационное подтверждение возможно только на целевом окружении. До получения такого подтверждения не объявлять persistence/recovery production-ready. Не запускать тесты и не менять локальное окружение в рамках этой записи.
+2. **После закрытия этапа 1 перейти к compute-layer.** Первый конкретный инженерный пробел — отсутствующее bounded parallel DAG scheduling: `ComputeGraphRuntime` сейчас обходит зависимости последовательно. До изменения кода требуется зафиксировать контракт параллельного исполнения:
+   - ограничение максимального числа одновременно исполняемых независимых узлов;
+   - единый request-scoped бюджет для памяти, вызовов, чтений/записей, кандидатов Router и wall-time;
+   - корректная отмена при deadline или ошибке, без утечки reservation и незакрытых provider readers;
+   - детерминированная фиксация результатов/trace при конкурентном завершении;
+   - правила конфликтов для нескольких `WRITES/PRODUCES` в один ресурс и поведение при частичном отказе ветви.
+3. **Только после этапов 1 и 2** — реальная модель, специалисты, обучение и независимая оценка по входным условиям раздела 13.
+
+Этот раздел фиксирует план, а не заявление о прохождении проверок. Никаких тестов или локальных команд он не подразумевает.
