@@ -866,11 +866,11 @@ class RFSRecursiveFamilyReader:
         manifest_reservation = manifest_size * 2
         manifest_reserved = False
         if context is not None:
-            context.before_data_read()
             context.reserve_external_memory(manifest_reservation)
             manifest_reserved = True
         try:
             if context is not None:
+                context.before_data_read()
                 context.check_deadline()
             self._file.seek(HEADER.size)
             manifest_bytes = self._file.read(manifest_size)
@@ -910,9 +910,10 @@ class RFSRecursiveFamilyReader:
             while remaining:
                 requested = min(4 * 1024 * 1024, remaining)
                 if context is not None:
-                    context.before_data_block_read()
                     context.reserve_external_memory(requested)
                 try:
+                    if context is not None:
+                        context.before_data_block_read()
                     block = self._file.read(requested)
                 except Exception:
                     if context is not None:
@@ -1118,9 +1119,10 @@ class RFSRecursiveFamilyReader:
         reservation = stored_size + raw_size
         reserved = context is not None
         if reserved:
-            context.before_data_block_read()
             context.reserve_external_memory(reservation)
         try:
+            if context is not None:
+                context.before_data_block_read()
             self._file.seek(self.data_offset + int(node["offset"]))
             encoded = self._file.read(stored_size)
             if len(encoded) != stored_size:
@@ -1354,7 +1356,6 @@ class RFSRecursiveFamilyReader:
         for block in blocks:
             if context is not None:
                 context.check_deadline()
-                context.before_data_block_read()
             digest.update(block)
             total += len(block)
             yield block
