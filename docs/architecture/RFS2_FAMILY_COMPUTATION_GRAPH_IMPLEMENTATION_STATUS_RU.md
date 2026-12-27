@@ -87,11 +87,11 @@ These are the next implementation layers, not evidence that the current contract
 - KV-cache compatibility rules for model/layer/head/dtype/position/RoPE/mask/adapter state and request-scoped lifetime.
 - Learned MoE gating; current routing is deterministic and interpretable.
 - Parallel scheduling and proper concurrent reservation of memory budgets.
-- Distributed catalog CAS/fencing, request generation pinning, leases, draining and crash recovery.
+- Distributed catalog CAS/fencing, cross-process locks, multi-host request lease recovery, fencing epochs and crash recovery. Generation pinning, lease renewal, draining and rollback are implemented only within the single HEL process.
 - Persistent blob lifecycle: object versioning, retention, garbage collection, encryption policy and multi-process locks.
 - Model/agent training infrastructure itself: datasets, optimizers, checkpoints, training jobs and evaluator implementation are registered integrations, not implemented model-training algorithms in this layer.
 
-The current working-memory limit counts declared estimates and active execution reservations; it does not measure process RAM or CUDA VRAM. The current provider pool is process-local; KV-cache snapshots and HEL serving generation metadata are persisted under state_dir, but live request leases are process-local and are not restored. HELRuntime.close() stops new requests, waits for in-flight requests to release serving leases, persists agent/graph/memory/context metadata under state_dir, then closes archive/blob providers. Do not describe this branch as production-ready until the relevant integration and operational gates have been completed.
+The current working-memory limit counts declared estimates and active execution reservations; it does not measure process RAM or CUDA VRAM. The provider pool and lease coordination are process-local. KV-cache snapshot metadata and HEL serving generation metadata are persisted under state_dir with SHA-256 integrity, but live request leases are not restored. HELRuntime.close() stops new requests, waits for in-flight requests to release serving leases, persists agent/graph/memory/context/KV/serving metadata under state_dir, then closes archive/blob providers. Do not describe this branch as production-ready until the relevant integration and operational gates have been completed.
 
 ## 6. Scope of this pass
 
@@ -131,11 +131,11 @@ No tests were added or run, as requested.
 - hel/controller.py composes ContextCatalog packs, lazy data views for task refs, memory refs and context segments, TTL-scoped working state, total request call/time budgets, and pinned agent versions for both reasoning and critic calls. Rejected requests with explicit required capabilities append metadata-only failure signals to the ImprovementPlanner; repeated gaps can be proposed for a new specialist.
 - hel/service.py validates model contract hash and modalities, graph catalog publication/retention state, route policy, reasoning entrypoint reachability to the selected router, pinned agent artifact/executor identity, and ROUTES_TO reachability before dispatch.
 - Serving generations now pin `route_policy_sha256`, derived from all matching router node configs and normalized MoE runtime weights; a policy ID cannot silently keep its identity after `top_k`, constraints or scoring weights change.
-- hel/runtime.py can restore/save agent, long-term memory and context catalogs under state_dir, expose the canonical modality adapter-set fingerprint, and add a published agent into a new graph revision.
+- hel/runtime.py restores/saves agent, FamilyGraph, long-term memory, context, KV-cache snapshot and serving-generation catalogs under state_dir; it exposes the canonical modality adapter-set fingerprint and can add a published agent into a new graph revision.
 - hel/model_adapter.py includes the KV-cache compatibility fingerprint and modality adapter manifest in the model contract hash, and checks known input-plus-context token counts against the model context window.
 - hel/modalities.py freezes adapter registrations after the first successful model binding. hel/tokenizers.py treats each tokenizer ID/version as immutable.
 
-KVCacheCatalog and HELServingRegistry remain process-local. There is no distributed fencing, persistent multi-host lease store or multi-process coordinator in this implementation pass.
+KVCacheCatalog and HELServingRegistry are in-process registries whose snapshot/generation metadata is persisted atomically under state_dir with SHA-256 integrity. Their live request leases remain process-local and are cleared on restart. There is no distributed fencing, persistent multi-host lease store or multi-process coordinator in this implementation pass.
 
 The FamilyGraphCatalog persists immutable graph revisions and the active revision pointer in state_dir; request serving verifies catalog URI/hash and permits deprecated revisions only for already pinned generations.
 
