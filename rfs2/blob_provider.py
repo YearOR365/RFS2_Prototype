@@ -70,7 +70,7 @@ class BlobView:
             remaining = self.length
             while remaining:
                 if self.context is not None:
-                    self.context.check_deadline()
+                    self.context.before_data_block_read()
                 block = stream.read(min(block_size, remaining))
                 if not block:
                     raise BlobProviderError(f"Unexpected EOF while reading blob: {self.path.name}")
