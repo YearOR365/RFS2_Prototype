@@ -8,8 +8,8 @@ import shutil
 import tempfile
 import threading
 import uuid
-from datetime import datetime, timezone
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
@@ -140,11 +140,22 @@ def _resolve_runtime_state_source(state_dir: Path) -> tuple[Path, dict[str, Any]
     expected_directory = f"checkpoints/checkpoint-{checkpoint_id}"
     if body.get("directory") != expected_directory:
         raise RuntimeError("HEL runtime checkpoint directory does not match its identity")
-    source = (state_dir / expected_directory).resolve()
+    checkpoints_root = (state_dir / "checkpoints").resolve()
     try:
-        source.relative_to((state_dir / "checkpoints").resolve())
+        checkpoints_root.relative_to(state_dir.resolve())
+        source = (checkpoints_root / f"checkpoint-{checkpoint_id}").resolve()
+        source.relative_to(checkpoints_root)
     except ValueError as exc:
         raise RuntimeError("HEL runtime checkpoint path escapes the state directory") from exc
+    created_at = body.get("created_at")
+    if not isinstance(created_at, str):
+        raise RuntimeError("HEL runtime checkpoint timestamp is missing")
+    try:
+        timestamp = datetime.fromisoformat(created_at)
+        if timestamp.tzinfo is None:
+            raise ValueError("naive timestamp")
+    except ValueError as exc:
+        raise RuntimeError("HEL runtime checkpoint timestamp is invalid") from exc
 
     raw_files = body.get("files")
     if not isinstance(raw_files, Mapping) or set(raw_files) != set(_RUNTIME_STATE_FILES):
@@ -164,6 +175,8 @@ def _resolve_runtime_state_source(state_dir: Path) -> tuple[Path, dict[str, Any]
             raise RuntimeError(f"Checkpoint file escapes snapshot directory: {filename}") from exc
         if not target.is_file():
             raise RuntimeError(f"HEL runtime checkpoint is missing {filename}")
+        if target.stat().st_size > 64 * 1024 * 1024:
+            raise RuntimeError(f"HEL runtime checkpoint file exceeds 64 MiB: {filename}")
         if hashlib.sha256(target.read_bytes()).hexdigest() != expected_sha:
             raise RuntimeError(f"HEL runtime checkpoint file SHA-256 mismatch: {filename}")
     return source, dict(body)
@@ -506,6 +519,11 @@ class HELRuntime:
 
         checkpoints_dir = self.state_dir / "checkpoints"
         checkpoints_dir.mkdir(parents=True, exist_ok=True)
+        previous_checkpoint_id = (
+            self._loaded_checkpoint.get("checkpoint_id")
+            if isinstance(self._loaded_checkpoint, Mapping)
+            else None
+        )
         checkpoint_id = uuid.uuid4().hex
         staging_dir = Path(tempfile.mkdtemp(prefix=".staging-", dir=str(checkpoints_dir)))
         final_dir = checkpoints_dir / f"checkpoint-{checkpoint_id}"
@@ -550,6 +568,33 @@ class HELRuntime:
             )
             self._state_source_dir = final_dir
             self._loaded_checkpoint = manifest_body
+
+            # Retain the active and immediately previous committed checkpoint.
+            # Older snapshots and abandoned stages are best-effort garbage.
+            retained = {f"checkpoint-{checkpoint_id}"}
+            if (
+                isinstance(previous_checkpoint_id, str)
+                and len(previous_checkpoint_id) == 32
+                and all(char in "0123456789abcdef" for char in previous_checkpoint_id)
+            ):
+                retained.add(f"checkpoint-{previous_checkpoint_id}")
+            for child in checkpoints_dir.iterdir():
+                if child.name.startswith(".staging-"):
+                    shutil.rmtree(child, ignore_errors=True)
+                elif child.name.startswith("checkpoint-") and child.name not in retained:
+                    shutil.rmtree(child, ignore_errors=True)
+
+            for filename, result in save_results.items():
+                target_name = {
+                    "agents": "agents.json",
+                    "family_graphs": "family_graphs.json",
+                    "memory": "memory.json",
+                    "context": "context.json",
+                    "improvement": "improvement.json",
+                    "serving_generations": "serving_generations.json",
+                    "kv_cache": "kv_cache.json",
+                }[filename]
+                result["path"] = str(final_dir / target_name)
             return {
                 "persisted": True,
                 "checkpoint_id": checkpoint_id,
