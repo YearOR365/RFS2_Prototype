@@ -99,7 +99,7 @@ The current working-memory limit counts declared estimates and active execution 
 
 ## 6. Scope of this pass
 
-No tests were added or run. This status is a source-level implementation inventory only. The next phase, after the implementation scope is complete, is to repair integration defects and build the requested test/validation matrix.
+No tests were added or run. This status is a source-level implementation inventory only. Дальнейшая очередность работ закреплена в разделе 13. Создание и запуск тестов отложены по прямому указанию пользователя; до отдельного разрешения тесты не добавлять и не запускать.
 
 
 ## 7. HEL model, modalities, KV-cache and serving continuation
@@ -149,3 +149,33 @@ FamilyGraphCatalog revisions and the active pointer are included in the same HEL
 
 `HELRuntime.close()` blocks new requests/configuration mutations, waits for in-flight requests and deployment transitions, saves persistent catalogs and closes archive/blob readers. Request-scoped provider/KV/serving operations are protected by request lifecycle; direct access to exposed internal catalogs should be avoided for offline mutations—use the HELRuntime wrapper methods.
 
+
+
+## 13. Зафиксированная очередность продолжения работ
+
+**Актуальность:** 2026-12-27  
+**Рабочая ветка:** `feature/rfs2-family-compute-graph-2026-12-26`  
+**Общий статус:** implementation baseline; production acceptance не заявляется. `main` этой работой не изменяется.
+
+Эта очередь является рабочим порядком продолжения. Не перескакивать к следующему этапу, пока предыдущий не завершён и не подтверждён.
+
+| Порядок | Этап | Что уже есть в коде | Что ещё требуется для закрытия |
+|---|---|---|---|
+| 1 | Persistence/recovery и HELRuntime | Manifest-committed checkpoint flow, барьер запросов, SHA-256-проверки, current/previous manifest, fail-closed recovery, проверки путей/ссылок и лимитов, фасад HELRuntime. | Завершить интеграционную сверку полного пути сохранения/восстановления и реального запуска runtime на целевом локальном окружении. Пока это подтверждено на уровне исходников, а не production acceptance. |
+| 2 | RFS2 compute-layer | Family Graph/catalog, providers для RFSRF/RFS2, streaming ops, ComputeRuntime, MoE routing, ресурсные бюджеты, agent registry и learning pipeline contracts. | Закрыть оставшиеся интеграционные границы и ограничения, перечисленные в разделе 5; не выдавать оценочные RAM/VRAM-бюджеты за измеренную телеметрию и не объявлять слой production-ready без подтверждений. |
+| 3 | Реальная модель и специалисты — только после этапов 1 и 2 | Есть local-only Transformers causal-LM adapter, manifest с SHA-256 pins, safetensors-only загрузка и интерфейсы регистрации trainer/evaluator. | Подключить предоставленный пользователем реальный комплект модели/tokenizer; зарегистрировать реальные экспертные реализации; затем провести обучение и независимую оценку на непересекающемся held-out наборе. |
+
+### Входные условия этапа 3
+
+- Модель: `config.json`, все файлы `*.safetensors` (и `model.safetensors.index.json`, если веса шардированы), фактически используемые tokenizer-файлы и сведения о происхождении модели.
+- Обучающие данные: URI/файлы, SHA-256, источник, лицензия и явное разрешение на `training` или `fine_tuning`.
+- Независимая оценка: отдельный набор с непересекающимися идентификаторами и содержимым, SHA-256, источником, лицензией и разрешением на `evaluation` или `validation`.
+- Реальные trainer/evaluator callbacks и отчёт обучения/оценки. Наличие интерфейсов в `learning_pipeline.py` само по себе не означает, что оптимизатор, обучение или оценщик уже реализованы.
+
+До получения перечисленных артефактов не создавать фиктивную модель, фиктивных специалистов или синтетические результаты обучения; не запускать обучение на неподтверждённых данных. Кандидат специалиста не публиковать автоматически: публикация остаётся отдельным явным действием после прохождения validation gates.
+
+### Ограничения текущей отметки
+
+- Тесты в этой работе не создавались и не запускались по указанию пользователя. Следовательно, эта запись не является отметкой PASS и не заменяет будущую проверку.
+- Наличие реализации в feature-ветке не означает её слияния в `main`.
+- Локальные веса модели, tokenizer, обучающие и независимые оценочные данные в репозитории не заявлены как доступные артефакты.
