@@ -268,20 +268,20 @@ class RFSRFDataView:
                 raise
             actual_size = len(block)
             reservation = block_budget * 3
-            if actual_size < block_budget:
+            actual_reservation = actual_size * 3
+            if actual_reservation < reservation:
                 if self.context is not None:
-                    self.context.release_external_memory(reservation - actual_size)
-                reservation = actual_size
-            elif actual_size > block_budget:
-                extra = (actual_size - block_budget) * 3
+                    self.context.release_external_memory(reservation - actual_reservation)
+                reservation = actual_reservation
+            elif actual_reservation > reservation:
+                extra = actual_reservation - reservation
                 if self.context is not None:
                     try:
                         self.context.reserve_external_memory(extra)
                     except Exception:
                         self.context.release_external_memory(reservation)
                         raise
-                    self.context.release_external_memory(actual_size * 3 - actual_size)
-                reservation = actual_size
+                reservation = actual_reservation
             try:
                 digest.update(block)
                 total += actual_size
