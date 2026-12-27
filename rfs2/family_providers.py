@@ -669,7 +669,15 @@ def _xor_aligned(
             right_part = right_view[
                 right_offset + offset:right_offset + offset + part_count
             ]
-            yield bytes(a ^ b for a, b in zip(left_part, right_part))
+            output_reserved = context is not None
+            if output_reserved:
+                context.reserve_external_memory(part_count)
+            try:
+                output_block = bytes(a ^ b for a, b in zip(left_part, right_part))
+                yield output_block
+            finally:
+                if output_reserved:
+                    context.release_external_memory(part_count)
         left_offset += count
         right_offset += count
     if total != expected_bytes:
