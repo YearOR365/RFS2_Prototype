@@ -833,8 +833,10 @@ class RFSRecursiveFamilyReader:
         *,
         verify_footer: bool = True,
         cache_bytes: int = 64 * 1024 * 1024,
+        context: Any = None,
     ) -> None:
         self.path = Path(path)
+        self._opening_context = context
         self._file = open(self.path, "rb")
         self._io_lock = threading.RLock()
         self.cache_limit = max(0, int(cache_bytes))
@@ -857,18 +859,31 @@ class RFSRecursiveFamilyReader:
         self._footer_verified = False
         if verify_footer:
             try:
-                self.verify_footer()
+                self.verify_footer(context=context)
                 self._footer_verified = True
             except Exception:
                 self.close(); raise
-        self._file.seek(HEADER.size)
-        manifest_bytes = self._file.read(manifest_size)
-        if len(manifest_bytes) != manifest_size:
-            self.close(); raise ValueError("Truncated Recursive Family manifest")
+        manifest_reservation = manifest_size * 2
+        manifest_reserved = context is not None
+        if manifest_reserved:
+            context.before_data_read()
+            context.reserve_external_memory(manifest_reservation)
         try:
+            if context is not None:
+                context.check_deadline()
+            self._file.seek(HEADER.size)
+            manifest_bytes = self._file.read(manifest_size)
+            if len(manifest_bytes) != manifest_size:
+                raise ValueError("Truncated Recursive Family manifest")
             self.manifest = json.loads(manifest_bytes.decode("utf-8"))
         except Exception as exc:
-            self.close(); raise ValueError("Invalid Recursive Family JSON manifest") from exc
+            self.close()
+            if isinstance(exc, ValueError) and str(exc) == "Truncated Recursive Family manifest":
+                raise
+            raise ValueError("Invalid Recursive Family JSON manifest") from exc
+        finally:
+            if manifest_reserved:
+                context.release_external_memory(manifest_reservation)
         if self.manifest.get("format") != "RFS-RECURSIVE-FAMILY" or self.manifest.get("version") != FORMAT_VERSION:
             self.close(); raise ValueError("Unsupported Recursive Family format/version")
         self.data_offset = HEADER.size + manifest_size
@@ -878,12 +893,14 @@ class RFSRecursiveFamilyReader:
         if len(self.tensors) != len(self.manifest.get("tensors", [])):
             self.close(); raise ValueError("Duplicate logical tensor names in manifest")
         try:
-            self._validate_manifest()
+            self._validate_manifest(context=context)
         except Exception:
             self.close()
             raise
+        self._opening_context = None
 
-    def verify_footer(self) -> None:
+    def verify_footer(self, *, context: Any = None) -> None:
+        context = context if context is not None else self._opening_context
         with self._io_lock:
             size = self.path.stat().st_size
             if size < HEADER.size + FOOTER_SIZE:
@@ -892,31 +909,52 @@ class RFSRecursiveFamilyReader:
             digest = hashlib.sha256()
             remaining = size - FOOTER_SIZE
             while remaining:
-                block = self._file.read(min(4 * 1024 * 1024, remaining))
-                if not block:
-                    raise ValueError("Truncated archive while checking footer SHA-256")
-                digest.update(block)
-                remaining -= len(block)
+                requested = min(4 * 1024 * 1024, remaining)
+                if context is not None:
+                    context.before_data_block_read()
+                    context.reserve_external_memory(requested)
+                try:
+                    block = self._file.read(requested)
+                except Exception:
+                    if context is not None:
+                        context.release_external_memory(requested)
+                    raise
+                if context is not None and len(block) < requested:
+                    context.release_external_memory(requested - len(block))
+                try:
+                    if not block:
+                        raise ValueError("Truncated archive while checking footer SHA-256")
+                    digest.update(block)
+                    remaining -= len(block)
+                    if context is not None:
+                        context.check_deadline()
+                finally:
+                    if context is not None:
+                        context.release_external_memory(len(block))
             stored = self._file.read(FOOTER_SIZE)
             if stored != digest.digest():
                 raise ValueError("Recursive Family footer SHA-256 mismatch")
 
-    def _validate_manifest(self) -> None:
+    def _validate_manifest(self, *, context: Any = None) -> None:
         payload_bytes = int(self.manifest.get("payload_bytes", -1))
         if payload_bytes < 0 or self.data_offset + payload_bytes + FOOTER_SIZE != self.path.stat().st_size:
             raise ValueError("Recursive Family size/manifest mismatch")
         if not self.versions or not self.nodes:
             if self.tensors:
                 raise ValueError("Recursive Family manifest is missing versions or graph nodes")
-        for version, info in self.versions.items():
+        for version_index, (version, info) in enumerate(self.versions.items()):
+            if context is not None and version_index % 128 == 0:
+                context.check_deadline()
             if not isinstance(info, dict):
                 raise ValueError(f"Invalid version descriptor: {version}")
             parent = info.get("parent")
             if parent is not None and parent not in self.versions:
                 raise ValueError(f"Unknown parent version {parent!r} for {version}")
-        self._validate_version_graph()
+        self._validate_version_graph(context=context)
 
-        for node_id, node in self.nodes.items():
+        for node_index, (node_id, node) in enumerate(self.nodes.items()):
+            if context is not None and node_index % 128 == 0:
+                context.check_deadline()
             if not isinstance(node_id, str) or not isinstance(node, dict):
                 raise ValueError("Invalid graph node entry")
             op = node.get("op")
@@ -973,7 +1011,9 @@ class RFSRecursiveFamilyReader:
             else:
                 raise ValueError(f"Unknown graph operation {op!r} in node {node_id}")
 
-        for name, tensor in self.tensors.items():
+        for tensor_index, (name, tensor) in enumerate(self.tensors.items()):
+            if context is not None and tensor_index % 128 == 0:
+                context.check_deadline()
             dtype = tensor.get("dtype")
             if dtype not in DTYPE_SIZES:
                 raise ValueError(f"Unknown dtype for tensor {name}")
@@ -993,10 +1033,12 @@ class RFSRecursiveFamilyReader:
                 if len(str(hashes.get(version, ""))) != 64:
                     raise ValueError(f"Tensor {name}/{version} has invalid SHA-256")
 
-        self._validate_node_dag()
+        self._validate_node_dag(context=context)
 
-    def _validate_version_graph(self) -> None:
-        for version in self.versions:
+    def _validate_version_graph(self, *, context: Any = None) -> None:
+        for version_index, version in enumerate(self.versions):
+            if context is not None and version_index % 128 == 0:
+                context.check_deadline()
             seen: set[str] = set()
             current: str | None = version
             while current is not None:
@@ -1006,10 +1048,16 @@ class RFSRecursiveFamilyReader:
                 parent = self.versions[current].get("parent")
                 current = parent
 
-    def _validate_node_dag(self) -> None:
+    def _validate_node_dag(self, *, context: Any = None) -> None:
         state: dict[str, int] = {}
 
+        visit_count = 0
+
         def visit(node_id: str, depth: int) -> None:
+            nonlocal visit_count
+            visit_count += 1
+            if context is not None and visit_count % 128 == 0:
+                context.check_deadline()
             if depth > MAX_GRAPH_DEPTH:
                 raise ValueError("Graph exceeds maximum dependency depth")
             mark = state.get(node_id, 0)
@@ -1031,7 +1079,9 @@ class RFSRecursiveFamilyReader:
                 visit(child, depth + 1)
             state[node_id] = 2
 
-        for root in self.nodes:
+        for root_index, root in enumerate(self.nodes):
+            if context is not None and root_index % 128 == 0:
+                context.check_deadline()
             visit(root, 0)
 
     def list_tensors(self, version: str | None = None) -> list[dict[str, Any]]:
