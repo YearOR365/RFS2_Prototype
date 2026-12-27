@@ -639,7 +639,27 @@ runtime.save_persistent_state()
 Рабочую память нужно привязать явным `working_memory_ref` и TTL. Долгосрочную память можно пополнять только явными data references через `remember_output_ref`; чаты и ответы не записываются автоматически в веса.
 
 
-Для операций с KV-cache используйте фасады HELRuntime: create_kv_cache_snapshot, acquire_kv_cache_lease, renew_kv_cache_lease, advance_kv_cache_snapshot, release_kv_cache_lease и purge_expired_kv_cache. Создание/advance/expiry purge включаются в единый checkpoint; live leases остаются процесс-локальными. Для memory/context доступны search_memory, delete_memory_record, purge_expired_working_memory, pack_context и compact_context. runtime.runtime_status() возвращает metadata-only inventory runtime, каталогов, executor/provider IDs и активной serving generation.
+После рестарта Python callbacks не загружаются из JSON. До первого `handle()` повторно зарегистрируйте app-owned executors и custom data providers. Для локальной HF модели используйте сохранённую graph revision и метод `register_local_transformers_model()` — он проверяет contract fingerprint/hash/context/modalities и привязывает executor к существующему immutable `model_executor` node без изменения graph revision:
+
+~~~python
+restored_graph = runtime.load_graph_revision("hel-core", "r0")
+runtime.register_executor("hel.reasoning.v1", reasoning_handler)
+runtime.register_local_transformers_model(
+    restored_graph,
+    local_contract,
+    manifest,
+    executor_id="hel.transformers.local.v1",
+    node_id="model.executor.v1",
+    device="cpu",
+    max_new_tokens_limit=1024,
+)
+# Register any custom data providers and modality handlers before dispatch.
+print(runtime.runtime_status()["missing_data_providers"])
+~~~
+
+Проверка доступности data providers выполняется при graph validation/activation и перед каждым dispatch, потому что пользовательские callbacks регистрируются после создания HELRuntime. `runtime_status()` показывает необходимые и ещё не зарегистрированные providers.
+
+Для операций с KV-cache используйте фасады HELRuntime: `create_kv_cache_snapshot`, `acquire_kv_cache_lease`, `renew_kv_cache_lease`, `advance_kv_cache_snapshot`, `release_kv_cache_lease` и `purge_expired_kv_cache`. Создание/advance/expiry purge включаются в единый checkpoint; live leases остаются процесс-локальными. Для memory/context доступны `search_memory`, `delete_memory_record`, `purge_expired_working_memory`, `pack_context` и `compact_context`. `runtime.runtime_status()` возвращает metadata-only inventory runtime, каталогов, executor/provider IDs и активной serving generation.
 
 
 KV-cache reuse — отдельный контракт: `KVCacheCompatibility`, prefix SHA-256, sequence position, owner scope и lease должны совпасть. KV-cache snapshots — самостоятельные versioned data resources; catalog доступен backend-у через request-scoped services.
