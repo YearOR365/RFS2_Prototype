@@ -916,7 +916,63 @@ class HELRuntime:
     def publish_agent_candidate(self, agent_id: str, version: str) -> dict[str, Any]:
         with self._deployment_lock:
             self._ensure_open()
+            candidate = self.agent_catalog.get(agent_id, version)
+            if not self.executors.contains(candidate.executor_id):
+                raise RuntimeError(
+                    f"Agent executor must be registered before publication: {candidate.executor_id}"
+                )
             result = self.learning.publish_candidate(agent_id, version)
+            self._commit_persistent_state()
+            return result
+
+    def reject_agent_candidate(
+        self,
+        agent_id: str,
+        version: str,
+        reason: str,
+    ) -> Any:
+        with self._deployment_lock:
+            self._ensure_open()
+            rejected = self.agent_catalog.reject(agent_id, version, reason)
+            self._commit_persistent_state()
+            return rejected
+
+    def deprecate_agent_version(self, agent_id: str, version: str) -> Any:
+        with self._deployment_lock:
+            self._ensure_open()
+            active_generation = self.serving_registry.active_generation()
+            if (
+                active_generation is not None
+                and active_generation.agent_versions.get(agent_id) == version
+            ):
+                # A pinned active generation can continue to serve its retained
+                # specialist, but deprecation is an operational state change;
+                # deployment should use a new generation to stop new requests.
+                raise RuntimeError(
+                    f"{agent_id}@{version} is pinned by active serving generation "
+                    f"{active_generation.generation_id}; deploy a replacement generation first"
+                )
+            deprecated = self.agent_catalog.deprecate(agent_id, version)
+            self._commit_persistent_state()
+            return deprecated
+
+    def rollback_agent_version(self, agent_id: str, version: str) -> dict[str, Any]:
+        with self._deployment_lock:
+            self._ensure_open()
+            active_generation = self.serving_registry.active_generation()
+            if active_generation is not None:
+                pinned = active_generation.agent_versions.get(agent_id)
+                if pinned is not None and pinned != version:
+                    raise RuntimeError(
+                        f"Active serving generation {active_generation.generation_id} pins "
+                        f"{agent_id}@{pinned}; use a coordinated serving-generation rollback"
+                    )
+            target = self.agent_catalog.get(agent_id, version)
+            if not self.executors.contains(target.executor_id):
+                raise RuntimeError(
+                    f"Rollback agent executor must be registered: {target.executor_id}"
+                )
+            result = self.agent_catalog.rollback(agent_id, version)
             self._commit_persistent_state()
             return result
 
@@ -1128,6 +1184,57 @@ class HELRuntime:
             self.executors.register(executor_id, handler)
             if callable(getattr(handler, "close", None)):
                 self._managed_backends[executor_id] = handler
+
+    def register_data_provider(
+        self,
+        provider_id: str,
+        reader: Callable[..., Any],
+        writer: Callable[..., Any] | None = None,
+        *,
+        replace: bool = False,
+    ) -> None:
+        with self._deployment_lock:
+            self._ensure_open()
+            self.data_providers.register(
+                provider_id,
+                reader,
+                writer,
+                replace=replace,
+            )
+
+    def runtime_status(self) -> dict[str, Any]:
+        """Return a metadata-only inventory of runtime lifecycle and registrations."""
+        self._ensure_open()
+        active_graphs = {}
+        for record in self.family_graph_catalog.list_revisions(status="published"):
+            active_graphs[record.family_id] = {
+                "revision": record.revision,
+                "sha256": record.sha256,
+                "uri": record.uri,
+            }
+        active_generation = self.serving_registry.active_generation()
+        return {
+            "runtime": "open",
+            "state_dir_configured": self.state_dir is not None,
+            "checkpoint_id": (
+                self._loaded_checkpoint.get("checkpoint_id")
+                if isinstance(self._loaded_checkpoint, Mapping)
+                else None
+            ),
+            "families": active_graphs,
+            "active_serving_generation": (
+                active_generation.generation_id if active_generation else None
+            ),
+            "agent_counts": {
+                state: len(self.agent_catalog.list_agents(status=state))
+                for state in ("candidate", "validated", "published", "deprecated", "rejected")
+            },
+            "data_providers": list(self.data_providers.provider_ids()),
+            "executor_ids": list(self.executors.executor_ids()),
+            "managed_backend_ids": sorted(self._managed_backends),
+            "tokenizers": self.tokenizers.describe(),
+            "modality_adapters": self.modality_adapters.describe(),
+        }
 
     def modality_adapter_manifest(
         self,
