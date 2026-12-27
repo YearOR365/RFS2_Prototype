@@ -375,6 +375,7 @@ class HELRuntime:
             max_total_executor_calls=max_controller_executor_calls,
         )
         self.learning = LearningPipeline(self.agent_catalog)
+        self._managed_backends: dict[str, Any] = {}
         self.service = HELService(
             self.serving_registry,
             self.controller,
@@ -1125,6 +1126,8 @@ class HELRuntime:
         with self._deployment_lock:
             self._ensure_open()
             self.executors.register(executor_id, handler)
+            if callable(getattr(handler, "close", None)):
+                self._managed_backends[executor_id] = handler
 
     def modality_adapter_manifest(
         self,
@@ -1232,11 +1235,86 @@ class HELRuntime:
                 provenance=provenance,
                 resources=resources,
             )
+            if callable(getattr(backend, "close", None)):
+                self._managed_backends[executor_id] = backend
             self.modality_adapters.freeze(
                 contract.input_modalities,
                 contract.output_modalities,
             )
             return node
+
+    def bind_local_transformers_model(
+        self,
+        graph: FamilyGraph,
+        contract: ModelContract,
+        manifest: Any,
+        *,
+        executor_id: str,
+        node_id: str = "hel.model_executor",
+        device: str = "cpu",
+        max_prompt_chars: int = 262_144,
+        generation_defaults: Mapping[str, Any] | None = None,
+        prompt_builder: Callable[[ModelContract, Mapping[str, Any]], str] | None = None,
+        provenance: Mapping[str, Any] | None = None,
+        resources: Mapping[str, Any] | None = None,
+    ) -> str:
+        """Bind an allowlisted, manifest-verified local Transformers causal LM."""
+        with self._deployment_lock:
+            self._ensure_open()
+            from .backends.transformers import (
+                LocalTransformersManifest,
+                TransformersCausalLMBackend,
+                TransformersTokenizerBackend,
+            )
+            if not isinstance(manifest, LocalTransformersManifest):
+                raise TypeError("manifest must be a LocalTransformersManifest")
+            manifest.validate_contract(contract)
+
+            if self.tokenizers.contains(contract.tokenizer_id, contract.tokenizer_version):
+                descriptor = self.tokenizers.get(
+                    contract.tokenizer_id,
+                    contract.tokenizer_version,
+                )
+                if (
+                    descriptor.artifact_sha256 != manifest.tokenizer_artifact_sha256
+                    or descriptor.vocab_size != manifest.tokenizer_vocab_size
+                ):
+                    raise RuntimeError(
+                        "Registered tokenizer does not match the local Transformers artifact manifest"
+                    )
+            else:
+                tokenizer_backend = TransformersTokenizerBackend(manifest)
+                self.register_tokenizer(
+                    contract.tokenizer_id,
+                    contract.tokenizer_version,
+                    tokenizer_backend,
+                    vocab_size=manifest.tokenizer_vocab_size,
+                    artifact_sha256=manifest.tokenizer_artifact_sha256,
+                )
+
+            backend = TransformersCausalLMBackend(
+                manifest,
+                device=device,
+                max_prompt_chars=max_prompt_chars,
+                generation_defaults=generation_defaults,
+                prompt_builder=prompt_builder,
+            )
+            try:
+                return self.bind_model(
+                    graph,
+                    contract,
+                    backend,
+                    executor_id=executor_id,
+                    node_id=node_id,
+                    provenance={
+                        "local_artifact_manifest_sha256": manifest.manifest_sha256,
+                        **dict(provenance or {}),
+                    },
+                    resources=resources,
+                )
+            except Exception:
+                backend.close()
+                raise
 
     def register_tokenizer(
         self,
@@ -1377,6 +1455,7 @@ class HELRuntime:
         persisted: dict[str, Any]
         persistence_error: Exception | None = None
         provider_error: Exception | None = None
+        backend_errors: list[Exception] = []
         # Wait for any deployment transition that began before closing. New
         # transitions acquire this lock and then fail _ensure_open().
         with self._deployment_lock:
@@ -1401,6 +1480,13 @@ class HELRuntime:
                 except Exception as exc:
                     persisted = {"persisted": False, "error": str(exc)}
                     persistence_error = exc
+            backends = list({id(item): item for item in self._managed_backends.values()}.values())
+            self._managed_backends.clear()
+            for backend in reversed(backends):
+                try:
+                    backend.close()
+                except Exception as exc:
+                    backend_errors.append(exc)
             try:
                 self.builtin_providers.close()
             except Exception as exc:
@@ -1419,6 +1505,10 @@ class HELRuntime:
             raise RuntimeError(
                 "HELRuntime state was saved, but one or more data providers failed to close"
             ) from provider_error
+        if backend_errors:
+            raise RuntimeError(
+                f"HELRuntime state was saved, but {len(backend_errors)} model/executor backends failed to close"
+            ) from backend_errors[0]
         return {"closed": True, "persisted_state": persisted}
 
     def __enter__(self) -> "HELRuntime":
