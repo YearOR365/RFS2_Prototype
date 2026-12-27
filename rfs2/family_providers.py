@@ -339,14 +339,27 @@ class _RFS2Entry:
     family_metadata_validated: bool = False
 
 
-def _locked_tensor_chunks(entry: _RFS2Entry, tensor_name: str) -> Iterator[bytes]:
+def _locked_tensor_chunks(
+    entry: _RFS2Entry,
+    tensor_name: str,
+    context: Any = None,
+) -> Iterator[bytes]:
     iterator = _iter_reader_tensor_chunks(entry.reader, tensor_name)
     while True:
+        if context is not None:
+            context.check_deadline()
         with entry.lock:
             block = next(iterator, None)
         if block is None:
             break
-        yield block
+        reserved = context is not None
+        if reserved:
+            context.reserve_external_memory(len(block))
+        try:
+            yield block
+        finally:
+            if reserved:
+                context.release_external_memory(len(block))
 
 
 class RFS2TensorView:
@@ -485,35 +498,57 @@ def _xor_aligned(
     right_blocks: Iterator[bytes],
     expected_bytes: int,
 ) -> Iterator[bytes]:
-    left_buffer = bytearray()
-    right_buffer = bytearray()
+    """XOR two differently chunked streams without copying whole chunks to buffers."""
+    left_iterator = iter(left_blocks)
+    right_iterator = iter(right_blocks)
+    left_block: bytes | None = None
+    right_block: bytes | None = None
+    left_view: memoryview | None = None
+    right_view: memoryview | None = None
+    left_offset = 0
+    right_offset = 0
     left_done = False
     right_done = False
     total = 0
+
     while True:
-        if not left_buffer and not left_done:
-            next_left = next(left_blocks, None)
+        if left_view is None or left_offset >= len(left_view):
+            left_view = None
+            left_block = None
+            left_offset = 0
+            next_left = next(left_iterator, None)
             if next_left is None:
                 left_done = True
             else:
-                left_buffer.extend(next_left)
-        if not right_buffer and not right_done:
-            next_right = next(right_blocks, None)
+                left_block = next_left
+                left_view = memoryview(left_block)
+
+        if right_view is None or right_offset >= len(right_view):
+            right_view = None
+            right_block = None
+            right_offset = 0
+            next_right = next(right_iterator, None)
             if next_right is None:
                 right_done = True
             else:
-                right_buffer.extend(next_right)
-        if left_done and right_done and not left_buffer and not right_buffer:
+                right_block = next_right
+                right_view = memoryview(right_block)
+
+        if left_done and right_done and left_view is None and right_view is None:
             break
-        if not left_buffer or not right_buffer:
+        if left_view is None or right_view is None:
             raise DataProviderError("RFS2 Family base/delta streams have different lengths")
-        count = min(len(left_buffer), len(right_buffer))
-        left_part = left_buffer[:count]
-        right_part = right_buffer[:count]
-        del left_buffer[:count]
-        del right_buffer[:count]
+
+        count = min(
+            len(left_view) - left_offset,
+            len(right_view) - right_offset,
+        )
+        left_part = left_view[left_offset:left_offset + count]
+        right_part = right_view[right_offset:right_offset + count]
         total += count
         yield bytes(a ^ b for a, b in zip(left_part, right_part))
+        left_offset += count
+        right_offset += count
     if total != expected_bytes:
         raise DataProviderError(
             f"RFS2 Family XOR size mismatch: received {total}, expected {expected_bytes}"
@@ -552,7 +587,11 @@ class RFS2FamilyXORView:
             self.version == self.base_version
             or self.pair.get("base_sha256") == self.pair.get("target_sha256")
         ):
-            base = _locked_tensor_chunks(self._entry, str(self.pair["base_tensor"]))
+            base = _locked_tensor_chunks(
+                self._entry,
+                str(self.pair["base_tensor"]),
+                context=self.context,
+            )
             source = _budgeted_chunks(base, self.context)
         else:
             delta_name = self.pair.get("delta_tensor")
@@ -561,11 +600,19 @@ class RFS2FamilyXORView:
                     f"RFS2 Family Delta tensor is missing for {self.pair['logical_name']}"
                 )
             base = _budgeted_chunks(
-                _locked_tensor_chunks(self._entry, str(self.pair["base_tensor"])),
+                _locked_tensor_chunks(
+                    self._entry,
+                    str(self.pair["base_tensor"]),
+                    context=self.context,
+                ),
                 self.context,
             )
             delta = _budgeted_chunks(
-                _locked_tensor_chunks(self._entry, delta_name),
+                _locked_tensor_chunks(
+                    self._entry,
+                    delta_name,
+                    context=self.context,
+                ),
                 self.context,
             )
             source = _xor_aligned(base, delta, self.nbytes)
@@ -586,7 +633,15 @@ class RFS2FamilyXORView:
                 part = view[offset:offset + max_block_bytes]
                 digest.update(part)
                 total += len(part)
-                yield bytes(part)
+                output_block = bytes(part)
+                reserved_output = self.context is not None
+                if reserved_output:
+                    self.context.reserve_external_memory(len(output_block))
+                try:
+                    yield output_block
+                finally:
+                    if reserved_output:
+                        self.context.release_external_memory(len(output_block))
         if total != self.nbytes:
             raise DataProviderError(f"RFS2 Family tensor size mismatch: {self.pair['logical_name']}")
         if self.expected_sha256 and digest.hexdigest() != self.expected_sha256:
