@@ -52,7 +52,17 @@ class BlobView:
     block_bytes: int
     context: Any = None
 
-    def iter_blocks(self) -> Iterator[bytes]:
+    def iter_blocks(self, *, max_block_bytes: int | None = None) -> Iterator[bytes]:
+        if max_block_bytes is not None and (
+            isinstance(max_block_bytes, bool)
+            or not isinstance(max_block_bytes, int)
+            or max_block_bytes <= 0
+        ):
+            raise ValueError("max_block_bytes must be a positive integer")
+        block_size = (
+            min(self.block_bytes, max_block_bytes)
+            if max_block_bytes is not None else self.block_bytes
+        )
         digest = hashlib.sha256()
         total = 0
         with self.path.open("rb") as stream:
@@ -61,7 +71,7 @@ class BlobView:
             while remaining:
                 if self.context is not None:
                     self.context.check_deadline()
-                block = stream.read(min(self.block_bytes, remaining))
+                block = stream.read(min(block_size, remaining))
                 if not block:
                     raise BlobProviderError(f"Unexpected EOF while reading blob: {self.path.name}")
                 digest.update(block)
