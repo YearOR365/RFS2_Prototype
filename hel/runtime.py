@@ -612,6 +612,10 @@ class HELRuntime:
 
         checkpoints_dir = self.state_dir / "checkpoints"
         checkpoints_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            checkpoints_dir.resolve().relative_to(self.state_dir.resolve())
+        except ValueError as exc:
+            raise RuntimeError("HEL runtime checkpoints directory escapes state_dir") from exc
         previous_checkpoint_id = (
             self._loaded_checkpoint.get("checkpoint_id")
             if isinstance(self._loaded_checkpoint, Mapping)
@@ -620,6 +624,9 @@ class HELRuntime:
         checkpoint_id = uuid.uuid4().hex
         staging_dir = Path(tempfile.mkdtemp(prefix=".staging-", dir=str(checkpoints_dir)))
         final_dir = checkpoints_dir / f"checkpoint-{checkpoint_id}"
+        if final_dir.exists() or final_dir.is_symlink():
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            raise RuntimeError("New HEL runtime checkpoint directory unexpectedly already exists")
         try:
             save_results = {
                 "agents": self.agent_catalog.save(staging_dir / "agents.json"),
