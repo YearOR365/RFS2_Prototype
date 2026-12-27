@@ -1543,6 +1543,108 @@ class HELRuntime:
                 for tokenizer_id, version in required_tokenizers
                 if (tokenizer_id, version) not in registered_tokenizers
             )
+
+            active_dependencies = {
+                "ready": False,
+                "missing_executors": [],
+                "missing_data_providers": [],
+                "missing_data_provider_writers": [],
+                "missing_tokenizers": [],
+                "missing_input_modalities": [],
+                "missing_output_modalities": [],
+                "missing_agents": [],
+            }
+            if active_generation is None:
+                active_dependencies["reason"] = "no_active_serving_generation"
+            else:
+                try:
+                    active_graph = self.family_graph_catalog.load_revision(
+                        active_generation.family_id,
+                        active_generation.graph_revision,
+                    )
+                    active_record = self.family_graph_catalog.get(
+                        active_generation.family_id,
+                        active_generation.graph_revision,
+                    )
+                    if (
+                        active_record.sha256 != active_generation.graph_sha256
+                        or active_record.uri != active_generation.graph_uri
+                    ):
+                        raise RuntimeError("active_graph_catalog_pin_mismatch")
+                    active_executor_ids: set[str] = set()
+                    active_provider_ids: set[str] = set()
+                    active_writer_ids: set[str] = set()
+                    active_tokenizers: set[tuple[str, str]] = set()
+                    active_inputs: set[str] = set()
+                    active_outputs: set[str] = set()
+                    for node in active_graph.nodes.values():
+                        if node.node_type in {"agent", "expert", "operation", "model_executor"}:
+                            executor_id = str(node.spec.get("executor_id", ""))
+                            if executor_id:
+                                active_executor_ids.add(executor_id)
+                        elif node.node_type == "router":
+                            aggregation_id = node.spec.get("aggregation_executor_id")
+                            if isinstance(aggregation_id, str) and aggregation_id:
+                                active_executor_ids.add(aggregation_id)
+                        if node.node_type == "model_executor":
+                            config = dict(node.spec.get("config", {}))
+                            active_inputs.update(config.get("input_modalities", []))
+                            active_outputs.update(config.get("output_modalities", []))
+                            tokenizer_id = config.get("tokenizer_id")
+                            tokenizer_version = config.get("tokenizer_version")
+                            if isinstance(tokenizer_id, str) and isinstance(tokenizer_version, str):
+                                active_tokenizers.add((tokenizer_id, tokenizer_version))
+                    for edge in active_graph.edges:
+                        if edge.edge_type in {"READS", "WRITES", "PRODUCES"}:
+                            provider_id = str(
+                                active_graph.nodes[edge.target].spec.get("provider", "")
+                            )
+                            if provider_id:
+                                active_provider_ids.add(provider_id)
+                                if edge.edge_type in {"WRITES", "PRODUCES"}:
+                                    active_writer_ids.add(provider_id)
+                    active_dependencies["missing_executors"] = sorted(
+                        active_executor_ids - registered_executors
+                    )
+                    active_dependencies["missing_data_providers"] = sorted(
+                        provider_id for provider_id in active_provider_ids
+                        if not self.data_providers.contains(provider_id)
+                    )
+                    active_dependencies["missing_data_provider_writers"] = sorted(
+                        provider_id for provider_id in active_writer_ids
+                        if not self.data_providers.can_write(provider_id)
+                    )
+                    active_dependencies["missing_tokenizers"] = sorted(
+                        f"{tokenizer_id}@{version}"
+                        for tokenizer_id, version in active_tokenizers
+                        if (tokenizer_id, version) not in registered_tokenizers
+                    )
+                    active_dependencies["missing_input_modalities"] = sorted(
+                        active_inputs - set(adapter_inventory["input_adapters"])
+                    )
+                    active_dependencies["missing_output_modalities"] = sorted(
+                        active_outputs - set(adapter_inventory["output_adapters"])
+                    )
+                    active_dependencies["missing_agents"] = sorted(
+                        f"{agent_id}@{version}"
+                        for agent_id, version in active_generation.agent_versions.items()
+                        if not self.agent_catalog.is_runnable(agent_id, version, pinned=True)
+                    )
+                    active_dependencies["ready"] = not any(
+                        active_dependencies[key]
+                        for key in (
+                            "missing_executors",
+                            "missing_data_providers",
+                            "missing_data_provider_writers",
+                            "missing_tokenizers",
+                            "missing_input_modalities",
+                            "missing_output_modalities",
+                            "missing_agents",
+                        )
+                    )
+                except Exception as exc:
+                    active_dependencies["error_type"] = type(exc).__name__
+
             return {
                 "runtime": "open",
                 "state_dir_configured": self.state_dir is not None,
@@ -1555,6 +1657,7 @@ class HELRuntime:
                 "active_serving_generation": (
                     active_generation.generation_id if active_generation else None
                 ),
+                "active_generation_dependencies": active_dependencies,
                 "agent_counts": {
                     state: len(self.agent_catalog.list_agents(status=state))
                     for state in ("candidate", "validated", "published", "deprecated", "rejected")
