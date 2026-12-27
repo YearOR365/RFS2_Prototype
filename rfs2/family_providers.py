@@ -198,15 +198,24 @@ class RFSRFDataView:
         while True:
             if self.context is not None:
                 self.context.before_data_block_read()
+                self.context.reserve_external_memory(max_block_bytes)
             try:
                 block = next(iterator)
             except StopIteration:
                 if self.context is not None:
+                    self.context.release_external_memory(max_block_bytes)
                     self.context.refund_empty_data_block_read()
                 break
-            digest.update(block)
-            total += len(block)
-            yield block
+            actual_size = len(block)
+            if self.context is not None and actual_size < max_block_bytes:
+                self.context.release_external_memory(max_block_bytes - actual_size)
+            try:
+                digest.update(block)
+                total += actual_size
+                yield block
+            finally:
+                if self.context is not None:
+                    self.context.release_external_memory(actual_size)
         if total != self.nbytes:
             raise DataProviderError(
                 f"RFSRF tensor view size mismatch: received {total}, expected {self.nbytes}"
