@@ -1,0 +1,652 @@
+"""Local-only Hugging Face Transformers integration for HEL.
+
+No model is downloaded by this module. A caller supplies an allowlisted local
+directory and a hash manifest. Remote custom code and pickle weight files are
+never enabled.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import threading
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable, Iterable, Mapping
+
+from ..model_adapter import ModelAdapterError, ModelContract
+
+
+_MANIFEST_FORMAT = "HEL-LOCAL-TRANSFORMERS-ARTIFACTS"
+_MANIFEST_SCHEMA_VERSION = 1
+_MANIFEST_NAME = "hel-artifacts.json"
+_MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+_MAX_MANIFEST_FILES = 16_384
+_HASH_BLOCK_BYTES = 4 * 1024 * 1024
+_SHA256_HEX = frozenset("0123456789abcdef")
+
+
+class TransformersBackendError(RuntimeError):
+    """Raised when a local Transformers artifact or inference call is invalid."""
+
+
+def _canonical(value: Any) -> bytes:
+    try:
+        return json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise TransformersBackendError("Artifact manifest contains non-canonical JSON data") from exc
+
+
+def _valid_sha256(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(char in _SHA256_HEX for char in value.lower())
+    )
+
+
+def _hash_file(path: Path) -> tuple[str, int]:
+    digest = hashlib.sha256()
+    total = 0
+    with path.open("rb") as stream:
+        while True:
+            block = stream.read(_HASH_BLOCK_BYTES)
+            if not block:
+                break
+            digest.update(block)
+            total += len(block)
+    return digest.hexdigest(), total
+
+
+def tokenizer_files_fingerprint(files: Mapping[str, str]) -> str:
+    """Canonical digest over sorted relative tokenizer paths and their hashes."""
+    items = [
+        {"path": name, "sha256": digest.lower()}
+        for name, digest in sorted(files.items())
+    ]
+    return hashlib.sha256(_canonical({"files": items})).hexdigest()
+
+
+@dataclass(frozen=True)
+class LocalTransformersManifest:
+    directory: Path
+    manifest_sha256: str
+    model_id: str
+    model_version: str
+    architecture: str
+    tokenizer_id: str
+    tokenizer_version: str
+    tokenizer_vocab_size: int
+    tokenizer_artifact_sha256: str
+    model_files: Mapping[str, str]
+    tokenizer_files: Mapping[str, str]
+    total_bytes: int
+
+    @classmethod
+    def load(
+        cls,
+        model_directory: str | Path,
+        *,
+        allowed_roots: Iterable[str | Path],
+        manifest_name: str = _MANIFEST_NAME,
+        max_model_bytes: int = 1024**4,
+    ) -> "LocalTransformersManifest":
+        directory = Path(model_directory).expanduser().resolve(strict=True)
+        roots = tuple(Path(root).expanduser().resolve(strict=True) for root in allowed_roots)
+        if not roots:
+            raise TransformersBackendError("At least one model artifact allowlist root is required")
+        if not directory.is_dir():
+            raise TransformersBackendError("Model artifact path must be a directory")
+        if isinstance(max_model_bytes, bool) or not isinstance(max_model_bytes, int) or max_model_bytes <= 0:
+            raise ValueError("max_model_bytes must be a positive integer")
+        if not any(_is_relative_to(directory, root) for root in roots):
+            raise TransformersBackendError("Model artifact directory is outside configured allowlisted roots")
+
+        manifest_path = (directory / manifest_name).resolve(strict=True)
+        if not _is_relative_to(manifest_path, directory) or not manifest_path.is_file():
+            raise TransformersBackendError("Model manifest path escapes or is not inside the model directory")
+        if manifest_path.stat().st_size > _MAX_MANIFEST_BYTES:
+            raise TransformersBackendError("Model artifact manifest exceeds 4 MiB")
+        try:
+            envelope = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise TransformersBackendError("Model artifact manifest is not valid UTF-8 JSON") from exc
+        if not isinstance(envelope, Mapping):
+            raise TransformersBackendError("Model artifact manifest envelope must be an object")
+        body = envelope.get("manifest")
+        digest = envelope.get("sha256")
+        if not isinstance(body, Mapping) or not _valid_sha256(digest):
+            raise TransformersBackendError("Model artifact manifest envelope is incomplete")
+        actual_manifest_sha = hashlib.sha256(_canonical(dict(body))).hexdigest()
+        if actual_manifest_sha != digest.lower():
+            raise TransformersBackendError("Model artifact manifest SHA-256 mismatch")
+
+        schema = body.get("schema_version")
+        if (
+            body.get("format") != _MANIFEST_FORMAT
+            or isinstance(schema, bool)
+            or not isinstance(schema, int)
+            or schema != _MANIFEST_SCHEMA_VERSION
+        ):
+            raise TransformersBackendError("Unsupported local Transformers manifest schema")
+
+        model_id = _required_text(body.get("model_id"), "model_id", 256)
+        model_version = _required_text(body.get("model_version"), "model_version", 128)
+        architecture = _required_text(body.get("architecture"), "architecture", 256)
+        tokenizer_id = _required_text(body.get("tokenizer_id"), "tokenizer_id", 256)
+        tokenizer_version = _required_text(body.get("tokenizer_version"), "tokenizer_version", 128)
+        vocab_size = body.get("tokenizer_vocab_size")
+        if isinstance(vocab_size, bool) or not isinstance(vocab_size, int) or vocab_size <= 0:
+            raise TransformersBackendError("tokenizer_vocab_size must be a positive integer")
+        tokenizer_sha = body.get("tokenizer_artifact_sha256")
+        if not _valid_sha256(tokenizer_sha):
+            raise TransformersBackendError("tokenizer_artifact_sha256 must be a valid SHA-256")
+
+        raw_model_files = body.get("model_files")
+        raw_tokenizer_files = body.get("tokenizer_files")
+        if not isinstance(raw_model_files, Mapping) or not isinstance(raw_tokenizer_files, Mapping):
+            raise TransformersBackendError("Manifest model_files/tokenizer_files must be objects")
+        if not raw_model_files or not raw_tokenizer_files:
+            raise TransformersBackendError("Manifest must pin model and tokenizer files")
+        if len(raw_model_files) + len(raw_tokenizer_files) > _MAX_MANIFEST_FILES:
+            raise TransformersBackendError("Model artifact manifest contains too many files")
+
+        clean_model_files = _validate_file_map(raw_model_files, "model_files")
+        clean_tokenizer_files = _validate_file_map(raw_tokenizer_files, "tokenizer_files")
+        if tokenizer_files_fingerprint(clean_tokenizer_files) != tokenizer_sha.lower():
+            raise TransformersBackendError("Tokenizer file manifest does not match tokenizer_artifact_sha256")
+        if "config.json" not in clean_model_files:
+            raise TransformersBackendError("Model manifest must include config.json")
+
+        weight_files = [
+            name for name in clean_model_files
+            if name.endswith(".safetensors") or name.endswith(".safetensors.index.json")
+        ]
+        if not weight_files:
+            raise TransformersBackendError(
+                "Only safetensors model weights are accepted; no .safetensors files were pinned"
+            )
+        if any(name.endswith(".bin") or name.endswith(".pt") or name.endswith(".pth") for name in clean_model_files):
+            raise TransformersBackendError("Pickle-based model weight files are not accepted")
+        shard_indexes = [
+            name for name in clean_model_files if name.endswith(".safetensors.index.json")
+        ]
+        for index_name in shard_indexes:
+            index_path = _resolve_manifest_file(directory, index_name)
+            try:
+                index_body = json.loads(index_path.read_text(encoding="utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise TransformersBackendError("Safetensors shard index is invalid JSON") from exc
+            weight_map = index_body.get("weight_map") if isinstance(index_body, Mapping) else None
+            if not isinstance(weight_map, Mapping) or not weight_map:
+                raise TransformersBackendError("Safetensors shard index has no weight_map")
+            unpinned_shards = sorted({
+                _required_text(item, "safetensors shard", 4096)
+                for item in weight_map.values()
+            } - set(clean_model_files))
+            if unpinned_shards:
+                raise TransformersBackendError(
+                    "Model manifest omits safetensors shards: " + ", ".join(unpinned_shards[:20])
+                )
+        if not any(name.endswith(".safetensors") for name in clean_model_files):
+            raise TransformersBackendError("Safetensors index has no pinned safetensors shard files")
+
+        total_bytes = 0
+        all_files: dict[str, str] = {}
+        for file_map in (clean_model_files, clean_tokenizer_files):
+            for name, expected_sha in file_map.items():
+                previous = all_files.get(name)
+                if previous is not None and previous != expected_sha:
+                    raise TransformersBackendError(f"Conflicting SHA-256 declarations for {name}")
+                all_files[name] = expected_sha
+        for name, expected_sha in sorted(all_files.items()):
+            path = _resolve_manifest_file(directory, name)
+            if path.is_symlink():
+                raise TransformersBackendError(f"Symlinked model artifact is not accepted: {name}")
+            actual_sha, size = _hash_file(path)
+            if actual_sha != expected_sha:
+                raise TransformersBackendError(f"Model artifact SHA-256 mismatch: {name}")
+            total_bytes += size
+            if total_bytes > max_model_bytes:
+                raise TransformersBackendError(
+                    f"Model artifact total size exceeds configured limit: {total_bytes} bytes"
+                )
+
+        return cls(
+            directory=directory,
+            manifest_sha256=digest.lower(),
+            model_id=model_id,
+            model_version=model_version,
+            architecture=architecture,
+            tokenizer_id=tokenizer_id,
+            tokenizer_version=tokenizer_version,
+            tokenizer_vocab_size=vocab_size,
+            tokenizer_artifact_sha256=tokenizer_sha.lower(),
+            model_files=clean_model_files,
+            tokenizer_files=clean_tokenizer_files,
+            total_bytes=total_bytes,
+        )
+
+    def validate_contract(self, contract: ModelContract) -> None:
+        identity = (
+            contract.model_id,
+            contract.model_version,
+            contract.architecture,
+            contract.tokenizer_id,
+            contract.tokenizer_version,
+            contract.tokenizer_artifact_sha256.lower(),
+            contract.tokenizer_vocab_size,
+        )
+        expected = (
+            self.model_id,
+            self.model_version,
+            self.architecture,
+            self.tokenizer_id,
+            self.tokenizer_version,
+            self.tokenizer_artifact_sha256,
+            self.tokenizer_vocab_size,
+        )
+        if identity != expected:
+            raise TransformersBackendError("Local model/tokenizer manifest does not match ModelContract")
+        pinned_manifest_sha = contract.metadata.get("artifact_manifest_sha256")
+        if pinned_manifest_sha != self.manifest_sha256:
+            raise TransformersBackendError(
+                "ModelContract metadata.artifact_manifest_sha256 does not match local manifest"
+            )
+
+
+def _is_relative_to(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _required_text(value: Any, name: str, limit: int) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        raise TransformersBackendError(f"{name} must be a non-empty string of at most {limit} characters")
+    return value
+
+
+def _validate_file_map(raw: Mapping[str, Any], name: str) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for raw_name, raw_sha in raw.items():
+        relative_name = _required_text(raw_name, f"{name} path", 4096)
+        if "\\" in relative_name:
+            raise TransformersBackendError(f"Backslash path is not accepted in {name}: {relative_name}")
+        relative = PurePosixPath(relative_name)
+        if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
+            raise TransformersBackendError(f"Unsafe relative path in {name}: {relative_name}")
+        if not _valid_sha256(raw_sha):
+            raise TransformersBackendError(f"Invalid SHA-256 in {name}: {relative_name}")
+        if relative_name in result:
+            raise TransformersBackendError(f"Duplicate path in {name}: {relative_name}")
+        result[relative_name] = raw_sha.lower()
+    return result
+
+
+def _resolve_manifest_file(directory: Path, relative_name: str) -> Path:
+    relative = PurePosixPath(relative_name)
+    if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
+        raise TransformersBackendError(f"Unsafe model artifact path: {relative_name}")
+    target = (directory / Path(*relative.parts)).resolve(strict=True)
+    if not _is_relative_to(target, directory):
+        raise TransformersBackendError(f"Model artifact escapes model directory: {relative_name}")
+    if not target.is_file():
+        raise TransformersBackendError(f"Model artifact is not a file: {relative_name}")
+    return target
+
+
+class TransformersTokenizerBackend:
+    """Tokenizer implementation loaded only from a verified local artifact directory."""
+
+    def __init__(self, manifest: LocalTransformersManifest) -> None:
+        self.manifest = manifest
+        try:
+            from transformers import AutoTokenizer
+        except ImportError as exc:
+            raise TransformersBackendError(
+                "Transformers is required for the local tokenizer integration"
+            ) from exc
+        try:
+            self.tokenizer = AutoTokenizer.from_pretrained(
+                str(manifest.directory),
+                local_files_only=True,
+                trust_remote_code=False,
+                use_fast=True,
+            )
+        except Exception as exc:
+            raise TransformersBackendError("Could not load the pinned local tokenizer") from exc
+        self.vocab_size = len(self.tokenizer)
+        if self.vocab_size != manifest.tokenizer_vocab_size:
+            raise TransformersBackendError(
+                f"Loaded tokenizer vocabulary size {self.vocab_size} does not match manifest "
+                f"{manifest.tokenizer_vocab_size}"
+            )
+
+    def encode(self, text: str) -> Iterable[int]:
+        return self.tokenizer.encode(text, add_special_tokens=True)
+
+    def decode(self, token_ids: Iterable[int]) -> str:
+        return self.tokenizer.decode(list(token_ids), skip_special_tokens=True)
+
+
+class TransformersCausalLMBackend:
+    """Lazy local-only AutoModelForCausalLM backend with request deadline checks."""
+
+    def __init__(
+        self,
+        manifest: LocalTransformersManifest,
+        *,
+        device: str = "cpu",
+        max_prompt_chars: int = 262_144,
+        generation_defaults: Mapping[str, Any] | None = None,
+        prompt_builder: Callable[[ModelContract, Mapping[str, Any]], str] | None = None,
+    ) -> None:
+        if device != "cpu" and not device.startswith("cuda"):
+            raise ValueError("device must be 'cpu' or a CUDA device such as 'cuda:0'")
+        if isinstance(max_prompt_chars, bool) or not isinstance(max_prompt_chars, int) or max_prompt_chars <= 0:
+            raise ValueError("max_prompt_chars must be a positive integer")
+        if prompt_builder is not None and not callable(prompt_builder):
+            raise TypeError("prompt_builder must be callable")
+        self.manifest = manifest
+        self.device = device
+        self.max_prompt_chars = max_prompt_chars
+        self.generation_defaults = dict(generation_defaults or {})
+        self.prompt_builder = prompt_builder
+        self._lock = threading.RLock()
+        self._model: Any = None
+        self._tokenizer: Any = None
+        self._torch: Any = None
+        self._stopping_criteria_type: Any = None
+
+    def _load(self, contract: ModelContract) -> tuple[Any, Any, Any]:
+        self.manifest.validate_contract(contract)
+        with self._lock:
+            if self._model is not None:
+                return self._torch, self._model, self._tokenizer
+            try:
+                import torch
+                from transformers import (
+                    AutoModelForCausalLM,
+                    AutoTokenizer,
+                    StoppingCriteria,
+                    StoppingCriteriaList,
+                )
+            except ImportError as exc:
+                raise TransformersBackendError(
+                    "PyTorch and Transformers are required for real causal-LM inference"
+                ) from exc
+
+            if self.device.startswith("cuda"):
+                if not torch.cuda.is_available():
+                    raise TransformersBackendError("CUDA was requested but is not available")
+                try:
+                    torch.device(self.device)
+                except Exception as exc:
+                    raise TransformersBackendError(f"Invalid CUDA device: {self.device}") from exc
+
+            dtype_name = contract.compute_dtype.upper()
+            dtype_map = {
+                "F16": torch.float16,
+                "BF16": torch.bfloat16,
+                "F32": torch.float32,
+            }
+            torch_dtype = dtype_map.get(dtype_name)
+            if torch_dtype is None:
+                raise TransformersBackendError(
+                    f"Unsupported Transformers compute dtype: {contract.compute_dtype}"
+                )
+
+            try:
+                tokenizer = AutoTokenizer.from_pretrained(
+                    str(self.manifest.directory),
+                    local_files_only=True,
+                    trust_remote_code=False,
+                    use_fast=True,
+                )
+                if len(tokenizer) != contract.tokenizer_vocab_size:
+                    raise TransformersBackendError("Transformers tokenizer vocabulary changed after manifest validation")
+                model = AutoModelForCausalLM.from_pretrained(
+                    str(self.manifest.directory),
+                    local_files_only=True,
+                    trust_remote_code=False,
+                    use_safetensors=True,
+                    torch_dtype=torch_dtype,
+                    low_cpu_mem_usage=True,
+                )
+                model.to(torch.device(self.device))
+                model.eval()
+            except TransformersBackendError:
+                raise
+            except Exception as exc:
+                raise TransformersBackendError(
+                    "Could not load local safetensors causal-LM artifacts"
+                ) from exc
+
+            self._torch = torch
+            self._tokenizer = tokenizer
+            self._model = model
+            self._stopping_criteria_type = (StoppingCriteria, StoppingCriteriaList)
+            return torch, model, tokenizer
+
+    @staticmethod
+    def _default_prompt(inputs: Mapping[str, Any]) -> str:
+        task = inputs.get("task", {})
+        if not isinstance(task, Mapping):
+            task = {}
+        parts: list[str] = []
+        objective = task.get("objective")
+        if isinstance(objective, str) and objective:
+            parts.append("Objective:\n" + objective)
+        payload = task.get("payload")
+        if isinstance(payload, str) and payload:
+            parts.append("Input:\n" + payload)
+        memory = inputs.get("memory_context", [])
+        if isinstance(memory, list):
+            summaries = [
+                str(item.get("summary", ""))
+                for item in memory
+                if isinstance(item, Mapping) and item.get("summary")
+            ]
+            if summaries:
+                parts.append("Relevant memory:\n" + "\n".join(summaries))
+        context_pack = inputs.get("context_pack", {})
+        if isinstance(context_pack, Mapping):
+            segments = context_pack.get("segments", [])
+            if isinstance(segments, list):
+                summaries = [
+                    str(item.get("summary", ""))
+                    for item in segments
+                    if isinstance(item, Mapping) and item.get("summary")
+                ]
+                if summaries:
+                    parts.append("Context:\n" + "\n".join(summaries))
+        previous = inputs.get("previous_attempt")
+        if isinstance(previous, str) and previous:
+            parts.append("Previous attempt:\n" + previous)
+        feedback = inputs.get("critic_feedback")
+        if isinstance(feedback, str) and feedback:
+            parts.append("Critic feedback:\n" + feedback)
+        return "\n\n".join(parts) or "Continue the task."
+
+    @staticmethod
+    def _generation_config(
+        defaults: Mapping[str, Any],
+        task_metadata: Mapping[str, Any],
+        max_new_tokens: int,
+    ) -> dict[str, Any]:
+        allowed = {
+            "max_new_tokens",
+            "do_sample",
+            "temperature",
+            "top_p",
+            "top_k",
+            "repetition_penalty",
+            "num_beams",
+        }
+        merged = {**dict(defaults), **{
+            key: value for key, value in task_metadata.items() if key in allowed
+        }}
+        result = {
+            "max_new_tokens": max_new_tokens,
+            "do_sample": False,
+            "temperature": 1.0,
+            "top_p": 1.0,
+            "top_k": 50,
+            "repetition_penalty": 1.0,
+            "num_beams": 1,
+        }
+        result.update(merged)
+        result["max_new_tokens"] = _positive_int(result["max_new_tokens"], "max_new_tokens")
+        if not isinstance(result["do_sample"], bool):
+            raise TransformersBackendError("do_sample must be boolean")
+        for key in ("temperature", "top_p", "repetition_penalty"):
+            value = result[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                raise TransformersBackendError(f"{key} must be finite numeric")
+            result[key] = float(value)
+        if result["temperature"] <= 0 or not 0 < result["top_p"] <= 1 or result["repetition_penalty"] <= 0:
+            raise TransformersBackendError("Invalid temperature, top_p or repetition_penalty")
+        for key in ("top_k", "num_beams"):
+            result[key] = _positive_int(result[key], key)
+        return result
+
+    def execute(
+        self,
+        contract: ModelContract,
+        inputs: Any,
+        tensors: Mapping[str, Any],
+        dependencies: Mapping[str, Any],
+        context: Any,
+    ) -> Mapping[str, Any]:
+        if not isinstance(inputs, Mapping):
+            raise TransformersBackendError("HEL model inputs must be a mapping")
+        task = inputs.get("task", {})
+        if not isinstance(task, Mapping):
+            raise TransformersBackendError("HEL task envelope must be a mapping")
+        if task.get("modality", "text") != "text":
+            raise TransformersBackendError("Local causal-LM backend accepts text input only")
+        requested_output = task.get("output_modality")
+        if requested_output not in {None, "text"}:
+            raise TransformersBackendError("Local causal-LM backend produces text only")
+
+        prompt = (
+            self.prompt_builder(contract, inputs)
+            if self.prompt_builder is not None
+            else self._default_prompt(inputs)
+        )
+        if not isinstance(prompt, str):
+            raise TransformersBackendError("prompt_builder must return text")
+        if len(prompt) > self.max_prompt_chars:
+            raise TransformersBackendError("Model prompt exceeds max_prompt_chars")
+
+        torch, model, tokenizer = self._load(contract)
+        if context is not None:
+            context.check_deadline()
+        encoded = tokenizer(prompt, return_tensors="pt", add_special_tokens=True)
+        input_ids = encoded["input_ids"].to(torch.device(self.device))
+        attention_mask = encoded.get("attention_mask")
+        if attention_mask is not None:
+            attention_mask = attention_mask.to(torch.device(self.device))
+        prompt_tokens = int(input_ids.shape[-1])
+        if contract.max_context_tokens > 0 and prompt_tokens >= contract.max_context_tokens:
+            raise TransformersBackendError(
+                f"Prompt length {prompt_tokens} exhausts model context {contract.max_context_tokens}"
+            )
+
+        task_metadata = task.get("metadata", {})
+        if not isinstance(task_metadata, Mapping):
+            task_metadata = {}
+        generation = self._generation_config(
+            self.generation_defaults,
+            task_metadata,
+            min(256, max(1, contract.max_context_tokens - prompt_tokens))
+            if contract.max_context_tokens > 0 else 256,
+        )
+        if contract.max_context_tokens > 0:
+            generation["max_new_tokens"] = min(
+                generation["max_new_tokens"],
+                contract.max_context_tokens - prompt_tokens,
+            )
+
+        stopping_criteria_type = self._stopping_criteria_type
+        stopping_criteria = None
+        if context is not None and stopping_criteria_type is not None:
+            BaseStoppingCriteria, CriteriaList = stopping_criteria_type
+
+            class _RequestDeadlineStopper(BaseStoppingCriteria):
+                def __call__(self, generated_ids: Any, scores: Any, **kwargs: Any) -> bool:
+                    context.check_deadline()
+                    return False
+
+            stopping_criteria = CriteriaList([_RequestDeadlineStopper()])
+
+        generate_kwargs = dict(generation)
+        if attention_mask is not None:
+            generate_kwargs["attention_mask"] = attention_mask
+        if tokenizer.pad_token_id is not None:
+            generate_kwargs["pad_token_id"] = tokenizer.pad_token_id
+        elif tokenizer.eos_token_id is not None:
+            generate_kwargs["pad_token_id"] = tokenizer.eos_token_id
+        if stopping_criteria is not None:
+            generate_kwargs["stopping_criteria"] = stopping_criteria
+
+        try:
+            with torch.inference_mode():
+                generated = model.generate(input_ids=input_ids, **generate_kwargs)
+        except Exception as exc:
+            if isinstance(exc, TransformersBackendError):
+                raise
+            raise TransformersBackendError("Local causal-LM generation failed") from exc
+        if context is not None:
+            context.check_deadline()
+        generated_ids = generated[0, prompt_tokens:]
+        output_text = tokenizer.decode(generated_ids, skip_special_tokens=True)
+        if not isinstance(output_text, str):
+            raise TransformersBackendError("Tokenizer decode returned a non-text result")
+        return {
+            "text": output_text,
+            "model_id": contract.model_id,
+            "model_version": contract.model_version,
+            "artifact_manifest_sha256": self.manifest.manifest_sha256,
+            "prompt_token_count": prompt_tokens,
+            "generated_token_count": int(generated_ids.shape[-1]),
+        }
+
+    def close(self) -> None:
+        with self._lock:
+            model = self._model
+            torch = self._torch
+            self._model = None
+            self._tokenizer = None
+            self._torch = None
+            self._stopping_criteria_type = None
+        if model is not None and torch is not None:
+            try:
+                model.to("cpu")
+            except Exception:
+                pass
+            del model
+
+
+def _positive_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise TransformersBackendError(f"{name} must be a positive integer")
+    return value
+
+
+__all__ = [
+    "LocalTransformersManifest",
+    "TransformersBackendError",
+    "TransformersCausalLMBackend",
+    "TransformersTokenizerBackend",
+    "tokenizer_files_fingerprint",
+]
