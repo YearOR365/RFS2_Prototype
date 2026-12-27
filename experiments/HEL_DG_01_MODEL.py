@@ -12,7 +12,7 @@ import time
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Sequence
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from rfs2.family_graph import FamilyGraph
 from rfs2.reader import RFS2Reader
@@ -1103,8 +1103,13 @@ class HELDynamicGraph:
         source_sha256: str,
         text: str,
         epoch: int,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, int]:
-        """Ingest one source document; no fixed sentence or document context length."""
+        """Ingest one source document; no fixed sentence or document context length.
+
+        Optional progress callback is observational only: it does not change the
+        graph, learning updates, or transaction boundaries.
+        """
         counters = {
             "paragraphs": 0,
             "sentences": 0,
@@ -1113,6 +1118,11 @@ class HELDynamicGraph:
             "new_surfaces": 0,
         }
         total_bytes = len(text.encode("utf-8"))
+        if progress_callback is not None:
+            progress_callback({
+                "event": "document_started",
+                "bytes": total_bytes,
+            })
         with self.connection:
             document_id = self._create_context(
                 "document",
@@ -1151,6 +1161,12 @@ class HELDynamicGraph:
                     epoch,
                 )
                 counters["paragraphs"] += 1
+                if progress_callback is not None:
+                    progress_callback({
+                        "event": "paragraph_started",
+                        "paragraph": counters["paragraphs"],
+                        "sentences_completed": counters["sentences"],
+                    })
 
                 paragraph_char_cursor = 0
                 paragraph_byte_cursor = 0
@@ -1357,6 +1373,17 @@ class HELDynamicGraph:
                         )
 
                     counters["sentences"] += 1
+                    if (
+                        progress_callback is not None
+                        and counters["sentences"] % 25 == 0
+                    ):
+                        progress_callback({
+                            "event": "sentence_progress",
+                            "paragraph": counters["paragraphs"],
+                            "sentences_completed": counters["sentences"],
+                            "surface_occurrences": counters["surface_occurrences"],
+                            "composite_units": counters["composite_units"],
+                        })
                     paragraph_char_cursor = sentence_end
                     paragraph_byte_cursor = (
                         sentence_start_byte - prefix_bytes
