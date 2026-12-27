@@ -132,8 +132,10 @@ class RFSRFDataView:
         descriptor: dict[str, Any],
         region: tuple[slice, ...] | None,
         expected_sha256: str | None,
+        context: Any = None,
     ) -> None:
         self.reader = reader
+        self.context = context
         self.version = version
         self.tensor_name = tensor_name
         self.descriptor = dict(descriptor)
@@ -192,7 +194,14 @@ class RFSRFDataView:
             blocks = self._iter_region_blocks(max_block_bytes)
         digest = hashlib.sha256()
         total = 0
-        for block in blocks:
+        iterator = iter(blocks)
+        while True:
+            if self.context is not None:
+                self.context.check_deadline()
+            try:
+                block = next(iterator)
+            except StopIteration:
+                break
             digest.update(block)
             total += len(block)
             yield block
@@ -207,12 +216,16 @@ class RFSRFDataView:
         return b"".join(self.iter_blocks())
 
     def read_numpy(self) -> Any:
+        if self.context is not None:
+            self.context.check_deadline()
         if self.region is None:
             value = self.reader.read_tensor(self.version, self.tensor_name)
         else:
             value = self.reader.read_region(self.version, self.tensor_name, self.region)
         if self.expected_sha256 and hashlib.sha256(value.tobytes(order="C")).hexdigest() != self.expected_sha256:
             raise DataProviderError(f"RFSRF data reference SHA-256 mismatch: {self.tensor_name}")
+        if self.context is not None:
+            self.context.check_deadline()
         return value
 
 
@@ -282,6 +295,7 @@ class RFSRFDataProvider:
             descriptor=descriptor,
             region=region,
             expected_sha256=expected_sha256,
+            context=context,
         )
 
     def close(self) -> None:
@@ -318,8 +332,15 @@ def _locked_tensor_chunks(entry: _RFS2Entry, tensor_name: str) -> Iterator[bytes
 class RFS2TensorView:
     """Lazy block view into a tensor in a standard .rfs2 archive."""
 
-    def __init__(self, entry: _RFS2Entry, descriptor: dict[str, Any], expected_sha256: str | None = None) -> None:
+    def __init__(
+        self,
+        entry: _RFS2Entry,
+        descriptor: dict[str, Any],
+        expected_sha256: str | None = None,
+        context: Any = None,
+    ) -> None:
         self._entry = entry
+        self.context = context
         self.descriptor = dict(descriptor)
         self.tensor_name = str(descriptor["name"])
         self.dtype = str(descriptor["dtype"])
@@ -330,7 +351,14 @@ class RFS2TensorView:
     def iter_blocks(self) -> Iterator[bytes]:
         digest = hashlib.sha256()
         total = 0
-        for block in _locked_tensor_chunks(self._entry, self.tensor_name):
+        iterator = iter(_locked_tensor_chunks(self._entry, self.tensor_name))
+        while True:
+            if self.context is not None:
+                self.context.check_deadline()
+            try:
+                block = next(iterator)
+            except StopIteration:
+                break
             digest.update(block)
             total += len(block)
             yield block
@@ -378,7 +406,7 @@ class RFS2ArchiveDataProvider:
             raise DataProviderError("Standard RFS2 archive references must use version='archive'")
         if spec.get("metadata", {}).get("region") is not None:
             raise DataProviderError("Region reads are available through the RFSRF provider")
-        return RFS2TensorView(entry, descriptor, spec.get("sha256"))
+        return RFS2TensorView(entry, descriptor, spec.get("sha256"), context=context)
 
     def close(self) -> None:
         with self._lock:
@@ -445,8 +473,10 @@ class RFS2FamilyXORView:
         base_version: str,
         target_version: str,
         expected_sha256: str | None = None,
+        context: Any = None,
     ) -> None:
         self._entry = entry
+        self.context = context
         self.pair = dict(pair)
         self.version = version
         self.base_version = base_version
@@ -474,7 +504,14 @@ class RFS2FamilyXORView:
             source = _xor_aligned(base, delta, self.nbytes)
         digest = hashlib.sha256()
         total = 0
-        for block in source:
+        iterator = iter(source)
+        while True:
+            if self.context is not None:
+                self.context.check_deadline()
+            try:
+                block = next(iterator)
+            except StopIteration:
+                break
             digest.update(block)
             total += len(block)
             yield block
@@ -684,7 +721,8 @@ class RFS2FamilyXORDataProvider:
         if not isinstance(pair.get("target_sha256"), str) or len(pair["target_sha256"]) != 64:
             raise DataProviderError(f"RFS2 Family Target SHA-256 metadata is missing: {logical_name}")
         return RFS2FamilyXORView(
-            entry, pair, version, base_version, target_version, spec.get("sha256")
+            entry, pair, version, base_version, target_version,
+            spec.get("sha256"), context=context,
         )
 
     def close(self) -> None:
