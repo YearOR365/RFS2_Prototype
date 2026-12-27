@@ -182,8 +182,8 @@ class RFSRFDataView:
                 yield self.reader.read_region_bytes(self.version, self.tensor_name, region)[0]
 
     def iter_blocks(self, *, max_block_bytes: int = 4 * 1024 * 1024) -> Iterator[bytes]:
-        if max_block_bytes <= 0:
-            raise ValueError("max_block_bytes must be positive")
+        if isinstance(max_block_bytes, bool) or not isinstance(max_block_bytes, int) or max_block_bytes <= 0:
+            raise ValueError("max_block_bytes must be a positive integer")
         if self.region is None:
             blocks = self.reader.iter_tensor_blocks(
                 self.version, self.tensor_name,
@@ -593,7 +593,9 @@ class RFS2FamilyXORView:
             raise DataProviderError(f"RFS2 Family tensor SHA-256 mismatch: {self.pair['logical_name']}")
 
     def read_bytes(self) -> bytes:
-        reservation = self.nbytes * 2
+        # Base + Delta input chunks and the reconstructed result can coexist
+        # while an eager XOR materialization is being assembled.
+        reservation = self.nbytes * 3
         reserved = self.context is not None
         if reserved:
             self.context.reserve_external_memory(reservation)
