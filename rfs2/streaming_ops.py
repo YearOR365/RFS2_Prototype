@@ -247,6 +247,10 @@ def stream_linear(
             f"Vector shape must be ({columns},), got {tuple(vector_array.shape)}"
         )
     vector_float = vector_array.astype(np.float32, copy=False)
+    if context is not None and vector_float is not vector_array:
+        # Keep the converted vector charged for the remainder of this request;
+        # it may be reused by dependent operations or a later critic phase.
+        context.reserve_external_memory(int(vector_float.nbytes))
 
     output = None
     output_reserved = False
