@@ -45,6 +45,8 @@ class ModelContract:
     architecture: str
     tokenizer_id: str
     tokenizer_version: str
+    tokenizer_artifact_sha256: str
+    tokenizer_vocab_size: int
     input_modalities: frozenset[str]
     output_modalities: frozenset[str]
     tensor_bindings: tuple[TensorBinding, ...]
@@ -58,6 +60,19 @@ class ModelContract:
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise ModelAdapterError(f"{name} must be a non-empty string")
+        tokenizer_digest = self.tokenizer_artifact_sha256.lower()
+        if len(tokenizer_digest) != 64 or any(
+            ch not in "0123456789abcdef" for ch in tokenizer_digest
+        ):
+            raise ModelAdapterError(
+                "tokenizer_artifact_sha256 must be a 64-character hexadecimal SHA-256"
+            )
+        if (
+            isinstance(self.tokenizer_vocab_size, bool)
+            or not isinstance(self.tokenizer_vocab_size, int)
+            or self.tokenizer_vocab_size <= 0
+        ):
+            raise ModelAdapterError("tokenizer_vocab_size must be a positive integer")
         allowed_modalities = {"text", "image", "audio", "video", "document", "structured"}
         if not isinstance(self.input_modalities, (set, frozenset)) or not self.input_modalities:
             raise ModelAdapterError("Model contract input_modalities must be a non-empty set")
@@ -159,6 +174,23 @@ class ModelExecutorAdapter:
         self.backend = backend
         self.executor_id = executor_id
         self.tokenizer_registry = tokenizer_registry
+        if tokenizer_registry is not None:
+            try:
+                tokenizer_descriptor = tokenizer_registry.get(
+                    contract.tokenizer_id,
+                    contract.tokenizer_version,
+                )
+            except Exception as exc:
+                raise ModelAdapterError(
+                    "Model tokenizer must be registered before binding the model"
+                ) from exc
+            if (
+                tokenizer_descriptor.artifact_sha256 != contract.tokenizer_artifact_sha256.lower()
+                or tokenizer_descriptor.vocab_size != contract.tokenizer_vocab_size
+            ):
+                raise ModelAdapterError(
+                    "Registered tokenizer artifact SHA-256/vocabulary size differs from ModelContract"
+                )
 
     @staticmethod
     def _canonical_hash(value: Any) -> str:
@@ -212,16 +244,14 @@ class ModelExecutorAdapter:
             "architecture": self.contract.architecture,
             "tokenizer_id": self.contract.tokenizer_id,
             "tokenizer_version": self.contract.tokenizer_version,
+            "tokenizer_artifact_sha256": self.contract.tokenizer_artifact_sha256.lower(),
+            "tokenizer_vocab_size": self.contract.tokenizer_vocab_size,
             "input_modalities": sorted(self.contract.input_modalities),
             "output_modalities": sorted(self.contract.output_modalities),
             "bindings": binding_manifest,
             "max_context_tokens": self.contract.max_context_tokens,
             "compute_dtype": self.contract.compute_dtype,
             "metadata": dict(self.contract.metadata),
-            "kv_cache_compatibility": (
-                dict(self.contract.kv_cache_compatibility.__dict__)
-                if self.contract.kv_cache_compatibility is not None else None
-            ),
             "kv_cache_compatibility": (
                 self.contract.kv_cache_compatibility.compatibility_key()
                 if self.contract.kv_cache_compatibility is not None else None
@@ -246,6 +276,8 @@ class ModelExecutorAdapter:
                     "architecture": self.contract.architecture,
                     "tokenizer_id": self.contract.tokenizer_id,
                     "tokenizer_version": self.contract.tokenizer_version,
+                    "tokenizer_artifact_sha256": self.contract.tokenizer_artifact_sha256.lower(),
+                    "tokenizer_vocab_size": self.contract.tokenizer_vocab_size,
                     "input_modalities": sorted(self.contract.input_modalities),
                     "output_modalities": sorted(self.contract.output_modalities),
                     "max_context_tokens": self.contract.max_context_tokens,
@@ -253,10 +285,6 @@ class ModelExecutorAdapter:
                     "contract_sha256": contract_hash,
                     "tensor_bindings": binding_manifest,
                     "metadata": dict(self.contract.metadata),
-                "kv_cache_compatibility": (
-                    dict(self.contract.kv_cache_compatibility.__dict__)
-                    if self.contract.kv_cache_compatibility is not None else None
-                ),
                     "kv_cache_compatibility": (
                         {
                             **self.contract.kv_cache_compatibility.__dict__,
