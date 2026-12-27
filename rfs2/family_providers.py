@@ -209,6 +209,8 @@ class RFSRFDataView:
             actual_size = len(block)
             if self.context is not None and actual_size < max_block_bytes:
                 self.context.release_external_memory(max_block_bytes - actual_size)
+            elif self.context is not None and actual_size > max_block_bytes:
+                self.context.reserve_external_memory(actual_size - max_block_bytes)
             try:
                 digest.update(block)
                 total += actual_size
@@ -522,6 +524,9 @@ def _xor_aligned(
     left_blocks: Iterator[bytes],
     right_blocks: Iterator[bytes],
     expected_bytes: int,
+    *,
+    max_block_bytes: int,
+    context: Any = None,
 ) -> Iterator[bytes]:
     """XOR two differently chunked streams without copying whole chunks to buffers."""
     left_iterator = iter(left_blocks)
@@ -568,10 +573,18 @@ def _xor_aligned(
             len(left_view) - left_offset,
             len(right_view) - right_offset,
         )
-        left_part = left_view[left_offset:left_offset + count]
-        right_part = right_view[right_offset:right_offset + count]
         total += count
-        yield bytes(a ^ b for a, b in zip(left_part, right_part))
+        for offset in range(0, count, max_block_bytes):
+            if context is not None:
+                context.check_deadline()
+            part_count = min(max_block_bytes, count - offset)
+            left_part = left_view[
+                left_offset + offset:left_offset + offset + part_count
+            ]
+            right_part = right_view[
+                right_offset + offset:right_offset + offset + part_count
+            ]
+            yield bytes(a ^ b for a, b in zip(left_part, right_part))
         left_offset += count
         right_offset += count
     if total != expected_bytes:
@@ -640,7 +653,13 @@ class RFS2FamilyXORView:
                 ),
                 self.context,
             )
-            source = _xor_aligned(base, delta, self.nbytes)
+            source = _xor_aligned(
+                base,
+                delta,
+                self.nbytes,
+                max_block_bytes=max_block_bytes,
+                context=self.context,
+            )
         digest = hashlib.sha256()
         total = 0
         iterator = iter(source)
