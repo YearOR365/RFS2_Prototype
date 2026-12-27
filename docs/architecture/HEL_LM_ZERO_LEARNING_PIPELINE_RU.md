@@ -151,6 +151,48 @@ Callback вызывается после обучения, когда хэш can
 
 После успешной проверки и ручной публикации модель отдельно привязывается к новой model_executor node. Для candidate checkpoint можно создать LocalHELLMZeroManifest от корня artifact_root с checkpoint_relative вида checkpoints/<skill_id>/<version>/latest.pt и tokenizer_relative data/processed/tokenizer.json, затем вызвать runtime.bind_local_hel_lm_zero_model с новым node_id и executor_id. Старая graph/model версия остаётся доступной для rollback.
 
+## От неудачной задачи к HEL-LM-Zero candidate
+
+Эта часть уже опирается на существующий HELController + ImprovementPlanner + HELRuntime:
+
+1. Когда HELController завершает задачу с accepted=False и у неё заданы required_capabilities, он записывает owner-scoped FailureSignal: краткую цель, capability gap, critic feedback, quality score, pinned agent versions, допустимые source refs и ограниченный execution trace. Raw prompt/payload в ledger не копируется.
+2. После завершения последнего активного запроса HELRuntime фиксирует изменение improvement ledger в Runtime checkpoint; live working memory и служебные данные задачи не превращаются в обучающий corpus автоматически.
+3. runtime.propose_skill_gap(capability, owner_scope=..., min_support=3) возвращает SkillProposal после достаточного количества повторных сигналов.
+3. runtime.create_agent_candidate_from_proposal(...) превращает proposal в SkillTrainingSpec и вызывает тот же LearningPipeline с зарегистрированными HEL-LM-Zero trainer/evaluator callbacks.
+4. Candidate получает AgentCatalog validation evidence. До успешного прохождения всех шести gates он не публикуется.
+5. После этого используется prepare_validated_hel_lm_zero_agent_binding и описанный выше explicit graph promotion path.
+
+Пример после регистрации callbacks:
+
+    proposal = runtime.propose_skill_gap(
+        "reasoning",
+        owner_scope="<owner-scope>",
+        min_support=3,
+        max_signals=100,
+    )
+    if proposal is not None:
+        candidate = runtime.create_agent_candidate_from_proposal(
+            proposal,
+            version="<candidate-version>",
+            trainer_id="hel-lm-zero-trainer-v1",
+            evaluator_id="hel-lm-zero-held-out-evaluator-v1",
+            executor_id="hel.lm.zero.reasoning.<candidate-version>",
+            training_sources=training_sources,
+            evaluation_sources=held_out_sources,
+            min_quality_score=0.0,
+            training_config=training_config,
+            resource_estimates={
+                "max_training_seconds": 86400,
+                "max_checkpoint_bytes": 1_000_000_000,
+            },
+        )
+
+SkillProposal сам формирует стабильный skill_id на основе capability. training_config по-прежнему должен содержать обязательные paths, SHA-256, three-language source list, baseline thresholds и независимые held-out settings. training_sources и evaluation_sources — явно подготовленные и юридически допустимые наборы; failure source_refs дают материал для анализа, но не становятся автоматически обучающими источниками.
+
+Capability в propose_skill_gap должен совпадать с меткой из required_capabilities тех задач, на которых обнаружена ошибка. owner_scope изолирует ledger между рабочими областями. Для persistence нужен настроенный state_dir у HELRuntime.
+
+Для этой связи нет автоматического цикла "каждая ошибка сразу запускает обучение": сначала накапливается повторяющийся gap, затем создаётся предложение; запуск candidate — отдельный явный вызов. Это предотвращает запуск trainer по единичной, случайной или ошибочно классифицированной неудаче.
+
 ## Подключение прошедшего gates candidate к FamilyGraph
 
 После завершения LearningPipeline candidate имеет status=validated, но ещё не опубликован и не доступен через router. Для нового HEL-LM-Zero эксперта используется staged порядок:
