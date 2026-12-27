@@ -67,6 +67,21 @@ def _canonical_runtime_json(value: Any) -> bytes:
     ).encode("utf-8")
 
 
+def _fsync_runtime_directory(path: Path) -> None:
+    try:
+        directory_fd = os.open(
+            str(path),
+            getattr(os, "O_DIRECTORY", 0) | os.O_RDONLY,
+        )
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    except OSError:
+        # Directory fsync is unavailable on some supported filesystems/OSes.
+        pass
+
+
 def _atomic_runtime_write(path: Path, payload: bytes) -> dict[str, Any]:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(
@@ -78,15 +93,7 @@ def _atomic_runtime_write(path: Path, payload: bytes) -> dict[str, Any]:
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
-        try:
-            directory_fd = os.open(str(path.parent), getattr(os, "O_DIRECTORY", 0) | os.O_RDONLY)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
-        except OSError:
-            # Directory fsync is unavailable on some supported filesystems/OSes.
-            pass
+        _fsync_runtime_directory(path.parent)
     except Exception:
         try:
             os.unlink(temporary)
@@ -627,6 +634,7 @@ class HELRuntime:
         if final_dir.exists() or final_dir.is_symlink():
             shutil.rmtree(staging_dir, ignore_errors=True)
             raise RuntimeError("New HEL runtime checkpoint directory unexpectedly already exists")
+        committed = False
         try:
             save_results = {
                 "agents": self.agent_catalog.save(staging_dir / "agents.json"),
@@ -646,7 +654,9 @@ class HELRuntime:
                 filename: hashlib.sha256((staging_dir / filename).read_bytes()).hexdigest()
                 for filename in _RUNTIME_STATE_FILES
             }
+            _fsync_runtime_directory(staging_dir)
             os.replace(staging_dir, final_dir)
+            _fsync_runtime_directory(checkpoints_dir)
 
             manifest_body = {
                 "format": _RUNTIME_STATE_FORMAT,
@@ -667,6 +677,7 @@ class HELRuntime:
                 self.state_dir / "runtime_state.json",
                 _canonical_runtime_json(manifest_payload),
             )
+            committed = True
             self._state_source_dir = final_dir
             self._loaded_checkpoint = manifest_body
 
@@ -679,11 +690,16 @@ class HELRuntime:
                 and all(char in "0123456789abcdef" for char in previous_checkpoint_id)
             ):
                 retained.add(f"checkpoint-{previous_checkpoint_id}")
-            for child in checkpoints_dir.iterdir():
-                if child.name.startswith(".staging-"):
-                    shutil.rmtree(child, ignore_errors=True)
-                elif child.name.startswith("checkpoint-") and child.name not in retained:
-                    shutil.rmtree(child, ignore_errors=True)
+            try:
+                for child in checkpoints_dir.iterdir():
+                    if child.name.startswith(".staging-"):
+                        shutil.rmtree(child, ignore_errors=True)
+                    elif child.name.startswith("checkpoint-") and child.name not in retained:
+                        shutil.rmtree(child, ignore_errors=True)
+            except OSError:
+                # Checkpoint GC is best effort. It must not invalidate a commit
+                # whose manifest has already been atomically published.
+                pass
 
             for filename, result in save_results.items():
                 target_name = {
@@ -707,6 +723,8 @@ class HELRuntime:
         except Exception:
             if staging_dir.exists():
                 shutil.rmtree(staging_dir, ignore_errors=True)
+            if not committed and final_dir.exists():
+                shutil.rmtree(final_dir, ignore_errors=True)
             raise
 
     def _commit_persistent_state(self) -> dict[str, Any]:
