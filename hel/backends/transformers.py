@@ -702,6 +702,62 @@ class TransformersTokenizerBackend:
 class TransformersCausalLMBackend:
     """Lazy local-only AutoModelForCausalLM backend with request deadline checks."""
 
+    @classmethod
+    def build_execution_profile(
+        cls,
+        *,
+        device: str,
+        max_prompt_chars: int,
+        generation_defaults: Mapping[str, Any] | None,
+        max_new_tokens_limit: int,
+        prompt_builder: Callable[[ModelContract, Mapping[str, Any]], str] | None,
+        prompt_builder_sha256: str | None,
+    ) -> dict[str, Any]:
+        if not isinstance(device, str) or (
+            device != "cpu" and not device.startswith("cuda")
+        ):
+            raise ValueError("device must be 'cpu' or a CUDA device such as 'cuda:0'")
+        if (
+            isinstance(max_prompt_chars, bool)
+            or not isinstance(max_prompt_chars, int)
+            or max_prompt_chars <= 0
+        ):
+            raise ValueError("max_prompt_chars must be a positive integer")
+        if (
+            isinstance(max_new_tokens_limit, bool)
+            or not isinstance(max_new_tokens_limit, int)
+            or max_new_tokens_limit <= 0
+        ):
+            raise ValueError("max_new_tokens_limit must be a positive integer")
+        if prompt_builder is not None and not callable(prompt_builder):
+            raise TypeError("prompt_builder must be callable")
+        if prompt_builder is not None and not _valid_sha256(prompt_builder_sha256):
+            raise ValueError(
+                "A custom prompt_builder requires prompt_builder_sha256 to pin its application code"
+            )
+        if prompt_builder is None and prompt_builder_sha256 is not None:
+            raise ValueError("prompt_builder_sha256 requires a custom prompt_builder")
+        defaults = dict(generation_defaults or {})
+        try:
+            canonical_defaults = json.loads(_canonical(defaults).decode("utf-8"))
+            cls._generation_config(canonical_defaults, {}, max_new_tokens_limit)
+        except (TypeError, ValueError, TransformersBackendError) as exc:
+            raise ValueError("generation_defaults must be valid canonical generation settings") from exc
+        return {
+            "backend": "transformers-local-causal-lm-v1",
+            "device": device,
+            "max_prompt_chars": max_prompt_chars,
+            "max_new_tokens_limit": max_new_tokens_limit,
+            "generation_defaults": canonical_defaults,
+            "prompt_builder_sha256": (
+                prompt_builder_sha256.lower() if prompt_builder_sha256 is not None else None
+            ),
+        }
+
+    @staticmethod
+    def execution_profile_digest(profile: Mapping[str, Any]) -> str:
+        return hashlib.sha256(_canonical(dict(profile))).hexdigest()
+
     def __init__(
         self,
         manifest: LocalTransformersManifest,
@@ -734,16 +790,22 @@ class TransformersCausalLMBackend:
             self._generation_config(defaults, {}, max_new_tokens_limit)
         except (TypeError, ValueError, TransformersBackendError) as exc:
             raise ValueError("generation_defaults must be valid canonical generation settings") from exc
+        self._execution_profile = self.build_execution_profile(
+            device=device,
+            max_prompt_chars=max_prompt_chars,
+            generation_defaults=generation_defaults,
+            max_new_tokens_limit=max_new_tokens_limit,
+            prompt_builder=prompt_builder,
+            prompt_builder_sha256=prompt_builder_sha256,
+        )
         self.manifest = manifest
         self.device = device
         self.max_prompt_chars = max_prompt_chars
         self.max_new_tokens_limit = max_new_tokens_limit
         self.tokenizer_backend = tokenizer_backend
-        self.generation_defaults = defaults
+        self.generation_defaults = dict(self._execution_profile["generation_defaults"])
         self.prompt_builder = prompt_builder
-        self.prompt_builder_sha256 = (
-            prompt_builder_sha256.lower() if prompt_builder_sha256 is not None else None
-        )
+        self.prompt_builder_sha256 = self._execution_profile["prompt_builder_sha256"]
         self._lock = threading.RLock()
         self._model: Any = None
         self._tokenizer: Any = None
@@ -751,17 +813,10 @@ class TransformersCausalLMBackend:
         self._stopping_criteria_type: Any = None
 
     def execution_profile(self) -> dict[str, Any]:
-        return {
-            "backend": "transformers-local-causal-lm-v1",
-            "device": self.device,
-            "max_prompt_chars": self.max_prompt_chars,
-            "max_new_tokens_limit": self.max_new_tokens_limit,
-            "generation_defaults": dict(self.generation_defaults),
-            "prompt_builder_sha256": self.prompt_builder_sha256,
-        }
+        return json.loads(_canonical(self._execution_profile).decode("utf-8"))
 
     def execution_profile_sha256(self) -> str:
-        return hashlib.sha256(_canonical(self.execution_profile())).hexdigest()
+        return self.execution_profile_digest(self._execution_profile)
 
     def validate_contract(self, contract: ModelContract) -> None:
         self.manifest.validate_contract(contract)
