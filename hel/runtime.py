@@ -1813,15 +1813,15 @@ class HELRuntime:
                 prompt_builder=prompt_builder,
             )
             backend.validate_contract(contract)
-            if tokenizer_needs_registration:
-                self.register_tokenizer(
-                    contract.tokenizer_id,
-                    contract.tokenizer_version,
-                    tokenizer_backend,
-                    vocab_size=manifest.tokenizer_vocab_size,
-                    artifact_sha256=manifest.tokenizer_artifact_sha256,
-                )
             try:
+                if tokenizer_needs_registration:
+                    self.register_tokenizer(
+                        contract.tokenizer_id,
+                        contract.tokenizer_version,
+                        tokenizer_backend,
+                        vocab_size=manifest.tokenizer_vocab_size,
+                        artifact_sha256=manifest.tokenizer_artifact_sha256,
+                    )
                 return self.bind_model(
                     graph,
                     contract,
@@ -2009,15 +2009,15 @@ class HELRuntime:
                 prompt_builder=prompt_builder,
             )
             backend.validate_contract(pinned_contract)
-            if tokenizer_needs_registration:
-                self.register_tokenizer(
-                    contract.tokenizer_id,
-                    contract.tokenizer_version,
-                    tokenizer_backend,
-                    vocab_size=manifest.tokenizer_vocab_size,
-                    artifact_sha256=manifest.tokenizer_artifact_sha256,
-                )
             try:
+                if tokenizer_needs_registration:
+                    self.register_tokenizer(
+                        contract.tokenizer_id,
+                        contract.tokenizer_version,
+                        tokenizer_backend,
+                        vocab_size=manifest.tokenizer_vocab_size,
+                        artifact_sha256=manifest.tokenizer_artifact_sha256,
+                    )
                 self.register_executor(executor_id, backend)
                 self.modality_adapters.freeze(
                     contract.input_modalities,
