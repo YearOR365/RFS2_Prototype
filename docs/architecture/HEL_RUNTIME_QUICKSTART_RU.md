@@ -220,6 +220,7 @@ runtime.bind_local_transformers_model(
     executor_id="hel.transformers.local.v1",
     node_id="model.executor.v1",
     device="cpu",
+    max_new_tokens_limit=1024,
     resources={"estimated_memory_bytes": 16 * 1024**3},
 )
 ~~~
@@ -652,6 +653,8 @@ runtime.close()
 `HELRuntime` создаёт полный checkpoint после каждого изменения через публичные runtime-методы и после завершения запроса (включая failure-ledger/KV-cache mutations внутри backend). `save_persistent_state()` создаёт checkpoint вручную. `close()` прекращает принимать новые запросы, дожидается завершения уже запущенных HELService requests, создаёт финальный checkpoint и затем закрывает archive readers/blob providers. Рабочую память по умолчанию не сериализует; передайте include_working_memory=True только когда это осознанно нужно. При старте восстанавливаются каталоги и active serving generation. KV-cache payloads остаются внешними объектами, доступными через blob data_ref. Serving/KV request leases процесс-локальны, не сохраняются и не восстанавливаются после перезапуска: старые запросы не продолжаются автоматически. При ошибке создания checkpoint runtime переходит в fail-closed состояние; в работе остаётся последний committed checkpoint, и runtime нужно перезапустить. Не вызывайте методы внутренних каталогов в обход `HELRuntime`; для внешних KV-cache maintenance operations после изменений вызывайте `runtime.save_persistent_state()`. Для multi-process/multi-host deployments по-прежнему требуются внешний durable coordinator, CAS/fencing epochs, cross-host lease renewal, crash recovery и persistent object store.
 
 Checkpoint сохраняет метаданные и references, но не сериализует Python callbacks: после каждого старта приложение должно заново зарегистрировать model/agent executors, tokenizer backends, modality handlers, trainers и evaluators, а также передать прежние allowlisted archive/graph/blob roots. Runtime проверяет существование executor/provider bindings перед активацией и при dispatch.
+
+Для этого примера deployment environment должен содержать PyTorch, Transformers, Accelerate и Safetensors совместимых версий; optional integration не устанавливает эти зависимости автоматически.
 
 Этот runtime не поставляет фактические веса модели, tokenizer vocabulary, CUDA kernels, multimodal encoders/decoders, learned MoE gate или готовый trainer. Он задаёт единые контракты хранения, маршрутизации, безопасного исполнения, памяти, кандидатов агентов и serving. Модельный backend, тренировка и evaluation jobs остаются подключаемыми trusted integrations.
 
