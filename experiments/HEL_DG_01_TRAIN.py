@@ -248,26 +248,62 @@ def main() -> None:
             }
 
             for language in LANGUAGES:
-                for source_id, source_sha, text in iter_source_documents(
-                    data_dir, manifest, language, "train"
+                train_info = manifest["languages"][language]["train"]
+                language_doc_total = len(train_info.get("source_files", []))
+                for language_doc_index, (source_id, source_sha, text) in enumerate(
+                    iter_source_documents(data_dir, manifest, language, "train"),
+                    start=1,
                 ):
+                    document_started = time.perf_counter()
+                    document_bytes = len(text.encode("utf-8"))
+                    print(
+                        f"document_start epoch={epoch} lang={language} "
+                        f"document={language_doc_index}/{language_doc_total} "
+                        f"bytes={document_bytes} source={source_id[:120]}",
+                        flush=True,
+                    )
+
+                    def report_ingest_progress(event: dict[str, Any]) -> None:
+                        event_name = event.get("event", "progress")
+                        if event_name == "document_started":
+                            return
+                        if event_name == "paragraph_started":
+                            print(
+                                f"document_progress lang={language} "
+                                f"paragraph={event['paragraph']} "
+                                f"sentences={event['sentences_completed']}",
+                                flush=True,
+                            )
+                        elif event_name == "sentence_progress":
+                            print(
+                                f"document_progress lang={language} "
+                                f"paragraph={event['paragraph']} "
+                                f"sentences={event['sentences_completed']} "
+                                f"surfaces={event['surface_occurrences']} "
+                                f"composite_units={event['composite_units']}",
+                                flush=True,
+                            )
+
                     result = model.ingest_document(
                         language=language,
                         source_id=source_id,
                         source_sha256=source_sha,
                         text=text,
                         epoch=epoch,
+                        progress_callback=report_ingest_progress,
                     )
                     doc_count += 1
                     for key in totals:
                         totals[key] += result[key]
-                    if doc_count % 25 == 0:
-                        print(
-                            f"epoch={epoch} documents={doc_count} "
-                            f"sentences={totals['sentences']} "
-                            f"surfaces={totals['surface_occurrences']}",
-                            flush=True,
-                        )
+                    print(
+                        f"document_complete epoch={epoch} lang={language} "
+                        f"document={language_doc_index}/{language_doc_total} "
+                        f"sentences={result['sentences']} "
+                        f"surfaces={result['surface_occurrences']} "
+                        f"elapsed={time.perf_counter() - document_started:.1f}s "
+                        f"total_documents={doc_count}",
+                        flush=True,
+                    )
 
             new_composites = model.promote_composites(epoch=epoch)
             model.set_meta("active_epoch", epoch)
