@@ -68,26 +68,29 @@ def _canonical_runtime_json(value: Any) -> bytes:
     ).encode("utf-8")
 
 
-def _fsync_runtime_directory(path: Path) -> None:
+def _fsync_runtime_directory(path: Path) -> bool:
+    """Return whether directory-entry durability was confirmed."""
     if os.name == "nt" or not hasattr(os, "O_DIRECTORY"):
-        return
+        return False
     try:
         directory_fd = os.open(str(path), os.O_DIRECTORY | os.O_RDONLY)
     except OSError as exc:
         if exc.errno in {errno.EINVAL, errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", errno.ENOTSUP)}:
-            return
+            return False
         raise
     try:
         os.fsync(directory_fd)
     except OSError as exc:
-        if exc.errno not in {
+        if exc.errno in {
             errno.EINVAL,
             errno.ENOTSUP,
             getattr(errno, "EOPNOTSUPP", errno.ENOTSUP),
         }:
-            raise
+            return False
+        raise
     finally:
         os.close(directory_fd)
+    return True
 
 
 class _RuntimeManifestPublishError(RuntimeError):
@@ -106,7 +109,7 @@ def _atomic_runtime_write(path: Path, payload: bytes) -> dict[str, Any]:
             os.fsync(stream.fileno())
         os.replace(temporary, path)
         try:
-            _fsync_runtime_directory(path.parent)
+            directory_fsynced = _fsync_runtime_directory(path.parent)
         except OSError as exc:
             raise _RuntimeManifestPublishError(
                 "Runtime manifest was replaced but parent-directory durability is uncertain"
@@ -122,6 +125,7 @@ def _atomic_runtime_write(path: Path, payload: bytes) -> dict[str, Any]:
         "path": str(path),
         "bytes": len(payload),
         "sha256": hashlib.sha256(payload).hexdigest(),
+        "directory_fsynced": directory_fsynced,
     }
 
 
@@ -713,9 +717,9 @@ class HELRuntime:
                 filename: hashlib.sha256((staging_dir / filename).read_bytes()).hexdigest()
                 for filename in _RUNTIME_STATE_FILES
             }
-            _fsync_runtime_directory(staging_dir)
+            staging_directory_fsynced = _fsync_runtime_directory(staging_dir)
             os.replace(staging_dir, final_dir)
-            _fsync_runtime_directory(checkpoints_dir)
+            checkpoints_directory_fsynced = _fsync_runtime_directory(checkpoints_dir)
 
             manifest_body = {
                 "format": _RUNTIME_STATE_FORMAT,
@@ -748,9 +752,23 @@ class HELRuntime:
             self._state_source_dir = final_dir
             self._loaded_checkpoint = manifest_body
 
-            # Retain the active and immediately previous committed checkpoint.
-            # Older snapshots and abandoned stages are best-effort garbage.
+            # Only garbage-collect old snapshots when both the new snapshot
+            # directory and the manifest directory entry have confirmed fsync.
+            # On Windows or filesystems without directory fsync, retaining old
+            # checkpoints is safer than risking a dangling last-good manifest.
+            garbage_collection_safe = (
+                staging_directory_fsynced
+                and checkpoints_directory_fsynced
+                and bool(manifest_result.get("directory_fsynced"))
+            )
             retained = {f"checkpoint-{checkpoint_id}"}
+            if not garbage_collection_safe:
+                retained.add(
+                    f"checkpoint-{previous_checkpoint_id}"
+                    if isinstance(previous_checkpoint_id, str)
+                    and len(previous_checkpoint_id) == 32
+                    else ""
+                )
             if (
                 isinstance(previous_checkpoint_id, str)
                 and len(previous_checkpoint_id) == 32
@@ -758,11 +776,12 @@ class HELRuntime:
             ):
                 retained.add(f"checkpoint-{previous_checkpoint_id}")
             try:
-                for child in checkpoints_dir.iterdir():
-                    if child.name.startswith(".staging-"):
-                        shutil.rmtree(child, ignore_errors=True)
-                    elif child.name.startswith("checkpoint-") and child.name not in retained:
-                        shutil.rmtree(child, ignore_errors=True)
+                if garbage_collection_safe:
+                    for child in checkpoints_dir.iterdir():
+                        if child.name.startswith(".staging-"):
+                            shutil.rmtree(child, ignore_errors=True)
+                        elif child.name.startswith("checkpoint-") and child.name not in retained:
+                            shutil.rmtree(child, ignore_errors=True)
             except OSError:
                 # Checkpoint GC is best effort. It must not invalidate a commit
                 # whose manifest has already been atomically published.
@@ -786,6 +805,10 @@ class HELRuntime:
                 "manifest": manifest_result,
                 "files": save_results,
                 "file_sha256": file_hashes,
+                "garbage_collection": (
+                    "completed" if garbage_collection_safe
+                    else "deferred_directory_fsync_unavailable"
+                ),
             }
         except Exception:
             if staging_dir.exists():
