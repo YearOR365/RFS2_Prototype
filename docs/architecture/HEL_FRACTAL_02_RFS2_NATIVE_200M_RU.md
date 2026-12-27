@@ -159,6 +159,12 @@ experiments/hel_fractal_01/data
 $Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
 Set-Location $Repo
 & .\experiments\HEL_FRACTAL_02_200M_RUN_GTX1650.ps1 -Steps 50000
+
+Для продолжения обучения из последнего checkpoint:
+
+~~~powershell
+& .\experiments\HEL_FRACTAL_02_200M_RUN_GTX1650.ps1 -Steps 100000 -Resume experiments\hel_fractal_02\checkpoints\latest.rfs2
+~~~
 ~~~
 
 Лог обучения: experiments\hel_fractal_02\training.log. Checkpoints: experiments\hel_fractal_02\checkpoints\latest.rfs2 и best.rfs2.
@@ -166,6 +172,7 @@ Set-Location $Repo
 Для генерации после создания checkpoint:
 
 ~~~powershell
+$Python = Join-Path $Repo ".venv-hel311\Scripts\python.exe"
 & $Python -m experiments.HEL_FRACTAL_02_200M_GENERATE --checkpoint experiments\hel_fractal_02\checkpoints\best.rfs2 --prompt "Начало текста" --max-new-bytes 256 --device auto --save-bytes experiments\hel_fractal_02\generation.bin --save-text experiments\hel_fractal_02\generation.txt
 ~~~
 
