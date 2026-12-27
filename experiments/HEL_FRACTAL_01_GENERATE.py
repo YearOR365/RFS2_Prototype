@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import torch
@@ -24,6 +25,11 @@ def main() -> None:
         "--save-bytes",
         type=Path,
         help="Optionally save the generated continuation as raw bytes for inspection.",
+    )
+    parser.add_argument(
+        "--save-text",
+        type=Path,
+        help="Save the decoded generated continuation as UTF-8 text.",
     )
     parser.add_argument("--max-new-bytes", type=int, default=128)
     parser.add_argument("--temperature", type=float, default=0.8)
@@ -103,10 +109,17 @@ def main() -> None:
                 f"({exc.reason})"
             )
 
-    print(output.decode("utf-8", errors="replace"))
+    generated_text = generated_bytes.decode("utf-8", errors="replace")
+    if args.save_text is not None:
+        args.save_text.parent.mkdir(parents=True, exist_ok=True)
+        args.save_text.write_text(generated_text, encoding="utf-8")
+        print(f"[Saved UTF-8 continuation: {args.save_text.resolve()}]")
+
+    # JSON escaping keeps console output ASCII-safe on Windows CP1251 terminals.
+    print(f"[Continuation JSON-escaped]: {json.dumps(generated_text, ensure_ascii=True)}")
     training_state = metadata.get("training_state", {})
     print(
-        f"\n[HEL Fractal | checkpoint step={training_state.get('step', 'unknown')} "
+        f"[HEL Fractal | checkpoint step={training_state.get('step', 'unknown')} "
         f"| device={device} | generated_bytes={len(generated_bytes)} "
         f"| generated_utf8={utf8_status}]"
     )
