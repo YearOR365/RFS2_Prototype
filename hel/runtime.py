@@ -1,6 +1,7 @@
 """Unified HEL application runtime wiring all RFS2/HEL subsystems."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -68,18 +69,29 @@ def _canonical_runtime_json(value: Any) -> bytes:
 
 
 def _fsync_runtime_directory(path: Path) -> None:
+    if os.name == "nt" or not hasattr(os, "O_DIRECTORY"):
+        return
     try:
-        directory_fd = os.open(
-            str(path),
-            getattr(os, "O_DIRECTORY", 0) | os.O_RDONLY,
-        )
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
-    except OSError:
-        # Directory fsync is unavailable on some supported filesystems/OSes.
-        pass
+        directory_fd = os.open(str(path), os.O_DIRECTORY | os.O_RDONLY)
+    except OSError as exc:
+        if exc.errno in {errno.EINVAL, errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", errno.ENOTSUP)}:
+            return
+        raise
+    try:
+        os.fsync(directory_fd)
+    except OSError as exc:
+        if exc.errno not in {
+            errno.EINVAL,
+            errno.ENOTSUP,
+            getattr(errno, "EOPNOTSUPP", errno.ENOTSUP),
+        }:
+            raise
+    finally:
+        os.close(directory_fd)
+
+
+class _RuntimeManifestPublishError(RuntimeError):
+    """The manifest rename happened, but its parent directory could not be synced."""
 
 
 def _atomic_runtime_write(path: Path, payload: bytes) -> dict[str, Any]:
@@ -93,7 +105,12 @@ def _atomic_runtime_write(path: Path, payload: bytes) -> dict[str, Any]:
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
-        _fsync_runtime_directory(path.parent)
+        try:
+            _fsync_runtime_directory(path.parent)
+        except OSError as exc:
+            raise _RuntimeManifestPublishError(
+                "Runtime manifest was replaced but parent-directory durability is uncertain"
+            ) from exc
     except Exception:
         try:
             os.unlink(temporary)
@@ -114,6 +131,10 @@ def _resolve_runtime_state_source(state_dir: Path) -> tuple[Path, dict[str, Any]
         # One-time compatibility path for state directories created before
         # checkpoint manifests were introduced.
         return state_dir, None
+    try:
+        manifest_path.resolve().relative_to(state_dir.resolve())
+    except ValueError as exc:
+        raise RuntimeError("HEL runtime manifest path escapes state_dir") from exc
     if manifest_path.stat().st_size > _RUNTIME_STATE_MAX_MANIFEST_BYTES:
         raise RuntimeError("HEL runtime state manifest exceeds 1 MiB")
     try:
@@ -687,10 +708,18 @@ class HELRuntime:
                     _canonical_runtime_json(manifest_body)
                 ).hexdigest(),
             }
-            manifest_result = _atomic_runtime_write(
-                self.state_dir / "runtime_state.json",
-                _canonical_runtime_json(manifest_payload),
-            )
+            try:
+                manifest_result = _atomic_runtime_write(
+                    self.state_dir / "runtime_state.json",
+                    _canonical_runtime_json(manifest_payload),
+                )
+            except _RuntimeManifestPublishError:
+                # The atomic rename already occurred. Preserve the referenced
+                # checkpoint; fail closed because crash durability is uncertain.
+                committed = True
+                self._state_source_dir = final_dir
+                self._loaded_checkpoint = manifest_body
+                raise
             committed = True
             self._state_source_dir = final_dir
             self._loaded_checkpoint = manifest_body
