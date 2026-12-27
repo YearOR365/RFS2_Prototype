@@ -1,0 +1,25 @@
+{
+  "model": {
+    "context_bytes": 128,
+    "width": 128,
+    "field_count": 30
+  },
+  "training": {
+    "device": "auto",
+    "seed": 42,
+    "batch_size": 1,
+    "steps": 20000,
+    "learning_rate": 0.002,
+    "base_operator_lr_scale": 0.25,
+    "residual_lr_scale": 0.25,
+    "residual_l2": 0.00001,
+    "scale_coupling": 0.0005,
+    "max_grad_norm": 1,
+    "eval_interval": 2000,
+    "eval_batches": 4,
+    "save_interval": 5000,
+    "progress_interval": 10,
+    "gpu_data_limit_mb": 128,
+    "output_dir": "experiments/hel_fractal_02_200m/checkpoints_run01"
+  }
+}
