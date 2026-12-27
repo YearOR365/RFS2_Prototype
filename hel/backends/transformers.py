@@ -713,10 +713,15 @@ class TransformersCausalLMBackend:
         prompt_builder: Callable[[ModelContract, Mapping[str, Any]], str] | None,
         prompt_builder_sha256: str | None,
     ) -> dict[str, Any]:
-        if not isinstance(device, str) or (
-            device != "cpu" and not device.startswith("cuda")
+        if not isinstance(device, str) or not (
+            device == "cpu"
+            or device == "cuda"
+            or (
+                device.startswith("cuda:")
+                and device[5:].isdigit()
+            )
         ):
-            raise ValueError("device must be 'cpu' or a CUDA device such as 'cuda:0'")
+            raise ValueError("device must be 'cpu', 'cuda' or a CUDA device such as 'cuda:0'")
         if (
             isinstance(max_prompt_chars, bool)
             or not isinstance(max_prompt_chars, int)
@@ -819,7 +824,14 @@ class TransformersCausalLMBackend:
         return self.execution_profile_digest(self._execution_profile)
 
     def validate_contract(self, contract: ModelContract) -> None:
+        contract.validate()
         self.manifest.validate_contract(contract)
+        if contract.compute_dtype.upper() not in {"F16", "BF16", "F32"}:
+            raise TransformersBackendError(
+                f"Unsupported Transformers compute dtype: {contract.compute_dtype}"
+            )
+        if self.device.startswith("cuda:") and not self.device[5:].isdigit():
+            raise TransformersBackendError("CUDA device index must be a non-negative integer")
 
     def _load(self, contract: ModelContract) -> tuple[Any, Any, Any]:
         self.manifest.validate_contract(contract)
