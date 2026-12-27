@@ -499,8 +499,13 @@ class ComputeGraphRuntime:
         data_ref: Mapping[str, Any],
         *,
         ref_id: str = "external-data-ref",
+        context: ExecutionContext | None = None,
     ) -> Any:
-        return self.data_providers.read_ref(data_ref, ref_id=ref_id)
+        return self.data_providers.read_ref(
+            data_ref,
+            context=context,
+            ref_id=ref_id,
+        )
 
     def execute(
         self,
