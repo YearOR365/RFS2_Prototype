@@ -253,7 +253,7 @@ def main() -> None:
 
     actual_parameters = model.parameter_count()
     expected_parameters = model.expected_parameter_count()
-    if actual_parameters != 200_059_551 or actual_parameters != expected_parameters:
+    if actual_parameters != 200_059_935 or actual_parameters != expected_parameters:
         raise RuntimeError(
             f"Parameter calibration mismatch: actual={actual_parameters:,}; "
             f"expected={expected_parameters:,}"
