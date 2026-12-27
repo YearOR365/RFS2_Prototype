@@ -1503,6 +1503,7 @@ class HELRuntime:
                 raise TypeError("manifest must be a LocalTransformersManifest")
             manifest.validate_contract(contract)
 
+            tokenizer_backend = None
             if self.tokenizers.contains(contract.tokenizer_id, contract.tokenizer_version):
                 descriptor = self.tokenizers.get(
                     contract.tokenizer_id,
@@ -1515,6 +1516,8 @@ class HELRuntime:
                     raise RuntimeError(
                         "Registered tokenizer does not match the local Transformers artifact manifest"
                     )
+                if isinstance(descriptor.backend, TransformersTokenizerBackend):
+                    tokenizer_backend = descriptor.backend
             else:
                 tokenizer_backend = TransformersTokenizerBackend(manifest)
                 self.register_tokenizer(
@@ -1531,6 +1534,7 @@ class HELRuntime:
                 max_prompt_chars=max_prompt_chars,
                 generation_defaults=generation_defaults,
                 max_new_tokens_limit=max_new_tokens_limit,
+                tokenizer_backend=tokenizer_backend,
                 prompt_builder=prompt_builder,
             )
             try:
