@@ -117,7 +117,9 @@ def iter_row_blocks(
     pending = bytearray()
     total_bytes = 0
     start_row = 0
-    buffer_reservation = target_bytes * 2
+    # pending bytearray, yielded immutable row-block copy, and the current
+    # provider block may coexist while a consumer processes the yielded block.
+    buffer_reservation = target_bytes * 3
     if context is not None:
         context.reserve(buffer_reservation)
     try:
@@ -239,16 +241,35 @@ def stream_linear(
             "CPU streaming output dtype must be a 1/2/4/8-byte real numeric dtype"
         )
 
-    vector_array = np.asarray(vector)
-    if vector_array.ndim != 1 or int(vector_array.shape[0]) != columns:
-        raise StreamingOperationError(
-            f"Vector shape must be ({columns},), got {tuple(vector_array.shape)}"
-        )
-    vector_float = vector_array.astype(np.float32, copy=False)
-    if context is not None and vector_float is not vector_array:
-        # Keep the converted vector charged for the remainder of this request;
-        # it may be reused by dependent operations or a later critic phase.
-        context.reserve_external_memory(int(vector_float.nbytes))
+    vector_materialized = not hasattr(vector, "nbytes")
+    vector_materialization_reservation = columns * 8 if vector_materialized else 0
+    if context is not None and vector_materialized:
+        # Reserve before np.asarray() materializes a list/other Python sequence.
+        context.reserve_external_memory(vector_materialization_reservation)
+    try:
+        vector_array = np.asarray(vector)
+        if vector_array.ndim != 1 or int(vector_array.shape[0]) != columns:
+            raise StreamingOperationError(
+                f"Vector shape must be ({columns},), got {tuple(vector_array.shape)}"
+            )
+        if vector_array.dtype.kind not in {"f", "i", "u"} or vector_array.dtype.itemsize not in {1, 2, 4, 8}:
+            raise StreamingOperationError(
+                "CPU streaming vector must use a real numeric dtype"
+            )
+        if context is not None and vector_materialized and vector_array.nbytes > vector_materialization_reservation:
+            context.reserve_external_memory(
+                int(vector_array.nbytes) - vector_materialization_reservation
+            )
+        needs_float_copy = vector_array.dtype != np.dtype(np.float32)
+        if context is not None and needs_float_copy:
+            context.reserve_external_memory(columns * np.dtype(np.float32).itemsize)
+        vector_float = vector_array.astype(np.float32, copy=False)
+    except Exception:
+        if context is not None and vector_materialized:
+            # Release the pre-reservation if conversion failed. If the measured
+            # array exceeded it, the extra charge is tracked separately below.
+            context.release_external_memory(vector_materialization_reservation)
+        raise
 
     output = None
     output_reserved = False
