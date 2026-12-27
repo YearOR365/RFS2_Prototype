@@ -193,20 +193,19 @@ class RFSRFDataView:
         iterator = iter(blocks)
         while True:
             if self.context is not None:
-                self.context.before_data_block_read()
-                self.context.reserve_external_memory(max_block_bytes)
+                self.context.check_deadline()
+                # Region assembly may hold a decoded leaf, intermediate arrays
+                # and the final provider block at the same time.
+                self.context.reserve_external_memory(max_block_bytes * 3)
             try:
                 block = next(iterator)
             except StopIteration:
                 if self.context is not None:
-                    self.context.release_external_memory(max_block_bytes)
-                    self.context.refund_empty_data_block_read()
+                    self.context.release_external_memory(max_block_bytes * 3)
                 break
             actual_size = len(block)
             if self.context is not None and actual_size < max_block_bytes:
-                self.context.release_external_memory(max_block_bytes - actual_size)
-            elif self.context is not None and actual_size > max_block_bytes:
-                self.context.reserve_external_memory(actual_size - max_block_bytes)
+                self.context.release_external_memory(max_block_bytes * 3 - actual_size)
             try:
                 digest.update(block)
                 total += actual_size
@@ -240,11 +239,20 @@ class RFSRFDataView:
             self.context.reserve_external_memory(reservation)
         try:
             if self.context is not None:
-                self.context.before_data_block_read()
+                self.context.check_deadline()
             if self.region is None:
-                value = self.reader.read_tensor(self.version, self.tensor_name)
+                value = self.reader.read_tensor(
+                    self.version,
+                    self.tensor_name,
+                    context=self.context,
+                )
             else:
-                value = self.reader.read_region(self.version, self.tensor_name, self.region)
+                value = self.reader.read_region(
+                    self.version,
+                    self.tensor_name,
+                    self.region,
+                    context=self.context,
+                )
             if self.expected_sha256 and hashlib.sha256(value.tobytes(order="C")).hexdigest() != self.expected_sha256:
                 raise DataProviderError(f"RFSRF data reference SHA-256 mismatch: {self.tensor_name}")
             if self.context is not None:
