@@ -71,11 +71,14 @@ def _reader_tensor_descriptor(reader: Any, tensor_name: str) -> dict[str, Any] |
     return None
 
 
-def _verify_reader_integrity(reader: Any) -> None:
+def _verify_reader_integrity(reader: Any, context: Any = None) -> None:
     for method_name in ("verify_integrity", "verify_all"):
         method = getattr(reader, method_name, None)
         if callable(method):
-            report = method()
+            if isinstance(reader, RFS2Reader) and method_name == "verify_integrity":
+                report = method(context=context)
+            else:
+                report = method()
             if report is False:
                 raise DataProviderError("RFS2 reader reported failed archive integrity")
             if isinstance(report, Mapping) and report.get("ok") is False:
@@ -447,21 +450,27 @@ class RFS2ArchiveDataProvider:
         self._lock = threading.RLock()
         self._entries: dict[str, _RFS2Entry] = {}
 
-    def _get_entry(self, uri: str) -> _RFS2Entry:
+    def _get_entry(self, uri: str, context: Any = None) -> _RFS2Entry:
         path = _resolve_archive_path(uri, self.allowed_roots, "RFS2ArchiveDataProvider")
         with self._lock:
             entry = self._entries.get(path)
             if entry is not None:
                 return entry
+            if context is not None:
+                context.check_deadline()
             reader = RFS2Reader(path)
-            _verify_reader_integrity(reader)
-            entry = _RFS2Entry(reader=reader, lock=threading.RLock())
-            self._entries[path] = entry
-            return entry
+            try:
+                _verify_reader_integrity(reader, context)
+                entry = _RFS2Entry(reader=reader, lock=threading.RLock())
+                self._entries[path] = entry
+                return entry
+            except Exception:
+                reader.close()
+                raise
 
     def read(self, node: GraphNode, context: Any = None) -> RFS2TensorView:
         spec = node.spec
-        entry = self._get_entry(str(spec["uri"]))
+        entry = self._get_entry(str(spec["uri"]), context)
         tensor_name = str(spec["key"])
         descriptor = _reader_tensor_descriptor(entry.reader, tensor_name)
         if descriptor is None:
@@ -707,8 +716,13 @@ class RFS2FamilyXORDataProvider:
     """Lazy provider for the existing RFS2-FAMILY-XOR archive format."""
 
     @staticmethod
-    def _validate_family_metadata(entry: _RFS2Entry) -> None:
+    def _validate_family_metadata(
+        entry: _RFS2Entry,
+        context: Any = None,
+    ) -> None:
         with entry.lock:
+            if context is not None:
+                context.check_deadline()
             if entry.family_metadata_validated:
                 return
             model = entry.reader.manifest.get("model", {})
@@ -743,6 +757,8 @@ class RFS2FamilyXORDataProvider:
             physical_names: set[str] = set()
             expected_physical: set[str] = set()
             for pair in pairs:
+                if context is not None:
+                    context.check_deadline()
                 if not isinstance(pair, Mapping):
                     raise DataProviderError("RFS2 Family tensor pair must be an object")
                 logical_name = pair.get("logical_name")
@@ -837,22 +853,28 @@ class RFS2FamilyXORDataProvider:
         self._lock = threading.RLock()
         self._entries: dict[str, _RFS2Entry] = {}
 
-    def _get_entry(self, uri: str) -> _RFS2Entry:
+    def _get_entry(self, uri: str, context: Any = None) -> _RFS2Entry:
         path = _resolve_archive_path(uri, self.allowed_roots, "RFS2FamilyXORDataProvider")
         with self._lock:
             entry = self._entries.get(path)
             if entry is not None:
                 return entry
+            if context is not None:
+                context.check_deadline()
             reader = RFS2Reader(path)
-            _verify_reader_integrity(reader)
-            entry = _RFS2Entry(reader=reader, lock=threading.RLock())
-            self._entries[path] = entry
-            return entry
+            try:
+                _verify_reader_integrity(reader, context)
+                entry = _RFS2Entry(reader=reader, lock=threading.RLock())
+                self._entries[path] = entry
+                return entry
+            except Exception:
+                reader.close()
+                raise
 
     def read(self, node: GraphNode, context: Any = None) -> RFS2FamilyXORView:
         spec = node.spec
-        entry = self._get_entry(str(spec["uri"]))
-        self._validate_family_metadata(entry)
+        entry = self._get_entry(str(spec["uri"]), context)
+        self._validate_family_metadata(entry, context)
         model = entry.reader.manifest.get("model", {})
         logical_name = str(spec["key"])
         pairs = model["tensor_pairs"]
