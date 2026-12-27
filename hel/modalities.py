@@ -109,12 +109,9 @@ class ModalityAdapterRegistry:
 
     @property
     def frozen(self) -> bool:
+        """Whether the whole registry is globally frozen (legacy semantics)."""
         with self._lock:
-            return (
-                self._freeze_all
-                or bool(self._frozen_inputs)
-                or bool(self._frozen_outputs)
-            )
+            return self._freeze_all
 
     def frozen_modalities(self) -> dict[str, Any]:
         with self._lock:
