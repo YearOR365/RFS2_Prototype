@@ -56,6 +56,8 @@ executor_id — идентификатор реализации, заранее 
 | HANDOFF_TO | compute → compute | Передача управления |
 | ROUTES_TO | router → agent/expert | Узел является кандидатом конкретного router |
 
+Для control edge направление читается как «source зависит от target»: при выполнении source runtime сначала исполняет его control-зависимости из исходящих рёбер. Поэтому если reader должен увидеть результат writer, создавайте `graph.add_edge("DEPENDS_ON", reader_node_id, writer_node_id)` — потребитель зависит от производителя, а не наоборот. Само совпадение READS и WRITES data refs не создаёт причинно-следственную зависимость.
+
 WRITES/PRODUCES допустимы только для data reference с writable=True. Исполнитель обязан вернуть ExecutionProduct с явным словарём записей по node ID; незаявленные записи запрещаются.
 
 Для control edges и ROUTES_TO проверяется отсутствие циклов. Для связей происхождения данных проверяется отдельный DAG. Тем самым циклы в вычислительном управлении и циклы lineage не смешиваются.
