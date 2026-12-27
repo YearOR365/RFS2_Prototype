@@ -381,6 +381,7 @@ class HELRuntime:
                 record.revision,
             )
             self._validate_graph_agent_references(graph)
+            self._validate_graph_data_provider_bindings(graph)
             graph_cache[(record.family_id, record.revision)] = graph
 
         runnable_generation_states = {
@@ -529,6 +530,9 @@ class HELRuntime:
                             f"Router aggregation executor is not registered: {node.node_id} -> {aggregation_id}"
                         )
 
+        self._validate_graph_data_provider_bindings(graph)
+
+    def _validate_graph_data_provider_bindings(self, graph: FamilyGraph) -> None:
         for edge in graph.edges:
             if edge.edge_type not in {"READS", "WRITES", "PRODUCES"}:
                 continue
