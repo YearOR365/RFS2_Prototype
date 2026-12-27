@@ -141,10 +141,6 @@ class ModalityAdapterRegistry:
                 raise ModalityError(
                     f"Input modality adapter is frozen after model binding: {modality}"
                 )
-            if self._freeze_all or modality in self._frozen_inputs:
-                raise ModalityError(
-                    f"Input modality adapter is frozen after model binding: {modality}"
-                )
             if modality in self._inputs and not replace:
                 raise ModalityError(f"Input adapter already registered for {modality}")
             self._inputs[modality] = (adapter_id, adapter)
@@ -162,10 +158,6 @@ class ModalityAdapterRegistry:
         if not isinstance(adapter_id, str) or not adapter_id.strip() or not callable(adapter):
             raise ModalityError("Output adapter id and callable are required")
         with self._lock:
-            if self._freeze_all or modality in self._frozen_outputs:
-                raise ModalityError(
-                    f"Output modality adapter is frozen after model binding: {modality}"
-                )
             if self._freeze_all or modality in self._frozen_outputs:
                 raise ModalityError(
                     f"Output modality adapter is frozen after model binding: {modality}"
