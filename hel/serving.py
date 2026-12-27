@@ -221,9 +221,12 @@ class HELServingRegistry:
             raise ServingError("Invalid serving generation catalog envelope")
         if hashlib.sha256(_canonical(dict(body))).hexdigest() != digest:
             raise ServingError("Serving generation catalog SHA-256 mismatch")
+        schema_version = body.get("schema_version")
         if (
             body.get("format") != _SERVING_CATALOG_FORMAT
-            or body.get("schema_version") != _SERVING_CATALOG_SCHEMA_VERSION
+            or isinstance(schema_version, bool)
+            or not isinstance(schema_version, int)
+            or schema_version != _SERVING_CATALOG_SCHEMA_VERSION
         ):
             raise ServingError("Unsupported serving generation catalog schema")
         raw_generations = body.get("generations")
@@ -286,8 +289,8 @@ class HELServingRegistry:
             activated_at = self._validate_timestamp(
                 raw.get("activated_at"), "activated_at", optional=True
             )
-            if status == "active" and activated_at is None:
-                raise ServingError("Active serving generation must have activated_at")
+            if status in {"active", "draining", "retired"} and activated_at is None:
+                raise ServingError("Previously activated serving generations must have activated_at")
             generation = ServingGeneration(
                 generation_id=generation_id,
                 family_id=_text(raw.get("family_id"), "family_id", 128),
