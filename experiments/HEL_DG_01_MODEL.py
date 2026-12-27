@@ -741,7 +741,7 @@ class HELDynamicGraph:
 
     @staticmethod
     def _context_features(
-        ids: Sequence[int],
+        ids: Sequence[int | None],
         index: int,
         bos_domain_id: int | None,
         eos_domain_id: int | None,
@@ -755,16 +755,18 @@ class HELDynamicGraph:
         distance = 1
         length = len(ids)
         while distance < length:
-            if index - distance >= 0:
+            left_index = index - distance
+            if left_index >= 0 and ids[left_index] is not None:
                 role = "left" if distance == 1 else f"left@{distance}"
-                features.append((role, int(ids[index - distance])))
-            elif distance == 1 and bos_domain_id is not None:
+                features.append((role, int(ids[left_index])))
+            elif left_index < 0 and distance == 1 and bos_domain_id is not None:
                 features.append(("left", int(bos_domain_id)))
 
-            if index + distance < length:
+            right_index = index + distance
+            if right_index < length and ids[right_index] is not None:
                 role = "right" if distance == 1 else f"right@{distance}"
-                features.append((role, int(ids[index + distance])))
-            elif distance == 1 and eos_domain_id is not None:
+                features.append((role, int(ids[right_index])))
+            elif right_index >= length and distance == 1 and eos_domain_id is not None:
                 features.append(("right", int(eos_domain_id)))
 
             distance *= 2
@@ -1363,6 +1365,8 @@ class HELDynamicGraph:
         surface_id: int,
         context_features: Sequence[tuple[str, int]],
     ) -> tuple[int, int | None, float]:
+        if not context_features:
+            return surface_id, None, 0.0
         senses = self.connection.execute(
             "SELECT sense_id FROM senses WHERE surface_domain_id=? AND status='active'",
             (surface_id,),
@@ -1417,7 +1421,7 @@ class HELDynamicGraph:
                 known_total += 1
                 all_surface_ids.add(surface_id)
                 context_features = self._context_features(
-                    [item for item in surface_ids if item is not None],
+                    surface_ids,
                     index,
                     bos_id,
                     eos_id,
