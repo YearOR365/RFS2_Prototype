@@ -579,12 +579,14 @@ def main() -> None:
                 flush=True,
             )
 
-            improved = validation["mean"] < best_validation_loss
-            if improved:
-                best_validation_loss = validation["mean"]
-
-            should_save = (step + 1) % save_interval == 0 or improved or step + 1 == total_steps
+            # The full 200M FP32 state is ~798 MB. Only save at configured
+            # checkpoint intervals (and final step), not on every eval improvement.
+            should_save = (step + 1) % save_interval == 0 or step + 1 == total_steps
             if should_save:
+                improved = validation["mean"] < best_validation_loss
+                if improved:
+                    best_validation_loss = validation["mean"]
+
                 save_checkpoint(
                     output_dir / "latest.rfs2",
                     model,
@@ -611,9 +613,11 @@ def main() -> None:
                         device=device,
                     )
                 print(
-                    f"checkpoint saved | step={step + 1} | best={best_validation_loss:.4f}",
+                    f"checkpoint saved | step={step + 1} | "
+                    f"best_saved_validation={best_validation_loss:.4f}",
                     flush=True,
                 )
+
 
     elapsed = time.time() - started
     print(
