@@ -328,11 +328,13 @@ class HELRuntime:
     ) -> FamilyGraphRevision:
         with self._deployment_lock:
             self._ensure_open()
-            return self.family_graph_catalog.register_revision(
+            record = self.family_graph_catalog.register_revision(
                 graph,
                 uri,
                 provenance=provenance,
             )
+            self._commit_persistent_state()
+            return record
 
     def _validate_graph_agent_references(self, graph: FamilyGraph) -> None:
         required_gates = (
@@ -436,7 +438,7 @@ class HELRuntime:
             graph = self.family_graph_catalog.load_revision(family_id, revision)
             self._validate_graph_agent_references(graph)
             self._validate_graph_runtime_bindings(graph)
-            return self.family_graph_catalog.record_validation(
+            record = self.family_graph_catalog.record_validation(
                 family_id,
                 revision,
                 evidence_id=evidence_id,
@@ -445,6 +447,8 @@ class HELRuntime:
                 metrics=metrics,
                 notes=notes,
             )
+            self._commit_persistent_state()
+            return record
 
     def publish_graph_revision(
         self,
@@ -453,7 +457,9 @@ class HELRuntime:
     ) -> dict[str, Any]:
         with self._deployment_lock:
             self._ensure_open()
-            return self.family_graph_catalog.publish(family_id, revision)
+            result = self.family_graph_catalog.publish(family_id, revision)
+            self._commit_persistent_state()
+            return result
 
     def rollback_graph_revision(
         self,
@@ -462,7 +468,9 @@ class HELRuntime:
     ) -> dict[str, Any]:
         with self._deployment_lock:
             self._ensure_open()
-            return self.family_graph_catalog.rollback(family_id, revision)
+            result = self.family_graph_catalog.rollback(family_id, revision)
+            self._commit_persistent_state()
+            return result
 
     def load_graph_revision(self, family_id: str, revision: str) -> FamilyGraph:
         self._ensure_open()
@@ -495,20 +503,77 @@ class HELRuntime:
     def _save_persistent_state(self, *, include_working_memory: bool = False) -> dict[str, Any]:
         if self.state_dir is None:
             return {"persisted": False, "reason": "state_dir_not_configured"}
-        return {
-            "agents": self.agent_catalog.save(self.state_dir / "agents.json"),
-            "family_graphs": self.family_graph_catalog.to_dict(),
-            "memory": self.memory.save(
-                self.state_dir / "memory.json",
-                include_working=include_working_memory,
-            ),
-            "context": self.context_catalog.save(self.state_dir / "context.json"),
-            "improvement": self.improvement_planner.save(self.state_dir / "improvement.json"),
-            "serving_generations": self.serving_registry.save(
-                self.state_dir / "serving_generations.json"
-            ),
-            "kv_cache": self.kv_cache.save(self.state_dir / "kv_cache.json"),
-        }
+
+        checkpoints_dir = self.state_dir / "checkpoints"
+        checkpoints_dir.mkdir(parents=True, exist_ok=True)
+        checkpoint_id = uuid.uuid4().hex
+        staging_dir = Path(tempfile.mkdtemp(prefix=".staging-", dir=str(checkpoints_dir)))
+        final_dir = checkpoints_dir / f"checkpoint-{checkpoint_id}"
+        try:
+            save_results = {
+                "agents": self.agent_catalog.save(staging_dir / "agents.json"),
+                "family_graphs": self.family_graph_catalog.save(staging_dir / "family_graphs.json"),
+                "memory": self.memory.save(
+                    staging_dir / "memory.json",
+                    include_working=include_working_memory,
+                ),
+                "context": self.context_catalog.save(staging_dir / "context.json"),
+                "improvement": self.improvement_planner.save(staging_dir / "improvement.json"),
+                "serving_generations": self.serving_registry.save(
+                    staging_dir / "serving_generations.json"
+                ),
+                "kv_cache": self.kv_cache.save(staging_dir / "kv_cache.json"),
+            }
+            file_hashes = {
+                filename: hashlib.sha256((staging_dir / filename).read_bytes()).hexdigest()
+                for filename in _RUNTIME_STATE_FILES
+            }
+            os.replace(staging_dir, final_dir)
+
+            manifest_body = {
+                "format": _RUNTIME_STATE_FORMAT,
+                "schema_version": _RUNTIME_STATE_SCHEMA_VERSION,
+                "checkpoint_id": checkpoint_id,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "directory": f"checkpoints/checkpoint-{checkpoint_id}",
+                "files": file_hashes,
+            }
+            manifest_payload = {
+                "manifest": manifest_body,
+                "sha256": hashlib.sha256(
+                    _canonical_runtime_json(manifest_body)
+                ).hexdigest(),
+            }
+            manifest_result = _atomic_runtime_write(
+                self.state_dir / "runtime_state.json",
+                _canonical_runtime_json(manifest_payload),
+            )
+            self._state_source_dir = final_dir
+            self._loaded_checkpoint = manifest_body
+            return {
+                "persisted": True,
+                "checkpoint_id": checkpoint_id,
+                "directory": manifest_body["directory"],
+                "manifest": manifest_result,
+                "files": save_results,
+                "file_sha256": file_hashes,
+            }
+        except Exception:
+            if staging_dir.exists():
+                shutil.rmtree(staging_dir, ignore_errors=True)
+            raise
+
+    def _commit_persistent_state(self) -> dict[str, Any]:
+        if self.state_dir is None:
+            return {"persisted": False, "reason": "state_dir_not_configured"}
+        try:
+            return self._save_persistent_state()
+        except Exception as exc:
+            self._persistence_error = exc
+            raise RuntimeError(
+                "HEL runtime mutation was applied in memory but its atomic checkpoint failed; "
+                "the runtime is now fail-closed and must be restarted from the last committed checkpoint"
+            ) from exc
 
     def save_persistent_state(
         self,
@@ -569,12 +634,14 @@ class HELRuntime:
     ) -> Any:
         with self._deployment_lock:
             self._ensure_open()
-            return self.learning.create_candidate(
+            candidate = self.learning.create_candidate(
                 spec,
                 training_sources,
                 evaluation_sources=evaluation_sources,
                 quality_score_hint=quality_score_hint,
             )
+            self._commit_persistent_state()
+            return candidate
 
     def create_agent_candidate_from_proposal(
         self,
@@ -592,7 +659,7 @@ class HELRuntime:
     ) -> Any:
         with self._deployment_lock:
             self._ensure_open()
-            return self.improvement_planner.create_candidate(
+            candidate = self.improvement_planner.create_candidate(
                 self.learning,
                 proposal,
                 version=version,
@@ -605,11 +672,15 @@ class HELRuntime:
                 training_config=training_config,
                 resource_estimates=resource_estimates,
             )
+            self._commit_persistent_state()
+            return candidate
 
     def publish_agent_candidate(self, agent_id: str, version: str) -> dict[str, Any]:
         with self._deployment_lock:
             self._ensure_open()
-            return self.learning.publish_candidate(agent_id, version)
+            result = self.learning.publish_candidate(agent_id, version)
+            self._commit_persistent_state()
+            return result
 
     def route_policy_sha256(self, graph: FamilyGraph, route_policy_id: str) -> str:
         self._ensure_open()
@@ -629,20 +700,24 @@ class HELRuntime:
             self._ensure_open()
             generation = self.serving_registry.get_generation(generation_id)
             self._validate_serving_generation_inputs(generation)
-            return self.serving_registry.record_validation(
+            validated = self.serving_registry.record_validation(
                 generation_id,
                 evidence_id=evidence_id,
                 evaluator=evaluator,
                 gates=gates,
                 metrics=metrics,
             )
+            self._commit_persistent_state()
+            return validated
 
     def activate_serving_generation(self, generation_id: str) -> dict[str, Any]:
         with self._deployment_lock:
             self._ensure_open()
             generation = self.serving_registry.get_generation(generation_id)
             self._validate_serving_generation_inputs(generation)
-            return self.serving_registry.activate(generation_id)
+            result = self.serving_registry.activate(generation_id)
+            self._commit_persistent_state()
+            return result
 
     def rollback_serving_generation(self, generation_id: str) -> dict[str, Any]:
         with self._deployment_lock:
@@ -694,7 +769,7 @@ class HELRuntime:
                     agent_rollback_results[agent_id] = self.agent_catalog.rollback(agent_id, version)
 
             self._validate_serving_generation_inputs(generation)
-            persisted = self._save_persistent_state()
+            persisted = self._commit_persistent_state()
             return {
                 **result,
                 "family_graph_rollback": graph_result,
@@ -705,12 +780,16 @@ class HELRuntime:
     def add_context_segment(self, segment_id: str, **segment_fields: Any) -> Any:
         with self._deployment_lock:
             self._ensure_open()
-            return self.context_catalog.add(segment_id, **segment_fields)
+            segment = self.context_catalog.add(segment_id, **segment_fields)
+            self._commit_persistent_state()
+            return segment
 
     def add_memory_record(self, record_id: str, **record_fields: Any) -> Any:
         with self._deployment_lock:
             self._ensure_open()
-            return self.memory.add(record_id, **record_fields)
+            record = self.memory.add(record_id, **record_fields)
+            self._commit_persistent_state()
+            return record
 
     def promote_memory_record(
         self,
@@ -723,13 +802,15 @@ class HELRuntime:
     ) -> Any:
         with self._deployment_lock:
             self._ensure_open()
-            return self.memory.promote(
+            record = self.memory.promote(
                 source_record_id,
                 target_record_id,
                 target_kind=target_kind,
                 summary=summary,
                 additional_provenance=additional_provenance,
             )
+            self._commit_persistent_state()
+            return record
 
     def propose_skill_gap(
         self,
@@ -972,6 +1053,10 @@ class HELRuntime:
 
     def _ensure_open(self) -> None:
         with self._condition:
+            if self._persistence_error is not None:
+                raise RuntimeError(
+                    "HELRuntime is fail-closed after a persistence error; restart from the last committed checkpoint"
+                ) from self._persistence_error
             if self._closed or self._closing:
                 raise RuntimeError("HELRuntime is closing or closed")
 
