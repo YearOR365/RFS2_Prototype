@@ -411,6 +411,9 @@ def load_fractal_rfs2(
             raise ValueError("Fractal checkpoint has no model_config")
         config = HELFractalConfig(**config_data)
         model = HELFractalModel(config)
+        graph = metadata.get("representation_graph")
+        if graph != model.fractal_graph_manifest():
+            raise ValueError("Fractal graph manifest does not match the executable model schema")
 
         state: dict[str, torch.Tensor] = {}
         for parameter_name, current in model.state_dict().items():
