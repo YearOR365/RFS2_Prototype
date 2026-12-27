@@ -204,6 +204,10 @@ class ExecutionContext:
         self.budget_state.consume_data_read(self.budget.max_data_reads)
         self.data_read_count += 1
 
+    def before_data_block_read(self) -> None:
+        """Charge one physical archive/blob block read to the request budget."""
+        self.before_data_read()
+
     def before_data_write(self) -> None:
         self.check_deadline()
         assert self.budget_state is not None
