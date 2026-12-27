@@ -60,6 +60,8 @@ _RUNTIME_STATE_FILES = (
     "kv_cache.json",
 )
 _RUNTIME_STATE_MAX_MANIFEST_BYTES = 1024 * 1024
+_RUNTIME_STATE_MAX_FILE_BYTES = 64 * 1024 * 1024
+_RUNTIME_STATE_HASH_BLOCK_BYTES = 1024 * 1024
 
 
 def _canonical_runtime_json(value: Any) -> bytes:
@@ -146,6 +148,35 @@ def _atomic_runtime_write(path: Path, payload: bytes) -> dict[str, Any]:
         "sha256": hashlib.sha256(payload).hexdigest(),
         "directory_fsynced": directory_fsynced,
     }
+
+
+def _hash_runtime_state_file(path: Path) -> str:
+    """Hash one checkpoint catalog in bounded memory and enforce restore limits."""
+    if path.is_symlink() or not path.is_file():
+        raise RuntimeError(f"HEL runtime checkpoint file is not a regular file: {path.name}")
+    size = path.stat().st_size
+    if size > _RUNTIME_STATE_MAX_FILE_BYTES:
+        raise RuntimeError(
+            f"HEL runtime checkpoint file exceeds 64 MiB: {path.name}"
+        )
+    digest = hashlib.sha256()
+    total = 0
+    with path.open("rb") as stream:
+        while True:
+            block = stream.read(_RUNTIME_STATE_HASH_BLOCK_BYTES)
+            if not block:
+                break
+            total += len(block)
+            if total > _RUNTIME_STATE_MAX_FILE_BYTES:
+                raise RuntimeError(
+                    f"HEL runtime checkpoint file grew beyond 64 MiB: {path.name}"
+                )
+            digest.update(block)
+    if total != size:
+        raise RuntimeError(
+            f"HEL runtime checkpoint file changed while hashing: {path.name}"
+        )
+    return digest.hexdigest()
 
 
 def _resolve_runtime_manifest(
@@ -240,9 +271,7 @@ def _resolve_runtime_manifest(
             raise RuntimeError(f"Checkpoint file escapes snapshot directory: {filename}") from exc
         if not target.is_file():
             raise RuntimeError(f"HEL runtime checkpoint is missing {filename}")
-        if target.stat().st_size > 64 * 1024 * 1024:
-            raise RuntimeError(f"HEL runtime checkpoint file exceeds 64 MiB: {filename}")
-        if hashlib.sha256(target.read_bytes()).hexdigest() != expected_sha:
+        if _hash_runtime_state_file(target) != expected_sha:
             raise RuntimeError(f"HEL runtime checkpoint file SHA-256 mismatch: {filename}")
     return source, dict(body)
 
@@ -856,8 +885,10 @@ class HELRuntime:
                 ),
                 "kv_cache": self.kv_cache.save(staging_dir / "kv_cache.json"),
             }
+            # Hash in bounded blocks and reject anything restore would refuse.
+            # Do this before moving the snapshot or publishing either manifest.
             file_hashes = {
-                filename: hashlib.sha256((staging_dir / filename).read_bytes()).hexdigest()
+                filename: _hash_runtime_state_file(staging_dir / filename)
                 for filename in _RUNTIME_STATE_FILES
             }
             staging_directory_fsynced = _fsync_runtime_directory(staging_dir)
