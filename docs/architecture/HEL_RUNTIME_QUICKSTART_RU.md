@@ -161,7 +161,7 @@ graph_base.add_router_node(
 
 Этот путь использует готовые локальные веса в формате safetensors вместо ручного набора TensorBinding для каждого параметра. Он не загружает модель из сети и не исполняет удалённый Python custom code. Нужны зависимости приложения: PyTorch, Transformers, Accelerate и Safetensors. Manifest-файл строится по явному списку файлов: включите config.json, все safetensors shards (и index json для multi-shard модели), а также все файлы токенизатора, которые использует AutoTokenizer.
 
-Пример ниже заменяет вызов runtime.bind_model(...) выше. Выполните его после создания graph_base и до регистрации r0. При этом не добавляйте placeholder data ref weights.embed, если модельные веса используются непосредственно из локального HF каталога, а не как RFS2 tensor refs:
+Пример ниже заменяет вызов runtime.bind_model(...) выше. Выполните его после создания graph_base и до регистрации r0. В этом варианте также удалите/не создавайте предшествующий `graph_base.add_data_ref("weights.embed", ...)`: веса берутся из явно проверенного локального HF каталога, а не из RFS2 tensor refs.
 
 ~~~python
 from hel import (
@@ -269,7 +269,7 @@ graph_base.add_data_ref(
     provider="rfs2",
     uri="models/hel/projection.rfs2",
     key="model.projection.weight",
-    version="base",
+    version="archive",
     data_kind="tensor",
     dtype="F32",
     shape=[8192, 4096],
@@ -367,9 +367,9 @@ runtime.create_agent_candidate(
     evaluation_sources=held_out_sources_v2,
 )
 
-# Publish is deliberately a separate explicit operation.
-runtime.publish_agent_candidate("reasoning", "2")
+# Register the immutable executor before explicit publication.
 runtime.register_executor("hel.reasoning.v2", reasoning_handler_v2)
+runtime.publish_agent_candidate("reasoning", "2")
 
 graph_v2 = runtime.extend_graph_with_published_agent(
     graph,
