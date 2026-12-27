@@ -69,6 +69,7 @@ class ExecutionBudgetState:
         self.data_reads = 0
         self.data_writes = 0
         self.router_candidates = 0
+        self.trace_events = 0
         self.reserved_memory_bytes = 0
         self.peak_reserved_memory_bytes = 0
 
@@ -109,6 +110,11 @@ class ExecutionBudgetState:
             "Router candidate",
         )
 
+    def consume_trace_event(self) -> int:
+        return self._consume(
+            "trace_events", 1, self.budget.max_trace_events, "Execution trace event"
+        )
+
     def reserve(self, amount: int, limit: int) -> int:
         if isinstance(amount, bool) or not isinstance(amount, int) or amount < 0:
             raise ComputeRuntimeError("Node memory estimate must be a non-negative integer")
@@ -143,6 +149,7 @@ class ExecutionBudgetState:
                 "data_reads": self.data_reads,
                 "data_writes": self.data_writes,
                 "router_candidates": self.router_candidates,
+                "trace_events": self.trace_events,
                 "reserved_memory_bytes": self.reserved_memory_bytes,
                 "peak_reserved_memory_bytes": self.peak_reserved_memory_bytes,
                 "elapsed_ms": max(0.0, (time.monotonic() - self.started_at) * 1000.0),
@@ -254,6 +261,23 @@ class ExecutionContext:
             elapsed_ms = None
         else:
             safe_details = dict(details or {})
+        assert self.budget_state is not None
+        try:
+            self.budget_state.consume_trace_event()
+        except ExecutionBudgetExceeded:
+            self.trace_truncated = True
+            if self.trace:
+                return self.trace[-1]
+            return ExecutionTraceEvent(
+                sequence=0,
+                request_id=self.request_id,
+                event_type="trace_truncated",
+                timestamp=datetime.now(timezone.utc).isoformat(),
+                details={
+                    "max_trace_events": self.budget.max_trace_events,
+                    "reason": "request-wide execution trace event limit reached",
+                },
+            )
         event = ExecutionTraceEvent(
             sequence=len(self.trace) + 1,
             request_id=self.request_id,
