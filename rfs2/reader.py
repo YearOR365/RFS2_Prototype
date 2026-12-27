@@ -92,8 +92,9 @@ class RFS2Reader:
         metadata_bytes = h["manifest_size"] + h["index_size"]
         if self._context is not None:
             # Raw JSON plus parsed Python objects coexist during metadata load.
-            self._metadata_reservation = metadata_bytes * 2
-            self._context.reserve_external_memory(self._metadata_reservation)
+            reservation = metadata_bytes * 2
+            self._context.reserve_external_memory(reservation)
+            self._metadata_reservation = reservation
             self._context.before_data_read()
         self._file.seek(h["manifest_offset"])
         manifest_raw = self._file.read(h["manifest_size"])
