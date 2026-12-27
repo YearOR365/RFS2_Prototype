@@ -20,7 +20,7 @@ This document supersedes the earlier next-boundary wording in RFS2_FAMILY_COMPUT
 | rfs2/agent_registry.py | Immutable agent versions, provenance, per-call and resident memory estimates, validation evidence, publish/deprecate/reject/rollback lifecycle; atomic JSON persistence. |
 | rfs2/agent_graph.py | Adds an active published agent as an expert node in a new Family Graph revision and attaches explicit ROUTES_TO edges. |
 | rfs2/moe.py | Deterministic capability/quality/latency/memory/cost/reliability router with hard eligibility filters and top-k selection. |
-| rfs2/compute_runtime.py | Explicit executor/provider registries; graph execution; declared read/write edges; agent publication check; request-shared node/call/read/write/router-candidate/trace/wall-time/estimated-memory budget state; resident model/expert weights reserved once per executor across reasoning/critic phases, including router aggregation callbacks, per-call working sets released after execution; MoE expert memory filtering includes both estimates; pre-read archive/blob memory reservations; lazy physical-block read accounting; cancellation hooks; bounded metadata-only trace. |
+| rfs2/compute_runtime.py | Explicit executor/provider registries; bounded work-first fork/join for independent CONTROL and selected ROUTES_TO branches; configurable request max_parallelism; single-flight execution for shared DAG dependencies; request-shared node/call/read/write/router-candidate/trace/wall-time/estimated-memory budgets; resident model/expert weights reserved once per executor across reasoning/critic phases, including router aggregation callbacks, per-call working sets released after execution; branch write-resource conflict detection with sequential fallback; executor/provider callback concurrency gates; stable node-grouped result/trace ordering; fail-fast cancellation and worker join; MoE expert memory filtering includes both estimates; pre-read archive/blob memory reservations; lazy physical-block read accounting; bounded metadata-only trace. |
 | rfs2/hel_memory.py | Reference-only working/episodic/semantic/skill memory catalog; owner scopes; provenance; explicit promotion; working-memory TTL; atomic persistence. |
 | rfs2/learning_pipeline.py | Provenance/license-purpose gated training; separate held-out evaluation sources with disjoint IDs and content SHA-256; six required validation gates; candidate creation without automatic publication. |
 | hel/controller.py | Request-scoped HEL controller with bounded reasoning → critic → refine cycles over acyclic graph entrypoints; one shared execution budget across phases and input/memory/context refs; memory recall; optional explicit episodic output reference. |
@@ -90,7 +90,8 @@ These are the next implementation layers, not evidence that the current contract
 - Tokenizer-aware token store and source-offset context compaction; the blob provider supplies byte addressing but not semantic token/context policies.
 - Backend integration for real KV tensor payload layout, efficient read/write lifecycle and measured cache resource accounting. Compatibility fingerprints, immutable snapshot metadata, prefix/position checks and process-local leases are already implemented.
 - Learned MoE gating; current routing is deterministic and interpretable.
-- Parallel DAG scheduling and hardware-measured process RAM/CUDA VRAM accounting. Current reservations are thread-safe and request-scoped but use declared estimates rather than allocator telemetry.
+- Hardware-measured process RAM/CUDA VRAM accounting. The bounded branch scheduler is implemented, but reservations remain request-scoped declared estimates rather than allocator telemetry.
+- Fully parallel I/O inside provider-returned lazy iterators remains provider-specific; built-in providers maintain their own reader/cache synchronization. Custom executor/provider callbacks are serialized by default and must opt into `max_concurrency > 1` only when their implementation is thread-safe.
 - Distributed catalog CAS/fencing, cross-process locks, multi-host request lease recovery, fencing epochs and crash recovery. Generation pinning, lease renewal, draining and rollback are implemented only within the single HEL process.
 - Persistent blob lifecycle: object versioning, retention, garbage collection, encryption policy and multi-process locks.
 - Model/agent training infrastructure itself: datasets, optimizers, checkpoints, training jobs and evaluator implementation are registered integrations, not implemented model-training algorithms in this layer.
@@ -196,13 +197,25 @@ FamilyGraphCatalog revisions and the active pointer are included in the same HEL
 
 ### Следующий шаг — строго по очереди
 
-1. **Закрытие этапа 1 без повторной разработки:** сохранить статус «source implementation complete / operational acceptance pending». Эксплуатационное подтверждение возможно только на целевом окружении. До получения такого подтверждения не объявлять persistence/recovery production-ready. Не запускать тесты и не менять локальное окружение в рамках этой записи.
-2. **После закрытия этапа 1 перейти к compute-layer.** Первый конкретный инженерный пробел — отсутствующее bounded parallel DAG scheduling: `ComputeGraphRuntime` сейчас обходит зависимости последовательно. До изменения кода требуется зафиксировать контракт параллельного исполнения:
-   - ограничение максимального числа одновременно исполняемых независимых узлов;
-   - единый request-scoped бюджет для памяти, вызовов, чтений/записей, кандидатов Router и wall-time;
-   - корректная отмена при deadline или ошибке, без утечки reservation и незакрытых provider readers;
-   - детерминированная фиксация результатов/trace при конкурентном завершении;
-   - правила конфликтов для нескольких `WRITES/PRODUCES` в один ресурс и поведение при частичном отказе ветви.
-3. **Только после этапов 1 и 2** — реальная модель, специалисты, обучение и независимая оценка по входным условиям раздела 13.
+1. **Этап 1 — Persistence/Recovery и HELRuntime:** исходная реализация уже находится в коде. Осталось эксплуатационное подтверждение сохранения, перезапуска и восстановления на целевом окружении. До такого подтверждения production acceptance не заявляется. Тесты в рамках этой работы не запускаются.
+2. **Этап 2 — RFS2 Compute Layer:** bounded parallel branch execution теперь реализован в `ComputeGraphRuntime` (детали — раздел 15). Следующая работа здесь — интеграционная проверка на целевом окружении и последующее закрытие оставшихся ограничений из раздела 5. Не переписывать готовый scheduler без воспроизводимого дефекта.
+3. **Этап 3 — реальная модель и специалисты:** только после завершения и подтверждения предыдущих двух этапов — комплект модели/tokenizer, реальные эксперты, обучение и независимая оценка по входным условиям раздела 13.
 
-Этот раздел фиксирует план, а не заявление о прохождении проверок. Никаких тестов или локальных команд он не подразумевает.
+Этот раздел фиксирует порядок и состояние исходников, а не заявление о прохождении эксплуатационных проверок. Тесты не создавались и не запускались; локальные команды не выполнялись.
+
+
+## 15. Ограниченное параллельное исполнение ComputeRuntime
+
+**Реализация в исходниках:** добавлена в feature-ветке; эксплуатационное подтверждение пока отсутствует.
+
+- `ExecutionBudget.max_parallelism` задаёт request-local предел параллельности; значение по умолчанию — 4, минимальное допустимое значение — 1.
+- `ComputeGraphRuntime` применяет work-first fork/join к независимым control dependencies и к экспертам, выбранным MoE Router. Дополнительный worker создаётся только при неблокирующем получении слота из общего на запрос semaphore. Вложенные fork-группы используют тот же semaphore, поэтому предел не умножается с глубиной рекурсии и не требует worker-pool threads, ожидающих вложенные futures.
+- Общие DAG dependencies защищены single-flight: один поток исполняет узел, остальные ожидают тот же результат или ту же ошибку. Это предотвращает повторный запуск общего upstream-узла и ложное распознавание такого случая как цикла; циклы текущего thread recursion stack по-прежнему завершаются ошибкой.
+- Перед параллельным запуском sibling-ветвей scheduler анализирует достижимые `WRITES/PRODUCES` по control- и routing-рёбрам. Пересечение по физическому ключу `provider + uri + key + version` приводит к последовательному исполнению этой группы в стабильном порядке; URI не записывается в trace.
+- Вызовы зарегистрированных executor/provider callbacks ограничены отдельными gates. По умолчанию `max_concurrency=1`; приложение может увеличить его при регистрации через HELRuntime только для проверенно потокобезопасного callback. Вызовы одного executor ID или provider ID иначе сериализованы.
+- Общие request counters и reservations остаются в thread-safe `ExecutionBudgetState`; счётчики вызовов/чтений/записей/Router candidates/trace не должны обходить бюджет из-за конкурентного обновления.
+- Результаты узлов возвращаются с отсортированными node IDs. Финальный trace группируется в стабильном порядке по node ID с сохранением локального порядка событий внутри каждого узла; это намеренно не является глобальной временной шкалой конкурентных событий.
+- При первой ошибке новые ветви больше не запускаются; активные worker threads получают отмену на ближайшей проверке `ExecutionContext.check_deadline()`, а вызывающий поток дожидается их завершения перед возвратом. Python не может принудительно прервать произвольный callback, который игнорирует deadline/cancellation; такие callbacks должны периодически проверять request context. Уже выполненные внешние записи не являются транзакционно откатываемыми.
+- Это bounded concurrent execution, не distributed scheduling и не measured hardware resource telemetry. RAM/VRAM лимиты по-прежнему используют заявленные оценки.
+
+**Проверки:** только read-only review исходников и Git diff. Тесты не создавались и не запускались, LocalBridge не использовался, локальные файлы не изменялись.
