@@ -1908,6 +1908,7 @@ class HELRuntime:
         generation_defaults: Mapping[str, Any] | None = None,
         max_new_tokens_limit: int = 2_048,
         prompt_builder: Callable[[ModelContract, Mapping[str, Any]], str] | None = None,
+        prompt_builder_sha256: str | None = None,
         provenance: Mapping[str, Any] | None = None,
         resources: Mapping[str, Any] | None = None,
     ) -> str:
@@ -2021,8 +2022,17 @@ class HELRuntime:
                 max_new_tokens_limit=max_new_tokens_limit,
                 tokenizer_backend=tokenizer_backend,
                 prompt_builder=prompt_builder,
+                prompt_builder_sha256=prompt_builder_sha256,
             )
-            backend.validate_contract(contract)
+            pinned_contract = replace(
+                contract,
+                metadata={
+                    **dict(contract.metadata),
+                    "local_execution_profile": backend.execution_profile(),
+                    "local_execution_profile_sha256": backend.execution_profile_sha256(),
+                },
+            )
+            backend.validate_contract(pinned_contract)
             try:
                 if tokenizer_needs_registration:
                     self.register_tokenizer(
@@ -2034,7 +2044,7 @@ class HELRuntime:
                     )
                 return self.bind_model(
                     graph,
-                    contract,
+                    pinned_contract,
                     backend,
                     executor_id=executor_id,
                     node_id=node_id,
@@ -2067,6 +2077,7 @@ class HELRuntime:
         generation_defaults: Mapping[str, Any] | None = None,
         max_new_tokens_limit: int = 2_048,
         prompt_builder: Callable[[ModelContract, Mapping[str, Any]], str] | None = None,
+        prompt_builder_sha256: str | None = None,
     ) -> str:
         """Rebind a persisted local Transformers model_executor after restart.
 
@@ -2147,12 +2158,25 @@ class HELRuntime:
                 raise RuntimeError(
                     "Local Transformers rebind requires tensor_bindings=()"
                 )
+            execution_profile = TransformersCausalLMBackend.build_execution_profile(
+                device=device,
+                max_prompt_chars=max_prompt_chars,
+                generation_defaults=generation_defaults,
+                max_new_tokens_limit=max_new_tokens_limit,
+                prompt_builder=prompt_builder,
+                prompt_builder_sha256=prompt_builder_sha256,
+            )
+            execution_profile_sha256 = TransformersCausalLMBackend.execution_profile_digest(
+                execution_profile
+            )
             pinned_contract = replace(
                 contract,
                 metadata={
                     **dict(contract.metadata),
                     "modality_adapter_manifest": adapter_manifest,
                     "modality_adapter_set_sha256": adapter_manifest_sha256,
+                    "local_execution_profile": execution_profile,
+                    "local_execution_profile_sha256": execution_profile_sha256,
                 },
             )
             expected_contract_sha = ModelExecutorAdapter.contract_sha256_for(
@@ -2217,7 +2241,14 @@ class HELRuntime:
                 max_new_tokens_limit=max_new_tokens_limit,
                 tokenizer_backend=tokenizer_backend,
                 prompt_builder=prompt_builder,
+                prompt_builder_sha256=prompt_builder_sha256,
             )
+            if (
+                backend.execution_profile() != execution_profile
+                or backend.execution_profile_sha256() != execution_profile_sha256
+            ):
+                backend.close()
+                raise RuntimeError("Local Transformers execution profile changed during rebind")
             backend.validate_contract(pinned_contract)
             try:
                 if tokenizer_needs_registration:
