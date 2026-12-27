@@ -318,9 +318,74 @@ def stream_linear(
             context.release(output_bytes)
 
 
+
+def make_streaming_linear_executor(
+    *,
+    accelerator: Callable[..., Any] | None = None,
+    max_block_bytes: int = 4 * 1024 * 1024,
+    max_output_bytes: int = 256 * 1024 * 1024,
+) -> Callable[[Any], Any]:
+    """Build a trusted Family Graph executor for a declared matrix/vector op.
+
+    The graph node may specify matrix_data_node_id. Otherwise exactly one
+    READS tensor must be supplied. The vector is read from task vector or
+    payload.vector. An optional accelerator is kept in this trusted executor
+    closure and is never loaded from graph metadata.
+    """
+    _positive_int(max_block_bytes, "max_block_bytes")
+    _positive_int(max_output_bytes, "max_output_bytes")
+    if accelerator is not None and not callable(accelerator):
+        raise TypeError("accelerator must be callable")
+
+    def executor(request: Any) -> Any:
+        inputs = request.inputs
+        if not isinstance(inputs, Mapping):
+            raise StreamingOperationError("Streaming linear executor inputs must be a mapping")
+        vector = inputs.get("vector")
+        if vector is None:
+            payload = inputs.get("payload")
+            if isinstance(payload, Mapping):
+                vector = payload.get("vector")
+        if vector is None:
+            raise StreamingOperationError("Streaming linear executor requires task vector input")
+        matrix_id = request.node.spec.get("matrix_data_node_id")
+        if matrix_id is None:
+            if len(request.data) != 1:
+                raise StreamingOperationError(
+                    "Streaming linear executor requires matrix_data_node_id or exactly one READS tensor"
+                )
+            matrix_view = next(iter(request.data.values()))
+        else:
+            matrix_view = request.data.get(str(matrix_id))
+            if matrix_view is None:
+                raise StreamingOperationError(
+                    f"Declared matrix data node is not present in request data: {matrix_id}"
+                )
+        resources = dict(request.node.spec.get("resources", {}))
+        node_block_bytes = _positive_int(
+            resources.get("stream_block_bytes", max_block_bytes),
+            "stream_block_bytes",
+        )
+        node_output_bytes = _positive_int(
+            resources.get("max_output_bytes", max_output_bytes),
+            "max_output_bytes",
+        )
+        return stream_linear(
+            matrix_view,
+            vector,
+            max_block_bytes=min(max_block_bytes, node_block_bytes),
+            max_output_bytes=min(max_output_bytes, node_output_bytes),
+            accelerator=accelerator,
+            context=request.context,
+        )
+
+    return executor
+
+
 __all__ = [
     "RowBlock",
     "StreamingOperationError",
     "iter_row_blocks",
+    "make_streaming_linear_executor",
     "stream_linear",
 ]
