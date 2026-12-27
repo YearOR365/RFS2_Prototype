@@ -1486,6 +1486,7 @@ class HELRuntime:
         device: str = "cpu",
         max_prompt_chars: int = 262_144,
         generation_defaults: Mapping[str, Any] | None = None,
+        max_new_tokens_limit: int = 2_048,
         prompt_builder: Callable[[ModelContract, Mapping[str, Any]], str] | None = None,
         provenance: Mapping[str, Any] | None = None,
         resources: Mapping[str, Any] | None = None,
@@ -1529,6 +1530,7 @@ class HELRuntime:
                 device=device,
                 max_prompt_chars=max_prompt_chars,
                 generation_defaults=generation_defaults,
+                max_new_tokens_limit=max_new_tokens_limit,
                 prompt_builder=prompt_builder,
             )
             try:
