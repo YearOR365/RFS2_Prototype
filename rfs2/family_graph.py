@@ -448,16 +448,17 @@ class FamilyGraph:
                             raise FamilyGraphError(
                                 f"{resource_key} must be finite and non-negative on {node.node_id}"
                             )
-                if "estimated_memory_bytes" in resources:
-                    memory_value = resources["estimated_memory_bytes"]
-                    if (
-                        isinstance(memory_value, bool)
-                        or not isinstance(memory_value, int)
-                        or memory_value < 0
-                    ):
-                        raise FamilyGraphError(
-                            f"estimated_memory_bytes must be a non-negative integer on {node.node_id}"
-                        )
+                for memory_key in ("estimated_memory_bytes", "resident_memory_bytes"):
+                    if memory_key in resources:
+                        memory_value = resources[memory_key]
+                        if (
+                            isinstance(memory_value, bool)
+                            or not isinstance(memory_value, int)
+                            or memory_value < 0
+                        ):
+                            raise FamilyGraphError(
+                                f"{memory_key} must be a non-negative integer on {node.node_id}"
+                            )
                 if "reliability_score" in resources:
                     reliability = resources["reliability_score"]
                     if (
