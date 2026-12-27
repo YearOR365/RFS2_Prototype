@@ -30,9 +30,12 @@ class RFS2Reader:
         path: str | os.PathLike[str],
         *,
         max_chunk_raw_bytes: int = 64 * 1024 * 1024,
+        context: Any = None,
     ) -> None:
         self.path = Path(path)
         self.max_chunk_raw_bytes = max_chunk_raw_bytes
+        self._context = context
+        self._metadata_reservation = 0
         self._file = self.path.open("rb")
         self._closed = False
         try:
@@ -42,6 +45,16 @@ class RFS2Reader:
             raise
 
     def _load_metadata(self) -> None:
+        try:
+            self._load_metadata_inner()
+        finally:
+            if self._context is not None and self._metadata_reservation:
+                self._context.release_external_memory(self._metadata_reservation)
+                self._metadata_reservation = 0
+
+    def _load_metadata_inner(self) -> None:
+        if self._context is not None:
+            self._context.check_deadline()
         self._file.seek(0, os.SEEK_END)
         actual_size = self._file.tell()
         if actual_size < HEADER_SIZE + FOOTER_SIZE:
@@ -76,8 +89,17 @@ class RFS2Reader:
         if h["flags"] != 0:
             raise ValueError(f"Unsupported header flags: {h['flags']:#x}")
 
+        metadata_bytes = h["manifest_size"] + h["index_size"]
+        if self._context is not None:
+            # Raw JSON plus parsed Python objects coexist during metadata load.
+            self._metadata_reservation = metadata_bytes * 2
+            self._context.reserve_external_memory(self._metadata_reservation)
+            self._context.before_data_read()
         self._file.seek(h["manifest_offset"])
         manifest_raw = self._file.read(h["manifest_size"])
+        if self._context is not None:
+            self._context.check_deadline()
+            self._context.before_data_read()
         self._file.seek(h["index_offset"])
         index_raw = self._file.read(h["index_size"])
         if len(manifest_raw) != h["manifest_size"] or len(index_raw) != h["index_size"]:
@@ -87,6 +109,8 @@ class RFS2Reader:
             index_obj = json.loads(index_raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ValueError(f"Invalid JSON metadata: {exc}") from exc
+        if self._context is not None:
+            self._context.check_deadline()
 
         if not isinstance(self.manifest, dict) or self.manifest.get("format") != "RFS2":
             raise ValueError("Manifest format marker is missing or invalid")
@@ -103,7 +127,9 @@ class RFS2Reader:
             raise ValueError("Chunk index is missing or exceeds limit")
 
         self.tensors: dict[str, dict[str, Any]] = {}
-        for tensor in tensors:
+        for tensor_index, tensor in enumerate(tensors):
+            if self._context is not None and tensor_index % 128 == 0:
+                self._context.check_deadline()
             if not isinstance(tensor, dict):
                 raise ValueError("Tensor descriptor must be an object")
             name = tensor.get("name")
@@ -140,7 +166,9 @@ class RFS2Reader:
         data_start = h["data_offset"]
         data_end = data_start + h["data_size"]
         ranges: list[tuple[int, int, str]] = []
-        for chunk in chunks:
+        for chunk_index, chunk in enumerate(chunks):
+            if self._context is not None and chunk_index % 128 == 0:
+                self._context.check_deadline()
             if not isinstance(chunk, dict):
                 raise ValueError("Chunk index entry must be an object")
             chunk_id = chunk.get("id")
@@ -178,7 +206,9 @@ class RFS2Reader:
             if not (not ranges and data_start == data_end):
                 raise ValueError("Chunk index does not cover the complete data section")
 
-        for name, tensor in self.tensors.items():
+        for tensor_index, (name, tensor) in enumerate(self.tensors.items()):
+            if self._context is not None and tensor_index % 128 == 0:
+                self._context.check_deadline()
             total = 0
             for chunk_id in tensor["chunks"]:
                 if chunk_id not in self.chunks:
