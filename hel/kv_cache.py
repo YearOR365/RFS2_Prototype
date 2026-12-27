@@ -4,10 +4,13 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import secrets
+import tempfile
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Mapping
 
 
@@ -32,6 +35,37 @@ def _hash_or_empty(value: str, name: str) -> str:
 
 def _canonical(value: Any) -> bytes:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def _atomic_json_write(path: Path, value: Any) -> dict[str, Any]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = _canonical(value)
+    descriptor, temporary = tempfile.mkstemp(
+        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent)
+    )
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except Exception:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+    return {
+        "ok": True,
+        "path": str(path),
+        "bytes": len(raw),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
+
+_KV_CATALOG_FORMAT = "HEL-KV-CACHE-CATALOG"
+_KV_CATALOG_SCHEMA_VERSION = 1
+_KV_CATALOG_MAX_BYTES = 64 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -144,12 +178,154 @@ class _LeaseState:
 
 
 class KVCacheCatalog:
-    """Process-local immutable snapshot catalog with exclusive request leases."""
+    """Immutable KV-cache snapshot metadata with process-local exclusive leases."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, catalog_path: str | os.PathLike[str] | None = None) -> None:
+        self.catalog_path = (
+            Path(catalog_path).expanduser().resolve() if catalog_path is not None else None
+        )
         self._lock = threading.RLock()
         self._snapshots: dict[str, KVCacheSnapshot] = {}
+        # Leases are deliberately process-local and are never restored after restart.
         self._leases: dict[str, _LeaseState] = {}
+        if self.catalog_path is not None and self.catalog_path.is_file():
+            self._load_state()
+
+    def to_dict(self) -> dict[str, Any]:
+        with self._lock:
+            body = {
+                "format": _KV_CATALOG_FORMAT,
+                "schema_version": _KV_CATALOG_SCHEMA_VERSION,
+                "snapshots": [
+                    item.to_dict()
+                    for item in sorted(
+                        self._snapshots.values(),
+                        key=lambda item: (item.created_at, item.cache_id),
+                    )
+                ],
+            }
+        return {
+            "catalog": body,
+            "sha256": hashlib.sha256(_canonical(body)).hexdigest(),
+        }
+
+    def _persist_locked(self) -> None:
+        if self.catalog_path is not None:
+            _atomic_json_write(self.catalog_path, self.to_dict())
+
+    def save(self, path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
+        if path is not None:
+            self.catalog_path = Path(path).expanduser().resolve()
+        if self.catalog_path is None:
+            raise KVCacheError("KVCacheCatalog has no catalog_path")
+        with self._lock:
+            return _atomic_json_write(self.catalog_path, self.to_dict())
+
+    def _load_state(self) -> None:
+        assert self.catalog_path is not None
+        if self.catalog_path.stat().st_size > _KV_CATALOG_MAX_BYTES:
+            raise KVCacheError("KV-cache catalog exceeds 64 MiB")
+        try:
+            envelope = json.loads(self.catalog_path.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise KVCacheError("KV-cache catalog is not valid UTF-8 JSON") from exc
+        if not isinstance(envelope, Mapping):
+            raise KVCacheError("Invalid KV-cache catalog envelope")
+        body = envelope.get("catalog")
+        digest = envelope.get("sha256")
+        if not isinstance(body, Mapping) or not isinstance(digest, str):
+            raise KVCacheError("Invalid KV-cache catalog envelope")
+        if hashlib.sha256(_canonical(dict(body))).hexdigest() != digest:
+            raise KVCacheError("KV-cache catalog SHA-256 mismatch")
+        if (
+            body.get("format") != _KV_CATALOG_FORMAT
+            or body.get("schema_version") != _KV_CATALOG_SCHEMA_VERSION
+        ):
+            raise KVCacheError("Unsupported KV-cache catalog schema")
+        raw_snapshots = body.get("snapshots")
+        if not isinstance(raw_snapshots, list):
+            raise KVCacheError("KV-cache catalog snapshots must be a list")
+
+        restored: dict[str, KVCacheSnapshot] = {}
+        for raw in raw_snapshots:
+            if not isinstance(raw, Mapping):
+                raise KVCacheError("KV-cache snapshot records must be objects")
+            cache_id = _required_text(raw.get("cache_id"), "cache_id", 128)
+            if cache_id in restored:
+                raise KVCacheError(f"Duplicate KV-cache snapshot ID: {cache_id}")
+            version = raw.get("version")
+            sequence_length = raw.get("sequence_length")
+            if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+                raise KVCacheError("KV-cache snapshot version must be a positive integer")
+            if (
+                isinstance(sequence_length, bool)
+                or not isinstance(sequence_length, int)
+                or sequence_length < 0
+            ):
+                raise KVCacheError("KV-cache sequence_length must be a non-negative integer")
+            raw_compatibility = raw.get("compatibility")
+            if not isinstance(raw_compatibility, Mapping):
+                raise KVCacheError("KV-cache compatibility must be an object")
+            compatibility_data = dict(raw_compatibility)
+            declared_key = compatibility_data.pop("compatibility_key", None)
+            try:
+                compatibility = KVCacheCompatibility(**compatibility_data)
+            except (TypeError, ValueError) as exc:
+                raise KVCacheError("Invalid KV-cache compatibility contract") from exc
+            if declared_key != compatibility.compatibility_key():
+                raise KVCacheError("KV-cache compatibility fingerprint mismatch")
+            data_ref = raw.get("data_ref")
+            if not isinstance(data_ref, Mapping):
+                raise KVCacheError("KV-cache data_ref must be an object")
+            created_at = _required_text(raw.get("created_at"), "created_at", 128)
+            expires_at = _required_text(raw.get("expires_at"), "expires_at", 128)
+            try:
+                created = datetime.fromisoformat(created_at)
+                expires = datetime.fromisoformat(expires_at)
+                if created.tzinfo is None or expires.tzinfo is None or expires <= created:
+                    raise ValueError("invalid timestamp interval")
+            except (TypeError, ValueError) as exc:
+                raise KVCacheError("KV-cache snapshot timestamps must be valid timezone-aware ISO-8601 values") from exc
+            parent_cache_id = raw.get("parent_cache_id")
+            if parent_cache_id is not None:
+                parent_cache_id = _required_text(parent_cache_id, "parent_cache_id", 128)
+            snapshot = KVCacheSnapshot(
+                cache_id=cache_id,
+                version=version,
+                owner_scope=_required_text(raw.get("owner_scope"), "owner_scope", 256),
+                request_id=_required_text(raw.get("request_id"), "request_id", 256),
+                compatibility=compatibility,
+                prefix_sha256=_hash_or_empty(raw.get("prefix_sha256"), "prefix_sha256"),
+                sequence_length=sequence_length,
+                data_ref=self._validate_data_ref(data_ref),
+                created_at=created_at,
+                expires_at=expires_at,
+                parent_cache_id=parent_cache_id,
+            )
+            restored[cache_id] = snapshot
+
+        # Validate all lineage links that are still retained. An expired parent
+        # may already have been purged while a longer-lived child remains valid.
+        for snapshot in restored.values():
+            if snapshot.parent_cache_id is None:
+                if snapshot.version != 1:
+                    raise KVCacheError("Root KV-cache snapshots must have version 1")
+                continue
+            parent = restored.get(snapshot.parent_cache_id)
+            if parent is None:
+                continue
+            if (
+                parent.owner_scope != snapshot.owner_scope
+                or parent.compatibility.compatibility_key()
+                != snapshot.compatibility.compatibility_key()
+                or snapshot.version != parent.version + 1
+                or snapshot.sequence_length < parent.sequence_length
+            ):
+                raise KVCacheError("KV-cache snapshot lineage is inconsistent")
+
+        with self._lock:
+            self._snapshots = restored
+            self._leases.clear()
 
     @staticmethod
     def _validate_data_ref(data_ref: Mapping[str, Any]) -> dict[str, Any]:
@@ -225,6 +401,7 @@ class KVCacheCatalog:
                 parent_cache_id=parent_cache_id,
             )
             self._snapshots[cache_id] = snapshot
+            self._persist_locked()
             return snapshot
 
     @staticmethod
@@ -363,6 +540,7 @@ class KVCacheCatalog:
             )
             self._snapshots[new_cache_id] = snapshot
             self._leases.pop(cache_id, None)
+            self._persist_locked()
             return snapshot
 
     def get(self, cache_id: str, *, owner_scope: str) -> KVCacheSnapshot:
@@ -390,6 +568,8 @@ class KVCacheCatalog:
                 self._leases.pop(cache_id, None)
             for cache_id in expired_leases:
                 self._leases.pop(cache_id, None)
+            if expired_snapshots:
+                self._persist_locked()
             return {
                 "snapshots_removed": len(expired_snapshots),
                 "leases_removed": len(expired_leases),
