@@ -219,3 +219,10 @@ FamilyGraphCatalog revisions and the active pointer are included in the same HEL
 - Это bounded concurrent execution, не distributed scheduling и не measured hardware resource telemetry. RAM/VRAM лимиты по-прежнему используют заявленные оценки.
 
 **Проверки:** только read-only review исходников и Git diff. Тесты не создавались и не запускались, LocalBridge не использовался, локальные файлы не изменялись.
+
+
+## 16. Протокол эксплуатационного подтверждения Persistence/Recovery
+
+Подготовлен операционный протокол для целевого хоста: docs/architecture/HEL_RUNTIME_OPERATIONAL_ACCEPTANCE_RU.md. Он описывает реальный цикл сохранения, полного завершения первого OS-процесса, восстановления во втором процессе, повторной регистрации application-owned callbacks и сверки pinned state/readiness. Это инструкция для deployment acceptance, а не тестовый набор.
+
+**Фактический результат на текущем шаге:** процедура на целевом хосте не выполнялась. Нет доступа к процессу HEL и его persistent filesystem через GitHub; поэтому checkpoint/restart/recovery PASS не заявляется. Этап 1 остаётся открытым до заполнения evidence формы данными целевого окружения. Тесты не создавались и не запускались. Destructive recovery drill с повреждением current manifest не выполняется на production и требует отдельного согласования.
