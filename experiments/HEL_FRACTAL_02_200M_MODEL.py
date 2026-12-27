@@ -183,35 +183,68 @@ class HELFractalModel(nn.Module):
     def encode_context(
         self,
         byte_ids: torch.Tensor,
-        bit_values: torch.Tensor | None = None,
+        prototypes: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if byte_ids.ndim != 2 or byte_ids.shape[1] != self.config.context_bytes:
             raise ValueError(
                 f"context bytes must have shape [batch, {self.config.context_bytes}]"
             )
-        if bit_values is None:
-            bit_values = self.bit_domain_values()
-
-        bits = self._bits(byte_ids)
-        bit_lanes = torch.arange(8, device=byte_ids.device).view(1, 1, 8)
-        states = bit_values[bit_lanes, bits]
-        batch, positions, _, width = states.shape
-        states = states.reshape(batch * positions, 8, width)
-        states = self._compose_bit_lanes(states)
-        return states.reshape(batch, positions, width)
+        if prototypes is None:
+            prototypes = self.symbol_prototypes(byte_ids.device)
+        return prototypes[byte_ids.to(dtype=torch.long)]
 
     def symbol_prototypes(
         self,
         device: torch.device,
         bit_values: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        """Build all 256 byte prototypes by reusing the 16 binary source states.
+
+        Each two-bit subtree has only four possible inputs. Each four-bit half
+        has sixteen possible inputs. Those shared subtrees are composed once,
+        then the final eight-bit root is evaluated for all 256 byte values.
+        """
         if bit_values is None:
             bit_values = self.bit_domain_values()
+        if bit_values.device != device:
+            bit_values = bit_values.to(device=device)
+
         symbols = torch.arange(256, device=device, dtype=torch.uint8)
         bits = self._bits(symbols)
-        bit_lanes = torch.arange(8, device=device).view(1, 8)
-        states = bit_values[bit_lanes, bits]
-        return self._compose_bit_lanes(states)
+        pair_lanes = torch.arange(0, 8, 2, device=device)
+        pair_values = torch.arange(4, device=device)
+        left_values = pair_values // 2
+        right_values = pair_values % 2
+
+        pair_left = bit_values[
+            pair_lanes.view(4, 1),
+            left_values.view(1, 4),
+        ]
+        pair_right = bit_values[
+            (pair_lanes + 1).view(4, 1),
+            right_values.view(1, 4),
+        ]
+        pair_states = self.composer(pair_left, pair_right, level=0)
+
+        left_four_bit = self.composer(
+            pair_states[0].view(4, 1, -1).expand(4, 4, -1),
+            pair_states[1].view(1, 4, -1).expand(4, 4, -1),
+            level=1,
+        ).reshape(16, self.config.width)
+        right_four_bit = self.composer(
+            pair_states[2].view(4, 1, -1).expand(4, 4, -1),
+            pair_states[3].view(1, 4, -1).expand(4, 4, -1),
+            level=1,
+        ).reshape(16, self.config.width)
+
+        pair_codes = bits[:, 0::2] * 2 + bits[:, 1::2]
+        left_indices = pair_codes[:, 0] * 4 + pair_codes[:, 1]
+        right_indices = pair_codes[:, 2] * 4 + pair_codes[:, 3]
+        return self.composer(
+            left_four_bit[left_indices],
+            right_four_bit[right_indices],
+            level=2,
+        )
 
     def score_nodes(
         self,
@@ -239,8 +272,8 @@ class HELFractalModel(nn.Module):
             windows = windows.to(dtype=torch.uint8)
 
         bit_values = self.bit_domain_values()
-        nodes = self.encode_context(windows[:, :-1], bit_values)
-        prototypes = self.symbol_prototypes(nodes.device, bit_values)
+        prototypes = self.symbol_prototypes(windows.device, bit_values)
+        nodes = self.encode_context(windows[:, :-1], prototypes)
 
         losses: list[torch.Tensor] = []
         scale_reports: dict[str, torch.Tensor] = {}
@@ -276,14 +309,14 @@ class HELFractalModel(nn.Module):
                 f"context must have shape [batch, {self.config.context_bytes}]"
             )
         bit_values = self.bit_domain_values()
-        nodes = self.encode_context(context.to(dtype=torch.uint8), bit_values)
+        prototypes = self.symbol_prototypes(context.device, bit_values)
+        nodes = self.encode_context(context.to(dtype=torch.uint8), prototypes)
         for context_level in range(self.config.context_levels):
             nodes = self.composer(
                 nodes[:, 0::2, :],
                 nodes[:, 1::2, :],
                 level=self.config.bit_levels + context_level,
             )
-        prototypes = self.symbol_prototypes(nodes.device, bit_values)
         return self.score_nodes(nodes, prototypes)[:, 0, :]
 
     def fractal_graph_manifest(self, version_id: str) -> dict[str, Any]:
