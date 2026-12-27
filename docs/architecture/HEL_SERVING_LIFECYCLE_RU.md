@@ -61,6 +61,6 @@ When a generation is superseded, it enters draining. After all request leases ar
 
 ## 6. Operational boundary
 
-Serving generation metadata is persisted in state_dir with SHA-256 integrity; request leases remain process-local and are intentionally not restored after restart. The registry does not provide distributed CAS, fencing epochs, cross-process locks, crash recovery or multi-host lease renewal. Those require a deployment coordinator and persistent catalog backend. It is an in-process reference implementation of the generation lifecycle, not a claim that distributed serving is complete.
+Serving generation metadata is committed through HELRuntime's atomic state checkpoint: generation records share one commit point with the FamilyGraph and Agent catalogs. On restore, manifest and per-file SHA-256 values are verified and the active generation is checked against its retained graph, route policy and pinned agents. Request leases remain process-local and are intentionally not restored after restart. The registry does not provide distributed CAS, fencing epochs, cross-process locks, crash recovery or multi-host lease renewal. Those require a deployment coordinator and persistent catalog backend. It is an in-process reference implementation of the generation lifecycle, not a claim that distributed serving is complete.
 
 No tests were added or run during this implementation pass.
