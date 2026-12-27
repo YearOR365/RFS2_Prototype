@@ -1,5 +1,13 @@
 """HEL: cognitive controller and explicit modality/model adapters."""
 from .context import ContextCatalog, ContextError, ContextPack, ContextSegment
+from .backends.transformers import (
+    LocalTransformersManifest,
+    TransformersBackendError,
+    TransformersCausalLMBackend,
+    TransformersTokenizerBackend,
+    tokenizer_files_fingerprint,
+    write_local_transformers_manifest,
+)
 from .controller import (
     HELController,
     HELControllerError,
@@ -52,6 +60,12 @@ from .tokenizers import (
 )
 
 __all__ = [
+    "LocalTransformersManifest",
+    "TransformersBackendError",
+    "TransformersCausalLMBackend",
+    "TransformersTokenizerBackend",
+    "tokenizer_files_fingerprint",
+    "write_local_transformers_manifest",
     "ContextCatalog",
     "ContextError",
     "ContextPack",
