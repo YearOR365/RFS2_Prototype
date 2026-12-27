@@ -177,6 +177,7 @@ write_local_transformers_manifest(
     model_id="hel-base",
     model_version="v1",
     architecture="LlamaForCausalLM",  # Must match config.json architectures.
+    max_context_tokens=8192,
     tokenizer_id="hel-tokenizer",
     tokenizer_version="v1",
     tokenizer_vocab_size=32000,
@@ -206,7 +207,7 @@ local_contract = ModelContract(
     tokenizer_vocab_size=manifest.tokenizer_vocab_size,
     input_modalities=frozenset({"text"}),
     output_modalities=frozenset({"text"}),
-    max_context_tokens=8192,
+    max_context_tokens=manifest.max_context_tokens,
     compute_dtype="F32",
     tensor_bindings=(),
     metadata={"artifact_manifest_sha256": manifest.manifest_sha256},
