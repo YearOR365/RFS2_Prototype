@@ -73,25 +73,21 @@ class FractalGraphFlow200M:
                             - residual[:-2]
                             - residual[2:]
                         )
-                    direction = (
-                        gradient
-                        + self.residual_l2 * residual
-                        + self.scale_coupling * laplacian
-                    )
+                    scaled_lr = learning_rate * self.residual_lr_scale
+                    parameter.mul_(1.0 - scaled_lr * self.residual_l2)
+                    parameter.add_(gradient, alpha=-scaled_lr)
                     parameter.add_(
-                        direction,
-                        alpha=-learning_rate * self.residual_lr_scale,
+                        laplacian,
+                        alpha=-scaled_lr * self.scale_coupling,
                     )
                 elif (
                     name.startswith("context_node_operator_residuals.")
                     or name.startswith("context_node_bias_residuals.")
                     or name == "field_interference"
                 ):
-                    direction = gradient + self.residual_l2 * parameter
-                    parameter.add_(
-                        direction,
-                        alpha=-learning_rate * self.residual_lr_scale,
-                    )
+                    scaled_lr = learning_rate * self.residual_lr_scale
+                    parameter.mul_(1.0 - scaled_lr * self.residual_l2)
+                    parameter.add_(gradient, alpha=-scaled_lr)
                 elif name == "symbol_composer.base_rule":
                     parameter.add_(
                         gradient,
