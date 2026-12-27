@@ -43,6 +43,9 @@ class RFS2Reader:
         except Exception:
             self.close()
             raise
+        finally:
+            # The cache-backed reader must not retain the first request context.
+            self._context = None
 
     def _load_metadata(self) -> None:
         try:
