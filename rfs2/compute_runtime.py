@@ -281,6 +281,21 @@ class ExecutionContext:
         if self.cancellation_check is not None and self.cancellation_check():
             raise ComputeRuntimeError("Execution was cancelled")
 
+    def reserve_external_memory(self, amount: int) -> None:
+        """Charge eager provider materialization to the whole request.
+
+        This reservation intentionally remains until the request budget object
+        is discarded, because the returned bytes/array may outlive the provider
+        call and feed downstream graph nodes or the critic phase.
+        """
+        self.check_deadline()
+        assert self.budget_state is not None
+        self.budget_state.reserve(amount, self.budget.max_estimated_memory_bytes)
+
+    def release_external_memory(self, amount: int) -> None:
+        assert self.budget_state is not None
+        self.budget_state.release(amount)
+
     def reserve(self, amount: int) -> None:
         assert self.budget_state is not None
         self.budget_state.reserve(amount, self.budget.max_estimated_memory_bytes)
