@@ -502,6 +502,8 @@ class AgentCatalog:
 
     @classmethod
     def from_dict(cls, envelope: Mapping[str, Any]) -> "AgentCatalog":
+        if not isinstance(envelope, Mapping):
+            raise AgentLifecycleError("Invalid agent catalog envelope")
         body = envelope.get("catalog")
         digest = envelope.get("sha256")
         if not isinstance(body, Mapping) or not isinstance(digest, str):
@@ -509,7 +511,13 @@ class AgentCatalog:
         actual = hashlib.sha256(_canonical(dict(body))).hexdigest()
         if actual != digest:
             raise AgentLifecycleError("Agent catalog SHA-256 mismatch")
-        if body.get("format") != "RFS2-AGENT-CATALOG" or body.get("schema_version") != 1:
+        schema_version = body.get("schema_version")
+        if (
+            body.get("format") != "RFS2-AGENT-CATALOG"
+            or isinstance(schema_version, bool)
+            or not isinstance(schema_version, int)
+            or schema_version != 1
+        ):
             raise AgentLifecycleError("Unsupported agent catalog schema")
         catalog = cls()
         raw_agents = body.get("agents", [])
