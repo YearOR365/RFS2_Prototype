@@ -197,7 +197,7 @@ class RFSRFDataView:
         iterator = iter(blocks)
         while True:
             if self.context is not None:
-                self.context.check_deadline()
+                self.context.before_data_block_read()
             try:
                 block = next(iterator)
             except StopIteration:
@@ -356,7 +356,7 @@ class RFS2TensorView:
         iterator = iter(_locked_tensor_chunks(self._entry, self.tensor_name))
         while True:
             if self.context is not None:
-                self.context.check_deadline()
+                self.context.before_data_block_read()
             try:
                 block = next(iterator)
             except StopIteration:
@@ -516,7 +516,7 @@ class RFS2FamilyXORView:
         iterator = iter(source)
         while True:
             if self.context is not None:
-                self.context.check_deadline()
+                self.context.before_data_block_read()
             try:
                 block = next(iterator)
             except StopIteration:
