@@ -85,11 +85,11 @@ class ExecutionBudgetState:
             setattr(self, attribute, projected)
             return projected
 
-    def consume_node(self, limit: int) -> int:
-        return self._consume("started_nodes", 1, min(limit, self.budget.max_nodes), "Started node")
+    def consume_node(self) -> int:
+        return self._consume("started_nodes", 1, self.budget.max_nodes, "Started node")
 
-    def consume_executor_call(self, limit: int) -> int:
-        return self._consume("executor_calls", 1, min(limit, self.budget.max_calls), "Executor call")
+    def consume_executor_call(self) -> int:
+        return self._consume("executor_calls", 1, self.budget.max_calls, "Executor call")
 
     def consume_data_read(self, limit: int) -> int:
         return self._consume("data_reads", 1, min(limit, self.budget.max_data_reads), "Data read")
@@ -254,8 +254,10 @@ class ExecutionContext:
         if depth > self.budget.max_depth:
             raise ExecutionBudgetExceeded("Maximum graph execution depth exceeded")
         if starting_node:
+            if len(self.started_nodes) >= self.budget.max_nodes:
+                raise ExecutionBudgetExceeded("Maximum started node count exceeded")
             assert self.budget_state is not None
-            self.budget_state.consume_node(self.budget.max_nodes)
+            self.budget_state.consume_node()
         if self.calls >= self.budget.max_calls:
             raise ExecutionBudgetExceeded("Maximum executor call count exceeded")
         elapsed_ms = (time.monotonic() - self.started_at) * 1000.0
@@ -756,7 +758,7 @@ class ComputeGraphRuntime:
         context.check(0, starting_node=False)
         context.reserve(memory)
         assert context.budget_state is not None
-        context.budget_state.consume_executor_call(context.budget.max_calls)
+        context.budget_state.consume_executor_call()
         context.calls += 1
         try:
             return handler(ComputeRequest(
@@ -955,7 +957,7 @@ class ComputeGraphRuntime:
                 )
             context.reserve(memory)
             assert context.budget_state is not None
-            context.budget_state.consume_executor_call(context.budget.max_calls)
+            context.budget_state.consume_executor_call()
             context.calls += 1
             try:
                 return aggregation(ComputeRequest(
