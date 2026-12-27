@@ -262,7 +262,13 @@ def stream_linear(
         if context is not None:
             context.reserve(output_bytes)
             output_reserved = True
-        output = np.empty((rows,), dtype=output_np_dtype)
+        try:
+            output = np.empty((rows,), dtype=output_np_dtype)
+        except Exception:
+            if output_reserved and context is not None:
+                context.release(output_bytes)
+                output_reserved = False
+            raise
 
     completed_rows = 0
     success = False
