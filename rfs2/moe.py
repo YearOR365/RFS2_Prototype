@@ -72,7 +72,10 @@ class ExpertProfile:
             capabilities=frozenset(agent.capabilities),
             quality_score=float(agent.quality_score),
             estimated_latency_ms=float(resources.get("estimated_latency_ms", 0.0)),
-            estimated_memory_bytes=int(resources.get("estimated_memory_bytes", 0)),
+            estimated_memory_bytes=(
+                int(resources.get("estimated_memory_bytes", 0))
+                + int(resources.get("resident_memory_bytes", 0))
+            ),
             cost_units=float(resources.get("cost_units", 0.0)),
             reliability_score=float(resources.get("reliability_score", 1.0)),
             available=bool(resources.get("available", True)),
