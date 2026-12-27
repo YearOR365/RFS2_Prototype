@@ -327,16 +327,23 @@ class HELFractalModel(nn.Module):
 
     def fractal_graph_manifest(self, version_id: str) -> dict[str, Any]:
         config = self.config
-        source_ref = {
-            "object_id": "hel.fractal.02",
-            "version_id": version_id,
-            "tensor": "param.bit_base_domains",
-            "region_template": {"bit_lane": "{bit_lane}", "rows": "all", "columns": "all"},
-            "dtype": "F32",
-            "layout": "row_major",
-            "digest_ref": "RFS2.tensor_descriptor.raw_sha256",
-            "digest_scope": "source_tensor",
-        }
+        def tensor_ref(tensor_name: str, region_template: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "object_id": "hel.fractal.02",
+                "version_id": version_id,
+                "tensor": tensor_name,
+                "region_template": region_template,
+                "dtype": "F32",
+                "layout": "row_major",
+                "digest_ref": "RFS2.tensor_descriptor.raw_sha256",
+                "digest_scope": "source_tensor",
+            }
+
+        source_ref = tensor_ref(
+            "param.bit_base_domains",
+            {"bit_lane": "{bit_lane}", "rows": "all", "columns": "all"},
+        )
+
         domain_family = {
             "id": "leaf.bit_source_domains",
             "op": "DOMAIN_REF",
@@ -399,15 +406,24 @@ class HELFractalModel(nn.Module):
             "operator_domains": {
                 "base": {
                     "op": "LEAF",
-                    "tensor": "param.composer.base_kernels",
+                    "source_ref": tensor_ref(
+                        "param.composer.base_kernels",
+                        {"relation_role": "{role}", "rows": "all", "columns": "all"},
+                    ),
                     "shape": [4, config.width, config.width],
                     "reuse": "all internal nodes at all recursive scales",
                     "roles": ["ordered_left", "ordered_right", "pair_interaction", "carry"],
                 },
                 "scale_corrections": {
                     "op": "LOW_RANK",
-                    "left_tensor": "param.composer.level_left",
-                    "right_tensor": "param.composer.level_right",
+                    "left_factor_ref": tensor_ref(
+                        "param.composer.level_left",
+                        {"recursive_level": "{level}", "relation_role": "{role}", "rows": "all", "columns": "all"},
+                    ),
+                    "right_factor_ref": tensor_ref(
+                        "param.composer.level_right",
+                        {"recursive_level": "{level}", "relation_role": "{role}", "rows": "all", "columns": "all"},
+                    ),
                     "rank": config.operator_rank,
                     "scope": "one compact correction per recursive scale and relation role",
                 },
@@ -470,6 +486,24 @@ class HELFractalModel(nn.Module):
                 "param.query_bias",
                 "param.logit_scale",
             ],
+            "tensor_catalog": {
+                f"param.{name}": {
+                    "shape": list(tensor.shape),
+                    "dtype": "F32",
+                    "layout": "row_major",
+                    "digest_ref": "RFS2.tensor_descriptor.raw_sha256",
+                }
+                for name, tensor in self.state_dict().items()
+            },
+            "source_identity_contract": [
+                "object_id",
+                "version_id",
+                "tensor",
+                "region",
+                "dtype",
+                "layout",
+                "digest_ref",
+            ],
             "execution_contract": {
                 "input": "UTF-8 raw bytes, no tokenizer",
                 "recursive_rule": "one shared four-relation composer reused for all bit and context nodes",
@@ -522,6 +556,19 @@ def load_fractal_rfs2(
             raise ValueError("Unsupported HEL fractal executor graph schema")
         if graph.get("graph_semantics") != "HEL-local executor graph; not the .rfsrf wire schema":
             raise ValueError("Checkpoint graph boundary declaration is missing")
+        families = graph.get("domain_families")
+        if not isinstance(families, list) or not families:
+            raise ValueError("Checkpoint graph has no source-domain family")
+        family = families[0]
+        if family.get("domain_count") != config.domain_positions * 8:
+            raise ValueError("Checkpoint source-domain address count differs from model config")
+        if family.get("residual", {}).get("rank") != config.domain_rank:
+            raise ValueError("Checkpoint source-domain residual rank differs from model config")
+        operator_domains = graph.get("operator_domains", {})
+        if operator_domains.get("scale_corrections", {}).get("rank") != config.operator_rank:
+            raise ValueError("Checkpoint operator residual rank differs from model config")
+        if metadata.get("parameter_count") != model.parameter_count():
+            raise ValueError("Checkpoint parameter count differs from executable model")
 
         state: dict[str, torch.Tensor] = {}
         for parameter_name, current in model.state_dict().items():
