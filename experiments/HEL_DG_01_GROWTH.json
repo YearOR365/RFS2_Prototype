@@ -1,0 +1,21 @@
+{
+  "model": {
+    "architecture": "recursive_variable_domain_semantic_context_graph",
+    "fixed_global_width": false,
+    "fixed_layer_count": false,
+    "fixed_vocabulary": false,
+    "fixed_context_window": false
+  },
+  "training": {
+    "learning_rate": 0.08,
+    "l2": 0.015,
+    "min_sense_fit": -0.12,
+    "sense_min_occurrences": 4,
+    "sense_min_documents": 2,
+    "pair_min_occurrences": 3,
+    "pair_min_documents": 2,
+    "negative_samples": 1,
+    "epochs": 3,
+    "checkpoint_name": "latest.rfs2"
+  }
+}
