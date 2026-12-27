@@ -560,6 +560,11 @@ def _validate_transformers_file_selection(
         name for name in model_files if name.endswith(".safetensors")
     }
     index_name = "model.safetensors.index.json"
+    for name in ("model.safetensors", index_name):
+        if (directory / name).exists() and name not in model_files:
+            raise TransformersBackendError(
+                f"Transformers weight file {name} exists but is not pinned in model_files"
+            )
     if index_name in model_files:
         if not safetensors_files:
             raise TransformersBackendError("Safetensors index requires at least one pinned weight shard")
