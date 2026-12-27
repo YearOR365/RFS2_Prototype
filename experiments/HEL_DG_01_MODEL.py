@@ -1323,7 +1323,7 @@ class HELDynamicGraph:
         ]
         scored.sort(reverse=True)
         score, sense_id = scored[0]
-        if len(scored) > 1 and score < self.min_sense_fit:
+        if score < self.min_sense_fit:
             return surface_id, None, score
         return sense_id, sense_id, score
 
@@ -1361,8 +1361,6 @@ class HELDynamicGraph:
 
                 known_total += 1
                 all_surface_ids.add(surface_id)
-                bos_id = self._get_boundary(language, "BOS", 0, create=False)
-                eos_id = self._get_boundary(language, "EOS", 0, create=False)
                 left_id = (
                     surface_ids[index - 1] if index > 0 else bos_id
                 )
