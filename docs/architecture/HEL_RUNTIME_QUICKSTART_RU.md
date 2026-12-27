@@ -638,12 +638,17 @@ response = runtime.handle(
     # 16 GiB resident model plus per-call working set in this deployment.
     execution_budget=ExecutionBudget(
         max_estimated_memory_bytes=24 * 1024**3,
+        max_parallelism=4,  # bounded independent graph branches per request
     ),
 )
 
 # Persist all durable runtime catalogs; leases remain process-local.
 runtime.save_persistent_state()
 ~~~
+
+`max_parallelism` bounds concurrent independent control branches and selected MoE experts within one graph request. The default is 4; set it to 1 to force sequential execution. Branches whose reachable `WRITES/PRODUCES` edges target the same physical resource are automatically run sequentially. Shared upstream graph nodes are executed once per request.
+
+Registered executor and custom provider callbacks are serialized by default (`max_concurrency=1`). Raise `max_concurrency` when calling `runtime.register_executor(...)` or `runtime.register_data_provider(...)` only if that specific callback is safe for concurrent calls. A running Python callback cannot be forcibly interrupted: handlers should periodically call `ExecutionContext.check_deadline()` so cancellation and request deadlines are observed; the runtime waits for worker branches to unwind before returning.
 
 Рабочую память нужно привязать явным `working_memory_ref` и TTL. Долгосрочную память можно пополнять только явными data references через `remember_output_ref`; чаты и ответы не записываются автоматически в веса.
 
