@@ -673,8 +673,13 @@ class FamilyGraph:
             raise FamilyGraphError("Family Graph manifest SHA-256 mismatch")
         if manifest.get("format") != GRAPH_FORMAT:
             raise FamilyGraphError(f"Unsupported graph format: {manifest.get('format')!r}")
-        if manifest.get("schema_version") != GRAPH_SCHEMA_VERSION:
-            raise FamilyGraphError(f"Unsupported graph schema version: {manifest.get('schema_version')!r}")
+        schema_version = manifest.get("schema_version")
+        if (
+            isinstance(schema_version, bool)
+            or not isinstance(schema_version, int)
+            or schema_version != GRAPH_SCHEMA_VERSION
+        ):
+            raise FamilyGraphError(f"Unsupported graph schema version: {schema_version!r}")
         graph = cls(
             family_id=manifest["family_id"],
             revision=manifest["revision"],
