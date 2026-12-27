@@ -529,18 +529,46 @@ class ExecutorRegistry:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._executors: dict[str, ExecutorCallable] = {}
+        self._execution_slots: dict[str, threading.BoundedSemaphore] = {}
 
-    def register(self, executor_id: str, handler: ExecutorCallable) -> None:
+    def register(
+        self,
+        executor_id: str,
+        handler: ExecutorCallable,
+        *,
+        max_concurrency: int = 1,
+    ) -> None:
         if not isinstance(executor_id, str) or not executor_id.strip():
             raise ValueError("executor_id must be a non-empty string")
         if not callable(handler):
             raise TypeError("executor handler must be callable")
+        if (
+            isinstance(max_concurrency, bool)
+            or not isinstance(max_concurrency, int)
+            or max_concurrency <= 0
+        ):
+            raise ValueError("max_concurrency must be a positive integer")
         with self._lock:
             if executor_id in self._executors:
                 raise ComputeRuntimeError(
                     f"Executor identity is immutable and already registered: {executor_id}"
                 )
             self._executors[executor_id] = handler
+            self._execution_slots[executor_id] = threading.BoundedSemaphore(max_concurrency)
+
+    def invoke(self, executor_id: str, request: ComputeRequest) -> Any:
+        with self._lock:
+            handler = self._executors.get(executor_id)
+            slots = self._execution_slots.get(executor_id)
+        if handler is None or slots is None:
+            raise ComputeRuntimeError(f"No trusted executor registered for {executor_id!r}")
+        while not slots.acquire(timeout=0.05):
+            request.context.check_deadline()
+        try:
+            request.context.check_deadline()
+            return handler(request)
+        finally:
+            slots.release()
 
     def get(self, executor_id: str) -> ExecutorCallable:
         with self._lock:
@@ -563,7 +591,14 @@ class DataProviderRegistry:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._providers: dict[str, tuple[DataReaderCallable, DataWriterCallable | None]] = {}
+        self._providers: dict[
+            str,
+            tuple[
+                DataReaderCallable,
+                DataWriterCallable | None,
+                threading.BoundedSemaphore,
+            ],
+        ] = {}
 
     def register(
         self,
@@ -572,15 +607,44 @@ class DataProviderRegistry:
         writer: DataWriterCallable | None = None,
         *,
         replace: bool = False,
+        max_concurrency: int = 1,
     ) -> None:
         if not isinstance(provider_id, str) or not provider_id.strip():
             raise ValueError("provider_id must be a non-empty string")
         if not callable(reader) or (writer is not None and not callable(writer)):
             raise TypeError("data provider handlers must be callable")
+        if (
+            isinstance(max_concurrency, bool)
+            or not isinstance(max_concurrency, int)
+            or max_concurrency <= 0
+        ):
+            raise ValueError("max_concurrency must be a positive integer")
         with self._lock:
             if provider_id in self._providers and not replace:
                 raise ComputeRuntimeError(f"Data provider is already registered: {provider_id}")
-            self._providers[provider_id] = (reader, writer)
+            self._providers[provider_id] = (
+                reader,
+                writer,
+                threading.BoundedSemaphore(max_concurrency),
+            )
+
+    @staticmethod
+    def _invoke_provider(
+        provider_id: str,
+        callback: Callable[..., Any],
+        args: tuple[Any, ...],
+        context: ExecutionContext | None,
+        slots: threading.BoundedSemaphore,
+    ) -> Any:
+        while not slots.acquire(timeout=0.05):
+            if context is not None:
+                context.check_deadline()
+        try:
+            if context is not None:
+                context.check_deadline()
+            return callback(*args)
+        finally:
+            slots.release()
 
     def read(self, node: GraphNode, context: ExecutionContext) -> Any:
         provider_id = str(node.spec["provider"])
@@ -589,7 +653,13 @@ class DataProviderRegistry:
         if provider is None:
             raise ComputeRuntimeError(f"No data provider registered for {provider_id!r}")
         context.before_data_read()
-        return provider[0](node, context)
+        return self._invoke_provider(
+            provider_id,
+            provider[0],
+            (node, context),
+            context,
+            provider[2],
+        )
 
     def read_ref(
         self,
@@ -640,7 +710,13 @@ class DataProviderRegistry:
             spec=dict(data_ref),
             provenance={},
         )
-        return provider[0](node, context)
+        return self._invoke_provider(
+            provider_id,
+            provider[0],
+            (node, context),
+            context,
+            provider[2],
+        )
 
     def contains(self, provider_id: str) -> bool:
         with self._lock:
@@ -664,7 +740,13 @@ class DataProviderRegistry:
         if not node.spec.get("writable", False):
             raise ComputeRuntimeError(f"Data reference is not writable: {node.node_id}")
         context.before_data_write()
-        return provider[1](node, value, context)
+        return self._invoke_provider(
+            provider_id,
+            provider[1],
+            (node, value, context),
+            context,
+            provider[2],
+        )
 
 
 class ComputeGraphRuntime:
@@ -933,7 +1015,7 @@ class ComputeGraphRuntime:
                 worker = threading.Thread(
                     target=run_worker,
                     args=(child_id,),
-                    name=f"rfs2-{context.request_id[:24]}-{child_id[:32]}",
+                    name="rfs2-compute-worker",
                     daemon=False,
                 )
                 try:
@@ -945,7 +1027,8 @@ class ComputeGraphRuntime:
                             graph, child_id, inputs, context, routing_request,
                             depth=depth + 1,
                         )
-                        results[child_id] = value
+                        with context._lock:
+                            results[child_id] = value
                     except BaseException as exc:
                         context.fail(exc)
                         break
@@ -957,7 +1040,8 @@ class ComputeGraphRuntime:
                         graph, child_id, inputs, context, routing_request,
                         depth=depth + 1,
                     )
-                    results[child_id] = value
+                    with context._lock:
+                        results[child_id] = value
                 except BaseException as exc:
                     context.fail(exc)
                     break
@@ -1051,7 +1135,10 @@ class ComputeGraphRuntime:
                 },
             )
 
-            control_edges = graph.edges_from(node_id, CONTROL_EDGE_TYPES)
+            control_edges = sorted(
+                graph.edges_from(node_id, CONTROL_EDGE_TYPES),
+                key=lambda edge: edge.target,
+            )
             dependency_outputs = self._run_children(
                 graph,
                 node_id,
@@ -1147,7 +1234,6 @@ class ComputeGraphRuntime:
         if node.node_type in {"agent", "expert"}:
             self._require_published_agent(node, context)
         executor_id = str(node.spec["executor_id"])
-        handler = self.executors.get(executor_id)
         resources = dict(node.spec.get("resources", {}))
         memory = resources.get("estimated_memory_bytes", 0)
         if isinstance(memory, bool) or not isinstance(memory, int) or memory < 0:
@@ -1165,7 +1251,7 @@ class ComputeGraphRuntime:
         context.reserve(memory)
         try:
             context.consume_executor_call()
-            return handler(ComputeRequest(
+            return self.executors.invoke(executor_id, ComputeRequest(
                 node=node,
                 inputs=inputs,
                 dependencies=dict(dependencies),
@@ -1362,7 +1448,6 @@ class ComputeGraphRuntime:
 
         aggregation_id = node.spec.get("aggregation_executor_id")
         if aggregation_id:
-            aggregation = self.executors.get(str(aggregation_id))
             context.check(depth + 1, starting_node=False)
             resources = dict(node.spec.get("resources", {}))
             memory = resources.get("estimated_memory_bytes", 0)
@@ -1387,7 +1472,7 @@ class ComputeGraphRuntime:
             context.reserve(memory)
             try:
                 context.consume_executor_call()
-                return aggregation(ComputeRequest(
+                return self.executors.invoke(str(aggregation_id), ComputeRequest(
                     node=node,
                     inputs=inputs,
                     dependencies={**dict(dependencies), **expert_outputs},
