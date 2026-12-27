@@ -331,7 +331,7 @@ class RFSRFDataView:
                     self.region,
                     context=self.context,
                 )
-            if self.expected_sha256 and hashlib.sha256(value.tobytes(order="C")).hexdigest() != self.expected_sha256:
+            if self.expected_sha256 and hashlib.sha256(memoryview(value).cast("B")).hexdigest() != self.expected_sha256:
                 raise DataProviderError(f"RFSRF data reference SHA-256 mismatch: {self.tensor_name}")
             if self.context is not None:
                 self.context.check_deadline()
