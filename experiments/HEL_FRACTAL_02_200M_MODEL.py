@@ -364,21 +364,27 @@ class HELFractalModel(nn.Module):
             "transform": {
                 "op": "TRANSFORM",
                 "kind": "bit_atom_linear_source",
-                "source_tensor": "param.bit_atoms",
-                "source_region_template": {"bit_lane": "{bit_lane}", "bit_value": "{zero_or_one}"},
+                "source_ref": tensor_ref(
+                    "param.bit_atoms",
+                    {"bit_lane": "{bit_lane}", "bit_value": "{zero_or_one}"},
+                ),
                 "execution": "bit_base_domains[bit_lane] @ bit_atom",
             },
             "residual": {
                 "op": "LOW_RANK",
-                "left_factor_tensor": "param.leaf_domain_left",
-                "left_factor_region_template": {
-                    "context_position": "{context_position}",
-                    "bit_lane": "{bit_lane}",
-                    "rows": "all",
-                    "columns": "all",
-                },
-                "right_factor_tensor": "param.bit_shared_right",
-                "right_factor_region_template": {"bit_lane": "{bit_lane}"},
+                "left_factor_ref": tensor_ref(
+                    "param.leaf_domain_left",
+                    {
+                        "context_position": "{context_position}",
+                        "bit_lane": "{bit_lane}",
+                        "rows": "all",
+                        "columns": "all",
+                    },
+                ),
+                "right_factor_ref": tensor_ref(
+                    "param.bit_shared_right",
+                    {"bit_lane": "{bit_lane}", "rows": "all", "columns": "all"},
+                ),
                 "rank": config.domain_rank,
                 "execution": "U[position,bit] @ (V[bit].T @ bit_atom)",
                 "semantics": "trainable address-specific correction to a shared bit source domain",
@@ -387,7 +393,7 @@ class HELFractalModel(nn.Module):
                 "object_id",
                 "version_id",
                 "tensor",
-                "region",
+                "region_template",
                 "dtype",
                 "layout",
                 "digest_ref",
