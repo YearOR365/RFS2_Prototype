@@ -36,12 +36,14 @@ class ExecutionBudget:
     max_router_candidates: int = 4_096
     max_data_reads: int = 4_096
     max_data_writes: int = 4_096
+    max_parallelism: int = 4
 
     def __post_init__(self) -> None:
         for name in (
             "max_nodes", "max_depth", "max_calls", "max_wall_time_ms",
             "max_estimated_memory_bytes", "max_trace_events",
             "max_router_candidates", "max_data_reads", "max_data_writes",
+            "max_parallelism",
         ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
@@ -232,6 +234,12 @@ class ExecutionContext:
     data_write_count: int = 0
     router_candidate_count: int = 0
     budget_state: ExecutionBudgetState | None = None
+    _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
+    _thread_local: threading.local = field(default_factory=threading.local, init=False, repr=False)
+    _parallel_slots: threading.BoundedSemaphore | None = field(default=None, init=False, repr=False)
+    _node_flights: dict[str, threading.Event] = field(default_factory=dict, init=False, repr=False)
+    _node_errors: dict[str, BaseException] = field(default_factory=dict, init=False, repr=False)
+    _failure: BaseException | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.budget_state is None:
@@ -239,12 +247,19 @@ class ExecutionContext:
                 self.budget,
                 started_at=self.started_at,
             )
+        if self.budget.max_parallelism > 1:
+            # The caller thread executes one branch itself. A shared, non-blocking
+            # semaphore bounds all additional worker threads across nested forks.
+            self._parallel_slots = threading.BoundedSemaphore(
+                self.budget.max_parallelism - 1
+            )
 
     def before_data_read(self) -> None:
         self.check_deadline()
         assert self.budget_state is not None
         self.budget_state.consume_data_read(self.budget.max_data_reads)
-        self.data_read_count += 1
+        with self._lock:
+            self.data_read_count += 1
 
     def before_data_block_read(self) -> None:
         """Reserve one physical archive/blob block read before attempting it."""
@@ -254,19 +269,22 @@ class ExecutionContext:
         """Refund a reserved block slot when a lazy iterator reaches EOF."""
         assert self.budget_state is not None
         self.budget_state.refund_data_read()
-        self.data_read_count = max(0, self.data_read_count - 1)
+        with self._lock:
+            self.data_read_count = max(0, self.data_read_count - 1)
 
     def before_data_write(self) -> None:
         self.check_deadline()
         assert self.budget_state is not None
         self.budget_state.consume_data_write(self.budget.max_data_writes)
-        self.data_write_count += 1
+        with self._lock:
+            self.data_write_count += 1
 
     def before_router_candidate(self) -> None:
         self.check_deadline()
         assert self.budget_state is not None
         self.budget_state.consume_router_candidate(self.budget.max_router_candidates)
-        self.router_candidate_count += 1
+        with self._lock:
+            self.router_candidate_count += 1
 
     def record_event(
         self,
@@ -277,63 +295,128 @@ class ExecutionContext:
         elapsed_ms: float | None = None,
         details: Mapping[str, Any] | None = None,
     ) -> ExecutionTraceEvent:
-        if self.trace_truncated:
-            return self.trace[-1]
-        if len(self.trace) >= self.budget.max_trace_events - 1:
-            self.trace_truncated = True
-            event_type = "trace_truncated"
-            safe_details = {
-                "max_trace_events": self.budget.max_trace_events,
-                "reason": "execution trace event limit reached",
-            }
-            node_id = None
-            depth = None
-            elapsed_ms = None
-        else:
-            safe_details = dict(details or {})
-        assert self.budget_state is not None
-        try:
-            self.budget_state.consume_trace_event()
-        except ExecutionBudgetExceeded:
-            self.trace_truncated = True
-            if self.trace:
+        with self._lock:
+            if self.trace_truncated:
                 return self.trace[-1]
-            return ExecutionTraceEvent(
-                sequence=0,
-                request_id=self.request_id,
-                event_type="trace_truncated",
-                timestamp=datetime.now(timezone.utc).isoformat(),
-                details={
+            if len(self.trace) >= self.budget.max_trace_events - 1:
+                self.trace_truncated = True
+                event_type = "trace_truncated"
+                safe_details = {
                     "max_trace_events": self.budget.max_trace_events,
-                    "reason": "request-wide execution trace event limit reached",
-                },
+                    "reason": "execution trace event limit reached",
+                }
+                node_id = None
+                depth = None
+                elapsed_ms = None
+            else:
+                safe_details = dict(details or {})
+            assert self.budget_state is not None
+            try:
+                self.budget_state.consume_trace_event()
+            except ExecutionBudgetExceeded:
+                self.trace_truncated = True
+                if self.trace:
+                    return self.trace[-1]
+                return ExecutionTraceEvent(
+                    sequence=0,
+                    request_id=self.request_id,
+                    event_type="trace_truncated",
+                    timestamp=datetime.now(timezone.utc).isoformat(),
+                    details={
+                        "max_trace_events": self.budget.max_trace_events,
+                        "reason": "request-wide execution trace event limit reached",
+                    },
+                )
+            event = ExecutionTraceEvent(
+                sequence=len(self.trace) + 1,
+                request_id=self.request_id,
+                event_type=event_type,
+                timestamp=datetime.now(timezone.utc).isoformat(),
+                node_id=node_id,
+                depth=depth,
+                elapsed_ms=elapsed_ms,
+                details=safe_details,
             )
-        event = ExecutionTraceEvent(
-            sequence=len(self.trace) + 1,
-            request_id=self.request_id,
-            event_type=event_type,
-            timestamp=datetime.now(timezone.utc).isoformat(),
-            node_id=node_id,
-            depth=depth,
-            elapsed_ms=elapsed_ms,
-            details=safe_details,
+            self.trace.append(event)
+            return event
+
+    def fail(self, error: BaseException) -> None:
+        """Cancel undispatched work after the first branch failure."""
+        with self._lock:
+            if self._failure is None:
+                self._failure = error
+
+    @property
+    def failure(self) -> BaseException | None:
+        with self._lock:
+            return self._failure
+
+    def consume_executor_call(self) -> None:
+        assert self.budget_state is not None
+        self.budget_state.consume_executor_call()
+        with self._lock:
+            self.calls += 1
+
+    def append_route_decision(self, decision: RoutingDecision) -> None:
+        with self._lock:
+            self.route_decisions.append(decision)
+
+    def ordered_trace(self) -> tuple[ExecutionTraceEvent, ...]:
+        """Return a stable node-grouped trace independent of thread completion order."""
+        with self._lock:
+            events = list(self.trace)
+        def sort_key(event: ExecutionTraceEvent) -> tuple[int, str, int]:
+            if event.event_type == "request_started":
+                phase = 0
+            elif event.event_type in {"request_completed", "request_failed"}:
+                phase = 2
+            elif event.event_type == "trace_truncated":
+                phase = 3
+            else:
+                phase = 1
+            return (phase, event.node_id or "", event.sequence)
+        ordered = sorted(events, key=sort_key)
+        return tuple(
+            ExecutionTraceEvent(
+                sequence=index,
+                request_id=event.request_id,
+                event_type=event.event_type,
+                timestamp=event.timestamp,
+                node_id=event.node_id,
+                depth=event.depth,
+                elapsed_ms=event.elapsed_ms,
+                details=event.details,
+            )
+            for index, event in enumerate(ordered, start=1)
         )
-        self.trace.append(event)
-        return event
+
+    def snapshot_outputs(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(sorted(self.outputs.items()))
+
+    def ordered_route_decisions(self) -> tuple[RoutingDecision, ...]:
+        with self._lock:
+            decisions = list(self.route_decisions)
+        return tuple(sorted(
+            decisions,
+            key=lambda item: (
+                item.policy_id,
+                tuple((candidate.agent_id, candidate.version) for candidate in item.selected),
+                item.eligible_count,
+            ),
+        ))
 
     def check(self, depth: int, *, starting_node: bool = True) -> None:
         if depth > self.budget.max_depth:
             raise ExecutionBudgetExceeded("Maximum graph execution depth exceeded")
+        self.check_deadline()
         if starting_node:
-            if len(self.started_nodes) >= self.budget.max_nodes:
-                raise ExecutionBudgetExceeded("Maximum started node count exceeded")
             assert self.budget_state is not None
             self.budget_state.consume_node()
-        elapsed_ms = (time.monotonic() - self.started_at) * 1000.0
-        if elapsed_ms > self.budget.max_wall_time_ms:
-            raise ExecutionBudgetExceeded("Maximum execution wall time exceeded")
-        if self.cancellation_check is not None and self.cancellation_check():
-            raise ComputeRuntimeError("Execution was cancelled")
+        with self._lock:
+            failure = self._failure
+        if failure is not None:
+            raise ComputeRuntimeError("Execution cancelled after a concurrent node failure") from failure
 
     def reserve_external_memory(self, amount: int) -> None:
         """Charge eager provider materialization to the whole request.
@@ -363,18 +446,20 @@ class ExecutionContext:
     def reserve(self, amount: int) -> None:
         assert self.budget_state is not None
         self.budget_state.reserve(amount, self.budget.max_estimated_memory_bytes)
-        self.reserved_memory_bytes += amount
-        self.peak_reserved_memory_bytes = max(
-            self.peak_reserved_memory_bytes,
-            self.reserved_memory_bytes,
-        )
+        with self._lock:
+            self.reserved_memory_bytes += amount
+            self.peak_reserved_memory_bytes = max(
+                self.peak_reserved_memory_bytes,
+                self.reserved_memory_bytes,
+            )
 
     def release(self, amount: int) -> None:
         if isinstance(amount, bool) or not isinstance(amount, int) or amount < 0:
             raise ComputeRuntimeError("Released memory estimate must be a non-negative integer")
         assert self.budget_state is not None
         self.budget_state.release(amount)
-        self.reserved_memory_bytes = max(0, self.reserved_memory_bytes - amount)
+        with self._lock:
+            self.reserved_memory_bytes = max(0, self.reserved_memory_bytes - amount)
 
     def check_deadline(self) -> None:
         elapsed_ms = (time.monotonic() - self.started_at) * 1000.0
@@ -382,7 +467,15 @@ class ExecutionContext:
             raise ExecutionBudgetExceeded("Maximum execution wall time exceeded")
         assert self.budget_state is not None
         self.budget_state.check_deadline()
-        if self.cancellation_check is not None and self.cancellation_check():
+        with self._lock:
+            failure = self._failure
+            cancelled = (
+                self.cancellation_check is not None
+                and self.cancellation_check()
+            )
+        if failure is not None:
+            raise ComputeRuntimeError("Execution cancelled after a concurrent node failure") from failure
+        if cancelled:
             raise ComputeRuntimeError("Execution was cancelled")
 
 
@@ -650,6 +743,7 @@ class ComputeGraphRuntime:
                 "max_router_candidates": context.budget.max_router_candidates,
                 "max_data_reads": context.budget.max_data_reads,
                 "max_data_writes": context.budget.max_data_writes,
+                "max_parallelism": context.budget.max_parallelism,
             },
         )
         try:
@@ -692,9 +786,9 @@ class ComputeGraphRuntime:
         return ComputeExecutionResult(
             entry_node_id=entry_node_id,
             output=output,
-            node_outputs=dict(context.outputs),
-            route_decisions=tuple(context.route_decisions),
-            trace=tuple(context.trace),
+            node_outputs=context.snapshot_outputs(),
+            route_decisions=context.ordered_route_decisions(),
+            trace=context.ordered_trace(),
             metrics={
                 "request_id": request_id,
                 "executed_node_count": len(context.executed_nodes),
@@ -716,6 +810,174 @@ class ComputeGraphRuntime:
             },
         )
 
+    def _branch_write_targets(
+        self,
+        graph: FamilyGraph,
+        entry_node_id: str,
+    ) -> frozenset[str]:
+        """Collect all data nodes a branch may write, including routed experts."""
+        pending = [entry_node_id]
+        visited: set[str] = set()
+        targets: set[str] = set()
+        traversal_edges = set(CONTROL_EDGE_TYPES) | {"ROUTES_TO"}
+        while pending:
+            node_id = pending.pop()
+            if node_id in visited:
+                continue
+            visited.add(node_id)
+            targets.update(
+                edge.target
+                for edge in graph.edges_from(node_id, {"WRITES", "PRODUCES"})
+            )
+            pending.extend(
+                edge.target
+                for edge in graph.edges_from(node_id, traversal_edges)
+            )
+        return frozenset(targets)
+
+    def _run_children(
+        self,
+        graph: FamilyGraph,
+        parent_node_id: str,
+        child_node_ids: list[str],
+        inputs: Any,
+        context: ExecutionContext,
+        routing_request: RoutingRequest | None,
+        *,
+        depth: int,
+    ) -> dict[str, Any]:
+        """Run independent children with bounded work-first fork/join scheduling.
+
+        The caller always executes work inline. Additional threads are created
+        only after a non-blocking request-wide slot acquisition. Worker threads
+        may fork recursively, but the shared semaphore keeps the total number
+        of concurrently running graph branches within max_parallelism.
+        """
+        ordered_children = list(dict.fromkeys(child_node_ids))
+        if not ordered_children:
+            return {}
+
+        conflict_pair: tuple[str, str, str] | None = None
+        if len(ordered_children) > 1 and context.budget.max_parallelism > 1:
+            writes_by_child = {
+                child_id: self._branch_write_targets(graph, child_id)
+                for child_id in ordered_children
+            }
+            for index, left_id in enumerate(ordered_children):
+                for right_id in ordered_children[index + 1:]:
+                    overlap = writes_by_child[left_id] & writes_by_child[right_id]
+                    if overlap:
+                        conflict_pair = (left_id, right_id, sorted(overlap)[0])
+                        break
+                if conflict_pair is not None:
+                    break
+
+        if (
+            len(ordered_children) == 1
+            or context.budget.max_parallelism == 1
+            or context._parallel_slots is None
+            or conflict_pair is not None
+        ):
+            if conflict_pair is not None:
+                context.record_event(
+                    "parallel_scheduling_skipped",
+                    node_id=parent_node_id,
+                    depth=depth,
+                    details={
+                        "reason": "overlapping_branch_writes",
+                        "left_branch": conflict_pair[0],
+                        "right_branch": conflict_pair[1],
+                        "data_node_id": conflict_pair[2],
+                    },
+                )
+            results: dict[str, Any] = {}
+            for child_id in ordered_children:
+                context.check(depth, starting_node=False)
+                results[child_id] = self._run_node(
+                    graph, child_id, inputs, context, routing_request, depth=depth + 1
+                )
+            return results
+
+        context.record_event(
+            "parallel_group_started",
+            node_id=parent_node_id,
+            depth=depth,
+            details={
+                "branch_count": len(ordered_children),
+                "max_parallelism": context.budget.max_parallelism,
+            },
+        )
+        results = {}
+        worker_threads: list[threading.Thread] = []
+
+        def run_worker(child_id: str) -> None:
+            try:
+                value = self._run_node(
+                    graph, child_id, inputs, context, routing_request, depth=depth + 1
+                )
+                with context._lock:
+                    results[child_id] = value
+            except BaseException as exc:
+                context.fail(exc)
+            finally:
+                assert context._parallel_slots is not None
+                context._parallel_slots.release()
+
+        for child_id in ordered_children:
+            if context.failure is not None:
+                break
+            context.check(depth, starting_node=False)
+            semaphore = context._parallel_slots
+            assert semaphore is not None
+            if semaphore.acquire(blocking=False):
+                worker = threading.Thread(
+                    target=run_worker,
+                    args=(child_id,),
+                    name=f"rfs2-{context.request_id[:24]}-{child_id[:32]}",
+                    daemon=False,
+                )
+                try:
+                    worker.start()
+                except BaseException:
+                    semaphore.release()
+                    try:
+                        value = self._run_node(
+                            graph, child_id, inputs, context, routing_request,
+                            depth=depth + 1,
+                        )
+                        results[child_id] = value
+                    except BaseException as exc:
+                        context.fail(exc)
+                        break
+                else:
+                    worker_threads.append(worker)
+            else:
+                try:
+                    value = self._run_node(
+                        graph, child_id, inputs, context, routing_request,
+                        depth=depth + 1,
+                    )
+                    results[child_id] = value
+                except BaseException as exc:
+                    context.fail(exc)
+                    break
+
+        # Never return while a worker can still mutate request state. Python
+        # callbacks must poll ExecutionContext.check_deadline() to stop promptly.
+        for worker in worker_threads:
+            worker.join()
+
+        failure = context.failure
+        if failure is not None:
+            raise failure
+        missing = [child_id for child_id in ordered_children if child_id not in results]
+        if missing:
+            raise ComputeRuntimeError(
+                "Parallel graph scheduler did not produce outputs for: "
+                + ", ".join(missing)
+            )
+        return {child_id: results[child_id] for child_id in ordered_children}
+
     def _run_node(
         self,
         graph: FamilyGraph,
@@ -726,57 +988,83 @@ class ComputeGraphRuntime:
         *,
         depth: int,
     ) -> Any:
-        if node_id in context.outputs:
-            context.record_event(
-                "node_cache_hit",
-                node_id=node_id,
-                depth=depth,
-            )
-            return context.outputs[node_id]
-        if node_id in context.active_nodes:
+        stack = getattr(context._thread_local, "node_stack", ())
+        if node_id in stack:
             context.record_event(
                 "node_cycle_detected",
                 node_id=node_id,
                 depth=depth,
             )
             raise ComputeRuntimeError(f"Runtime recursion cycle detected at {node_id}")
-        context.check(depth)
-        node = graph.nodes[node_id]
-        if node.domain is not GraphDomain.COMPUTE:
-            raise ComputeRuntimeError(f"Cannot execute data node directly: {node_id}")
-        context.started_nodes.add(node_id)
-        context.active_nodes.add(node_id)
+
+        with context._lock:
+            if node_id in context.outputs:
+                cached = True
+                flight = None
+                owner = False
+            else:
+                cached = False
+                flight = context._node_flights.get(node_id)
+                owner = flight is None
+                if owner:
+                    flight = threading.Event()
+                    context._node_flights[node_id] = flight
+
+        if cached:
+            context.check(depth, starting_node=False)
+            context.record_event("node_cache_hit", node_id=node_id, depth=depth)
+            with context._lock:
+                return context.outputs[node_id]
+
+        assert flight is not None
+        if not owner:
+            while not flight.wait(timeout=0.05):
+                context.check(depth, starting_node=False)
+            with context._lock:
+                error = context._node_errors.get(node_id)
+                if error is not None:
+                    raise error
+                if node_id not in context.outputs:
+                    raise ComputeRuntimeError(
+                        f"Shared graph dependency completed without an output: {node_id}"
+                    )
+                return context.outputs[node_id]
+
+        context._thread_local.node_stack = (*stack, node_id)
         node_started_at = time.monotonic()
-        context.record_event(
-            "node_started",
-            node_id=node_id,
-            depth=depth,
-            details={
-                "node_type": node.node_type,
-                "version": node.version,
-                "executor_id": node.spec.get("executor_id"),
-            },
-        )
         try:
-            dependency_outputs: dict[str, Any] = {}
+            context.check(depth)
+            node = graph.nodes[node_id]
+            if node.domain is not GraphDomain.COMPUTE:
+                raise ComputeRuntimeError(f"Cannot execute data node directly: {node_id}")
+            with context._lock:
+                context.started_nodes.add(node_id)
+                context.active_nodes.add(node_id)
+            context.record_event(
+                "node_started",
+                node_id=node_id,
+                depth=depth,
+                details={
+                    "node_type": node.node_type,
+                    "version": node.version,
+                    "executor_id": node.spec.get("executor_id"),
+                },
+            )
+
             control_edges = graph.edges_from(node_id, CONTROL_EDGE_TYPES)
-            for edge in control_edges:
-                context.record_event(
-                    "dependency_wait",
-                    node_id=node_id,
-                    depth=depth,
-                    details={
-                        "edge_type": edge.edge_type,
-                        "dependency_node_id": edge.target,
-                    },
-                )
-                context.check(depth + 1, starting_node=False)
-                dependency_outputs[edge.target] = self._run_node(
-                    graph, edge.target, inputs, context, routing_request, depth=depth + 1
-                )
+            dependency_outputs = self._run_children(
+                graph,
+                node_id,
+                [edge.target for edge in control_edges],
+                inputs,
+                context,
+                routing_request,
+                depth=depth,
+            )
 
             data_inputs: dict[str, Any] = {}
             for edge in graph.edges_from(node_id, {"READS"}):
+                context.check(depth, starting_node=False)
                 data_node = graph.nodes[edge.target]
                 data_inputs[edge.target] = self.data_providers.read(data_node, context)
                 context.record_event(
@@ -814,8 +1102,9 @@ class ComputeGraphRuntime:
                         f"Node {node_id} declares WRITES/PRODUCES and must return ExecutionProduct"
                     )
                 value = result
-            context.outputs[node_id] = value
-            context.executed_nodes.add(node_id)
+            with context._lock:
+                context.outputs[node_id] = value
+                context.executed_nodes.add(node_id)
             context.record_event(
                 "node_completed",
                 node_id=node_id,
@@ -829,19 +1118,23 @@ class ComputeGraphRuntime:
                 },
             )
             return value
-        except Exception as exc:
+        except BaseException as exc:
+            context.fail(exc)
             context.record_event(
                 "node_failed",
                 node_id=node_id,
                 depth=depth,
                 elapsed_ms=(time.monotonic() - node_started_at) * 1000.0,
-                details={
-                    "error_type": type(exc).__name__,
-                },
+                details={"error_type": type(exc).__name__},
             )
+            with context._lock:
+                context._node_errors[node_id] = exc
             raise
         finally:
-            context.active_nodes.discard(node_id)
+            with context._lock:
+                context.active_nodes.discard(node_id)
+                flight.set()
+            context._thread_local.node_stack = stack
 
     def _run_executor(
         self,
@@ -867,15 +1160,11 @@ class ComputeGraphRuntime:
         ):
             raise ComputeRuntimeError(f"Invalid resident_memory_bytes on {node.node_id}")
         context.check(0, starting_node=False)
-        if context.calls >= context.budget.max_calls:
-            raise ExecutionBudgetExceeded("Maximum executor call count exceeded")
         if resident_memory:
             context.reserve_persistent_memory(f"executor:{executor_id}", resident_memory)
         context.reserve(memory)
         try:
-            assert context.budget_state is not None
-            context.budget_state.consume_executor_call()
-            context.calls += 1
+            context.consume_executor_call()
             return handler(ComputeRequest(
                 node=node,
                 inputs=inputs,
@@ -1024,7 +1313,7 @@ class ComputeGraphRuntime:
             weights=self.router.weights,
         )
         decision = local_router.route(profiles, request)
-        context.route_decisions.append(decision)
+        context.append_route_decision(decision)
         context.record_event(
             "route_decision",
             node_id=node.node_id,
@@ -1051,24 +1340,30 @@ class ComputeGraphRuntime:
                 f"rejected={len(decision.rejected)}"
             )
 
-        expert_outputs: dict[str, Any] = {}
-        for candidate in decision.selected:
-            target_id = node_by_identity[(candidate.agent_id, candidate.version)]
-            expert_outputs[f"{candidate.agent_id}@{candidate.version}"] = self._run_node(
-                graph,
-                target_id,
-                inputs,
-                context,
-                routing_request,
-                depth=depth + 1,
-            )
+        selected_targets = [
+            (f"{candidate.agent_id}@{candidate.version}",
+             node_by_identity[(candidate.agent_id, candidate.version)])
+            for candidate in decision.selected
+        ]
+        expert_node_ids = [target_id for _, target_id in selected_targets]
+        routed_outputs = self._run_children(
+            graph,
+            node.node_id,
+            expert_node_ids,
+            inputs,
+            context,
+            routing_request,
+            depth=depth,
+        )
+        expert_outputs = {
+            label: routed_outputs[target_id]
+            for label, target_id in selected_targets
+        }
 
         aggregation_id = node.spec.get("aggregation_executor_id")
         if aggregation_id:
             aggregation = self.executors.get(str(aggregation_id))
             context.check(depth + 1, starting_node=False)
-            if context.calls >= context.budget.max_calls:
-                raise ExecutionBudgetExceeded("Maximum executor call count exceeded")
             resources = dict(node.spec.get("resources", {}))
             memory = resources.get("estimated_memory_bytes", 0)
             resident_memory = resources.get("resident_memory_bytes", 0)
@@ -1091,9 +1386,7 @@ class ComputeGraphRuntime:
                 )
             context.reserve(memory)
             try:
-                assert context.budget_state is not None
-                context.budget_state.consume_executor_call()
-                context.calls += 1
+                context.consume_executor_call()
                 return aggregation(ComputeRequest(
                     node=node,
                     inputs=inputs,
