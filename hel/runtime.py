@@ -1691,8 +1691,12 @@ class HELRuntime:
                     raise RuntimeError(
                         "Registered tokenizer does not match the local Transformers artifact manifest"
                     )
-                if isinstance(descriptor.backend, TransformersTokenizerBackend):
-                    tokenizer_backend = descriptor.backend
+                if not isinstance(descriptor.backend, TransformersTokenizerBackend):
+                    raise RuntimeError(
+                        "Local Transformers model binding requires a TransformersTokenizerBackend "
+                        "for the same tokenizer_id@version"
+                    )
+                tokenizer_backend = descriptor.backend
             else:
                 tokenizer_backend = TransformersTokenizerBackend(manifest)
                 tokenizer_needs_registration = True
@@ -1877,8 +1881,12 @@ class HELRuntime:
                     raise RuntimeError(
                         "Registered tokenizer does not match the pinned local artifact manifest"
                     )
-                if isinstance(descriptor.backend, TransformersTokenizerBackend):
-                    tokenizer_backend = descriptor.backend
+                if not isinstance(descriptor.backend, TransformersTokenizerBackend):
+                    raise RuntimeError(
+                        "Local Transformers rebind requires the original TransformersTokenizerBackend "
+                        "for this tokenizer_id@version"
+                    )
+                tokenizer_backend = descriptor.backend
             else:
                 tokenizer_backend = TransformersTokenizerBackend(manifest)
                 tokenizer_needs_registration = True
