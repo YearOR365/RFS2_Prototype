@@ -342,13 +342,21 @@ def make_streaming_linear_executor(
         if not isinstance(inputs, Mapping):
             raise StreamingOperationError("Streaming linear executor inputs must be a mapping")
         vector = inputs.get("vector")
-        if vector is None:
-            payload = inputs.get("payload")
-            if isinstance(payload, Mapping):
-                vector = payload.get("vector")
+        payload = inputs.get("payload")
+        task = inputs.get("task")
+        if isinstance(task, Mapping):
+            nested_payload = task.get("payload")
+            if isinstance(nested_payload, Mapping):
+                payload = nested_payload
+        if vector is None and isinstance(payload, Mapping):
+            vector = payload.get("vector")
         if vector is None:
             raise StreamingOperationError("Streaming linear executor requires task vector input")
-        matrix_id = request.node.spec.get("matrix_data_node_id")
+        node_config = dict(request.node.spec.get("config", {}))
+        matrix_id = node_config.get(
+            "matrix_data_node_id",
+            request.node.spec.get("matrix_data_node_id"),
+        )
         if matrix_id is None:
             if len(request.data) != 1:
                 raise StreamingOperationError(
