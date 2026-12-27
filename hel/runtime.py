@@ -1307,13 +1307,27 @@ class HELRuntime:
         # Wait for any deployment transition that began before closing. New
         # transitions acquire this lock and then fail _ensure_open().
         with self._deployment_lock:
-            try:
-                persisted = self._save_persistent_state(
-                    include_working_memory=include_working_memory
-                )
-            except Exception as exc:
-                persisted = {"persisted": False, "error": str(exc)}
-                persistence_error = exc
+            if self._persistence_error is not None:
+                # Never overwrite the last committed checkpoint with a
+                # partially-mutated in-memory state after a failed commit.
+                persisted = {
+                    "persisted": False,
+                    "skipped": "runtime_fail_closed",
+                    "last_committed_checkpoint": (
+                        self._loaded_checkpoint.get("checkpoint_id")
+                        if isinstance(self._loaded_checkpoint, Mapping)
+                        else None
+                    ),
+                }
+                persistence_error = self._persistence_error
+            else:
+                try:
+                    persisted = self._save_persistent_state(
+                        include_working_memory=include_working_memory
+                    )
+                except Exception as exc:
+                    persisted = {"persisted": False, "error": str(exc)}
+                    persistence_error = exc
             try:
                 self.builtin_providers.close()
             except Exception as exc:
