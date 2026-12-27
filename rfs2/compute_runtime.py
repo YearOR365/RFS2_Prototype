@@ -640,7 +640,6 @@ class DataProviderRegistry:
 
     @staticmethod
     def _invoke_provider(
-        provider_id: str,
         callback: Callable[..., Any],
         args: tuple[Any, ...],
         context: ExecutionContext | None,
@@ -664,7 +663,6 @@ class DataProviderRegistry:
             raise ComputeRuntimeError(f"No data provider registered for {provider_id!r}")
         context.before_data_read()
         return self._invoke_provider(
-            provider_id,
             provider[0],
             (node, context),
             context,
@@ -721,7 +719,6 @@ class DataProviderRegistry:
             provenance={},
         )
         return self._invoke_provider(
-            provider_id,
             provider[0],
             (node, context),
             context,
@@ -751,7 +748,6 @@ class DataProviderRegistry:
             raise ComputeRuntimeError(f"Data reference is not writable: {node.node_id}")
         context.before_data_write()
         return self._invoke_provider(
-            provider_id,
             provider[1],
             (node, value, context),
             context,
