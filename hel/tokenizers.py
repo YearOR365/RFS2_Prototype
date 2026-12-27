@@ -93,6 +93,20 @@ class TokenizerRegistry:
         self._tokenizers[key] = descriptor
         return descriptor
 
+    def _rollback_registration(
+        self,
+        tokenizer_id: str,
+        version: str,
+        backend: TokenizerBackend,
+    ) -> bool:
+        """Remove only the exact backend inserted by an incomplete runtime bind."""
+        key = (tokenizer_id, version)
+        descriptor = self._tokenizers.get(key)
+        if descriptor is None or descriptor.backend is not backend:
+            return False
+        self._tokenizers.pop(key, None)
+        return True
+
     def get(self, tokenizer_id: str, version: str) -> TokenizerDescriptor:
         try:
             return self._tokenizers[(tokenizer_id, version)]
