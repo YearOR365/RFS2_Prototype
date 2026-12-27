@@ -236,6 +236,11 @@ class ExecutionContext:
     router_candidate_count: int = 0
     budget_state: ExecutionBudgetState | None = None
     _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
+    _cancellation_lock: threading.RLock = field(
+        default_factory=threading.RLock,
+        init=False,
+        repr=False,
+    )
     _thread_local: threading.local = field(default_factory=threading.local, init=False, repr=False)
     _parallel_slots: threading.BoundedSemaphore | None = field(default=None, init=False, repr=False)
     _node_flights: dict[str, threading.Event] = field(default_factory=dict, init=False, repr=False)
@@ -483,14 +488,13 @@ class ExecutionContext:
         self.budget_state.check_deadline()
         with self._lock:
             failure = self._failure
-            cancelled = (
-                self.cancellation_check is not None
-                and self.cancellation_check()
-            )
         if failure is not None:
             raise ComputeRuntimeError("Execution cancelled after a concurrent node failure") from failure
-        if cancelled:
-            raise ComputeRuntimeError("Execution was cancelled")
+        if self.cancellation_check is not None:
+            with self._cancellation_lock:
+                cancelled = self.cancellation_check()
+            if cancelled:
+                raise ComputeRuntimeError("Execution was cancelled")
 
 
 @dataclass(frozen=True)
@@ -1049,7 +1053,7 @@ class ComputeGraphRuntime:
                     )
                     try:
                         worker.start()
-                    except BaseException:
+                    except Exception:
                         semaphore.release()
                         try:
                             value = self._run_node(
