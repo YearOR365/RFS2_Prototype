@@ -1604,8 +1604,8 @@ class HELRuntime:
                     executor_id=executor_id,
                     node_id=node_id,
                     provenance={
-                        "local_artifact_manifest_sha256": manifest.manifest_sha256,
                         **dict(provenance or {}),
+                        "local_artifact_manifest_sha256": manifest.manifest_sha256,
                     },
                     resources=resources,
                 )
