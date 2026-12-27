@@ -188,21 +188,14 @@ class AgentCatalog:
     @staticmethod
     def _normalize_resources(resources: Mapping[str, Any] | None) -> dict[str, Any]:
         result = dict(resources or {})
-        for key in (
-            "estimated_latency_ms",
-            "estimated_memory_bytes",
-            "resident_memory_bytes",
-            "cost_units",
-        ):
+        for key in ("estimated_memory_bytes", "resident_memory_bytes"):
             if key in result:
-                number = _nonnegative_number(result[key], key)
-                if key in {"estimated_memory_bytes", "resident_memory_bytes"} and not number.is_integer():
-                    raise AgentLifecycleError(f"{key} must be an integer")
-                result[key] = (
-                    int(number)
-                    if key in {"estimated_memory_bytes", "resident_memory_bytes"}
-                    else number
-                )
+                value = result[key]
+                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                    raise AgentLifecycleError(f"{key} must be a non-negative integer")
+        for key in ("estimated_latency_ms", "cost_units"):
+            if key in result:
+                result[key] = _nonnegative_number(result[key], key)
         if "reliability_score" in result:
             result["reliability_score"] = _score(result["reliability_score"], "reliability_score")
         if "available" in result and not isinstance(result["available"], bool):
