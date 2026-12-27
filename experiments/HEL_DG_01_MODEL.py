@@ -1686,6 +1686,8 @@ class HELDynamicGraph:
                 "executor": str(config.get("checkpoint_executor", "HELDynamicGraph")),
                 "training_executor_id": str(config.get("rfs2_executor_id", "hel.dynamic_growth.cpu_graph.v1")),
                 "training_executor_version": str(config.get("rfs2_executor_version", "0.1")),
+                "training_execution_mode": str(config.get("training_execution_mode", "single_process_online_sgd")),
+                "training_workers": int(config.get("workers", 1)),
                 "graph_format": GRAPH_FORMAT,
                 "graph_schema_version": GRAPH_SCHEMA_VERSION,
                 "graph_tensor": GRAPH_TENSOR_NAME,
@@ -1784,12 +1786,12 @@ class HELDynamicGraph:
                 node_type="model_executor",
                 executor_id=str(config.get("rfs2_executor_id", "hel.dynamic_growth.cpu_graph.v1")),
                 version=str(config.get("rfs2_executor_version", "0.1")),
-                capabilities=[
+                capabilities=list(config.get("rfs2_executor_capabilities", [
                     "recursive_domain_lookup",
                     "context_resolution",
                     "evidence_retrieval",
                     "online_sparse_relation_learning",
-                ],
+                ])),
                 config={
                     "graph_format": GRAPH_FORMAT,
                     "graph_schema_version": GRAPH_SCHEMA_VERSION,
