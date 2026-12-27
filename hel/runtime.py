@@ -1627,7 +1627,10 @@ class HELRuntime:
                         ):
                             matching_contracts.append(config)
                 if any(
-                    config.get("tokenizer_artifact_sha256") != descriptor.artifact_sha256
+                    not isinstance(config.get("tokenizer_artifact_sha256"), str)
+                    or config.get("tokenizer_artifact_sha256", "").lower() != descriptor.artifact_sha256
+                    or isinstance(config.get("tokenizer_vocab_size"), bool)
+                    or not isinstance(config.get("tokenizer_vocab_size"), int)
                     or config.get("tokenizer_vocab_size") != descriptor.vocab_size
                     for config in matching_contracts
                 ):
@@ -1716,8 +1719,11 @@ class HELRuntime:
                             config.get("tokenizer_id") == tokenizer_id
                             and config.get("tokenizer_version") == version
                             and (
-                                config.get("tokenizer_artifact_sha256")
+                                not isinstance(config.get("tokenizer_artifact_sha256"), str)
+                                or config.get("tokenizer_artifact_sha256", "").lower()
                                 != self.tokenizers.get(tokenizer_id, version).artifact_sha256
+                                or isinstance(config.get("tokenizer_vocab_size"), bool)
+                                or not isinstance(config.get("tokenizer_vocab_size"), int)
                                 or config.get("tokenizer_vocab_size")
                                 != self.tokenizers.get(tokenizer_id, version).vocab_size
                             )
