@@ -275,6 +275,21 @@ def _resolve_runtime_state_source(state_dir: Path) -> tuple[Path, dict[str, Any]
             raise
     if previous_path.is_file():
         return _resolve_runtime_manifest(state_dir, previous_name)
+
+    # Legacy flat catalogs predate checkpoint directories. Once checkpoint
+    # storage exists, missing both manifests is ambiguous (for example, both
+    # pointers may have been deleted); never reinterpret that as empty legacy
+    # state and accidentally start with a partial runtime.
+    checkpoints_path = state_dir / "checkpoints"
+    if checkpoints_path.is_symlink():
+        raise RuntimeError("HEL runtime checkpoints directory must not be a symlink")
+    if checkpoints_path.exists():
+        if not checkpoints_path.is_dir():
+            raise RuntimeError("HEL runtime checkpoints path is not a directory")
+        raise RuntimeError(
+            "HEL runtime checkpoint manifests are missing; refusing legacy state fallback"
+        )
+
     # One-time compatibility path for state directories created before
     # manifest-committed checkpoints were introduced.
     return state_dir, None
