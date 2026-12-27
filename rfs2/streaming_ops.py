@@ -117,41 +117,45 @@ def iter_row_blocks(
     pending = bytearray()
     total_bytes = 0
     start_row = 0
+    buffer_reservation = target_bytes * 2
+    if context is not None:
+        context.reserve(buffer_reservation)
+    try:
+        for raw_block in _iter_view_blocks(
+            view,
+            max_block_bytes=max_block_bytes,
+            context=context,
+        ):
+            raw_view = memoryview(raw_block)
+            offset = 0
+            total_bytes += len(raw_view)
+            if total_bytes > expected_bytes:
+                raise StreamingOperationError("Tensor view yielded more bytes than declared")
+            while offset < len(raw_view):
+                if context is not None:
+                    context.check_deadline()
+                take = min(target_bytes - len(pending), len(raw_view) - offset)
+                pending.extend(raw_view[offset:offset + take])
+                offset += take
+                if len(pending) == target_bytes:
+                    block_rows = len(pending) // row_bytes if row_bytes else rows_per_block
+                    yield RowBlock(
+                        start_row=start_row,
+                        row_count=block_rows,
+                        columns=columns,
+                        dtype=dtype,
+                        data=bytes(pending),
+                    )
+                    start_row += block_rows
+                    pending.clear()
 
-    for raw_block in _iter_view_blocks(
-        view,
-        max_block_bytes=max_block_bytes,
-        context=context,
-    ):
-        raw_view = memoryview(raw_block)
-        offset = 0
-        total_bytes += len(raw_view)
-        if total_bytes > expected_bytes:
-            raise StreamingOperationError("Tensor view yielded more bytes than declared")
-        while offset < len(raw_view):
-            if context is not None:
-                context.check_deadline()
-            take = min(target_bytes - len(pending), len(raw_view) - offset)
-            pending.extend(raw_view[offset:offset + take])
-            offset += take
-            if len(pending) == target_bytes:
-                block_rows = len(pending) // row_bytes if row_bytes else rows_per_block
-                yield RowBlock(
-                    start_row=start_row,
-                    row_count=block_rows,
-                    columns=columns,
-                    dtype=dtype,
-                    data=bytes(pending),
-                )
-                start_row += block_rows
-                pending.clear()
-
-    if total_bytes != expected_bytes or pending:
-        if row_bytes == 0 and expected_bytes == 0:
-            return
-        raise StreamingOperationError(
-            f"Tensor stream ended at {total_bytes} bytes; expected {expected_bytes}"
-        )
+        if total_bytes != expected_bytes or pending:
+            raise StreamingOperationError(
+                f"Tensor stream ended at {total_bytes} bytes; expected {expected_bytes}"
+            )
+    finally:
+        if context is not None:
+            context.release(buffer_reservation)
 
 
 _NP_DTYPES = {
@@ -270,8 +274,7 @@ def stream_linear(
             if context is not None:
                 context.check_deadline()
                 scratch_bytes = (
-                    row_block.nbytes
-                    + row_block.row_count * columns * np.dtype(np.float32).itemsize
+                    row_block.row_count * columns * np.dtype(np.float32).itemsize
                     + row_block.row_count * output_np_dtype.itemsize
                 )
                 context.reserve(scratch_bytes)
