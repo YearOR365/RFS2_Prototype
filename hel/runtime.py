@@ -1488,6 +1488,7 @@ class HELRuntime:
             required_executors: set[str] = set()
             required_input_modalities: set[str] = set()
             required_output_modalities: set[str] = set()
+            required_tokenizers: set[tuple[str, str]] = set()
             for record in self.family_graph_catalog.list_revisions():
                 if record.status not in {"published", "deprecated"}:
                     continue
@@ -1508,6 +1509,10 @@ class HELRuntime:
                         config = dict(node.spec.get("config", {}))
                         required_input_modalities.update(config.get("input_modalities", []))
                         required_output_modalities.update(config.get("output_modalities", []))
+                        tokenizer_id = config.get("tokenizer_id")
+                        tokenizer_version = config.get("tokenizer_version")
+                        if isinstance(tokenizer_id, str) and isinstance(tokenizer_version, str):
+                            required_tokenizers.add((tokenizer_id, tokenizer_version))
                 for edge in graph.edges:
                     if edge.edge_type in {"READS", "WRITES", "PRODUCES"}:
                         provider_id = str(graph.nodes[edge.target].spec.get("provider", ""))
@@ -1525,6 +1530,12 @@ class HELRuntime:
             )
             missing_output_modalities = sorted(
                 required_output_modalities - set(adapter_inventory["output_adapters"])
+            )
+            registered_tokenizers = set(self.tokenizers.list_tokenizers())
+            missing_tokenizers = sorted(
+                f"{tokenizer_id}@{version}"
+                for tokenizer_id, version in required_tokenizers
+                if (tokenizer_id, version) not in registered_tokenizers
             )
             return {
                 "runtime": "open",
@@ -1550,6 +1561,11 @@ class HELRuntime:
                 "missing_executors": missing_executors,
                 "managed_backend_ids": sorted(self._managed_backends),
                 "tokenizers": self.tokenizers.describe(),
+                "required_tokenizers": [
+                    {"tokenizer_id": tokenizer_id, "version": version}
+                    for tokenizer_id, version in sorted(required_tokenizers)
+                ],
+                "missing_tokenizers": missing_tokenizers,
                 "modality_adapters": adapter_inventory,
                 "frozen_modalities": self.modality_adapters.frozen_modalities(),
                 "required_input_modalities": sorted(required_input_modalities),
