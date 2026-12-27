@@ -111,7 +111,15 @@ class LocalTransformersManifest:
         if not any(_is_relative_to(directory, root) for root in roots):
             raise TransformersBackendError("Model artifact directory is outside configured allowlisted roots")
 
-        manifest_candidate = directory / manifest_name
+        manifest_relative = PurePosixPath(manifest_name)
+        if (
+            manifest_relative.is_absolute()
+            or len(manifest_relative.parts) != 1
+            or manifest_relative.parts[0] in {"", ".", ".."}
+            or (manifest_relative.parts and manifest_relative.parts[0].endswith(":"))
+        ):
+            raise TransformersBackendError("manifest_name must be a plain file name")
+        manifest_candidate = directory / manifest_relative.name
         if manifest_candidate.is_symlink():
             raise TransformersBackendError("Model artifact manifest must not be a symlink")
         manifest_path = manifest_candidate.resolve(strict=True)
@@ -519,17 +527,21 @@ class TransformersCausalLMBackend:
         device: str = "cpu",
         max_prompt_chars: int = 262_144,
         generation_defaults: Mapping[str, Any] | None = None,
+        max_new_tokens_limit: int = 2_048,
         prompt_builder: Callable[[ModelContract, Mapping[str, Any]], str] | None = None,
     ) -> None:
         if device != "cpu" and not device.startswith("cuda"):
             raise ValueError("device must be 'cpu' or a CUDA device such as 'cuda:0'")
         if isinstance(max_prompt_chars, bool) or not isinstance(max_prompt_chars, int) or max_prompt_chars <= 0:
             raise ValueError("max_prompt_chars must be a positive integer")
+        if isinstance(max_new_tokens_limit, bool) or not isinstance(max_new_tokens_limit, int) or max_new_tokens_limit <= 0:
+            raise ValueError("max_new_tokens_limit must be a positive integer")
         if prompt_builder is not None and not callable(prompt_builder):
             raise TypeError("prompt_builder must be callable")
         self.manifest = manifest
         self.device = device
         self.max_prompt_chars = max_prompt_chars
+        self.max_new_tokens_limit = max_new_tokens_limit
         self.generation_defaults = dict(generation_defaults or {})
         self.prompt_builder = prompt_builder
         self._lock = threading.RLock()
@@ -751,6 +763,10 @@ class TransformersCausalLMBackend:
             min(256, max(1, contract.max_context_tokens - prompt_tokens))
             if contract.max_context_tokens > 0 else 256,
         )
+        generation["max_new_tokens"] = min(
+            generation["max_new_tokens"],
+            self.max_new_tokens_limit,
+        )
         if contract.max_context_tokens > 0:
             generation["max_new_tokens"] = min(
                 generation["max_new_tokens"],
@@ -783,6 +799,10 @@ class TransformersCausalLMBackend:
             with torch.inference_mode():
                 generated = model.generate(input_ids=input_ids, **generate_kwargs)
         except Exception as exc:
+            if context is not None:
+                # Preserve request deadline/cancellation errors raised from
+                # the stopping-criteria callback inside model.generate().
+                context.check_deadline()
             if isinstance(exc, TransformersBackendError):
                 raise
             raise TransformersBackendError("Local causal-LM generation failed") from exc
