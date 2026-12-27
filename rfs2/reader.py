@@ -277,7 +277,7 @@ class RFS2Reader:
         self,
         *,
         context: Any = None,
-        block_bytes: int = 1024 * 1024,
+        block_bytes: int = 4 * 1024 * 1024,
     ) -> bool:
         """Verify the container body hash in bounded, cancellable blocks."""
         if isinstance(block_bytes, bool) or not isinstance(block_bytes, int) or block_bytes <= 0:
