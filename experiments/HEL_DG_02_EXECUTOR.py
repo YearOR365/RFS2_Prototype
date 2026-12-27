@@ -575,8 +575,10 @@ def _merge_one_worker(
         ).fetchall()
         for row in occurrence_rows:
             surface_id = domain_map[int(row["surface_domain_id"])]
-            left_id = domain_map[int(row["left_domain_id"])]
-            right_id = domain_map[int(row["right_domain_id"])]
+            left_local_id = int(row["left_domain_id"])
+            right_local_id = int(row["right_domain_id"])
+            left_id = -1 if left_local_id == -1 else domain_map[left_local_id]
+            right_id = -1 if right_local_id == -1 else domain_map[right_local_id]
             signature = _map_signature(str(row["context_signature"]), domain_map)
             model.connection.execute(
                 "INSERT OR IGNORE INTO sense_candidates("
@@ -619,6 +621,15 @@ def _merge_one_worker(
                     "VALUES(?,?)",
                     (candidate_id, source_id),
                 )
+            else:
+                model.connection.execute(
+                    "UPDATE sense_candidate_occurrences SET context_id=?,position=? "
+                    "WHERE candidate_id=? AND source_id=? AND byte_start=?",
+                    (
+                        context_id, int(row["position"]),
+                        candidate_id, source_id, byte_start,
+                    ),
+                )
 
         source_rows = worker.execute(
             "SELECT source_id,source_sha256,language,split,last_epoch,byte_count "
@@ -638,7 +649,8 @@ def _merge_one_worker(
         _ensure_event_table(model.connection)
         event_rows = worker.execute(
             f"SELECT domain_id,role,feature_domain_id,positive_mass,negative_mass,"
-            f"positive_count,negative_count FROM {EVENT_TABLE}"
+            f"positive_count,negative_count FROM {EVENT_TABLE} "
+            "ORDER BY domain_id,role,feature_domain_id"
         ).fetchall()
         for row in event_rows:
             domain_id = domain_map[int(row["domain_id"])]
