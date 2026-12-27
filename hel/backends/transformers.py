@@ -26,6 +26,22 @@ _MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 _MAX_MANIFEST_FILES = 16_384
 _HASH_BLOCK_BYTES = 4 * 1024 * 1024
 _SHA256_HEX = frozenset("0123456789abcdef")
+_TOKENIZER_OPTIONAL_FILES = frozenset({
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+    "added_tokens.json",
+    "vocab.json",
+    "vocab.txt",
+    "merges.txt",
+    "tokenizer.model",
+    "spiece.model",
+    "sentencepiece.bpe.model",
+    "qwen.tiktoken",
+    "tekken.json",
+    "chat_template.jinja",
+    "chat_template.json",
+})
 
 
 class TransformersBackendError(RuntimeError):
@@ -184,6 +200,11 @@ class LocalTransformersManifest:
             raise TransformersBackendError("Tokenizer file manifest does not match tokenizer_artifact_sha256")
         if "config.json" not in clean_model_files:
             raise TransformersBackendError("Model manifest must include config.json")
+        _validate_transformers_file_selection(
+            directory,
+            clean_model_files,
+            clean_tokenizer_files,
+        )
         config_path = _resolve_manifest_file(directory, "config.json")
         try:
             model_config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -386,6 +407,11 @@ def write_local_transformers_manifest(
 
     if "config.json" not in model_hashes:
         raise TransformersBackendError("Model manifest must include config.json")
+    _validate_transformers_file_selection(
+        directory,
+        model_hashes,
+        tokenizer_hashes,
+    )
     config_path = _resolve_manifest_file(directory, "config.json")
     try:
         model_config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -522,6 +548,49 @@ def _validate_file_map(raw: Mapping[str, Any], name: str) -> dict[str, str]:
             raise TransformersBackendError(f"Duplicate path in {name}: {relative_name}")
         result[relative_name] = raw_sha.lower()
     return result
+
+
+def _validate_transformers_file_selection(
+    directory: Path,
+    model_files: Mapping[str, str],
+    tokenizer_files: Mapping[str, str],
+) -> None:
+    """Reject implicit Transformers sidecar loading from unpinned files."""
+    safetensors_files = {
+        name for name in model_files if name.endswith(".safetensors")
+    }
+    index_name = "model.safetensors.index.json"
+    if index_name in model_files:
+        if not safetensors_files:
+            raise TransformersBackendError("Safetensors index requires at least one pinned weight shard")
+    elif safetensors_files != {"model.safetensors"}:
+        raise TransformersBackendError(
+            "A single-file checkpoint must pin model.safetensors; sharded checkpoints must pin "
+            "model.safetensors.index.json and every referenced shard"
+        )
+
+    for name in ("generation_config.json",):
+        if (directory / name).exists() and name not in model_files:
+            raise TransformersBackendError(
+                f"Transformers sidecar {name} exists but is not pinned in model_files"
+            )
+
+    for name in (
+        "pytorch_model.bin",
+        "pytorch_model.bin.index.json",
+        "adapter_config.json",
+        "adapter_model.safetensors",
+    ):
+        if (directory / name).exists():
+            raise TransformersBackendError(
+                f"Unsupported auxiliary model file is present: {name}; use a merged safetensors checkpoint"
+            )
+
+    for name in _TOKENIZER_OPTIONAL_FILES:
+        if (directory / name).exists() and name not in tokenizer_files:
+            raise TransformersBackendError(
+                f"Tokenizer sidecar {name} exists but is not pinned in tokenizer_files"
+            )
 
 
 def _resolve_manifest_file(directory: Path, relative_name: str) -> Path:
