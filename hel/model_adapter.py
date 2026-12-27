@@ -186,6 +186,14 @@ class ModelExecutorAdapter:
         self.backend = backend
         self.executor_id = executor_id
         self.tokenizer_registry = tokenizer_registry
+        backend_contract_validator = getattr(backend, "validate_contract", None)
+        if callable(backend_contract_validator):
+            try:
+                backend_contract_validator(contract)
+            except Exception as exc:
+                raise ModelAdapterError(
+                    "Model backend artifact manifest does not match ModelContract"
+                ) from exc
         if tokenizer_registry is not None:
             try:
                 tokenizer_descriptor = tokenizer_registry.get(
