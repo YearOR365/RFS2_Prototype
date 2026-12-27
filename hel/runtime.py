@@ -757,6 +757,12 @@ class HELRuntime:
         if self.state_dir is None:
             return {"persisted": False, "reason": "state_dir_not_configured"}
 
+        primary_manifest_path = self.state_dir / "runtime_state.json"
+        previous_manifest_path = self.state_dir / "runtime_state.previous.json"
+        if primary_manifest_path.is_symlink():
+            raise RuntimeError("HEL runtime state manifest must not be a symlink")
+        if previous_manifest_path.is_symlink():
+            raise RuntimeError("HEL previous runtime manifest must not be a symlink")
         checkpoints_dir = self.state_dir / "checkpoints"
         if checkpoints_dir.is_symlink():
             raise RuntimeError("HEL runtime checkpoints directory must not be a symlink")
@@ -818,9 +824,23 @@ class HELRuntime:
                     _canonical_runtime_json(manifest_body)
                 ).hexdigest(),
             }
+            previous_manifest_result = None
+            previous_manifest_bytes = _validated_current_manifest_bytes(
+                primary_manifest_path,
+                previous_checkpoint_id,
+            )
+            previous_manifest_durable = previous_checkpoint_id is None
+            if previous_manifest_bytes is not None:
+                previous_manifest_result = _atomic_runtime_write(
+                    previous_manifest_path,
+                    previous_manifest_bytes,
+                )
+                previous_manifest_durable = bool(
+                    previous_manifest_result.get("directory_fsynced")
+                )
             try:
                 manifest_result = _atomic_runtime_write(
-                    self.state_dir / "runtime_state.json",
+                    primary_manifest_path,
                     _canonical_runtime_json(manifest_payload),
                 )
             except _RuntimeManifestPublishError:
@@ -842,6 +862,7 @@ class HELRuntime:
                 staging_directory_durable
                 and checkpoints_directory_fsynced
                 and bool(manifest_result.get("directory_fsynced"))
+                and previous_manifest_durable
             )
             retained = {f"checkpoint-{checkpoint_id}"}
             if (
@@ -878,6 +899,7 @@ class HELRuntime:
                 "checkpoint_id": checkpoint_id,
                 "directory": manifest_body["directory"],
                 "manifest": manifest_result,
+                "previous_manifest": previous_manifest_result,
                 "files": save_results,
                 "file_sha256": file_hashes,
                 "garbage_collection": (
