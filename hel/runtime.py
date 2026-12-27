@@ -1543,10 +1543,17 @@ class HELRuntime:
         self,
         executor_id: str,
         handler: Callable[..., Any],
+        *,
+        max_concurrency: int = 1,
     ) -> None:
+        """Register a trusted executor; concurrent calls are opt-in."""
         with self._deployment_lock:
             self._ensure_open()
-            self.executors.register(executor_id, handler)
+            self.executors.register(
+                executor_id,
+                handler,
+                max_concurrency=max_concurrency,
+            )
             if callable(getattr(handler, "close", None)):
                 self._managed_backends[executor_id] = handler
 
@@ -1557,6 +1564,7 @@ class HELRuntime:
         accelerator: Callable[..., Any] | None = None,
         max_block_bytes: int = 4 * 1024 * 1024,
         max_output_bytes: int = 256 * 1024 * 1024,
+        max_concurrency: int = 1,
     ) -> None:
         """Register a bounded W @ x executor backed by lazy RFS2 tensor views."""
         with self._deployment_lock:
@@ -1567,7 +1575,11 @@ class HELRuntime:
                 max_block_bytes=max_block_bytes,
                 max_output_bytes=max_output_bytes,
             )
-            self.executors.register(executor_id, handler)
+            self.executors.register(
+                executor_id,
+                handler,
+                max_concurrency=max_concurrency,
+            )
 
     def register_data_provider(
         self,
@@ -1576,7 +1588,9 @@ class HELRuntime:
         writer: Callable[..., Any] | None = None,
         *,
         replace: bool = False,
+        max_concurrency: int = 1,
     ) -> None:
+        """Register a provider; concurrent callback calls are opt-in."""
         with self._deployment_lock:
             self._ensure_open()
             if replace:
@@ -1588,6 +1602,7 @@ class HELRuntime:
                 reader,
                 writer,
                 replace=False,
+                max_concurrency=max_concurrency,
             )
 
     def runtime_status(self) -> dict[str, Any]:
