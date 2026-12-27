@@ -59,6 +59,7 @@ _LAZY_EXPORTS = {
     "DataProviderRegistry": ".compute_runtime",
     "ExecutionBudget": ".compute_runtime",
     "ExecutionBudgetExceeded": ".compute_runtime",
+    "ExecutionBudgetState": ".compute_runtime",
     "ExecutionContext": ".compute_runtime",
     "ExecutionProduct": ".compute_runtime",
     "ExecutorRegistry": ".compute_runtime",
