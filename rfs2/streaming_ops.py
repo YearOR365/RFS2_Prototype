@@ -100,6 +100,8 @@ def iter_row_blocks(
     use stream_linear's trusted accelerator path or increase the block limit.
     """
     max_block_bytes = _positive_int(max_block_bytes, "max_block_bytes")
+    if context is None:
+        context = getattr(view, "context", None)
     rows, columns, dtype, itemsize, expected_bytes = _tensor_shape(view)
     row_bytes = columns * itemsize
     if row_bytes > max_block_bytes:
@@ -194,10 +196,20 @@ def stream_linear(
     context = context if context is not None else getattr(view, "context", None)
     if output_sink is not None and not callable(output_sink):
         raise TypeError("output_sink must be callable")
+    if output_sink is None and rows * 4 > max_output_bytes:
+        raise StreamingOperationError(
+            f"Output requires {rows * 4} bytes, above max_output_bytes={max_output_bytes}; "
+            "provide output_sink to stream results"
+        )
 
     if accelerator is not None:
         if not callable(accelerator):
             raise TypeError("accelerator must be callable")
+        vector_shape = getattr(vector, "shape", None)
+        if vector_shape is not None and tuple(vector_shape) != (columns,):
+            raise StreamingOperationError(
+                f"Accelerator vector shape must be ({columns},), got {tuple(vector_shape)}"
+            )
         if context is not None:
             context.check_deadline()
         # Do not coerce vector, view blocks, or accelerator output to NumPy.
@@ -211,12 +223,6 @@ def stream_linear(
 
     if columns == 0:
         raise StreamingOperationError("Linear operation requires at least one matrix column")
-    if rows * 4 > max_output_bytes and output_sink is None:
-        raise StreamingOperationError(
-            f"Output requires {rows * 4} bytes, above max_output_bytes={max_output_bytes}; "
-            "provide output_sink to stream results"
-        )
-
     try:
         import numpy as np
     except ImportError as exc:
@@ -238,49 +244,75 @@ def stream_linear(
         )
     vector_float = vector_array.astype(np.float32, copy=False)
 
-    output_parts: list[Any] = []
-    output_batch: list[Any] = []
-    output_batch_start = 0
+    output = None
+    output_reserved = False
+    output_bytes = rows * output_np_dtype.itemsize if output_sink is None else 0
+    if output_sink is None:
+        if output_bytes > max_output_bytes:
+            raise StreamingOperationError(
+                f"Output requires {output_bytes} bytes, above max_output_bytes={max_output_bytes}; "
+                "provide output_sink to stream results"
+            )
+        if context is not None:
+            context.reserve(output_bytes)
+            output_reserved = True
+        output = np.empty((rows,), dtype=output_np_dtype)
+
     completed_rows = 0
-    batch_rows = max(1, max_block_bytes // max(4, output_np_dtype.itemsize))
-
-    for row_block in iter_row_blocks(
-        view,
-        max_block_bytes=max_block_bytes,
-        context=context,
-    ):
-        if context is not None:
-            context.check_deadline()
-        matrix = np.frombuffer(row_block.data, dtype=storage_dtype)
-        matrix = matrix.reshape((row_block.row_count, columns))
-        matrix_float = matrix.astype(np.float32, copy=False)
-        result = (matrix_float @ vector_float).astype(output_np_dtype, copy=False)
-
-        if output_sink is not None:
-            output_sink(row_block.start_row, result)
-        else:
-            output_parts.append(result)
-        completed_rows += row_block.row_count
-
-        if context is not None:
-            context.check_deadline()
-
-    if completed_rows != rows:
-        raise StreamingOperationError(
-            f"Streaming kernel produced {completed_rows} rows; expected {rows}"
+    success = False
+    try:
+        row_blocks = iter_row_blocks(
+            view,
+            max_block_bytes=max_block_bytes,
+            context=context,
         )
-    if output_sink is not None:
-        return {
-            "rows": rows,
-            "columns": 1,
-            "dtype": str(output_np_dtype),
-            "streamed": True,
-        }
-    if not output_parts:
-        return np.empty((0,), dtype=output_np_dtype)
-    if context is not None:
-        context.check_deadline()
-    return np.concatenate(output_parts)
+        for row_block in row_blocks:
+            if context is not None:
+                context.check_deadline()
+                scratch_bytes = (
+                    row_block.nbytes
+                    + row_block.row_count * columns * np.dtype(np.float32).itemsize
+                    + row_block.row_count * output_np_dtype.itemsize
+                )
+                context.reserve(scratch_bytes)
+            else:
+                scratch_bytes = 0
+            try:
+                matrix = np.frombuffer(row_block.data, dtype=storage_dtype)
+                matrix = matrix.reshape((row_block.row_count, columns))
+                matrix_float = matrix.astype(np.float32, copy=False)
+                result = (matrix_float @ vector_float).astype(output_np_dtype, copy=False)
+
+                if output_sink is not None:
+                    output_sink(row_block.start_row, result)
+                else:
+                    output[row_block.start_row:row_block.start_row + row_block.row_count] = result
+                completed_rows += row_block.row_count
+                if context is not None:
+                    context.check_deadline()
+            finally:
+                if context is not None:
+                    context.release(scratch_bytes)
+
+        if completed_rows != rows:
+            raise StreamingOperationError(
+                f"Streaming kernel produced {completed_rows} rows; expected {rows}"
+            )
+        if output_sink is not None:
+            success = True
+            return {
+                "rows": rows,
+                "columns": 1,
+                "dtype": str(output_np_dtype),
+                "streamed": True,
+            }
+        if context is not None:
+            context.check_deadline()
+        success = True
+        return output
+    finally:
+        if output_reserved and not success and context is not None:
+            context.release(output_bytes)
 
 
 __all__ = [
