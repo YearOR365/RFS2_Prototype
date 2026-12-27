@@ -62,6 +62,8 @@ class ModelContract:
                 raise ModelAdapterError(f"{name} must be a non-empty string")
         if not isinstance(self.tokenizer_artifact_sha256, str):
             raise ModelAdapterError("tokenizer_artifact_sha256 must be a string")
+        if not isinstance(self.tokenizer_artifact_sha256, str):
+            raise ModelAdapterError("tokenizer_artifact_sha256 must be a string")
         tokenizer_digest = self.tokenizer_artifact_sha256.lower()
         if len(tokenizer_digest) != 64 or any(
             ch not in "0123456789abcdef" for ch in tokenizer_digest
