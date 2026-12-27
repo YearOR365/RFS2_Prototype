@@ -727,11 +727,17 @@ class HELRuntime:
                 shutil.rmtree(final_dir, ignore_errors=True)
             raise
 
-    def _commit_persistent_state(self) -> dict[str, Any]:
+    def _commit_persistent_state(
+        self,
+        *,
+        include_working_memory: bool = False,
+    ) -> dict[str, Any]:
         if self.state_dir is None:
             return {"persisted": False, "reason": "state_dir_not_configured"}
         try:
-            return self._save_persistent_state()
+            return self._save_persistent_state(
+                include_working_memory=include_working_memory
+            )
         except Exception as exc:
             self._persistence_error = exc
             raise RuntimeError(
@@ -748,7 +754,7 @@ class HELRuntime:
             self._ensure_open()
             if self.state_dir is None:
                 raise RuntimeError("HELRuntime was created without state_dir")
-            return self._save_persistent_state(
+            return self._commit_persistent_state(
                 include_working_memory=include_working_memory
             )
 
@@ -925,23 +931,67 @@ class HELRuntime:
                     "regression", "safety", "resource_budget",
                 )):
                     raise RuntimeError(f"Agent rollback target has failing gates: {agent_id}@{version}")
+                if not self.agent_catalog.is_runnable(agent_id, version, pinned=True):
+                    raise RuntimeError(f"Agent rollback target is not runnable: {agent_id}@{version}")
 
-            # All targets are preflighted before mutating state. Switch the
-            # serving pointer first so new requests cannot acquire the generation
-            # being retired; in-flight requests retain their generation leases.
-            result = self.serving_registry.rollback(generation_id)
-            graph_result = self.family_graph_catalog.rollback(
+            # Preflight the exact old generation's graph, route contract and
+            # pinned experts before any catalog is mutated.
+            if (
+                graph_record.sha256 != generation.graph_sha256
+                or graph_record.uri != generation.graph_uri
+            ):
+                raise RuntimeError("Serving rollback target graph URI/hash differs from FamilyGraphCatalog")
+            rollback_graph = self.family_graph_catalog.load_revision(
                 generation.family_id,
                 generation.graph_revision,
             )
-            agent_rollback_results = {}
-            for agent_id, version in generation.agent_versions.items():
-                active = self.agent_catalog.active_version(agent_id)
-                if active is None or active.version != version:
-                    agent_rollback_results[agent_id] = self.agent_catalog.rollback(agent_id, version)
+            self._validate_graph_agent_references(rollback_graph)
+            self._validate_graph_runtime_bindings(rollback_graph)
+            self.service._validate_generation_graph_contract(rollback_graph, generation)
+            reasoning_entry, critic_entry = self.service._entrypoints(generation)
+            self.service._validate_entrypoints(rollback_graph, reasoning_entry, critic_entry)
+            matching_routers = {
+                node.node_id for node in rollback_graph.nodes.values()
+                if node.node_type == "router"
+                and node.spec.get("policy_id") == generation.route_policy_id
+            }
+            self.service._validate_reasoning_route_reachability(
+                rollback_graph,
+                reasoning_entry,
+                matching_routers,
+                generation.agent_versions,
+            )
 
-            self._validate_serving_generation_inputs(generation)
-            persisted = self._commit_persistent_state()
+            # Preflight is complete. Any unexpected failure after the serving
+            # pointer changes is fail-closed: do not continue serving from a
+            # partially rolled-back set of catalogs.
+            result = self.serving_registry.rollback(generation_id)
+            try:
+                graph_result = self.family_graph_catalog.rollback(
+                    generation.family_id,
+                    generation.graph_revision,
+                )
+                agent_rollback_results = {}
+                for agent_id, version in generation.agent_versions.items():
+                    active = self.agent_catalog.active_version(agent_id)
+                    if active is None or active.version != version:
+                        agent_rollback_results[agent_id] = self.agent_catalog.rollback(agent_id, version)
+
+                active_graph = self.family_graph_catalog.active_revision(generation.family_id)
+                if (
+                    active_graph is None
+                    or active_graph.revision != generation.graph_revision
+                    or active_graph.sha256 != generation.graph_sha256
+                ):
+                    raise RuntimeError("FamilyGraph rollback did not restore the serving generation's graph")
+                self._validate_serving_generation_inputs(generation)
+                persisted = self._commit_persistent_state()
+            except Exception as exc:
+                self._persistence_error = exc
+                raise RuntimeError(
+                    "Serving rollback changed one or more catalogs but did not complete; "
+                    "HELRuntime is fail-closed and must be restarted from the last committed checkpoint"
+                ) from exc
             return {
                 **result,
                 "family_graph_rollback": graph_result,
