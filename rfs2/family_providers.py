@@ -350,6 +350,10 @@ class RFSRFDataProvider:
                 context.check_deadline()
                 kwargs["context"] = context
             reader = factory(path, **kwargs)
+            if not callable(getattr(reader, "close", None)):
+                raise DataProviderError(
+                    "RFSRF reader_factory must return a reader with close()"
+                )
             if context is not None and self.reader_factory is not None:
                 for method_name in (
                     "iter_tensor_blocks",
