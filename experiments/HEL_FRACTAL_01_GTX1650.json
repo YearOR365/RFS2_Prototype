@@ -1,12 +1,12 @@
 {
   "model": {
-    "context_bytes": 64,
-    "width": 64
+    "context_bytes": 128,
+    "width": 128
   },
   "training": {
     "device": "auto",
     "seed": 42,
-    "batch_size": 128,
+    "batch_size": 32,
     "steps": 20000,
     "learning_rate": 0.02,
     "base_rule_lr_scale": 0.5,
