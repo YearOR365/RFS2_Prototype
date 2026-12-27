@@ -14,8 +14,8 @@ from rfs2.reader import RFS2Reader
 
 @dataclass(frozen=True)
 class HELFractalConfig:
-    context_bytes: int = 64
-    width: int = 64
+    context_bytes: int = 128
+    width: int = 128
 
     @property
     def bit_levels(self) -> int:
@@ -39,8 +39,9 @@ class HELFractalConfig:
 class FractalComposer(nn.Module):
     """One shared binary composition rule, reused at every recursive scale.
 
-    A scale-specific residual modifies the shared rule. Child order is significant.
-    The channel rolls are fixed transforms, not learned dense projection matrices.
+    The output of a node depends on two ordered source domains, a fixed reversible
+    channel transform, one shared rule, a scale residual and a node-local residual.
+    No dense projection matrix is used by this operator.
     """
 
     def __init__(self, width: int, total_levels: int) -> None:
@@ -52,7 +53,13 @@ class FractalComposer(nn.Module):
             self.base_rule[2].fill_(0.20)
         self.level_residual = nn.Parameter(torch.zeros(total_levels, 4, width))
 
-    def forward(self, left: torch.Tensor, right: torch.Tensor, level: int) -> torch.Tensor:
+    def forward(
+        self,
+        left: torch.Tensor,
+        right: torch.Tensor,
+        level: int,
+        node_residual: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         if level < 0 or level >= self.level_residual.shape[0]:
             raise ValueError(f"Recursive level {level} is outside the configured graph")
         if left.shape != right.shape:
@@ -68,15 +75,17 @@ class FractalComposer(nn.Module):
             + rule[2] * cross_view
             + rule[3]
         )
+        if node_residual is not None:
+            merged = merged + node_residual
         return torch.tanh(merged)
 
 
 class HELFractalModel(nn.Module):
     """A recursive byte-structure model; no Transformer, attention, BPE or dense layers.
 
-    Bytes are decomposed into eight binary leaves. The same FractalComposer builds
-    each byte node and then recursively composes the byte sequence. All scales share
-    one base operator and carry explicit scale residuals.
+    Bytes are decomposed into eight binary leaves. A single shared composition rule
+    builds byte nodes and then recursively composes the byte sequence. Every scale
+    references the same base rule and carries both scale-level and node-local residuals.
     """
 
     def __init__(self, config: HELFractalConfig) -> None:
@@ -84,12 +93,30 @@ class HELFractalModel(nn.Module):
         config.validate()
         self.config = config
 
-        # The only primitive symbol atoms are the two binary values 0 and 1.
         self.bit_atoms = nn.Parameter(torch.randn(2, config.width) * 0.20)
         self.composer = FractalComposer(config.width, config.total_levels)
 
-        # A small elementwise query transform. Candidate byte states are generated
-        # through the same recursive graph; there is no independent 256-row embedding.
+        # Residuals are attached to individual nodes in the byte-bit tree.
+        self.bit_node_residuals = nn.ParameterList(
+            [
+                nn.Parameter(torch.zeros(4, config.width)),
+                nn.Parameter(torch.zeros(2, config.width)),
+                nn.Parameter(torch.zeros(1, config.width)),
+            ]
+        )
+
+        # Every internal context-tree node has its own bounded residual.
+        self.context_node_residuals = nn.ParameterList(
+            [
+                nn.Parameter(
+                    torch.zeros(config.context_bytes // (2 ** (level + 1)), config.width)
+                )
+                for level in range(config.context_levels)
+            ]
+        )
+
+        # Candidate bytes are recursively generated from the same two binary atoms.
+        # This is not a separately trained 256-entry embedding or dense LM head.
         self.query_gain = nn.Parameter(torch.ones(config.width))
         self.query_shift = nn.Parameter(torch.full((config.width,), 0.05))
         self.query_bias = nn.Parameter(torch.zeros(config.width))
@@ -102,11 +129,18 @@ class HELFractalModel(nn.Module):
         return asdict(self.config)
 
     def encode_bytes(self, byte_ids: torch.Tensor) -> torch.Tensor:
-        if byte_ids.dtype not in (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64):
+        if byte_ids.dtype not in (
+            torch.uint8,
+            torch.int8,
+            torch.int16,
+            torch.int32,
+            torch.int64,
+        ):
             raise TypeError("byte_ids must be an integer tensor")
         values = byte_ids.to(dtype=torch.int64)
-        if values.numel() and (int(values.min()) < 0 or int(values.max()) > 255):
-            raise ValueError("byte_ids must be in the range 0..255")
+        if values.device.type == "cpu" and values.numel():
+            if int(values.min()) < 0 or int(values.max()) > 255:
+                raise ValueError("byte_ids must be in the range 0..255")
 
         shifts = torch.arange(8, device=values.device, dtype=torch.int64)
         bits = torch.bitwise_and(torch.bitwise_right_shift(values.unsqueeze(-1), shifts), 1)
@@ -116,27 +150,30 @@ class HELFractalModel(nn.Module):
             self.bit_atoms[0],
         )
 
-        level = 0
-        while states.shape[-2] > 1:
+        for level in range(self.config.bit_levels):
+            residual = self.bit_node_residuals[level].unsqueeze(0).unsqueeze(0)
             states = self.composer(
                 states[..., 0::2, :],
                 states[..., 1::2, :],
                 level=level,
+                node_residual=residual,
             )
-            level += 1
         return states.squeeze(-2)
 
     def symbol_prototypes(self, device: torch.device) -> torch.Tensor:
         symbols = torch.arange(256, device=device, dtype=torch.uint8)
         return self.encode_bytes(symbols)
 
-    def score_nodes(self, node_states: torch.Tensor) -> torch.Tensor:
+    def score_nodes(
+        self,
+        node_states: torch.Tensor,
+        prototypes: torch.Tensor,
+    ) -> torch.Tensor:
         query = torch.tanh(
             node_states * self.query_gain
             + torch.roll(node_states, shifts=7, dims=-1) * self.query_shift
             + self.query_bias
         )
-        prototypes = self.symbol_prototypes(node_states.device)
         scores = torch.matmul(query, prototypes.transpose(0, 1))
         scale = torch.exp(self.logit_scale.clamp(math.log(0.5), math.log(32.0)))
         return scores * (scale / math.sqrt(self.config.width))
@@ -152,6 +189,7 @@ class HELFractalModel(nn.Module):
             windows = windows.to(dtype=torch.uint8)
 
         nodes = self.encode_bytes(windows[:, :-1])
+        prototypes = self.symbol_prototypes(nodes.device)
         losses: list[torch.Tensor] = []
         scale_reports: dict[str, torch.Tensor] = {}
 
@@ -163,7 +201,7 @@ class HELFractalModel(nn.Module):
                     f"Fractal scale {span} has {nodes.shape[1]} nodes but "
                     f"{targets.shape[1]} continuation targets"
                 )
-            logits = self.score_nodes(nodes)
+            logits = self.score_nodes(nodes, prototypes)
             loss = F.cross_entropy(
                 logits.reshape(-1, 256),
                 targets.reshape(-1),
@@ -172,10 +210,12 @@ class HELFractalModel(nn.Module):
             scale_reports[f"span_{span}"] = loss.detach()
 
             if scale < self.config.context_levels:
+                residual = self.context_node_residuals[scale].unsqueeze(0)
                 nodes = self.composer(
                     nodes[:, 0::2, :],
                     nodes[:, 1::2, :],
                     level=self.config.bit_levels + scale,
+                    node_residual=residual,
                 )
 
         total = torch.stack(losses).mean()
@@ -189,12 +229,15 @@ class HELFractalModel(nn.Module):
             )
         nodes = self.encode_bytes(context.to(dtype=torch.uint8))
         for scale in range(self.config.context_levels):
+            residual = self.context_node_residuals[scale].unsqueeze(0)
             nodes = self.composer(
                 nodes[:, 0::2, :],
                 nodes[:, 1::2, :],
                 level=self.config.bit_levels + scale,
+                node_residual=residual,
             )
-        return self.score_nodes(nodes)[:, 0, :]
+        prototypes = self.symbol_prototypes(nodes.device)
+        return self.score_nodes(nodes, prototypes)[:, 0, :]
 
     def fractal_graph_manifest(self) -> dict[str, Any]:
         nodes: list[dict[str, Any]] = [
@@ -215,7 +258,7 @@ class HELFractalModel(nn.Module):
                 "op": "RESIDUAL",
                 "tensor": "param.composer.level_residual",
                 "shape": list(self.composer.level_residual.shape),
-                "semantics": "trainable_scale_specific_corrections_to_shared_operator",
+                "semantics": "scale_specific_corrections_to_shared_operator",
             },
         ]
 
@@ -233,10 +276,31 @@ class HELFractalModel(nn.Module):
                         "nonlinearity": "tanh",
                         "scale_index": level,
                     },
-                    "residual": {
+                    "scale_residual": {
                         "node": "operator.scale_residuals",
                         "index": level,
                     },
+                }
+            )
+
+        for level, residual in enumerate(self.bit_node_residuals):
+            nodes.append(
+                {
+                    "id": f"residual.byte_tree.{level}",
+                    "op": "RESIDUAL",
+                    "tensor": f"param.bit_node_residuals.{level}",
+                    "shape": list(residual.shape),
+                    "scope": "all byte-symbol bit trees at this node scale",
+                }
+            )
+        for level, residual in enumerate(self.context_node_residuals):
+            nodes.append(
+                {
+                    "id": f"residual.context_tree.{level}",
+                    "op": "RESIDUAL",
+                    "tensor": f"param.context_node_residuals.{level}",
+                    "shape": list(residual.shape),
+                    "scope": "position-addressed context nodes at this recursive scale",
                 }
             )
 
@@ -249,6 +313,9 @@ class HELFractalModel(nn.Module):
                     "operator_levels": [
                         f"operator.level.{i}" for i in range(self.config.bit_levels)
                     ],
+                    "residual_nodes": [
+                        f"residual.byte_tree.{i}" for i in range(self.config.bit_levels)
+                    ],
                     "leaf_encoding": "raw_byte_to_eight_ordered_binary_leaves",
                 },
                 {
@@ -260,6 +327,10 @@ class HELFractalModel(nn.Module):
                         for i in range(
                             self.config.bit_levels, self.config.total_levels
                         )
+                    ],
+                    "residual_nodes": [
+                        f"residual.context_tree.{i}"
+                        for i in range(self.config.context_levels)
                     ],
                     "branching": 2,
                     "topology": "balanced_ordered_binary_tree",
@@ -286,26 +357,36 @@ class HELFractalModel(nn.Module):
             ]
         )
 
+        parameter_names = [
+            "param.bit_atoms",
+            "param.composer.base_rule",
+            "param.composer.level_residual",
+            "param.query_gain",
+            "param.query_shift",
+            "param.query_bias",
+            "param.logit_scale",
+        ]
+        parameter_names.extend(
+            f"param.bit_node_residuals.{i}"
+            for i in range(len(self.bit_node_residuals))
+        )
+        parameter_names.extend(
+            f"param.context_node_residuals.{i}"
+            for i in range(len(self.context_node_residuals))
+        )
+
         return {
             "format": "RFS2-FRACTAL-COMPUTE-GRAPH",
             "schema_version": 1,
             "root": "representation.context_tree",
             "acyclic": True,
-            "representation_mode": "recursive_shared_operator_with_scale_residuals",
-            "parameter_tensors": [
-                "param.bit_atoms",
-                "param.composer.base_rule",
-                "param.composer.level_residual",
-                "param.query_gain",
-                "param.query_shift",
-                "param.query_bias",
-                "param.logit_scale",
-            ],
+            "representation_mode": "recursive_shared_operator_with_scale_and_node_residuals",
+            "parameter_tensors": parameter_names,
             "nodes": nodes,
             "execution_contract": {
                 "input": "UTF-8 bytes, each represented by eight binary leaves",
                 "recursion": "balanced binary composition; same base operator at every scale",
-                "continuation": "multi-scale byte continuation from each recursive region",
+                "continuation": "multi-scale byte continuation from every recursive region",
                 "attention": False,
                 "transformer": False,
                 "bpe": False,
