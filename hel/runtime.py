@@ -608,6 +608,9 @@ class HELRuntime:
     ) -> dict[str, Any]:
         with self._deployment_lock:
             self._ensure_open()
+            graph = self.family_graph_catalog.load_revision(family_id, revision)
+            self._validate_graph_agent_references(graph)
+            self._validate_graph_runtime_bindings(graph)
             result = self.family_graph_catalog.publish(family_id, revision)
             self._commit_persistent_state()
             return result
@@ -619,6 +622,9 @@ class HELRuntime:
     ) -> dict[str, Any]:
         with self._deployment_lock:
             self._ensure_open()
+            graph = self.family_graph_catalog.load_revision(family_id, revision)
+            self._validate_graph_agent_references(graph)
+            self._validate_graph_runtime_bindings(graph)
             result = self.family_graph_catalog.rollback(family_id, revision)
             self._commit_persistent_state()
             return result
