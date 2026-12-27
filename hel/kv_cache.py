@@ -1,4 +1,4 @@
-"""Request-scoped, compatibility-checked KV-cache snapshot catalog."""
+"""Compatibility-checked KV-cache snapshots with durable metadata and local leases."""
 from __future__ import annotations
 
 import hashlib
