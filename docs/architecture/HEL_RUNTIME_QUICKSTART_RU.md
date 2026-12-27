@@ -55,10 +55,28 @@ runtime.register_tokenizer(
 )
 ~~~
 
-Модельный контракт закрепляет architecture, tokenizer, modality, context window и точные tensor bindings:
+Модельный контракт закрепляет architecture, tokenizer, modality, context window и точные tensor bindings. Для модели с KV-cache сначала создайте точный compatibility contract. Все SHA-256 должны относиться к реальным артефактам/конфигурациям, а tokenizer fields должны совпадать с уже зарегистрированным tokenizer:
 
 ~~~python
 from hel import KVCacheCompatibility, ModelContract, TensorBinding
+
+kv_cache_compatibility = KVCacheCompatibility(
+    model_id="hel-base",
+    model_version="v1",
+    architecture="custom-transformer",
+    tokenizer_id="hel-bpe",
+    tokenizer_version="v1",
+    tokenizer_artifact_sha256="<sha256-of-exact-tokenizer-vocabulary-and-merges>",
+    tokenizer_vocab_size=16000,
+    layer_count=32,
+    num_kv_heads=8,
+    head_dim=128,
+    dtype="F16",
+    rope_scheme="rope",
+    rope_config_sha256="<sha256-of-exact-rope-configuration>",
+    attention_layout="grouped-query",
+    adapter_set_sha256=adapter_set_sha256,
+)
 
 contract = ModelContract(
     model_id="hel-base",
@@ -85,29 +103,7 @@ contract = ModelContract(
 )
 ~~~
 
-Для модели с KV-cache создайте точный compatibility contract до ModelContract. Все SHA-256 должны относиться к реальным артефактам/конфигурациям, а tokenizer fields должны совпадать с уже зарегистрированным tokenizer:
-
-~~~python
-kv_cache_compatibility = KVCacheCompatibility(
-    model_id="hel-base",
-    model_version="v1",
-    architecture="custom-transformer",
-    tokenizer_id="hel-bpe",
-    tokenizer_version="v1",
-    tokenizer_artifact_sha256="<sha256-of-exact-tokenizer-vocabulary-and-merges>",
-    tokenizer_vocab_size=16000,
-    layer_count=32,
-    num_kv_heads=8,
-    head_dim=128,
-    dtype="F16",
-    rope_scheme="rope",
-    rope_config_sha256="<sha256-of-exact-rope-configuration>",
-    attention_layout="grouped-query",
-    adapter_set_sha256=adapter_set_sha256,
-)
-~~~
-
-Этот объект закрепляет модель/tokenizer, KV head layout, dtype, attention layout, RoPE config hash и adapter-set hash. Передавая его в ModelContract, backend обязан использовать тот же layout/configuration при создании и чтении cache snapshots.
+Этот объект закрепляет модель/tokenizer, KV head layout, dtype, attention layout, RoPE config hash и adapter-set hash. Backend обязан использовать тот же layout/configuration при создании и чтении cache snapshots.
 
 `runtime.bind_model(graph, contract, backend, executor_id=...)` создаёт узел `model_executor`, проверяет dtype/shape всех bindings, добавляет `READS` edges и регистрирует доверенный backend callback.
 
