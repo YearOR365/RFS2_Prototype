@@ -56,4 +56,4 @@ if ($ExitCode -ne 0) {
 } else {
     Write-Host "Training completed. Checkpoints: $OutputDir"
 }
-exit $ExitCode
+return
