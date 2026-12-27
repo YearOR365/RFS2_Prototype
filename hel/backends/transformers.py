@@ -260,6 +260,19 @@ class LocalTransformersManifest:
             total_bytes=total_bytes,
         )
 
+    def verify_file_map(self, files: Mapping[str, str]) -> None:
+        for name, expected_sha in sorted(files.items()):
+            path = _resolve_manifest_file(self.directory, name)
+            actual_sha, _size = _hash_file(path)
+            if actual_sha != expected_sha:
+                raise TransformersBackendError(f"Local model artifact changed after manifest validation: {name}")
+
+    def verify_tokenizer_files(self) -> None:
+        self.verify_file_map(self.tokenizer_files)
+
+    def verify_model_files(self) -> None:
+        self.verify_file_map(self.model_files)
+
     def verify_current_files(self) -> None:
         current = LocalTransformersManifest.load(
             self.directory,
@@ -451,7 +464,7 @@ class TransformersTokenizerBackend:
 
     def __init__(self, manifest: LocalTransformersManifest) -> None:
         self.manifest = manifest
-        self.manifest.verify_current_files()
+        self.manifest.verify_tokenizer_files()
         try:
             from transformers import AutoTokenizer
         except ImportError as exc:
@@ -518,7 +531,7 @@ class TransformersCausalLMBackend:
         with self._lock:
             if self._model is not None:
                 return self._torch, self._model, self._tokenizer
-            self.manifest.verify_current_files()
+            self.manifest.verify_model_files()
             try:
                 import torch
                 from transformers import (
