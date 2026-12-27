@@ -738,6 +738,7 @@ class HELRuntime:
             }
             staging_directory_fsynced = _fsync_runtime_directory(staging_dir)
             snapshot_write_through = _replace_runtime_path(staging_dir, final_dir)
+            staging_directory_durable = staging_directory_fsynced or snapshot_write_through
             checkpoints_directory_fsynced = (
                 _fsync_runtime_directory(checkpoints_dir) or snapshot_write_through
             )
@@ -778,7 +779,7 @@ class HELRuntime:
             # On Windows or filesystems without directory fsync, retaining old
             # checkpoints is safer than risking a dangling last-good manifest.
             garbage_collection_safe = (
-                staging_directory_fsynced
+                staging_directory_durable
                 and checkpoints_directory_fsynced
                 and bool(manifest_result.get("directory_fsynced"))
             )
