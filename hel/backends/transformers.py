@@ -595,8 +595,8 @@ class TransformersCausalLMBackend:
                 )
 
             try:
+                self.manifest.verify_tokenizer_files()
                 if self.tokenizer_backend is not None:
-                    self.manifest.verify_tokenizer_files()
                     tokenizer = self.tokenizer_backend.tokenizer
                 else:
                     tokenizer = AutoTokenizer.from_pretrained(
@@ -710,6 +710,10 @@ class TransformersCausalLMBackend:
             raise TransformersBackendError("Invalid temperature, top_p or repetition_penalty")
         for key in ("top_k", "num_beams"):
             result[key] = _positive_int(result[key], key)
+        if result["top_k"] > 200 or result["num_beams"] > 4:
+            raise TransformersBackendError(
+                "top_k is capped at 200 and num_beams is capped at 4"
+            )
         unknown = set(merged) - allowed
         if unknown:
             raise TransformersBackendError(
