@@ -132,6 +132,19 @@ class HELService:
                         f"Model tokenizer is not registered for {node.node_id}: "
                         f"{tokenizer_id}@{tokenizer_version}"
                     )
+                tokenizer_descriptor = runtime.tokenizers.get(
+                    tokenizer_id,
+                    tokenizer_version,
+                )
+                if (
+                    tokenizer_descriptor.artifact_sha256
+                    != str(config.get("tokenizer_artifact_sha256", "")).lower()
+                    or tokenizer_descriptor.vocab_size != config.get("tokenizer_vocab_size")
+                ):
+                    raise HELServiceError(
+                        f"Registered tokenizer differs from pinned model contract: "
+                        f"{tokenizer_id}@{tokenizer_version}"
+                    )
                 missing_inputs = [
                     modality for modality in config.get("input_modalities", [])
                     if not runtime.modality_adapters.has_input(modality)
