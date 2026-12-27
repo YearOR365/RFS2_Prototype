@@ -222,6 +222,73 @@ def inspect_language(
     }
 
 
+def prompt_logit_signature(
+    model: torch.nn.Module,
+    prompt_path: Path,
+    *,
+    device: torch.device,
+) -> dict[str, Any]:
+    prompt_text = prompt_path.read_text(encoding="utf-8-sig")
+    prompt_bytes = prompt_text.encode("utf-8")
+    context = prompt_bytes[-model.config.context_bytes:]
+    if len(context) < model.config.context_bytes:
+        context = (b" " * (model.config.context_bytes - len(context))) + context
+    input_tensor = torch.tensor(
+        list(context), dtype=torch.uint8, device=device
+    ).unsqueeze(0)
+    logits = model.next_byte_logits(input_tensor)[0].float()
+    probabilities = torch.softmax(logits, dim=-1)
+    values, indices = torch.topk(probabilities, k=20)
+    logits_cpu = logits.detach().cpu().contiguous()
+    return {
+        "prompt_file": str(prompt_path),
+        "prompt_utf8_bytes": len(prompt_bytes),
+        "prompt_sha256": sha256_bytes(prompt_bytes),
+        "context_tail_hex": context[-32:].hex(),
+        "logits_min": float(logits_cpu.min().item()),
+        "logits_max": float(logits_cpu.max().item()),
+        "logits_std": float(logits_cpu.std(unbiased=False).item()),
+        "argmax_byte": int(torch.argmax(logits).item()),
+        "argmax_label": byte_label(int(torch.argmax(logits).item())),
+        "top20": [
+            {
+                "byte": int(byte_id),
+                "label": byte_label(int(byte_id)),
+                "probability": float(probability),
+            }
+            for probability, byte_id in zip(values.cpu().tolist(), indices.cpu().tolist())
+        ],
+        "_logits_vector": logits_cpu.tolist(),
+    }
+
+
+def compare_prompt_signatures(prompt_rows: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    names = list(prompt_rows)
+    comparisons: list[dict[str, Any]] = []
+    for left_index in range(len(names)):
+        for right_index in range(left_index + 1, len(names)):
+            left_name = names[left_index]
+            right_name = names[right_index]
+            left = torch.tensor(prompt_rows[left_name]["_logits_vector"], dtype=torch.float64)
+            right = torch.tensor(prompt_rows[right_name]["_logits_vector"], dtype=torch.float64)
+            difference = left - right
+            cosine = F.cosine_similarity(left.unsqueeze(0), right.unsqueeze(0), dim=-1).item()
+            comparisons.append(
+                {
+                    "left": left_name,
+                    "right": right_name,
+                    "same_prompt_bytes": (
+                        prompt_rows[left_name]["prompt_sha256"]
+                        == prompt_rows[right_name]["prompt_sha256"]
+                    ),
+                    "max_abs_logit_difference": float(difference.abs().max().item()),
+                    "mean_abs_logit_difference": float(difference.abs().mean().item()),
+                    "logit_cosine_similarity": float(cosine),
+                    "identical_logits": bool(torch.equal(left, right)),
+                }
+            )
+    return comparisons
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=(
@@ -278,6 +345,7 @@ def main() -> None:
     )
 
     results: dict[str, Any] = {}
+    prompt_signatures: dict[str, dict[str, Any]] = {}
     for index, language in enumerate(LANGUAGES):
         print(f"\n=== VALIDATION DIAGNOSTIC: {language} ===", flush=True)
         result = inspect_language(
@@ -288,7 +356,7 @@ def main() -> None:
             windows_count=args.windows_per_language,
             batch_size=args.batch_size,
             seed=args.seed + index,
-            prompt_dir=args.prompt_dir,
+            prompt_dir=None,
         )
         results[language] = result
 
@@ -311,14 +379,41 @@ def main() -> None:
                 f"fraction={row['fraction']:.4f}",
                 flush=True,
             )
-        print("Prompt next-byte candidates:", flush=True)
-        for prompt_result in result["prompt_next_byte_distribution"]:
-            print(f"  {prompt_result['prompt_file']}", flush=True)
-            for item in prompt_result["top20"][:12]:
+
+    if args.prompt_dir is not None:
+        print("\n=== PROMPT CONTEXT SENSITIVITY ===", flush=True)
+        for language in LANGUAGES:
+            prompt_path = args.prompt_dir / f"{language}.txt"
+            if prompt_path.is_file():
+                row = prompt_logit_signature(model, prompt_path, device=device)
+                prompt_signatures[language] = row
                 print(
-                    f"    {item['label']:<14} p={item['probability']:.5f}",
+                    f"{language}: bytes={row['prompt_utf8_bytes']} "
+                    f"sha256={row['prompt_sha256']} "
+                    f"context_tail_hex={row['context_tail_hex']} "
+                    f"argmax={row['argmax_label']} "
+                    f"logit_std={row['logits_std']:.6f}",
                     flush=True,
                 )
+                for item in row["top20"][:12]:
+                    print(
+                        f"  {item['label']:<14} p={item['probability']:.5f}",
+                        flush=True,
+                    )
+        prompt_comparisons = compare_prompt_signatures(prompt_signatures)
+        print("\nPrompt-to-prompt logit comparisons:", flush=True)
+        for row in prompt_comparisons:
+            print(
+                f"  {row['left']} vs {row['right']} | "
+                f"same_prompt_bytes={row['same_prompt_bytes']} | "
+                f"identical_logits={row['identical_logits']} | "
+                f"max_abs_diff={row['max_abs_logit_difference']:.8f} | "
+                f"mean_abs_diff={row['mean_abs_logit_difference']:.8f} | "
+                f"cosine={row['logit_cosine_similarity']:.8f}",
+                flush=True,
+            )
+    else:
+        prompt_comparisons = []
 
     report = {
         "format": "HEL-FRACTAL-VALIDATION-DIAGNOSTIC-v1",
@@ -329,6 +424,11 @@ def main() -> None:
         "device": str(device),
         "seed": args.seed,
         "results": results,
+        "prompt_signatures": {
+            language: {key: value for key, value in row.items() if key != "_logits_vector"}
+            for language, row in prompt_signatures.items()
+        },
+        "prompt_pairwise_comparisons": prompt_comparisons,
         "note": (
             "This reuses the already observed validation split; it is not an independent "
             "test-set result. The frequency baseline is computed from each sampled "
