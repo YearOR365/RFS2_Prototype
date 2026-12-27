@@ -653,8 +653,11 @@ runtime.register_local_transformers_model(
     device="cpu",
     max_new_tokens_limit=1024,
 )
-# Register any custom data providers and modality handlers before dispatch.
-print(runtime.runtime_status()["missing_data_providers"])
+# Re-register custom providers and any modality handlers listed as missing before dispatch.
+status = runtime.runtime_status()
+print(status["missing_data_providers"])
+print(status["missing_executors"])
+print(status["missing_input_modalities"], status["missing_output_modalities"])
 ~~~
 
 Проверка доступности data providers выполняется при graph validation/activation и перед каждым dispatch, потому что пользовательские callbacks регистрируются после создания HELRuntime. `runtime_status()` показывает необходимые и ещё не зарегистрированные providers.
