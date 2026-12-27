@@ -331,6 +331,78 @@ class HELRuntime:
         self._closing = False
         self._closed = False
         self._persistence_error: Exception | None = None
+        self._validate_restored_state_integrity()
+
+    def _validate_restored_state_integrity(self) -> None:
+        """Check catalog links and every retained/pinned graph before serving."""
+        graph_cache: dict[tuple[str, str], FamilyGraph] = {}
+
+        for record in self.family_graph_catalog.list_revisions():
+            if record.status not in {"published", "deprecated"}:
+                continue
+            graph = self.family_graph_catalog.load_revision(
+                record.family_id,
+                record.revision,
+            )
+            self._validate_graph_agent_references(graph)
+            graph_cache[(record.family_id, record.revision)] = graph
+
+        runnable_generation_states = {
+            "validated", "active", "draining", "retired",
+        }
+        for generation in self.serving_registry.list_generations():
+            if generation.status not in runnable_generation_states:
+                continue
+            try:
+                graph_record = self.family_graph_catalog.get(
+                    generation.family_id,
+                    generation.graph_revision,
+                )
+            except Exception as exc:
+                raise RuntimeError(
+                    "Restored serving generation references a missing Family Graph revision: "
+                    f"{generation.family_id}@{generation.graph_revision}"
+                ) from exc
+            if (
+                graph_record.status not in {"published", "deprecated"}
+                or graph_record.sha256 != generation.graph_sha256
+                or graph_record.uri != generation.graph_uri
+            ):
+                raise RuntimeError(
+                    f"Restored serving generation does not match its retained graph: {generation.generation_id}"
+                )
+            key = (generation.family_id, generation.graph_revision)
+            graph = graph_cache.get(key)
+            if graph is None:
+                graph = self.family_graph_catalog.load_revision(*key)
+                self._validate_graph_agent_references(graph)
+                graph_cache[key] = graph
+
+            try:
+                self.service._validate_generation_graph_contract(graph, generation)
+                reasoning_entry, critic_entry = self.service._entrypoints(generation)
+                self.service._validate_entrypoints(graph, reasoning_entry, critic_entry)
+                matching_routers = {
+                    node.node_id for node in graph.nodes.values()
+                    if node.node_type == "router"
+                    and node.spec.get("policy_id") == generation.route_policy_id
+                }
+                self.service._validate_reasoning_route_reachability(
+                    graph,
+                    reasoning_entry,
+                    matching_routers,
+                    generation.agent_versions,
+                )
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Restored serving generation contract is inconsistent: {generation.generation_id}"
+                ) from exc
+
+            for agent_id, version in generation.agent_versions.items():
+                if not self.agent_catalog.is_runnable(agent_id, version, pinned=True):
+                    raise RuntimeError(
+                        f"Restored serving generation references a non-runnable agent: {agent_id}@{version}"
+                    )
 
     def register_graph_revision(
         self,
