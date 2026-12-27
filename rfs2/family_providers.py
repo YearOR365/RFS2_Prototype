@@ -43,6 +43,17 @@ def _resolve_archive_path(uri: str, allowed_roots: tuple[Path, ...], provider_na
     raise DataProviderError(f"{provider_name} archive URI resolves outside configured roots")
 
 
+def _accepts_keyword(callable_object: Any, keyword: str) -> bool:
+    try:
+        parameters = inspect.signature(callable_object).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        item.name == keyword or item.kind is inspect.Parameter.VAR_KEYWORD
+        for item in parameters
+    )
+
+
 def _reader_tensor_descriptor(reader: Any, tensor_name: str) -> dict[str, Any] | None:
     descriptors = getattr(reader, "tensors", None)
     if isinstance(descriptors, Mapping):
@@ -287,24 +298,53 @@ class RFSRFDataProvider:
         self._lock = threading.RLock()
         self._entries: dict[str, _RFSRFEntry] = {}
 
-    def _get_reader(self, uri: str) -> Any:
+    def _get_reader(self, uri: str, context: Any = None) -> Any:
         path = _resolve_archive_path(uri, self.allowed_roots, "RFSRFDataProvider")
         with self._lock:
             entry = self._entries.get(path)
             if entry is not None:
+                if context is not None:
+                    context.check_deadline()
                 return entry.reader
             if self.reader_factory is None:
                 from .recursive_family import RFSRecursiveFamilyReader
                 factory = RFSRecursiveFamilyReader
+                supports_context = True
             else:
                 factory = self.reader_factory
-            reader = factory(path, verify_footer=self.verify_footer, cache_bytes=self.cache_bytes)
+                supports_context = _accepts_keyword(factory, "context")
+            if context is not None and not supports_context:
+                raise DataProviderError(
+                    "A custom RFSRF reader_factory must accept a context keyword "
+                    "to enforce request read/memory/deadline budgets"
+                )
+            kwargs = {
+                "verify_footer": self.verify_footer,
+                "cache_bytes": self.cache_bytes,
+            }
+            if context is not None:
+                context.check_deadline()
+                kwargs["context"] = context
+            reader = factory(path, **kwargs)
+            if context is not None and self.reader_factory is not None:
+                for method_name in (
+                    "iter_tensor_blocks",
+                    "read_region_bytes",
+                    "read_region",
+                    "read_tensor",
+                ):
+                    method = getattr(reader, method_name, None)
+                    if method is not None and not _accepts_keyword(method, "context"):
+                        reader.close()
+                        raise DataProviderError(
+                            f"Custom RFSRF reader method {method_name} must accept context"
+                        )
             self._entries[path] = _RFSRFEntry(reader=reader)
             return reader
 
     def read(self, node: GraphNode, context: Any = None) -> RFSRFDataView:
         spec = node.spec
-        reader = self._get_reader(str(spec["uri"]))
+        reader = self._get_reader(str(spec["uri"]), context)
         version = str(spec["version"])
         tensor_name = str(spec["key"])
         try:
