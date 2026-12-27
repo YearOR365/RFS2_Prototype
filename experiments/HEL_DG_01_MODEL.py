@@ -19,7 +19,7 @@ from rfs2.reader import RFS2Reader
 from rfs2.writer import RFS2Writer
 
 GRAPH_FORMAT = "HEL-FRACTAL-DYNAMIC-DOMAIN-GRAPH"
-GRAPH_SCHEMA_VERSION = 1
+GRAPH_SCHEMA_VERSION = 2
 CHECKPOINT_FORMAT = "HEL-FRACTAL-DYNAMIC-GROWTH"
 CHECKPOINT_VERSION = 1
 GRAPH_TENSOR_NAME = "hel.dynamic_domain_graph.sqlite"
@@ -355,7 +355,8 @@ class HELDynamicGraph:
                 support_count INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'provisional',
                 promoted_sense_id INTEGER,
-                UNIQUE(surface_domain_id, left_domain_id, right_domain_id),
+                context_signature TEXT NOT NULL DEFAULT '',
+                UNIQUE(surface_domain_id, left_domain_id, right_domain_id, context_signature),
                 FOREIGN KEY(surface_domain_id) REFERENCES domains(domain_id),
                 FOREIGN KEY(left_domain_id) REFERENCES domains(domain_id),
                 FOREIGN KEY(right_domain_id) REFERENCES domains(domain_id)
@@ -859,19 +860,24 @@ class HELDynamicGraph:
         context_id: int,
         position: int,
         byte_start: int,
+        context_features: Sequence[tuple[str, int]],
         epoch: int,
     ) -> int | None:
         left_key = -1 if left_id is None else int(left_id)
         right_key = -1 if right_id is None else int(right_id)
+        context_signature = "|".join(
+            f"{role}:{feature_id}" for role, feature_id in context_features
+        )
         self.connection.execute(
             "INSERT OR IGNORE INTO sense_candidates(surface_domain_id,left_domain_id,"
-            "right_domain_id) VALUES(?,?,?)",
-            (surface_id, left_key, right_key),
+            "right_domain_id,context_signature) VALUES(?,?,?,?)",
+            (surface_id, left_key, right_key, context_signature),
         )
         candidate = self.connection.execute(
             "SELECT * FROM sense_candidates "
-            "WHERE surface_domain_id=? AND left_domain_id=? AND right_domain_id=?",
-            (surface_id, left_key, right_key),
+            "WHERE surface_domain_id=? AND left_domain_id=? AND right_domain_id=? "
+            "AND context_signature=?",
+            (surface_id, left_key, right_key, context_signature),
         ).fetchone()
         candidate_id = int(candidate["candidate_id"])
         if candidate["status"] == "promoted":
@@ -941,6 +947,7 @@ class HELDynamicGraph:
                 context_id,
                 position,
                 byte_start,
+                context_features,
                 epoch,
             )
             if promoted is not None:
@@ -966,6 +973,7 @@ class HELDynamicGraph:
                 context_id,
                 position,
                 byte_start,
+                context_features,
                 epoch,
             )
             if promoted is not None:
