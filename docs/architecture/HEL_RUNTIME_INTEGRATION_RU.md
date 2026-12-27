@@ -34,7 +34,7 @@ Backend code is registered by the application. An executor id in the graph is on
 
 HELRuntime can bind a local Hugging Face causal-LM checkpoint through the optional hel.backends.transformers adapter. The caller creates an explicit file/hash manifest and loads it only from an allowlisted local model directory. The manifest pins model ID/version/architecture, context window, tokenizer ID/version/vocabulary/hash, every declared artifact file and the file SHA-256 values. The loader accepts safetensors weights, requires the architecture to match config.json, runs in local_files_only mode, disables trust_remote_code, and never downloads model files. The model executor is loaded lazily at first inference and checks the pinned artifact files before loading.
 
-The local adapter currently implements text causal-LM inference only. It has a bounded prompt size and max-new-token limit, a request-deadline stopping criterion, CPU execution and optional CUDA/dtype selection. Image/audio/video/document encoders and decoders, trained weights and production deployment profiles remain application-owned. See HEL_RUNTIME_QUICKSTART_RU.md for the manifest authoring and binding example.
+The local adapter currently implements text causal-LM inference only. It has a bounded prompt size and max-new-token limit, a request-deadline stopping criterion, CPU execution and optional CUDA/dtype selection. `HELRuntime.register_local_transformers_model()` revalidates the persisted model_executor contract and re-registers the runtime callback after restart without mutating the graph. Model modality input/output adapters are frozen per contract after binding; adapters for other modalities can still be registered for subsequent models. Image/audio/video/document encoders and decoders, trained weights and production deployment profiles remain application-owned. See HEL_RUNTIME_QUICKSTART_RU.md for the manifest authoring and binding example.
 
 ## 2. Modalities
 
@@ -101,6 +101,6 @@ The compute graph remains acyclic. Reflection cycles belong to HELController, no
 
 ## 6. Not implemented by these contracts
 
-These files do not bundle trained weights/tokenizer vocabulary, learned MoE gating, image/audio/video/document encoder weights, speech/image generation, distributed serving or durable KV-cache leases. The optional local Transformers adapter can load real deployer-supplied safetensors artifacts, but this repository does not ship a selected model. Other modality encoders/decoders and production backends must be connected and validated.
+These files do not bundle trained weights/tokenizer vocabulary, learned MoE gating, image/audio/video/document encoder weights, speech/image generation, distributed serving or durable KV-cache leases. The optional local Transformers adapter can load real deployer-supplied safetensors artifacts, but this repository does not ship a selected model. Other modality encoders/decoders and production backends must be connected and validated. Executor/provider/tokenizer/modality/trainer/evaluator callbacks are application-owned and are re-registered after HELRuntime construction; runtime_status() reports missing graph dependencies, and activation/dispatch enforces their presence.
 
 No tests were added or run as part of this implementation pass.
