@@ -33,16 +33,113 @@ class ExecutionBudget:
     max_wall_time_ms: int = 30_000
     max_estimated_memory_bytes: int = 8 * 1024**3
     max_trace_events: int = 20_000
+    max_router_candidates: int = 4_096
+    max_data_reads: int = 4_096
+    max_data_writes: int = 4_096
 
     def __post_init__(self) -> None:
         for name in (
             "max_nodes", "max_depth", "max_calls", "max_wall_time_ms",
             "max_estimated_memory_bytes", "max_trace_events",
+            "max_router_candidates", "max_data_reads", "max_data_writes",
         ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
 
+
+
+
+class ExecutionBudgetState:
+    """Thread-safe counters shared by every graph phase of one HEL request."""
+
+    def __init__(
+        self,
+        budget: ExecutionBudget,
+        *,
+        started_at: float | None = None,
+    ) -> None:
+        if not isinstance(budget, ExecutionBudget):
+            raise TypeError("budget must be an ExecutionBudget")
+        self.budget = budget
+        self.started_at = time.monotonic() if started_at is None else float(started_at)
+        self._lock = threading.RLock()
+        self.started_nodes = 0
+        self.executor_calls = 0
+        self.data_reads = 0
+        self.data_writes = 0
+        self.router_candidates = 0
+        self.reserved_memory_bytes = 0
+        self.peak_reserved_memory_bytes = 0
+
+    def _consume(self, attribute: str, amount: int, limit: int, label: str) -> int:
+        if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
+            raise ComputeRuntimeError(f"{label} increment must be a positive integer")
+        with self._lock:
+            current = int(getattr(self, attribute))
+            projected = current + amount
+            if projected > limit:
+                raise ExecutionBudgetExceeded(
+                    f"{label} budget exceeded: {projected} > {limit}"
+                )
+            setattr(self, attribute, projected)
+            return projected
+
+    def consume_node(self, limit: int) -> int:
+        return self._consume("started_nodes", 1, min(limit, self.budget.max_nodes), "Started node")
+
+    def consume_executor_call(self, limit: int) -> int:
+        return self._consume("executor_calls", 1, min(limit, self.budget.max_calls), "Executor call")
+
+    def consume_data_read(self, limit: int) -> int:
+        return self._consume("data_reads", 1, min(limit, self.budget.max_data_reads), "Data read")
+
+    def consume_data_write(self, limit: int) -> int:
+        return self._consume("data_writes", 1, min(limit, self.budget.max_data_writes), "Data write")
+
+    def consume_router_candidate(self, limit: int) -> int:
+        return self._consume(
+            "router_candidates", 1,
+            min(limit, self.budget.max_router_candidates),
+            "Router candidate",
+        )
+
+    def reserve(self, amount: int, limit: int) -> int:
+        if isinstance(amount, bool) or not isinstance(amount, int) or amount < 0:
+            raise ComputeRuntimeError("Node memory estimate must be a non-negative integer")
+        with self._lock:
+            projected = self.reserved_memory_bytes + amount
+            effective_limit = min(limit, self.budget.max_estimated_memory_bytes)
+            if projected > effective_limit:
+                raise ExecutionBudgetExceeded(
+                    f"Estimated working-memory budget exceeded: {projected} > "
+                    f"{effective_limit} bytes"
+                )
+            self.reserved_memory_bytes = projected
+            self.peak_reserved_memory_bytes = max(self.peak_reserved_memory_bytes, projected)
+            return projected
+
+    def release(self, amount: int) -> None:
+        with self._lock:
+            self.reserved_memory_bytes = max(0, self.reserved_memory_bytes - amount)
+
+    def check_deadline(self) -> None:
+        elapsed_ms = (time.monotonic() - self.started_at) * 1000.0
+        if elapsed_ms > self.budget.max_wall_time_ms:
+            raise ExecutionBudgetExceeded("Maximum request wall-time budget exceeded")
+
+    def snapshot(self) -> dict[str, int | float]:
+        with self._lock:
+            return {
+                "started_nodes": self.started_nodes,
+                "executor_calls": self.executor_calls,
+                "data_reads": self.data_reads,
+                "data_writes": self.data_writes,
+                "router_candidates": self.router_candidates,
+                "reserved_memory_bytes": self.reserved_memory_bytes,
+                "peak_reserved_memory_bytes": self.peak_reserved_memory_bytes,
+                "elapsed_ms": max(0.0, (time.monotonic() - self.started_at) * 1000.0),
+            }
 
 @dataclass(frozen=True)
 class ExecutionTraceEvent:
@@ -87,6 +184,35 @@ class ExecutionContext:
     calls: int = 0
     reserved_memory_bytes: int = 0
     peak_reserved_memory_bytes: int = 0
+    data_read_count: int = 0
+    data_write_count: int = 0
+    router_candidate_count: int = 0
+    budget_state: ExecutionBudgetState | None = None
+
+    def __post_init__(self) -> None:
+        if self.budget_state is None:
+            self.budget_state = ExecutionBudgetState(
+                self.budget,
+                started_at=self.started_at,
+            )
+
+    def before_data_read(self) -> None:
+        self.check_deadline()
+        assert self.budget_state is not None
+        self.budget_state.consume_data_read(self.budget.max_data_reads)
+        self.data_read_count += 1
+
+    def before_data_write(self) -> None:
+        self.check_deadline()
+        assert self.budget_state is not None
+        self.budget_state.consume_data_write(self.budget.max_data_writes)
+        self.data_write_count += 1
+
+    def before_router_candidate(self) -> None:
+        self.check_deadline()
+        assert self.budget_state is not None
+        self.budget_state.consume_router_candidate(self.budget.max_router_candidates)
+        self.router_candidate_count += 1
 
     def record_event(
         self,
@@ -127,8 +253,9 @@ class ExecutionContext:
     def check(self, depth: int, *, starting_node: bool = True) -> None:
         if depth > self.budget.max_depth:
             raise ExecutionBudgetExceeded("Maximum graph execution depth exceeded")
-        if starting_node and len(self.started_nodes) >= self.budget.max_nodes:
-            raise ExecutionBudgetExceeded("Maximum started node count exceeded")
+        if starting_node:
+            assert self.budget_state is not None
+            self.budget_state.consume_node(self.budget.max_nodes)
         if self.calls >= self.budget.max_calls:
             raise ExecutionBudgetExceeded("Maximum executor call count exceeded")
         elapsed_ms = (time.monotonic() - self.started_at) * 1000.0
@@ -138,24 +265,25 @@ class ExecutionContext:
             raise ComputeRuntimeError("Execution was cancelled")
 
     def reserve(self, amount: int) -> None:
-        if isinstance(amount, bool) or not isinstance(amount, int) or amount < 0:
-            raise ComputeRuntimeError("Node memory estimate must be a non-negative integer")
-        projected = self.reserved_memory_bytes + amount
-        if projected > self.budget.max_estimated_memory_bytes:
-            raise ExecutionBudgetExceeded(
-                f"Estimated working-memory budget exceeded: {projected} > "
-                f"{self.budget.max_estimated_memory_bytes} bytes"
-            )
-        self.reserved_memory_bytes = projected
-        self.peak_reserved_memory_bytes = max(self.peak_reserved_memory_bytes, projected)
+        assert self.budget_state is not None
+        self.budget_state.reserve(amount, self.budget.max_estimated_memory_bytes)
+        self.reserved_memory_bytes += amount
+        self.peak_reserved_memory_bytes = max(
+            self.peak_reserved_memory_bytes,
+            self.reserved_memory_bytes,
+        )
 
     def release(self, amount: int) -> None:
+        assert self.budget_state is not None
+        self.budget_state.release(amount)
         self.reserved_memory_bytes = max(0, self.reserved_memory_bytes - amount)
 
     def check_deadline(self) -> None:
         elapsed_ms = (time.monotonic() - self.started_at) * 1000.0
         if elapsed_ms > self.budget.max_wall_time_ms:
             raise ExecutionBudgetExceeded("Maximum execution wall time exceeded")
+        assert self.budget_state is not None
+        self.budget_state.check_deadline()
         if self.cancellation_check is not None and self.cancellation_check():
             raise ComputeRuntimeError("Execution was cancelled")
 
