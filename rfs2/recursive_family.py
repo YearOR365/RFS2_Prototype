@@ -1041,7 +1041,11 @@ class RFSRecursiveFamilyReader:
                 context.check_deadline()
             seen: set[str] = set()
             current: str | None = version
+            chain_steps = 0
             while current is not None:
+                chain_steps += 1
+                if context is not None and chain_steps % 128 == 0:
+                    context.check_deadline()
                 if current in seen:
                     raise ValueError("Cycle detected in version dependency graph")
                 seen.add(current)
@@ -1263,7 +1267,11 @@ class RFSRecursiveFamilyReader:
         # One reader owns one seekable file handle and one shared LRU cache.
         # Keep region traversal, leaf reads and cache updates in one critical
         # section so concurrent projection requests cannot race on file.seek().
+        if context is not None:
+            context.check_deadline()
         with self._io_lock:
+            if context is not None:
+                context.check_deadline()
             if version not in self.versions:
                 raise KeyError(f"Unknown version: {version}")
             try:
