@@ -481,13 +481,21 @@ class FamilyGraphCatalog:
             envelope = json.loads(self.catalog_path.read_text(encoding="utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise FamilyGraphCatalogError("Family Graph catalog is not valid UTF-8 JSON") from exc
+        if not isinstance(envelope, Mapping):
+            raise FamilyGraphCatalogError("Invalid Family Graph catalog envelope")
         body = envelope.get("catalog")
         digest = envelope.get("sha256")
         if not isinstance(body, Mapping) or not isinstance(digest, str):
             raise FamilyGraphCatalogError("Invalid Family Graph catalog envelope")
         if hashlib.sha256(_canonical(dict(body))).hexdigest() != digest:
             raise FamilyGraphCatalogError("Family Graph catalog SHA-256 mismatch")
-        if body.get("format") != "RFS2-FAMILY-REVISION-CATALOG" or body.get("schema_version") != 1:
+        schema_version = body.get("schema_version")
+        if (
+            body.get("format") != "RFS2-FAMILY-REVISION-CATALOG"
+            or isinstance(schema_version, bool)
+            or not isinstance(schema_version, int)
+            or schema_version != 1
+        ):
             raise FamilyGraphCatalogError("Unsupported Family Graph catalog schema")
         raw_revisions = body.get("revisions")
         active = body.get("active")
