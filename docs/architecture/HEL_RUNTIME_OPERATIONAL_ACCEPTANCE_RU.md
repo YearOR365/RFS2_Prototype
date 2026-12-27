@@ -145,18 +145,35 @@ if restored["active_serving_generation"] is not None:
 - внешние graph/model/tokenizer/blob artifacts доступны и проходят закреплённые проверки;
 - после повторной регистрации callbacks active_generation_dependencies.ready == True (когда deployment использует active serving generation);
 - второй процесс штатно закрылся и создал следующий committed checkpoint;
+- отдельно пройден fallback drill на изолированной копии state_dir по следующему разделу;
 - evidence содержит commit SHA, сведения о filesystem, checkpoint IDs, file SHA-256, before/after status и exit status обоих процессов.
 
 **FAIL / BLOCKED:** checkpoint отсутствует или не совпадает; restore завершился fail-closed; изменилась pinned graph/generation/agent identity; отсутствует внешний artifact; tokenizer/model profile отличается; активная generation не ready; close() не подтвердил persistence. Не включать ingress до выяснения причины.
 
-## 7. Что эта процедура не подтверждает
+## 7. Контролируемый fallback drill на изолированной копии
+
+Этот drill входит в полное подтверждение recovery-механизма, но выполняется только на отдельной disposable-копии persistent state. Не повреждать manifest, snapshot или blob/model artifacts исходного deployment.
+
+1. После штатного двухпроцессного round-trip остановить оба процесса. Скопировать весь state_dir в отдельную директорию восстановления. Убедиться, что копия содержит current и previous manifest и обе ссылаемые checkpoint-директории.
+2. Зафиксировать checkpoint_id из current manifest и из previous manifest. Они должны различаться; если previous manifest отсутствует, создать ещё один штатный checkpoint в disposable deployment и повторить копирование.
+3. Только в disposable-копии изменить один байт current manifest или дописать к файлу лишний байт, не затрагивая previous manifest и snapshot-файлы. Сохранить hash повреждённого файла как evidence.
+4. Запустить новый OS-процесс HELRuntime с теми же allowlisted archive/graph/blob roots, но с state_dir, указывающим только на disposable-копию.
+5. Ожидается, что конструктор отвергнет current manifest, проверит previous manifest и каждый файл предыдущего snapshot, после чего runtime_status() вернёт checkpoint_id, равный заранее записанному previous checkpoint_id.
+6. Повторно зарегистрировать application callbacks и сверить сохранённые graph/agent/serving identity. Не ожидать прежний active-generation readiness, если application-owned callbacks не удалось зарегистрировать в recovery процессе.
+7. Штатно закрыть runtime в disposable-копии и сохранить его диагностику. Исходный production state_dir должен остаться побайтно неизменным.
+
+**PASS fallback drill:** current manifest с неверным digest отвергнут; previous manifest и все семь catalog files проверены; HELRuntime стартовал на ожидаемом previous checkpoint; исходная копия state_dir не менялась. **FAIL:** startup использовал пустое/legacy состояние, не смог проверить backup snapshot либо не восстановил ожидаемый checkpoint_id.
+
+Этот drill проверяет только fallback manifest/checkpoint. Он не подтверждает отказ самого диска, потерю одновременно current и previous manifests или восстановление внешних model/blob artifacts из резервной копии.
+
+## 8. Что эта процедура не подтверждает
 
 - Повреждение current manifest и автоматический fallback на previous manifest должны быть отдельно подтверждены контролируемым recovery drill на изолированной копии state directory. Не повреждать manifest, каталоги или blob/model artifacts на production-диске ради этой проверки. Такой destructive drill не входит в эту процедуру и требует отдельного согласования.
 - Процесс-локальные serving/KV leases не переживают рестарт и не возобновляют старые запросы. Процедура подтверждает восстановление durable catalog state, а не продолжение незавершённых запросов.
 - Этот этап не подтверждает multi-process/multi-host coordination, distributed fencing, аппаратный RSS/CUDA VRAM telemetry, качество модели или качество экспертов.
 - Compute Layer operational acceptance — следующий отдельный этап, только после PASS этапа 1. Для него нужны отдельные реальные execution traces и измерения целевого deployment.
 
-## 8. Форма записи результата
+## 9. Форма записи результата
 
 | Поле | Результат |
 |---|---|
@@ -172,6 +189,8 @@ if restored["active_serving_generation"] is not None:
 | Restored active serving generation | |
 | Restored agent counts | |
 | Active generation dependencies ready | |
+| Isolated previous-manifest fallback drill | PASS / FAIL / BLOCKED |
+| Original state_dir unchanged during fallback drill | yes / no |
 | Second process exit status | |
 | Final result: PASS / FAIL / BLOCKED | |
 | Operator / timestamp / evidence location | |
