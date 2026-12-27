@@ -864,10 +864,11 @@ class RFSRecursiveFamilyReader:
             except Exception:
                 self.close(); raise
         manifest_reservation = manifest_size * 2
-        manifest_reserved = context is not None
-        if manifest_reserved:
+        manifest_reserved = False
+        if context is not None:
             context.before_data_read()
             context.reserve_external_memory(manifest_reservation)
+            manifest_reserved = True
         try:
             if context is not None:
                 context.check_deadline()
@@ -875,12 +876,10 @@ class RFSRecursiveFamilyReader:
             manifest_bytes = self._file.read(manifest_size)
             if len(manifest_bytes) != manifest_size:
                 raise ValueError("Truncated Recursive Family manifest")
-            self.manifest = json.loads(manifest_bytes.decode("utf-8"))
-        except Exception as exc:
-            self.close()
-            if isinstance(exc, ValueError) and str(exc) == "Truncated Recursive Family manifest":
-                raise
-            raise ValueError("Invalid Recursive Family JSON manifest") from exc
+            try:
+                self.manifest = json.loads(manifest_bytes.decode("utf-8"))
+            except Exception as exc:
+                raise ValueError("Invalid Recursive Family JSON manifest") from exc
         finally:
             if manifest_reserved:
                 context.release_external_memory(manifest_reservation)
@@ -1100,28 +1099,51 @@ class RFSRecursiveFamilyReader:
             raise KeyError(f"Unknown logical tensor: {name}") from exc
         return {key: item[key] for key in ("name", "dtype", "shape", "nbytes")}
 
-    def _decode_leaf(self, node_id: str, node: dict[str, Any]) -> bytes:
+    def _decode_leaf(
+        self,
+        node_id: str,
+        node: dict[str, Any],
+        *,
+        context: Any = None,
+    ) -> bytes:
+        if context is not None:
+            context.check_deadline()
         cached = self._cache.get(node_id)
         if cached is not None:
             self._cache.move_to_end(node_id)
             self.stats["leaf_cache_hits"] += 1
             return cached
-        self._file.seek(self.data_offset + int(node["offset"]))
-        encoded = self._file.read(int(node["stored_size"]))
-        if len(encoded) != int(node["stored_size"]):
-            raise ValueError(f"Truncated payload for graph leaf {node_id}")
-        raw = _decode_encoded_leaf(
-            encoded, node, tuple(int(x) for x in node["shape"]), int(node["itemsize"])
-        )
-        self.stats["leaf_decode_count"] += 1
-        self.stats["decoded_raw_bytes"] += len(raw)
-        if self.cache_limit and len(raw) <= self.cache_limit:
-            self._cache[node_id] = raw
-            self._cache_size += len(raw)
-            while self._cache_size > self.cache_limit and self._cache:
-                _, evicted = self._cache.popitem(last=False)
-                self._cache_size -= len(evicted)
-        return raw
+        stored_size = int(node["stored_size"])
+        raw_size = int(node["raw_size"])
+        reservation = stored_size + raw_size
+        reserved = context is not None
+        if reserved:
+            context.before_data_block_read()
+            context.reserve_external_memory(reservation)
+        try:
+            self._file.seek(self.data_offset + int(node["offset"]))
+            encoded = self._file.read(stored_size)
+            if len(encoded) != stored_size:
+                raise ValueError(f"Truncated payload for graph leaf {node_id}")
+            if context is not None:
+                context.check_deadline()
+            raw = _decode_encoded_leaf(
+                encoded, node, tuple(int(x) for x in node["shape"]), int(node["itemsize"])
+            )
+            if context is not None:
+                context.check_deadline()
+            self.stats["leaf_decode_count"] += 1
+            self.stats["decoded_raw_bytes"] += len(raw)
+            if self.cache_limit and len(raw) <= self.cache_limit:
+                self._cache[node_id] = raw
+                self._cache_size += len(raw)
+                while self._cache_size > self.cache_limit and self._cache:
+                    _, evicted = self._cache.popitem(last=False)
+                    self._cache_size -= len(evicted)
+            return raw
+        finally:
+            if reserved:
+                context.release_external_memory(reservation)
 
     @staticmethod
     def _clip_bounds(
@@ -1138,7 +1160,11 @@ class RFSRecursiveFamilyReader:
         self,
         node_id: str,
         bounds: tuple[tuple[int, int], ...],
+        *,
+        context: Any = None,
     ) -> tuple[bytes, tuple[int, ...]]:
+        if context is not None:
+            context.check_deadline()
         self.stats["node_visit_count"] += 1
         node = self.nodes[node_id]
         shape = tuple(int(x) for x in node["shape"])
@@ -1147,9 +1173,9 @@ class RFSRecursiveFamilyReader:
             return b"", tuple(0 for _ in shape)
         op = node["op"]
         if op == "ref":
-            return self._read_node_bytes(node["target"], clipped)
+            return self._read_node_bytes(node["target"], clipped, context=context)
         if op == "leaf":
-            raw = self._decode_leaf(node_id, node)
+            raw = self._decode_leaf(node_id, node, context=context)
             if not shape:
                 return raw, ()
             unsigned = _UNSIGNED_BY_SIZE[int(node["itemsize"])]
@@ -1158,8 +1184,12 @@ class RFSRecursiveFamilyReader:
             selected = np.ascontiguousarray(array[local])
             return selected.tobytes(order="C"), tuple(stop - start for start, stop in clipped)
         if op == "xor":
-            base_raw, base_shape = self._read_node_bytes(node["base"], clipped)
-            delta_raw, delta_shape = self._read_node_bytes(node["delta"], clipped)
+            base_raw, base_shape = self._read_node_bytes(
+                node["base"], clipped, context=context
+            )
+            delta_raw, delta_shape = self._read_node_bytes(
+                node["delta"], clipped, context=context
+            )
             if base_shape != delta_shape or len(base_raw) != len(delta_raw):
                 raise ValueError(f"XOR dependency region mismatch at node {node_id}")
             result = np.bitwise_xor(np.frombuffer(base_raw, dtype=np.uint8),
@@ -1178,7 +1208,9 @@ class RFSRecursiveFamilyReader:
             if left_length:
                 left_bounds = list(clipped)
                 left_bounds[axis] = (start_axis, left_stop)
-                left_raw, left_shape = self._read_node_bytes(node["left"], tuple(left_bounds))
+                left_raw, left_shape = self._read_node_bytes(
+                    node["left"], tuple(left_bounds), context=context
+                )
                 left_arr = np.frombuffer(left_raw, dtype=unsigned).reshape(left_shape)
                 dest = [slice(None)] * len(out_shape)
                 dest[axis] = slice(0, left_length)
@@ -1189,7 +1221,9 @@ class RFSRecursiveFamilyReader:
             if right_length:
                 right_bounds = list(clipped)
                 right_bounds[axis] = (right_start - midpoint, stop_axis - midpoint)
-                right_raw, right_shape = self._read_node_bytes(node["right"], tuple(right_bounds))
+                right_raw, right_shape = self._read_node_bytes(
+                    node["right"], tuple(right_bounds), context=context
+                )
                 right_arr = np.frombuffer(right_raw, dtype=unsigned).reshape(right_shape)
                 dest = [slice(None)] * len(out_shape)
                 dest[axis] = slice(left_length, left_length + right_length)
@@ -1221,6 +1255,8 @@ class RFSRecursiveFamilyReader:
         version: str,
         name: str,
         region: Sequence[slice] | None = None,
+        *,
+        context: Any = None,
     ) -> tuple[bytes, tuple[int, ...]]:
         # One reader owns one seekable file handle and one shared LRU cache.
         # Keep region traversal, leaf reads and cache updates in one critical
@@ -1238,7 +1274,11 @@ class RFSRecursiveFamilyReader:
             if any(dim == 0 for dim in out_shape):
                 return b"", out_shape
             root = tensor["roots"][version]
-            raw, actual_shape = self._read_node_bytes(root, bounds)
+            raw, actual_shape = self._read_node_bytes(
+                root,
+                bounds,
+                context=context,
+            )
             if actual_shape != out_shape or len(raw) != _numel(out_shape) * DTYPE_SIZES[tensor["dtype"]]:
                 raise ValueError(f"Decoded region shape/size mismatch for {name}/{version}")
             return raw, out_shape
@@ -1248,14 +1288,24 @@ class RFSRecursiveFamilyReader:
         version: str,
         name: str,
         region: Sequence[slice] | None = None,
+        *,
+        context: Any = None,
     ) -> np.ndarray:
-        raw, out_shape = self.read_region_bytes(version, name, region)
+        raw, out_shape = self.read_region_bytes(
+            version, name, region, context=context
+        )
         dtype_name = self.tensors[name]["dtype"]
         dtype = _NP_DTYPE_BY_NAME[dtype_name]
         return np.frombuffer(raw, dtype=dtype).reshape(out_shape).copy()
 
-    def read_tensor(self, version: str, name: str) -> np.ndarray:
-        value = self.read_region(version, name, None)
+    def read_tensor(
+        self,
+        version: str,
+        name: str,
+        *,
+        context: Any = None,
+    ) -> np.ndarray:
+        value = self.read_region(version, name, None, context=context)
         expected_hash = self.tensors[name]["sha256"][version]
         if _sha256(memoryview(value).cast("B")) != expected_hash:
             raise ValueError(f"Tensor SHA-256 mismatch for {name}/{version}")
@@ -1268,6 +1318,7 @@ class RFSRecursiveFamilyReader:
         *,
         max_block_bytes: int = 4 * 1024 * 1024,
         verify_tensor_hash: bool = True,
+        context: Any = None,
     ) -> Iterator[bytes]:
         if max_block_bytes <= 0:
             raise ValueError("max_block_bytes must be positive")
@@ -1276,11 +1327,16 @@ class RFSRecursiveFamilyReader:
         itemsize = DTYPE_SIZES[tensor["dtype"]]
         digest = hashlib.sha256()
         if not shape:
-            blocks = [self.read_region_bytes(version, name, None)[0]]
+            blocks = [self.read_region_bytes(version, name, None, context=context)[0]]
         elif len(shape) == 1:
             items_per_block = max(1, max_block_bytes // itemsize)
             blocks = (
-                self.read_region_bytes(version, name, (slice(start, min(shape[0], start + items_per_block)),))[0]
+                self.read_region_bytes(
+                    version,
+                    name,
+                    (slice(start, min(shape[0], start + items_per_block)),),
+                    context=context,
+                )[0]
                 for start in range(0, shape[0], items_per_block)
             )
         else:
@@ -1290,10 +1346,15 @@ class RFSRecursiveFamilyReader:
                 for start in range(0, shape[0], rows_per_block):
                     stop = min(shape[0], start + rows_per_block)
                     region = (slice(start, stop),) + tuple(slice(None) for _ in shape[1:])
-                    yield self.read_region_bytes(version, name, region)[0]
+                    yield self.read_region_bytes(
+                        version, name, region, context=context
+                    )[0]
             blocks = row_blocks()
         total = 0
         for block in blocks:
+            if context is not None:
+                context.check_deadline()
+                context.before_data_block_read()
             digest.update(block)
             total += len(block)
             yield block
