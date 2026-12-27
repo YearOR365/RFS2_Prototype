@@ -458,7 +458,7 @@ class RFS2ArchiveDataProvider:
                 return entry
             if context is not None:
                 context.check_deadline()
-            reader = RFS2Reader(path)
+            reader = RFS2Reader(path, context=context)
             try:
                 _verify_reader_integrity(reader, context)
                 entry = _RFS2Entry(reader=reader, lock=threading.RLock())
@@ -861,7 +861,7 @@ class RFS2FamilyXORDataProvider:
                 return entry
             if context is not None:
                 context.check_deadline()
-            reader = RFS2Reader(path)
+            reader = RFS2Reader(path, context=context)
             try:
                 _verify_reader_integrity(reader, context)
                 entry = _RFS2Entry(reader=reader, lock=threading.RLock())
