@@ -1,9 +1,7 @@
 {
   "model": {
     "context_bytes": 256,
-    "width": 768,
-    "domain_rank": 120,
-    "operator_rank": 32
+    "width": 4080
   },
   "training": {
     "device": "auto",
@@ -12,13 +10,12 @@
     "steps": 50000,
     "learning_rate": 0.003,
     "max_grad_norm": 1.0,
-    "domain_l2": 0.0001,
-    "position_coupling": 0.00002,
-    "scale_l2": 0.0001,
+    "matrix_l2": 0.00001,
+    "level_bias_l2": 0.0001,
     "scale_coupling": 0.0002,
-    "domain_lr_scale": 0.25,
     "source_lr_scale": 0.25,
     "operator_lr_scale": 0.25,
+    "bias_lr_scale": 0.5,
     "eval_interval": 1000,
     "eval_batches": 2,
     "save_interval": 5000,
