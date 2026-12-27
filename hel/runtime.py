@@ -218,6 +218,27 @@ class HELRuntime:
             if self.state_dir is not None
             else (None, None)
         )
+        if self._loaded_checkpoint is not None:
+            raw_weights = self._loaded_checkpoint.get("route_weights")
+            expected_weight_keys = {
+                "capability", "quality", "latency", "memory", "cost", "reliability",
+            }
+            if not isinstance(raw_weights, Mapping) or set(raw_weights) != expected_weight_keys:
+                raise RuntimeError("HEL runtime checkpoint has invalid MoE route weights")
+            try:
+                restored_weights = RouteWeights(**dict(raw_weights))
+                restored_normalized = restored_weights.normalized()
+            except Exception as exc:
+                raise RuntimeError("HEL runtime checkpoint has invalid MoE route weights") from exc
+            if route_weights is None:
+                route_weights = restored_weights
+            elif any(
+                abs(route_weights.normalized()[key] - restored_normalized[key]) > 1e-12
+                for key in expected_weight_keys
+            ):
+                raise RuntimeError(
+                    "Configured MoE route weights differ from the committed HEL checkpoint"
+                )
         source_dir = self._state_source_dir
         agents_path = source_dir / "agents.json" if source_dir is not None else None
         memory_path = source_dir / "memory.json" if source_dir is not None else None
@@ -626,6 +647,7 @@ class HELRuntime:
                 "checkpoint_id": checkpoint_id,
                 "created_at": datetime.now(timezone.utc).isoformat(),
                 "directory": f"checkpoints/checkpoint-{checkpoint_id}",
+                "route_weights": self.router.weights.normalized(),
                 "files": file_hashes,
             }
             manifest_payload = {
