@@ -97,6 +97,23 @@ class _RuntimeManifestPublishError(RuntimeError):
     """The manifest rename happened, but its parent directory could not be synced."""
 
 
+def _replace_runtime_path(source: Path, destination: Path) -> bool:
+    """Atomically replace a path; use Windows write-through rename when available."""
+    if os.name == "nt":
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        move_file_ex = kernel32.MoveFileExW
+        move_file_ex.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+        move_file_ex.restype = ctypes.c_int
+        flags = 0x1 | 0x8  # MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
+        if not move_file_ex(str(source), str(destination), flags):
+            error = ctypes.get_last_error()
+            raise OSError(error, os.strerror(error), str(destination))
+        return True
+    os.replace(source, destination)
+    return False
+
+
 def _atomic_runtime_write(path: Path, payload: bytes) -> dict[str, Any]:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(
@@ -107,9 +124,11 @@ def _atomic_runtime_write(path: Path, payload: bytes) -> dict[str, Any]:
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        write_through_replace = _replace_runtime_path(Path(temporary), path)
         try:
-            directory_fsynced = _fsync_runtime_directory(path.parent)
+            directory_fsynced = (
+                _fsync_runtime_directory(path.parent) or write_through_replace
+            )
         except OSError as exc:
             raise _RuntimeManifestPublishError(
                 "Runtime manifest was replaced but parent-directory durability is uncertain"
@@ -718,8 +737,10 @@ class HELRuntime:
                 for filename in _RUNTIME_STATE_FILES
             }
             staging_directory_fsynced = _fsync_runtime_directory(staging_dir)
-            os.replace(staging_dir, final_dir)
-            checkpoints_directory_fsynced = _fsync_runtime_directory(checkpoints_dir)
+            snapshot_write_through = _replace_runtime_path(staging_dir, final_dir)
+            checkpoints_directory_fsynced = (
+                _fsync_runtime_directory(checkpoints_dir) or snapshot_write_through
+            )
 
             manifest_body = {
                 "format": _RUNTIME_STATE_FORMAT,
@@ -762,13 +783,13 @@ class HELRuntime:
                 and bool(manifest_result.get("directory_fsynced"))
             )
             retained = {f"checkpoint-{checkpoint_id}"}
-            if not garbage_collection_safe:
-                retained.add(
-                    f"checkpoint-{previous_checkpoint_id}"
-                    if isinstance(previous_checkpoint_id, str)
-                    and len(previous_checkpoint_id) == 32
-                    else ""
-                )
+            if (
+                not garbage_collection_safe
+                and isinstance(previous_checkpoint_id, str)
+                and len(previous_checkpoint_id) == 32
+                and all(char in "0123456789abcdef" for char in previous_checkpoint_id)
+            ):
+                retained.add(f"checkpoint-{previous_checkpoint_id}")
             if (
                 isinstance(previous_checkpoint_id, str)
                 and len(previous_checkpoint_id) == 32
