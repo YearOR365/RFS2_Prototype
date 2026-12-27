@@ -701,7 +701,11 @@ class ComputeGraphRuntime:
                 "started_node_count": len(context.started_nodes),
                 "executor_call_count": context.calls,
                 "elapsed_ms": elapsed_ms,
-                "peak_estimated_working_memory_bytes": context.peak_reserved_memory_bytes,
+                "peak_estimated_working_memory_bytes": (
+                    context.budget_state.snapshot()["peak_reserved_memory_bytes"]
+                    if context.budget_state is not None
+                    else context.peak_reserved_memory_bytes
+                ),
                 "data_read_count": context.data_read_count,
                 "data_write_count": context.data_write_count,
                 "router_candidate_count": context.router_candidate_count,
