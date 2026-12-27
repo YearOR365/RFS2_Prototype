@@ -184,6 +184,15 @@ def main() -> None:
         "checkpoint_executor": "HELDynamicGraph + HEL DG 0.2 Multi-Process Executor",
         "rfs2_executor_id": "hel.dynamic_growth.cpu_graph.v2",
         "rfs2_executor_version": "0.2",
+        "training_execution_mode": "isolated_document_shards_batch_relation_reducer",
+        "rfs2_executor_capabilities": [
+            "recursive_domain_lookup",
+            "context_resolution",
+            "evidence_retrieval",
+            "parallel_document_observation",
+            "batch_sparse_relation_learning",
+            "epoch_barrier_recursive_growth",
+        ],
     }
     if args.config:
         loaded = json.loads(args.config.read_text(encoding="utf-8"))
