@@ -546,6 +546,7 @@ class HELFractal200M(nn.Module):
             "node_parameter_pattern": {
                 "operator": "param.context_node_operator_residuals.{level}.{node}",
                 "bias": "param.context_node_bias_residuals.{level}",
+                "symbol_bit_residual": "param.bit_node_residuals.{level}",
             },
             "nodes": nodes,
             "execution_contract": {
