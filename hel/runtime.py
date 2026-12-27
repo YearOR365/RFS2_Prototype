@@ -1712,6 +1712,10 @@ class HELRuntime:
                 raise RuntimeError(
                     f"Persisted FamilyGraph has no model_executor node: {node_id}"
                 )
+            if node.version != contract.model_version:
+                raise RuntimeError(
+                    "Requested model version differs from the persisted model_executor node version"
+                )
             if node.spec.get("executor_id") != executor_id:
                 raise RuntimeError(
                     "Requested executor_id differs from the persisted model_executor node"
@@ -1747,12 +1751,21 @@ class HELRuntime:
                     allow_nan=False,
                 ).encode("utf-8")
             ).hexdigest()
+            declared_manifest = contract.metadata.get("modality_adapter_manifest")
+            if declared_manifest is not None and declared_manifest != adapter_manifest:
+                raise RuntimeError(
+                    "ModelContract modality adapter manifest differs from re-registered adapters"
+                )
             if (
                 contract.kv_cache_compatibility is not None
                 and contract.kv_cache_compatibility.adapter_set_sha256 != adapter_manifest_sha256
             ):
                 raise RuntimeError(
                     "KV-cache adapter_set_sha256 differs from re-registered modality adapters"
+                )
+            if contract.tensor_bindings:
+                raise RuntimeError(
+                    "Local Transformers rebind requires tensor_bindings=()"
                 )
             pinned_contract = replace(
                 contract,
@@ -1779,6 +1792,7 @@ class HELRuntime:
                 "output_modalities": sorted(pinned_contract.output_modalities),
                 "max_context_tokens": pinned_contract.max_context_tokens,
                 "compute_dtype": pinned_contract.compute_dtype,
+                "tensor_bindings": [],
                 "metadata": dict(pinned_contract.metadata),
                 "kv_cache_compatibility": (
                     pinned_contract.kv_cache_compatibility.compatibility_key()
