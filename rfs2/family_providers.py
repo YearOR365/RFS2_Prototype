@@ -71,16 +71,6 @@ def _reader_tensor_descriptor(reader: Any, tensor_name: str) -> dict[str, Any] |
     return None
 
 
-def _iter_reader_tensor_chunks(reader: Any, tensor_name: str) -> Iterator[bytes]:
-    for method_name in ("iter_tensor_chunks", "iter_tensor_blocks"):
-        method = getattr(reader, method_name, None)
-        if callable(method):
-            return iter(method(tensor_name))
-    raise DataProviderError(
-        f"RFS2 reader does not expose a supported tensor chunk iterator for {tensor_name!r}"
-    )
-
-
 def _verify_reader_integrity(reader: Any) -> None:
     for method_name in ("verify_integrity", "verify_all"):
         method = getattr(reader, method_name, None)
