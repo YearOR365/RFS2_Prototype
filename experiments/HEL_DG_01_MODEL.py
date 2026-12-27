@@ -782,7 +782,7 @@ class HELDynamicGraph:
             position = int(occurrence["position"])
             self.connection.execute(
                 "UPDATE context_members SET domain_id=?,sense_id=? "
-                "WHERE context_id=? AND position=? AND role='unit' AND surface_id=?",
+                "WHERE context_id=? AND position=? AND role='base_unit' AND surface_id=?",
                 (sense_id, sense_id, context_id, position, surface_id),
             )
             self._add_edge(context_id, sense_id, "OBSERVES", role="promoted_sense")
@@ -816,7 +816,7 @@ class HELDynamicGraph:
             (surface_id, left_key, right_key),
         )
         candidate = self.connection.execute(
-            "SELECT candidate_id,support_count,status FROM sense_candidates "
+            "SELECT * FROM sense_candidates "
             "WHERE surface_domain_id=? AND left_domain_id=? AND right_domain_id=?",
             (surface_id, left_key, right_key),
         ).fetchone()
@@ -916,7 +916,7 @@ class HELDynamicGraph:
             )
             if promoted is not None:
                 return promoted, promoted, best_score
-            return best_sense, best_sense, best_score
+            return surface_id, None, best_score
 
         return best_sense, best_sense, best_score
 
@@ -1119,23 +1119,20 @@ class HELDynamicGraph:
                     base_units: list[Unit] = []
                     token_surface_ids: list[int] = []
                     token_spans: list[tuple[int, int]] = []
+                    token_byte_offsets: dict[int, int] = {}
+                    local_char_cursor = 0
+                    local_byte_cursor = 0
+
                     for token in tokens:
                         surface_id = self._get_surface(language, token.normalized, epoch)
-                        token_surface_ids.append(surface_id)
                         self.connection.execute(
                             "UPDATE domains SET support_count=support_count+1 WHERE domain_id=?",
                             (surface_id,),
                         )
-                        token_spans.append((0, 0))
+                        token_surface_ids.append(surface_id)
                         base_units.append(
                             Unit(surface_id, surface_id, token.char_start, token.char_end, 0)
                         )
-
-                    token_byte_offsets: dict[int, int] = {}
-                    token_spans = []
-                    local_char_cursor = 0
-                    local_byte_cursor = 0
-                    for token in tokens:
                         local_byte_cursor += len(
                             sentence[local_char_cursor:token.char_start].encode("utf-8")
                         )
@@ -1147,12 +1144,10 @@ class HELDynamicGraph:
                         token_spans.append((byte_start, byte_end))
                         local_char_cursor = token.char_end
 
-                    units = self._compose_units(base_units)
                     counters["surface_occurrences"] += len(tokens)
-                    counters["composite_units"] += sum(
-                        1 for unit in units if unit.surface_id is None
-                    )
 
+                    # Preserve every original surface observation independently
+                    # from later recursive composition.
                     for position, surface_id in enumerate(token_surface_ids):
                         byte_start, byte_end = token_spans[position]
                         self._add_context_member(
@@ -1166,66 +1161,115 @@ class HELDynamicGraph:
                             byte_end,
                         )
 
-                    selected_domains: list[int] = []
-                    unit_byte_ranges: list[tuple[int, int]] = []
-                    for position, unit in enumerate(units):
-                        surface_id = unit.surface_id
-
+                    # Learn context-conditioned surface/sense relations before
+                    # merging any recurring sequence into composite domains.
+                    base_selected_domains: list[int] = []
+                    base_sense_ids: list[int | None] = []
+                    for position, surface_id in enumerate(token_surface_ids):
                         left_id = (
-                            units[position - 1].domain_id
+                            token_surface_ids[position - 1]
                             if position > 0 else bos_domain_id
                         )
                         right_id = (
-                            units[position + 1].domain_id
-                            if position + 1 < len(units) else eos_domain_id
+                            token_surface_ids[position + 1]
+                            if position + 1 < len(token_surface_ids) else eos_domain_id
                         )
-                        unit_start_byte = sentence_start_byte + token_byte_offsets[unit.start]
-                        unit_end_byte = sentence_start_byte + token_byte_offsets[unit.end]
+                        byte_start, byte_end = token_spans[position]
+                        selected_id, sense_id, _ = self._resolve_surface_domain(
+                            surface_id,
+                            left_id,
+                            right_id,
+                            source_id,
+                            sentence_id,
+                            position,
+                            byte_start,
+                            epoch,
+                        )
+                        base_selected_domains.append(selected_id)
+                        base_sense_ids.append(sense_id)
+                        self._add_context_member(
+                            sentence_id,
+                            position,
+                            "base_unit",
+                            selected_id,
+                            surface_id,
+                            sense_id,
+                            byte_start,
+                            byte_end,
+                        )
+                        self._add_edge(sentence_id, selected_id, "OBSERVES", role="surface_unit")
+
+                    if base_units:
+                        self._train_relations(
+                            base_units,
+                            base_selected_domains,
+                            bos_domain_id=bos_domain_id,
+                            eos_domain_id=eos_domain_id,
+                        )
+
+                    # Reuse any previously learned compositions. The same
+                    # composition operation is applied recursively; there is
+                    # no prescribed depth or global representation width.
+                    units = self._compose_units(base_units)
+                    counters["composite_units"] += sum(
+                        1 for unit in units if unit.surface_id is None
+                    )
+
+                    base_position_by_start = {
+                        unit.start: index for index, unit in enumerate(base_units)
+                    }
+                    selected_unit_domains: list[int] = []
+                    unit_byte_ranges: list[tuple[int, int]] = []
+                    for position, unit in enumerate(units):
+                        unit_start_byte = (
+                            sentence_start_byte + token_byte_offsets[unit.start]
+                        )
+                        unit_end_byte = (
+                            sentence_start_byte + token_byte_offsets[unit.end]
+                        )
                         self.connection.execute(
                             "UPDATE domains SET support_count=support_count+1 WHERE domain_id=?",
                             (unit.domain_id,),
                         )
-                        if surface_id is not None:
-                            selected_id, sense_id, _ = self._resolve_surface_domain(
-                                surface_id,
-                                left_id,
-                                right_id,
-                                source_id,
-                                sentence_id,
-                                position,
-                                unit_start_byte,
-                                epoch,
-                            )
-                        else:
-                            selected_id, sense_id = unit.domain_id, None
 
-                        selected_domains.append(selected_id)
+                        if unit.surface_id is not None:
+                            base_position = base_position_by_start[unit.start]
+                            selected_id = base_selected_domains[base_position]
+                            sense_id = base_sense_ids[base_position]
+                        else:
+                            selected_id = unit.domain_id
+                            sense_id = None
+
+                        selected_unit_domains.append(selected_id)
                         unit_byte_ranges.append((unit_start_byte, unit_end_byte))
                         self._add_context_member(
                             sentence_id,
                             position,
                             "unit",
                             selected_id,
-                            surface_id,
+                            unit.surface_id,
                             sense_id,
                             unit_start_byte,
                             unit_end_byte,
                         )
-                        self._add_edge(sentence_id, selected_id, "OBSERVES", role="unit")
-                        if selected_id != surface_id and surface_id is not None:
-                            self._add_edge(surface_id, selected_id, "HAS_SENSE", role="contextual")
+                        self._add_edge(sentence_id, selected_id, "OBSERVES", role="recursive_unit")
 
-                    self._train_relations(
-                        units,
-                        selected_domains,
-                        bos_domain_id=bos_domain_id,
-                        eos_domain_id=eos_domain_id,
-                    )
+                    # Composite-level relations are learned only when a
+                    # non-trivial recursive unit exists; surface relations
+                    # above remain intact as the primitive semantic layer.
+                    if any(unit.surface_id is None for unit in units):
+                        self._train_relations(
+                            units,
+                            selected_unit_domains,
+                            bos_domain_id=bos_domain_id,
+                            eos_domain_id=eos_domain_id,
+                            rate_scale=0.5,
+                        )
 
                     for position in range(len(units) - 1):
                         self._add_edge(
-                            selected_domains[position],
-                            selected_domains[position + 1],
+                            selected_unit_domains[position],
+                            selected_unit_domains[position + 1],
                             "PRECEDES",
                             role="ordered_context",
                         )
