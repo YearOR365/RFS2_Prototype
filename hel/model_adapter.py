@@ -124,8 +124,20 @@ class ModelContract:
                 raise ModelAdapterError(
                     "KV-cache compatibility contract does not match model/tokenizer identity"
                 )
-        if not self.tensor_bindings:
-            raise ModelAdapterError("Model contract must bind at least one tensor")
+        artifact_manifest_sha256 = self.metadata.get("artifact_manifest_sha256")
+        if artifact_manifest_sha256 is not None:
+            if (
+                not isinstance(artifact_manifest_sha256, str)
+                or len(artifact_manifest_sha256) != 64
+                or any(ch not in "0123456789abcdef" for ch in artifact_manifest_sha256.lower())
+            ):
+                raise ModelAdapterError(
+                    "metadata.artifact_manifest_sha256 must be a valid SHA-256"
+                )
+        if not self.tensor_bindings and artifact_manifest_sha256 is None:
+            raise ModelAdapterError(
+                "Model contract must bind at least one tensor or pin an external artifact manifest"
+            )
         names: set[str] = set()
         for binding in self.tensor_bindings:
             if not binding.parameter_name or binding.parameter_name in names:
