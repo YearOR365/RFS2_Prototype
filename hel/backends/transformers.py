@@ -231,6 +231,9 @@ class LocalTransformersManifest:
             raise TransformersBackendError(
                 "Pickle-based weights and Python model code are not accepted"
             )
+        safetensors_files = [
+            name for name in clean_model_files if name.endswith(".safetensors")
+        ]
         shard_indexes = [
             name for name in clean_model_files if name.endswith(".safetensors.index.json")
         ]
@@ -262,9 +265,6 @@ class LocalTransformersManifest:
                 raise TransformersBackendError(
                     "Safetensors index must reference exactly the pinned safetensors shard files"
                 )
-        safetensors_files = [
-            name for name in clean_model_files if name.endswith(".safetensors")
-        ]
         if not safetensors_files:
             raise TransformersBackendError("Safetensors index has no pinned safetensors shard files")
         if len(safetensors_files) > 1 and not shard_indexes:
