@@ -219,6 +219,38 @@ class ModelExecutorAdapter:
         payload = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
+    @classmethod
+    def contract_sha256_for(
+        cls,
+        contract: ModelContract,
+        binding_manifest: Iterable[Mapping[str, Any]] | None = None,
+    ) -> str:
+        contract.validate()
+        bindings = (
+            [dict(item) for item in binding_manifest]
+            if binding_manifest is not None
+            else [item.to_dict() for item in contract.tensor_bindings]
+        )
+        return cls._canonical_hash({
+            "model_id": contract.model_id,
+            "model_version": contract.model_version,
+            "architecture": contract.architecture,
+            "tokenizer_id": contract.tokenizer_id,
+            "tokenizer_version": contract.tokenizer_version,
+            "tokenizer_artifact_sha256": contract.tokenizer_artifact_sha256.lower(),
+            "tokenizer_vocab_size": contract.tokenizer_vocab_size,
+            "input_modalities": sorted(contract.input_modalities),
+            "output_modalities": sorted(contract.output_modalities),
+            "bindings": bindings,
+            "max_context_tokens": contract.max_context_tokens,
+            "compute_dtype": contract.compute_dtype,
+            "metadata": dict(contract.metadata),
+            "kv_cache_compatibility": (
+                contract.kv_cache_compatibility.compatibility_key()
+                if contract.kv_cache_compatibility is not None else None
+            ),
+        })
+
     def attach(
         self,
         graph: FamilyGraph,
@@ -260,25 +292,10 @@ class ModelExecutorAdapter:
         binding_manifest = [
             bindings[name].to_dict() for name in sorted(bindings)
         ]
-        contract_hash = self._canonical_hash({
-            "model_id": self.contract.model_id,
-            "model_version": self.contract.model_version,
-            "architecture": self.contract.architecture,
-            "tokenizer_id": self.contract.tokenizer_id,
-            "tokenizer_version": self.contract.tokenizer_version,
-            "tokenizer_artifact_sha256": self.contract.tokenizer_artifact_sha256.lower(),
-            "tokenizer_vocab_size": self.contract.tokenizer_vocab_size,
-            "input_modalities": sorted(self.contract.input_modalities),
-            "output_modalities": sorted(self.contract.output_modalities),
-            "bindings": binding_manifest,
-            "max_context_tokens": self.contract.max_context_tokens,
-            "compute_dtype": self.contract.compute_dtype,
-            "metadata": dict(self.contract.metadata),
-            "kv_cache_compatibility": (
-                self.contract.kv_cache_compatibility.compatibility_key()
-                if self.contract.kv_cache_compatibility is not None else None
-            ),
-        })
+        contract_hash = self.contract_sha256_for(
+            self.contract,
+            binding_manifest,
+        )
         edge_count_before = len(graph.edges)
         node_added = False
         try:
