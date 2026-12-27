@@ -202,6 +202,12 @@ def stream_linear(
     context = context if context is not None else getattr(view, "context", None)
     if output_sink is not None and not callable(output_sink):
         raise TypeError("output_sink must be callable")
+    output_bytes = rows * 4 if output_sink is None else 0
+    if output_sink is None and output_bytes > max_output_bytes:
+        raise StreamingOperationError(
+            f"Output requires {output_bytes} bytes, above max_output_bytes={max_output_bytes}; "
+            "provide output_sink to stream results"
+        )
     if accelerator is not None:
         if not callable(accelerator):
             raise TypeError("accelerator must be callable")
@@ -280,20 +286,19 @@ def stream_linear(
     output_reserved = False
     output_bytes = rows * output_np_dtype.itemsize if output_sink is None else 0
     if output_sink is None:
-        if output_bytes > max_output_bytes:
-            raise StreamingOperationError(
-                f"Output requires {output_bytes} bytes, above max_output_bytes={max_output_bytes}; "
-                "provide output_sink to stream results"
-            )
-        if context is not None:
-            context.reserve(output_bytes)
-            output_reserved = True
         try:
+            if context is not None:
+                context.reserve(output_bytes)
+                output_reserved = True
             output = np.empty((rows,), dtype=output_np_dtype)
         except Exception:
             if output_reserved and context is not None:
                 context.release(output_bytes)
-                output_reserved = False
+            if context is not None:
+                if float_reserved_bytes:
+                    context.release_external_memory(float_reserved_bytes)
+                if vector_reserved_bytes:
+                    context.release_external_memory(vector_reserved_bytes)
             raise
 
     completed_rows = 0
@@ -348,8 +353,13 @@ def stream_linear(
         success = True
         return output
     finally:
-        if output_reserved and not success and context is not None:
-            context.release(output_bytes)
+        if not success and context is not None:
+            if output_reserved:
+                context.release(output_bytes)
+            if float_reserved_bytes:
+                context.release_external_memory(float_reserved_bytes)
+            if vector_reserved_bytes:
+                context.release_external_memory(vector_reserved_bytes)
 
 
 
