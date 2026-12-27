@@ -1071,9 +1071,23 @@ class ComputeGraphRuntime:
                 raise ExecutionBudgetExceeded("Maximum executor call count exceeded")
             resources = dict(node.spec.get("resources", {}))
             memory = resources.get("estimated_memory_bytes", 0)
+            resident_memory = resources.get("resident_memory_bytes", 0)
             if isinstance(memory, bool) or not isinstance(memory, int) or memory < 0:
                 raise ComputeRuntimeError(
                     f"Invalid router aggregation memory estimate on {node.node_id}"
+                )
+            if (
+                isinstance(resident_memory, bool)
+                or not isinstance(resident_memory, int)
+                or resident_memory < 0
+            ):
+                raise ComputeRuntimeError(
+                    f"Invalid router aggregation resident-memory estimate on {node.node_id}"
+                )
+            if resident_memory:
+                context.reserve_persistent_memory(
+                    f"executor:{aggregation_id}",
+                    resident_memory,
                 )
             context.reserve(memory)
             try:

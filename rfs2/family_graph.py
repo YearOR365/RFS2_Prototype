@@ -320,6 +320,7 @@ class FamilyGraph:
         routing: Mapping[str, Any] | None = None,
         aggregation_executor_id: str | None = None,
         version: str = "1",
+        resources: Mapping[str, Any] | None = None,
         provenance: Mapping[str, Any] | None = None,
     ) -> GraphNode:
         spec: dict[str, Any] = {
@@ -329,6 +330,8 @@ class FamilyGraph:
         }
         if aggregation_executor_id is not None:
             spec["aggregation_executor_id"] = aggregation_executor_id
+        if resources is not None:
+            spec["resources"] = copy.deepcopy(dict(resources))
         return self.add_node(
             node_id, "router", version=version, spec=spec, provenance=provenance
         )
@@ -484,6 +487,20 @@ class FamilyGraph:
                 if "artifact_sha256" in spec and not _SHA256_RE.fullmatch(str(spec["artifact_sha256"])):
                     raise FamilyGraphError(f"Invalid artifact SHA-256 on {node.node_id}")
             if node.node_type == "router":
+                resources = spec.get("resources", {})
+                if not isinstance(resources, dict):
+                    raise FamilyGraphError(f"router resources must be an object on {node.node_id}")
+                for memory_key in ("estimated_memory_bytes", "resident_memory_bytes"):
+                    if memory_key in resources:
+                        memory_value = resources[memory_key]
+                        if (
+                            isinstance(memory_value, bool)
+                            or not isinstance(memory_value, int)
+                            or memory_value < 0
+                        ):
+                            raise FamilyGraphError(
+                                f"{memory_key} must be a non-negative integer on {node.node_id}"
+                            )
                 _non_empty_string(spec.get("policy_id"), f"{node.node_id}.policy_id")
                 top_k = spec.get("top_k", 1)
                 if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 1:
