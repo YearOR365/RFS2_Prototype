@@ -2349,7 +2349,14 @@ class HELRuntime:
                         vocab_size=manifest.tokenizer_vocab_size,
                         artifact_sha256=manifest.tokenizer_artifact_sha256,
                     )
-                self.register_executor(executor_id, backend)
+                adapter = ModelExecutorAdapter(
+                    pinned_contract,
+                    backend,
+                    executor_id=executor_id,
+                    tokenizer_registry=self.tokenizers,
+                )
+                adapter.register_existing(graph, self.executors, node_id=node_id)
+                self._managed_backends[executor_id] = backend
                 self.modality_adapters.freeze(
                     contract.input_modalities,
                     contract.output_modalities,
@@ -2364,6 +2371,74 @@ class HELRuntime:
                     )
                 raise
             return executor_id
+
+    def bind_local_hel_lm_zero_model(
+        self,
+        graph: FamilyGraph,
+        manifest: Any,
+        *,
+        executor_id: str,
+        node_id: str = "hel.model_executor",
+        device: str = "cpu",
+        compute_dtype: str = "F32",
+        max_prompt_chars: int = 262_144,
+        generation_defaults: Mapping[str, Any] | None = None,
+        max_new_tokens_limit: int = 256,
+        provenance: Mapping[str, Any] | None = None,
+        resources: Mapping[str, Any] | None = None,
+    ) -> str:
+        """Bind an allowlisted local HEL-LM-Zero checkpoint to a new graph node."""
+        with self._deployment_lock:
+            self._ensure_open()
+            from .backends.hel_lm_zero import (
+                bind_local_hel_lm_zero_model as bind_local_model,
+            )
+            return bind_local_model(
+                self,
+                graph,
+                manifest,
+                executor_id=executor_id,
+                node_id=node_id,
+                device=device,
+                compute_dtype=compute_dtype,
+                max_prompt_chars=max_prompt_chars,
+                generation_defaults=generation_defaults,
+                max_new_tokens_limit=max_new_tokens_limit,
+                provenance=provenance,
+                resources=resources,
+            )
+
+    def register_local_hel_lm_zero_model(
+        self,
+        graph: FamilyGraph,
+        manifest: Any,
+        *,
+        executor_id: str,
+        node_id: str = "hel.model_executor",
+        device: str = "cpu",
+        compute_dtype: str = "F32",
+        max_prompt_chars: int = 262_144,
+        generation_defaults: Mapping[str, Any] | None = None,
+        max_new_tokens_limit: int = 256,
+    ) -> str:
+        """Rebind a persisted local HEL-LM-Zero executor after HELRuntime restart."""
+        with self._deployment_lock:
+            self._ensure_open()
+            from .backends.hel_lm_zero import (
+                register_local_hel_lm_zero_model as register_local_model,
+            )
+            return register_local_model(
+                self,
+                graph,
+                manifest,
+                executor_id=executor_id,
+                node_id=node_id,
+                device=device,
+                compute_dtype=compute_dtype,
+                max_prompt_chars=max_prompt_chars,
+                generation_defaults=generation_defaults,
+                max_new_tokens_limit=max_new_tokens_limit,
+            )
 
     def register_tokenizer(
         self,

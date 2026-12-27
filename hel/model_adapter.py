@@ -251,6 +251,183 @@ class ModelExecutorAdapter:
             ),
         })
 
+    def _build_handler(
+        self,
+        bindings: Mapping[str, TensorBinding],
+    ) -> Callable[[ComputeRequest], Any]:
+        def handler(request: ComputeRequest) -> Any:
+            task = request.inputs.get("task", {}) if isinstance(request.inputs, Mapping) else {}
+            if not isinstance(task, Mapping):
+                raise ModelAdapterError("Model executor request task must be a mapping")
+            modality = str(task.get("modality", "text"))
+            if modality not in self.contract.input_modalities:
+                raise ModelAdapterError(
+                    f"Model {self.contract.model_id} does not accept modality {modality!r}"
+                )
+            requested_output_modality = (
+                task.get("output_modality") if isinstance(task, Mapping) else None
+            )
+            if (
+                requested_output_modality is not None
+                and requested_output_modality not in self.contract.output_modalities
+            ):
+                raise ModelAdapterError(
+                    f"Model {self.contract.model_id} does not produce modality "
+                    f"{requested_output_modality!r}"
+                )
+            task_metadata = task.get("metadata", {}) if isinstance(task, Mapping) else {}
+            explicit_token_count = None
+            if isinstance(task_metadata, Mapping):
+                explicit_token_count = task_metadata.get("token_count")
+            if explicit_token_count is None and isinstance(task, Mapping):
+                explicit_token_count = task.get("token_count")
+            context_pack = request.inputs.get("context_pack", {}) if isinstance(request.inputs, Mapping) else {}
+            if isinstance(context_pack, Mapping) and context_pack:
+                if (
+                    context_pack.get("tokenizer_id") != self.contract.tokenizer_id
+                    or context_pack.get("tokenizer_version") != self.contract.tokenizer_version
+                ):
+                    raise ModelAdapterError(
+                        "Context pack tokenizer identity/version does not match ModelContract"
+                    )
+            context_token_count = (
+                context_pack.get("token_count", 0) if isinstance(context_pack, Mapping) else 0
+            )
+            if (
+                isinstance(context_token_count, bool)
+                or not isinstance(context_token_count, int)
+                or context_token_count < 0
+            ):
+                raise ModelAdapterError("Context pack token_count must be a non-negative integer")
+            if explicit_token_count is not None:
+                if isinstance(explicit_token_count, bool) or not isinstance(explicit_token_count, int) or explicit_token_count < 0:
+                    raise ModelAdapterError("Explicit token_count must be a non-negative integer")
+                total_tokens = explicit_token_count + context_token_count
+                if (
+                    self.contract.max_context_tokens > 0
+                    and total_tokens > self.contract.max_context_tokens
+                ):
+                    raise ModelAdapterError(
+                        f"Input plus context token count {total_tokens} exceeds model context "
+                        f"{self.contract.max_context_tokens}"
+                    )
+            backend_inputs = request.inputs
+            if (
+                modality == "text"
+                and self.tokenizer_registry is not None
+                and self.tokenizer_registry.contains(
+                    self.contract.tokenizer_id, self.contract.tokenizer_version
+                )
+                and isinstance(task.get("payload"), str)
+            ):
+                token_sequence = self.tokenizer_registry.encode(
+                    self.contract.tokenizer_id,
+                    self.contract.tokenizer_version,
+                    task["payload"],
+                )
+                total_tokens = token_sequence.token_count + context_token_count
+                if (
+                    self.contract.max_context_tokens > 0
+                    and total_tokens > self.contract.max_context_tokens
+                ):
+                    raise ModelAdapterError(
+                        f"Tokenized input plus context length {total_tokens} exceeds "
+                        f"model context {self.contract.max_context_tokens}"
+                    )
+                backend_inputs = dict(request.inputs)
+                backend_task = dict(task)
+                backend_task["token_sequence"] = token_sequence
+                backend_task["token_count"] = token_sequence.token_count
+                backend_inputs["task"] = backend_task
+            tensors: dict[str, Any] = {}
+            for parameter_name, binding in bindings.items():
+                try:
+                    tensors[parameter_name] = request.data[binding.data_node_id]
+                except KeyError as exc:
+                    raise ModelAdapterError(
+                        f"Runtime did not provide model tensor {binding.data_node_id}"
+                    ) from exc
+            backend_execute = getattr(self.backend, "execute", None)
+            if callable(backend_execute):
+                return backend_execute(
+                    self.contract, backend_inputs, tensors,
+                    request.dependencies, request.context,
+                )
+            return self.backend(
+                self.contract, backend_inputs, tensors,
+                request.dependencies, request.context,
+            )
+
+        return handler
+
+    def register_existing(
+        self,
+        graph: FamilyGraph,
+        registry: ExecutorRegistry,
+        *,
+        node_id: str = "hel.model_executor",
+    ) -> str:
+        """Register this model backend against an immutable persisted graph node.
+
+        External-artifact models have no tensor READS edges. Their checkpoint,
+        tokenizer and execution profile are pinned by ModelContract metadata.
+        """
+        self.contract.validate()
+        graph.validate()
+        if self.contract.tensor_bindings:
+            raise ModelAdapterError(
+                "register_existing currently requires an external artifact model with no tensor_bindings"
+            )
+        node = graph.nodes.get(node_id)
+        if node is None or node.domain is not GraphDomain.COMPUTE or node.node_type != "model_executor":
+            raise ModelAdapterError(f"Persisted graph has no model_executor node: {node_id}")
+        if node.version != self.contract.model_version:
+            raise ModelAdapterError("Model version differs from the persisted model_executor node")
+        if node.spec.get("executor_id") != self.executor_id:
+            raise ModelAdapterError("Executor id differs from the persisted model_executor node")
+        if registry.contains(self.executor_id):
+            raise ModelAdapterError(f"Executor id is already registered: {self.executor_id}")
+        if graph.edges_from(node_id, {"READS"}):
+            raise ModelAdapterError(
+                "External artifact model node unexpectedly contains tensor READS edges"
+            )
+
+        expected_contract_sha = self.contract_sha256_for(
+            self.contract,
+            binding_manifest=(),
+        )
+        stored_config = dict(node.spec.get("config", {}))
+        exact_fields = {
+            "model_id": self.contract.model_id,
+            "model_version": self.contract.model_version,
+            "architecture": self.contract.architecture,
+            "contract_sha256": expected_contract_sha,
+            "tokenizer_id": self.contract.tokenizer_id,
+            "tokenizer_version": self.contract.tokenizer_version,
+            "tokenizer_artifact_sha256": self.contract.tokenizer_artifact_sha256.lower(),
+            "tokenizer_vocab_size": self.contract.tokenizer_vocab_size,
+            "input_modalities": sorted(self.contract.input_modalities),
+            "output_modalities": sorted(self.contract.output_modalities),
+            "max_context_tokens": self.contract.max_context_tokens,
+            "compute_dtype": self.contract.compute_dtype,
+            "tensor_bindings": [],
+            "metadata": dict(self.contract.metadata),
+            "kv_cache_compatibility": (
+                {
+                    **self.contract.kv_cache_compatibility.__dict__,
+                    "compatibility_key": self.contract.kv_cache_compatibility.compatibility_key(),
+                }
+                if self.contract.kv_cache_compatibility is not None else None
+            ),
+        }
+        if any(stored_config.get(key) != value for key, value in exact_fields.items()):
+            raise ModelAdapterError(
+                "Model/tokenizer contract differs from the immutable persisted model_executor node"
+            )
+
+        registry.register(self.executor_id, self._build_handler({}))
+        return node_id
+
     def attach(
         self,
         graph: FamilyGraph,
@@ -360,107 +537,7 @@ class ModelExecutorAdapter:
             graph._rebuild_edge_indexes()
             raise
 
-        def handler(request: ComputeRequest) -> Any:
-            task = request.inputs.get("task", {}) if isinstance(request.inputs, Mapping) else {}
-            modality = str(task.get("modality", "text"))
-            if modality not in self.contract.input_modalities:
-                raise ModelAdapterError(
-                    f"Model {self.contract.model_id} does not accept modality {modality!r}"
-                )
-            requested_output_modality = (
-                task.get("output_modality") if isinstance(task, Mapping) else None
-            )
-            if (
-                requested_output_modality is not None
-                and requested_output_modality not in self.contract.output_modalities
-            ):
-                raise ModelAdapterError(
-                    f"Model {self.contract.model_id} does not produce modality "
-                    f"{requested_output_modality!r}"
-                )
-            task_metadata = task.get("metadata", {}) if isinstance(task, Mapping) else {}
-            explicit_token_count = None
-            if isinstance(task_metadata, Mapping):
-                explicit_token_count = task_metadata.get("token_count")
-            if explicit_token_count is None and isinstance(task, Mapping):
-                explicit_token_count = task.get("token_count")
-            context_pack = request.inputs.get("context_pack", {}) if isinstance(request.inputs, Mapping) else {}
-            if isinstance(context_pack, Mapping) and context_pack:
-                if (
-                    context_pack.get("tokenizer_id") != self.contract.tokenizer_id
-                    or context_pack.get("tokenizer_version") != self.contract.tokenizer_version
-                ):
-                    raise ModelAdapterError(
-                        "Context pack tokenizer identity/version does not match ModelContract"
-                    )
-            context_token_count = (
-                context_pack.get("token_count", 0) if isinstance(context_pack, Mapping) else 0
-            )
-            if (
-                isinstance(context_token_count, bool)
-                or not isinstance(context_token_count, int)
-                or context_token_count < 0
-            ):
-                raise ModelAdapterError("Context pack token_count must be a non-negative integer")
-            if explicit_token_count is not None:
-                if isinstance(explicit_token_count, bool) or not isinstance(explicit_token_count, int) or explicit_token_count < 0:
-                    raise ModelAdapterError("Explicit token_count must be a non-negative integer")
-                total_tokens = explicit_token_count + context_token_count
-                if (
-                    self.contract.max_context_tokens > 0
-                    and total_tokens > self.contract.max_context_tokens
-                ):
-                    raise ModelAdapterError(
-                        f"Input plus context token count {total_tokens} exceeds model context "
-                        f"{self.contract.max_context_tokens}"
-                    )
-            backend_inputs = request.inputs
-            if (
-                modality == "text"
-                and self.tokenizer_registry is not None
-                and self.tokenizer_registry.contains(
-                    self.contract.tokenizer_id, self.contract.tokenizer_version
-                )
-                and isinstance(task.get("payload"), str)
-            ):
-                token_sequence = self.tokenizer_registry.encode(
-                    self.contract.tokenizer_id,
-                    self.contract.tokenizer_version,
-                    task["payload"],
-                )
-                total_tokens = token_sequence.token_count + context_token_count
-                if (
-                    self.contract.max_context_tokens > 0
-                    and total_tokens > self.contract.max_context_tokens
-                ):
-                    raise ModelAdapterError(
-                        f"Tokenized input plus context length {total_tokens} exceeds "
-                        f"model context {self.contract.max_context_tokens}"
-                    )
-                backend_inputs = dict(request.inputs)
-                backend_task = dict(task)
-                backend_task["token_sequence"] = token_sequence
-                backend_task["token_count"] = token_sequence.token_count
-                backend_inputs["task"] = backend_task
-            tensors: dict[str, Any] = {}
-            for parameter_name, binding in bindings.items():
-                try:
-                    tensors[parameter_name] = request.data[binding.data_node_id]
-                except KeyError as exc:
-                    raise ModelAdapterError(
-                        f"Runtime did not provide model tensor {binding.data_node_id}"
-                    ) from exc
-            backend_execute = getattr(self.backend, "execute", None)
-            if callable(backend_execute):
-                return backend_execute(
-                    self.contract, backend_inputs, tensors,
-                    request.dependencies, request.context,
-                )
-            return self.backend(
-                self.contract, backend_inputs, tensors,
-                request.dependencies, request.context,
-            )
-
+        handler = self._build_handler(bindings)
         try:
             registry.register(self.executor_id, handler)
         except Exception:

@@ -9,6 +9,7 @@
 - [HEL Cognitive Core — roadmap](architecture/HEL_COGNITIVE_CORE_STARTER_ROADMAP_RU.md)
 - [HEL Cognitive Core — текущий статус](architecture/HEL_COGNITIVE_CORE_STARTER_STATUS_RU.md)
 - [HEL-LM-Zero — архитектура](architecture/HEL_LM_ZERO_DESIGN_RU.md)
+- [HEL-LM-Zero — подключение к HELRuntime](architecture/HEL_LM_ZERO_HEL_RUNTIME_BINDING_RU.md)
 - [HEL-LM-Zero — импорт и контрольные суммы](architecture/HEL_LM_ZERO_IMPORT_MANIFEST_RU.md)
 
 ## Планирование

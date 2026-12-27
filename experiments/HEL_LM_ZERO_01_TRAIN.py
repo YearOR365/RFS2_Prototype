@@ -17,6 +17,24 @@ from .HEL_LM_ZERO_01_MODEL import HELLanguageModel, ModelConfig
 LANGUAGES = ("ru", "en", "zh")
 
 
+def _load_safe_checkpoint(path: Path) -> dict[str, Any]:
+    """Load HEL-LM-Zero optimizer/model state without unrestricted pickle globals."""
+    version_module = getattr(torch, "torch_version", None)
+    version_type = getattr(version_module, "TorchVersion", None)
+    safe_types = (
+        [version_type]
+        if isinstance(version_type, type)
+        and version_type.__module__ == "torch.torch_version"
+        and version_type.__name__ == "TorchVersion"
+        else []
+    )
+    with torch.serialization.safe_globals(safe_types):
+        checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(checkpoint, dict):
+        raise ValueError("Checkpoint root must be a mapping")
+    return checkpoint
+
+
 def load_config(path: Path) -> dict[str, Any]:
     with path.open("r", encoding="utf-8") as handle:
         return json.load(handle)
@@ -94,7 +112,7 @@ def learning_rate(step: int, max_steps: int, warmup_steps: int, max_lr: float, m
     return min_lr + cosine * (max_lr - min_lr)
 
 
-def save_checkpoint(path: Path, model, optimizer, step, model_config, train_config, best_val, tokens_seen):
+def save_checkpoint(path: Path, model, optimizer, step, model_config, train_config, best_val, tokens_seen, scaler=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "format": "HEL-LM-Zero-checkpoint-v1",
@@ -105,7 +123,10 @@ def save_checkpoint(path: Path, model, optimizer, step, model_config, train_conf
         "train_config": train_config,
         "best_val_loss": best_val,
         "tokens_seen": tokens_seen,
-        "torch_version": torch.__version__,
+        "scaler_state": (
+            scaler.state_dict() if scaler is not None and scaler.is_enabled() else {}
+        ),
+        "torch_version": str(torch.__version__),
     }
     temporary = path.with_suffix(path.suffix + ".tmp")
     torch.save(payload, temporary)
@@ -120,6 +141,7 @@ def main() -> None:
     parser.add_argument("--eval-interval", type=int)
     parser.add_argument("--save-interval", type=int)
     parser.add_argument("--resume", type=Path)
+    parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args()
 
     raw_config = load_config(args.config)
@@ -153,10 +175,13 @@ def main() -> None:
     start_step = 0
     best_val = float("inf")
     tokens_seen = 0
+    saved_scaler_state: dict[str, Any] = {}
     if args.resume:
         if not args.resume.exists():
             raise FileNotFoundError(args.resume)
-        checkpoint = torch.load(args.resume, map_location="cpu", weights_only=False)
+        checkpoint = _load_safe_checkpoint(args.resume)
+        if checkpoint.get("format") != "HEL-LM-Zero-checkpoint-v1":
+            raise ValueError("Unsupported or untrusted checkpoint format")
         if checkpoint.get("model_config") != asdict(model_config):
             raise ValueError("Checkpoint architecture differs from current data/config; refusing unsafe resume")
         model.load_state_dict(checkpoint["model_state"])
@@ -164,17 +189,22 @@ def main() -> None:
         start_step = int(checkpoint["step"])
         best_val = float(checkpoint.get("best_val_loss", best_val))
         tokens_seen = int(checkpoint.get("tokens_seen", 0))
+        raw_scaler_state = checkpoint.get("scaler_state", {})
+        if isinstance(raw_scaler_state, dict):
+            saved_scaler_state = raw_scaler_state
         print(f"Resumed from step {start_step}: {args.resume}")
 
     use_amp = bool(train_cfg.get("fp16", True)) and device.type == "cuda"
     scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
+    if use_amp and saved_scaler_state:
+        scaler.load_state_dict(saved_scaler_state)
     eval_interval = args.eval_interval or int(train_cfg["eval_interval"])
     save_interval = args.save_interval or int(train_cfg["save_interval"])
     eval_iters = int(train_cfg["eval_iters"])
     max_lr = float(train_cfg["learning_rate"])
     min_lr = float(train_cfg["min_learning_rate"])
     warmup_steps = int(train_cfg["warmup_steps"])
-    output_dir = Path(train_cfg.get("output_dir", "outputs"))
+    output_dir = args.output_dir or Path(train_cfg.get("output_dir", "outputs"))
     output_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"Device: {device}; FP16: {use_amp}")
@@ -227,10 +257,10 @@ def main() -> None:
             )
             if losses["mean"] < best_val:
                 best_val = losses["mean"]
-                save_checkpoint(output_dir / "best.pt", model, optimizer, step + 1, model_config, train_cfg, best_val, tokens_seen)
+                save_checkpoint(output_dir / "best.pt", model, optimizer, step + 1, model_config, train_cfg, best_val, tokens_seen, scaler)
 
         if (step + 1) % save_interval == 0 or step + 1 == args.steps:
-            save_checkpoint(output_dir / "latest.pt", model, optimizer, step + 1, model_config, train_cfg, best_val, tokens_seen)
+            save_checkpoint(output_dir / "latest.pt", model, optimizer, step + 1, model_config, train_cfg, best_val, tokens_seen, scaler)
 
     print(f"Training finished. Best mean validation loss: {best_val:.4f}")
     print(f"Checkpoints: {output_dir.resolve()}")

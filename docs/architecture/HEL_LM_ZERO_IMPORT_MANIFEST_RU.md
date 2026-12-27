@@ -92,7 +92,7 @@ Split исходного pipeline группируется по файлам и�
 
 Здесь 5000 — конечное значение шага; существующий checkpoint уже содержит шаг 200. Новые checkpoints trainer пишет в существующий каталог outputs/.
 
-Для возобновления используй checkpoint только из доверенного собственного архива. Текущая реализация использует torch.load(..., weights_only=False) для чтения optimizer state, поэтому не загружай этим путём неизвестные checkpoint-файлы.
+Для возобновления используй checkpoint только из доверенного собственного архива. Текущая реализация использует torch.load(..., weights_only=True) с узким allowlist для служебного torch.torch_version.TorchVersion, присутствующего в первоначальном checkpoint. Новые checkpoint сохраняют torch_version строкой. Не загружай неизвестные checkpoint-файлы.
 
 ## 6. HEL Cognitive Core Starter
 
@@ -108,7 +108,11 @@ Split исходного pipeline группируется по файлам и�
 
 Это scaffold, не обученный reasoner: нет реальной модели для ReasoningEngine, нет реального executor, долговременной persistence и запуска training/evaluation jobs. Этот статус должен сохраняться во всех дальнейших описаниях.
 
-## 7. Следующий инженерный этап
+## 7. Native backend и HELRuntime
+
+Для собственной модели добавлен native PyTorch backend в hel/backends/hel_lm_zero.py. Он подключает checkpoint и Byte-Level BPE tokenizer через существующие ModelContract / ModelExecutorAdapter / TokenizerRegistry / FamilyGraph / HELRuntime, проверяет SHA-256 и поддерживает rebind после рестарта без изменения графа. Инструкции: HEL_LM_ZERO_HEL_RUNTIME_BINDING_RU.md. Также исправлен путь rebind существующего local Transformers backend: регистрируется обработчик ComputeRequest через ModelExecutorAdapter, а не backend object напрямую.
+
+## 8. Следующий инженерный этап
 
 1. Сохранить бинарные checkpoint и dataset как локальные входные артефакты и проверить SHA-256.
 2. Продолжить HEL-LM-Zero на локальной CUDA-машине с отдельным validation tracking.

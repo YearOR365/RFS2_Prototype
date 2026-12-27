@@ -1,5 +1,11 @@
 """Optional application-owned HEL model backends."""
 
+from .hel_lm_zero import (
+    HELLMZeroBackendError,
+    HELLMZeroCausalLMBackend,
+    HELLMZeroTokenizerBackend,
+    LocalHELLMZeroManifest,
+)
 from .transformers import (
     LocalTransformersManifest,
     TransformersBackendError,
@@ -10,6 +16,10 @@ from .transformers import (
 )
 
 __all__ = [
+    "HELLMZeroBackendError",
+    "HELLMZeroCausalLMBackend",
+    "HELLMZeroTokenizerBackend",
+    "LocalHELLMZeroManifest",
     "LocalTransformersManifest",
     "TransformersBackendError",
     "TransformersCausalLMBackend",
