@@ -784,13 +784,6 @@ class HELRuntime:
             )
             retained = {f"checkpoint-{checkpoint_id}"}
             if (
-                not garbage_collection_safe
-                and isinstance(previous_checkpoint_id, str)
-                and len(previous_checkpoint_id) == 32
-                and all(char in "0123456789abcdef" for char in previous_checkpoint_id)
-            ):
-                retained.add(f"checkpoint-{previous_checkpoint_id}")
-            if (
                 isinstance(previous_checkpoint_id, str)
                 and len(previous_checkpoint_id) == 32
                 and all(char in "0123456789abcdef" for char in previous_checkpoint_id)
@@ -1848,6 +1841,7 @@ class HELRuntime:
             exact_fields = {
                 "model_id": pinned_contract.model_id,
                 "model_version": pinned_contract.model_version,
+                "architecture": pinned_contract.architecture,
                 "contract_sha256": expected_contract_sha,
                 "tokenizer_id": pinned_contract.tokenizer_id,
                 "tokenizer_version": pinned_contract.tokenizer_version,
