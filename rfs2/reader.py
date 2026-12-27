@@ -239,18 +239,42 @@ class RFS2Reader:
             raise ValueError(f"Tensor {name}: reconstructed SHA-256 mismatch")
         return raw
 
-    def verify_integrity(self) -> bool:
-        """Verify SHA-256 over manifest + data + index, excluding header/footer."""
+    def verify_integrity(
+        self,
+        *,
+        context: Any = None,
+        block_bytes: int = 1024 * 1024,
+    ) -> bool:
+        """Verify the container body hash in bounded, cancellable blocks."""
+        if isinstance(block_bytes, bool) or not isinstance(block_bytes, int) or block_bytes <= 0:
+            raise ValueError("block_bytes must be a positive integer")
         h = self.header
         self._file.seek(h["manifest_offset"])
         remaining = h["footer_offset"] - h["manifest_offset"]
         digest = hashlib.sha256()
         while remaining:
-            block = self._file.read(min(1024 * 1024, remaining))
-            if not block:
-                raise ValueError("Unexpected EOF while verifying container digest")
-            digest.update(block)
-            remaining -= len(block)
+            requested = min(block_bytes, remaining)
+            if context is not None:
+                context.before_data_block_read()
+                context.reserve_external_memory(requested)
+            try:
+                block = self._file.read(requested)
+            except Exception:
+                if context is not None:
+                    context.release_external_memory(requested)
+                raise
+            if context is not None and len(block) < requested:
+                context.release_external_memory(requested - len(block))
+            try:
+                if not block:
+                    raise ValueError("Unexpected EOF while verifying container digest")
+                digest.update(block)
+                remaining -= len(block)
+                if context is not None:
+                    context.check_deadline()
+            finally:
+                if context is not None:
+                    context.release_external_memory(len(block))
         if digest.digest() != self._expected_body_sha256:
             raise ValueError("Container body SHA-256 mismatch")
         return True
