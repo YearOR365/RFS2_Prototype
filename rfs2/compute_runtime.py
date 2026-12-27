@@ -120,6 +120,8 @@ class ExecutionBudgetState:
             return projected
 
     def release(self, amount: int) -> None:
+        if isinstance(amount, bool) or not isinstance(amount, int) or amount < 0:
+            raise ComputeRuntimeError("Released memory estimate must be a non-negative integer")
         with self._lock:
             self.reserved_memory_bytes = max(0, self.reserved_memory_bytes - amount)
 
@@ -274,6 +276,8 @@ class ExecutionContext:
         )
 
     def release(self, amount: int) -> None:
+        if isinstance(amount, bool) or not isinstance(amount, int) or amount < 0:
+            raise ComputeRuntimeError("Released memory estimate must be a non-negative integer")
         assert self.budget_state is not None
         self.budget_state.release(amount)
         self.reserved_memory_bytes = max(0, self.reserved_memory_bytes - amount)
@@ -735,7 +739,6 @@ class ComputeGraphRuntime:
                 elapsed_ms=(time.monotonic() - node_started_at) * 1000.0,
                 details={
                     "error_type": type(exc).__name__,
-                    "error": str(exc)[:512],
                 },
             )
             raise
@@ -762,10 +765,10 @@ class ComputeGraphRuntime:
         if context.calls >= context.budget.max_calls:
             raise ExecutionBudgetExceeded("Maximum executor call count exceeded")
         context.reserve(memory)
-        assert context.budget_state is not None
-        context.budget_state.consume_executor_call()
-        context.calls += 1
         try:
+            assert context.budget_state is not None
+            context.budget_state.consume_executor_call()
+            context.calls += 1
             return handler(ComputeRequest(
                 node=node,
                 inputs=inputs,
@@ -963,10 +966,10 @@ class ComputeGraphRuntime:
                     f"Invalid router aggregation memory estimate on {node.node_id}"
                 )
             context.reserve(memory)
-            assert context.budget_state is not None
-            context.budget_state.consume_executor_call()
-            context.calls += 1
             try:
+                assert context.budget_state is not None
+                context.budget_state.consume_executor_call()
+                context.calls += 1
                 return aggregation(ComputeRequest(
                     node=node,
                     inputs=inputs,
