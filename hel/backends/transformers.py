@@ -234,6 +234,12 @@ class LocalTransformersManifest:
         shard_indexes = [
             name for name in clean_model_files if name.endswith(".safetensors.index.json")
         ]
+        if len(shard_indexes) > 1 or (
+            shard_indexes and shard_indexes[0] != "model.safetensors.index.json"
+        ):
+            raise TransformersBackendError(
+                "Transformers sharded checkpoints must use one canonical model.safetensors.index.json"
+            )
         for index_name in shard_indexes:
             index_path = _resolve_manifest_file(directory, index_name)
             try:
@@ -243,13 +249,18 @@ class LocalTransformersManifest:
             weight_map = index_body.get("weight_map") if isinstance(index_body, Mapping) else None
             if not isinstance(weight_map, Mapping) or not weight_map:
                 raise TransformersBackendError("Safetensors shard index has no weight_map")
-            unpinned_shards = sorted({
+            referenced_shards = {
                 _required_text(item, "safetensors shard", 4096)
                 for item in weight_map.values()
-            } - set(clean_model_files))
+            }
+            unpinned_shards = sorted(referenced_shards - set(clean_model_files))
             if unpinned_shards:
                 raise TransformersBackendError(
                     "Model manifest omits safetensors shards: " + ", ".join(unpinned_shards[:20])
+                )
+            if referenced_shards != set(safetensors_files):
+                raise TransformersBackendError(
+                    "Safetensors index must reference exactly the pinned safetensors shard files"
                 )
         safetensors_files = [
             name for name in clean_model_files if name.endswith(".safetensors")
@@ -428,6 +439,12 @@ def write_local_transformers_manifest(
     shard_indexes = [
         name for name in model_hashes if name.endswith(".safetensors.index.json")
     ]
+    if len(shard_indexes) > 1 or (
+        shard_indexes and shard_indexes[0] != "model.safetensors.index.json"
+    ):
+        raise TransformersBackendError(
+            "Transformers sharded checkpoints must use one canonical model.safetensors.index.json"
+        )
     if not safetensors_files:
         raise TransformersBackendError("Model manifest must include at least one .safetensors weight file")
     if any(name.endswith((".bin", ".pt", ".pth", ".py", ".pyc")) for name in model_hashes):
@@ -446,13 +463,18 @@ def write_local_transformers_manifest(
         weight_map = index_body.get("weight_map") if isinstance(index_body, Mapping) else None
         if not isinstance(weight_map, Mapping) or not weight_map:
             raise TransformersBackendError("Safetensors shard index has no weight_map")
-        missing_shards = sorted({
+        referenced_shards = {
             _required_text(item, "safetensors shard", 4096)
             for item in weight_map.values()
-        } - set(model_hashes))
+        }
+        missing_shards = sorted(referenced_shards - set(model_hashes))
         if missing_shards:
             raise TransformersBackendError(
                 "Model manifest omits safetensors shards: " + ", ".join(missing_shards[:20])
+            )
+        if referenced_shards != set(safetensors_files):
+            raise TransformersBackendError(
+                "Safetensors index must reference exactly the selected safetensors shard files"
             )
     merged_sizes = {**model_sizes, **tokenizer_sizes}
     if sum(merged_sizes.values()) > max_model_bytes:
