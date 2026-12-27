@@ -237,9 +237,12 @@ class KVCacheCatalog:
             raise KVCacheError("Invalid KV-cache catalog envelope")
         if hashlib.sha256(_canonical(dict(body))).hexdigest() != digest:
             raise KVCacheError("KV-cache catalog SHA-256 mismatch")
+        schema_version = body.get("schema_version")
         if (
             body.get("format") != _KV_CATALOG_FORMAT
-            or body.get("schema_version") != _KV_CATALOG_SCHEMA_VERSION
+            or isinstance(schema_version, bool)
+            or not isinstance(schema_version, int)
+            or schema_version != _KV_CATALOG_SCHEMA_VERSION
         ):
             raise KVCacheError("Unsupported KV-cache catalog schema")
         raw_snapshots = body.get("snapshots")
@@ -311,6 +314,8 @@ class KVCacheCatalog:
                 if snapshot.version != 1:
                     raise KVCacheError("Root KV-cache snapshots must have version 1")
                 continue
+            if snapshot.version < 2:
+                raise KVCacheError("Child KV-cache snapshots must have version 2 or greater")
             parent = restored.get(snapshot.parent_cache_id)
             if parent is None:
                 continue
