@@ -511,19 +511,25 @@ def load_fractal_rfs2(
         if metadata.get("parameter_count") != model.parameter_count():
             raise ValueError("Checkpoint parameter count differs from executable model")
 
-        state: dict[str, torch.Tensor] = {}
-        for parameter_name, current in model.state_dict().items():
-            tensor_name = f"param.{parameter_name}"
-            descriptor = reader.tensors.get(tensor_name)
-            if descriptor is None:
-                raise ValueError(f"Missing fractal parameter tensor: {tensor_name}")
-            if descriptor.get("dtype") != "F32" or descriptor.get("shape") != list(current.shape):
-                raise ValueError(f"Fractal parameter schema mismatch: {tensor_name}")
-            raw = reader.read_tensor(tensor_name)
-            loaded = torch.frombuffer(bytearray(raw), dtype=torch.float32)
-            state[parameter_name] = loaded.reshape(current.shape).clone()
+        with torch.no_grad():
+            for parameter_name, current in model.named_parameters():
+                tensor_name = f"param.{parameter_name}"
+                descriptor = reader.tensors.get(tensor_name)
+                if descriptor is None:
+                    raise ValueError(f"Missing fractal parameter tensor: {tensor_name}")
+                if descriptor.get("dtype") != "F32" or descriptor.get("shape") != list(current.shape):
+                    raise ValueError(f"Fractal parameter schema mismatch: {tensor_name}")
 
-        model.load_state_dict(state, strict=True)
+                raw = reader.read_tensor(tensor_name)
+                buffer = bytearray(raw)
+                del raw
+                loaded = torch.frombuffer(buffer, dtype=torch.float32)
+                if loaded.numel() != current.numel():
+                    raise ValueError(f"Fractal parameter payload size mismatch: {tensor_name}")
+                current.copy_(loaded.reshape(current.shape))
+                del loaded
+                del buffer
+
         runtime_state: dict[str, torch.Tensor] = {}
         for name in reader.tensors:
             if name.startswith("state.rng."):
