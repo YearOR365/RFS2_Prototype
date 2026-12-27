@@ -201,6 +201,8 @@ class RFSRFDataView:
             try:
                 block = next(iterator)
             except StopIteration:
+                if self.context is not None:
+                    self.context.refund_empty_data_block_read()
                 break
             digest.update(block)
             total += len(block)
@@ -360,6 +362,8 @@ class RFS2TensorView:
             try:
                 block = next(iterator)
             except StopIteration:
+                if self.context is not None:
+                    self.context.refund_empty_data_block_read()
                 break
             view = memoryview(block)
             for offset in range(0, len(view), max_block_bytes):
@@ -520,6 +524,8 @@ class RFS2FamilyXORView:
             try:
                 block = next(iterator)
             except StopIteration:
+                if self.context is not None:
+                    self.context.refund_empty_data_block_read()
                 break
             view = memoryview(block)
             for offset in range(0, len(view), max_block_bytes):
