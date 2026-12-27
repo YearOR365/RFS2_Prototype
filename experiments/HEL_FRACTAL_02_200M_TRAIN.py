@@ -33,25 +33,34 @@ class FractalGraphFlow200M:
         residual_lr_scale: float,
         residual_l2: float,
         scale_coupling: float,
-        max_grad_norm: float,
+        max_grad_rms: float,
     ) -> None:
         self.base_operator_lr_scale = base_operator_lr_scale
         self.residual_lr_scale = residual_lr_scale
         self.residual_l2 = residual_l2
         self.scale_coupling = scale_coupling
-        self.max_grad_norm = max_grad_norm
+        self.max_grad_rms = max_grad_rms
 
     def step(self, model: HELFractal200M, learning_rate: float) -> float:
-        parameters = [parameter for parameter in model.parameters() if parameter.grad is not None]
-        grad_norm = torch.nn.utils.clip_grad_norm_(
-            parameters,
-            self.max_grad_norm,
-            norm_type=2.0,
-            error_if_nonfinite=True,
-            foreach=True,
-        )
-
         with torch.no_grad():
+            clipped_norms: list[torch.Tensor] = []
+            for parameter in model.parameters():
+                gradient = parameter.grad
+                if gradient is None:
+                    continue
+                gradient_norm = torch.linalg.vector_norm(gradient)
+                gradient_rms = gradient_norm / math.sqrt(gradient.numel())
+                clip_scale = torch.clamp(
+                    self.max_grad_rms / (gradient_rms + 1e-12),
+                    max=1.0,
+                )
+                gradient.mul_(clip_scale)
+                clipped_norms.append(gradient_norm * clip_scale)
+
+            if not clipped_norms:
+                raise RuntimeError("FractalGraphFlow200M received no gradients")
+            grad_norm = torch.linalg.vector_norm(torch.stack(clipped_norms))
+
             for name, parameter in model.named_parameters():
                 if parameter.grad is None:
                     continue
@@ -267,7 +276,7 @@ def main() -> None:
         "residual_lr_scale": float(train_config.get("residual_lr_scale", 0.25)),
         "residual_l2": float(train_config.get("residual_l2", 0.00001)),
         "scale_coupling": float(train_config.get("scale_coupling", 0.0005)),
-        "max_grad_norm": float(train_config.get("max_grad_norm", 1.0)),
+        "max_grad_rms": float(train_config.get("max_grad_rms", 0.05)),
     }
     flow = FractalGraphFlow200M(**flow_config)
 
@@ -297,6 +306,10 @@ def main() -> None:
         f"Context={model.config.context_bytes} bytes | width={model.config.width} | "
         f"fractal_fields={model.config.field_count} | "
         f"context_nodes={model.config.context_node_total}",
+        flush=True,
+    )
+    print(
+        f"Gradient control: per-parameter RMS clipping at {flow_config['max_grad_rms']:.4f}",
         flush=True,
     )
     print(
