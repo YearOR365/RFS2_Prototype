@@ -16,6 +16,8 @@ from rfs2.compute_runtime import (
     ComputeExecutionResult,
     ComputeGraphRuntime,
     ExecutionBudget,
+    ExecutionBudgetState,
+    ExecutionContext,
 )
 from rfs2.family_graph import FamilyGraph
 from rfs2.hel_memory import HELMemoryCatalog
@@ -256,6 +258,10 @@ class HELController:
             max_calls=min(base.max_calls, remaining_calls),
             max_wall_time_ms=min(base.max_wall_time_ms, remaining_ms),
             max_estimated_memory_bytes=base.max_estimated_memory_bytes,
+            max_trace_events=base.max_trace_events,
+            max_router_candidates=base.max_router_candidates,
+            max_data_reads=base.max_data_reads,
+            max_data_writes=base.max_data_writes,
         )
 
     def process(
@@ -280,6 +286,29 @@ class HELController:
             raise HELControllerError(f"Unknown critic entry node: {critic_entry_node_id}")
 
         started = time.monotonic()
+        base_budget = execution_budget or ExecutionBudget()
+        phase_count = task.max_reasoning_steps * (2 if critic_entry_node_id is not None else 1)
+        request_budget = ExecutionBudget(
+            max_nodes=base_budget.max_nodes * phase_count,
+            max_depth=base_budget.max_depth,
+            max_calls=self.max_total_executor_calls,
+            max_wall_time_ms=self.max_total_wall_time_ms,
+            max_estimated_memory_bytes=base_budget.max_estimated_memory_bytes,
+            max_trace_events=base_budget.max_trace_events,
+            max_router_candidates=base_budget.max_router_candidates,
+            max_data_reads=base_budget.max_data_reads,
+            max_data_writes=base_budget.max_data_writes,
+        )
+        request_budget_state = ExecutionBudgetState(
+            request_budget,
+            started_at=started,
+        )
+        request_execution_context = ExecutionContext(
+            budget=request_budget,
+            request_id=task.task_id,
+            cancellation_check=cancellation_check,
+            budget_state=request_budget_state,
+        )
         input_payload = task.payload
         input_data_refs: tuple[Mapping[str, Any], ...] = ()
         modality_metadata: Mapping[str, Any] = {}
@@ -297,11 +326,19 @@ class HELController:
 
         # Resolve external input refs once; the providers return lazy views.
         resolved_input_ref = (
-            self.runtime.read_data_ref(task.input_ref, ref_id=f"{task.task_id}:input")
+            self.runtime.read_data_ref(
+                task.input_ref,
+                ref_id=f"{task.task_id}:input",
+                context=request_execution_context,
+            )
             if task.input_ref is not None else None
         )
         resolved_modality_refs = [
-            self.runtime.read_data_ref(ref, ref_id=f"{task.task_id}:modality:{index}")
+            self.runtime.read_data_ref(
+                ref,
+                ref_id=f"{task.task_id}:modality:{index}",
+                context=request_execution_context,
+            )
             for index, ref in enumerate(input_data_refs)
         ]
 
@@ -339,7 +376,6 @@ class HELController:
                 tags_any=task.context_tags_any,
             )
 
-        base_budget = execution_budget or ExecutionBudget()
         request_services = {
             **self.request_services,
             "agent_catalog": self.agent_catalog,
@@ -379,6 +415,7 @@ class HELController:
                 memory_item["data_view"] = self.runtime.read_data_ref(
                     record.data_ref,
                     ref_id=f"{task.task_id}:memory:{record.record_id}",
+                    context=request_execution_context,
                 )
                 memory_context.append(memory_item)
 
@@ -390,6 +427,7 @@ class HELController:
                         "data_view": self.runtime.read_data_ref(
                             segment.data_ref,
                             ref_id=f"{task.task_id}:context:{segment.segment_id}",
+                            context=request_execution_context,
                         ),
                     })
 
@@ -430,6 +468,7 @@ class HELController:
                 agent_version_pins=agent_version_pins,
                 required_capabilities=frozenset(task.required_capabilities),
                 request_services=request_services,
+                budget_state=request_budget_state,
             )
             total_calls += int(reasoning.metrics.get("executor_call_count", 0))
             total_nodes += int(reasoning.metrics.get("executed_node_count", 0))
@@ -463,6 +502,7 @@ class HELController:
                     agent_version_pins=agent_version_pins,
                     required_capabilities=frozenset(task.required_capabilities),
                     request_services=request_services,
+                    budget_state=request_budget_state,
                 )
                 total_calls += int(critic_result.metrics.get("executor_call_count", 0))
                 total_nodes += int(critic_result.metrics.get("executed_node_count", 0))
@@ -618,6 +658,7 @@ class HELController:
                 "improvement_signal_id": improvement_signal_id,
                 "context_tokens": context_pack.token_count if context_pack is not None else 0,
                 "context_segments": len(context_pack.segments) if context_pack is not None else 0,
+                "execution_budget": request_budget_state.snapshot(),
                 "input_modality": task.modality,
                 "output_modality": task.output_modality,
             },
