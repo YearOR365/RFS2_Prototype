@@ -348,7 +348,9 @@ class RFS2TensorView:
         self.nbytes = int(descriptor["nbytes"])
         self.expected_sha256 = expected_sha256 or descriptor.get("raw_sha256") or descriptor.get("sha256")
 
-    def iter_blocks(self) -> Iterator[bytes]:
+    def iter_blocks(self, *, max_block_bytes: int = 4 * 1024 * 1024) -> Iterator[bytes]:
+        if isinstance(max_block_bytes, bool) or not isinstance(max_block_bytes, int) or max_block_bytes <= 0:
+            raise ValueError("max_block_bytes must be a positive integer")
         digest = hashlib.sha256()
         total = 0
         iterator = iter(_locked_tensor_chunks(self._entry, self.tensor_name))
@@ -359,9 +361,14 @@ class RFS2TensorView:
                 block = next(iterator)
             except StopIteration:
                 break
-            digest.update(block)
-            total += len(block)
-            yield block
+            view = memoryview(block)
+            for offset in range(0, len(view), max_block_bytes):
+                if self.context is not None:
+                    self.context.check_deadline()
+                part = view[offset:offset + max_block_bytes]
+                digest.update(part)
+                total += len(part)
+                yield bytes(part)
         if total != self.nbytes:
             raise DataProviderError(f"RFS2 tensor byte count mismatch: {self.tensor_name}")
         if self.expected_sha256 and digest.hexdigest() != self.expected_sha256:
@@ -487,7 +494,9 @@ class RFS2FamilyXORView:
         manifest_sha = pair["base_sha256"] if version == base_version else pair["target_sha256"]
         self.expected_sha256 = expected_sha256 or manifest_sha
 
-    def iter_blocks(self) -> Iterator[bytes]:
+    def iter_blocks(self, *, max_block_bytes: int = 4 * 1024 * 1024) -> Iterator[bytes]:
+        if isinstance(max_block_bytes, bool) or not isinstance(max_block_bytes, int) or max_block_bytes <= 0:
+            raise ValueError("max_block_bytes must be a positive integer")
         if (
             self.version == self.base_version
             or self.pair.get("base_sha256") == self.pair.get("target_sha256")
@@ -512,9 +521,14 @@ class RFS2FamilyXORView:
                 block = next(iterator)
             except StopIteration:
                 break
-            digest.update(block)
-            total += len(block)
-            yield block
+            view = memoryview(block)
+            for offset in range(0, len(view), max_block_bytes):
+                if self.context is not None:
+                    self.context.check_deadline()
+                part = view[offset:offset + max_block_bytes]
+                digest.update(part)
+                total += len(part)
+                yield bytes(part)
         if total != self.nbytes:
             raise DataProviderError(f"RFS2 Family tensor size mismatch: {self.pair['logical_name']}")
         if self.expected_sha256 and digest.hexdigest() != self.expected_sha256:
