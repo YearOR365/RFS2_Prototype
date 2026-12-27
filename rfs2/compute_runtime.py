@@ -1027,6 +1027,8 @@ class ComputeGraphRuntime:
                     details={
                         "reason": "declared_resource_access_conflict",
                         "access_conflict": conflict_pair[3],
+                        "ordering_semantics": "stable_child_order_only; add a CONTROL dependency for producer-consumer ordering",
+                        "sequential_order": list(ordered_children),
                         "left_branch": conflict_pair[0],
                         "right_branch": conflict_pair[1],
                         "provider": conflict_pair[2][0],
