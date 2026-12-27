@@ -240,7 +240,6 @@ class HELServingRegistry:
             active_id = _text(active_id, "active_generation_id", 128)
 
         restored: dict[str, ServingGeneration] = {}
-        normalized_draining = False
         for raw in raw_generations:
             if not isinstance(raw, Mapping):
                 raise ServingError("Serving generation records must be objects")
@@ -253,7 +252,6 @@ class HELServingRegistry:
             if status == "draining":
                 # No in-flight request leases survive a process restart.
                 status = "retired"
-                normalized_draining = True
 
             raw_agents = raw.get("agent_versions")
             raw_gates = raw.get("gates", {})
