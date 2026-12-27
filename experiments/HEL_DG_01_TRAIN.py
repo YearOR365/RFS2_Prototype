@@ -44,8 +44,11 @@ def iter_source_documents(
     if relative.is_absolute() or ".." in relative.parts:
         raise ValueError("Unsafe dataset stream path")
     root = data_dir.resolve(strict=True)
-    stream_path = (root / relative).resolve(strict=True)
-    if root not in stream_path.parents or stream_path.is_symlink() or not stream_path.is_file():
+    candidate = root / relative
+    if candidate.is_symlink():
+        raise ValueError(f"Dataset stream must not be a symlink: {candidate}")
+    stream_path = candidate.resolve(strict=True)
+    if root not in stream_path.parents or not stream_path.is_file():
         raise FileNotFoundError(f"Dataset stream is missing or unsafe: {stream_path}")
 
     expected_size = int(info["bytes"])
@@ -201,6 +204,14 @@ def main() -> None:
         database_path.unlink()
         for suffix in ("-wal", "-shm"):
             Path(str(database_path) + suffix).unlink(missing_ok=True)
+
+    if not args.resume and checkpoint_path.exists() and not args.overwrite:
+        raise FileExistsError(
+            f"Checkpoint already exists: {checkpoint_path}; pass --resume or --overwrite."
+        )
+    if args.overwrite and not args.resume:
+        checkpoint_path.unlink(missing_ok=True)
+        checkpoint_path.with_suffix(".family.json").unlink(missing_ok=True)
 
     model_args = {
         key: raw_config[key]
