@@ -72,6 +72,7 @@ repo root автоматически добавляется к allowlist для 
       {
         "source_id": "hel-lm-zero-train-ru-v1",
         "language": "ru",
+        "uri": "<absolute path to train_ru.bin>",
         "sha256": "<SHA256 train_ru.bin>",
         "source_manifest_uri": "<absolute path to wiki_20231101_ru_sources.jsonl>",
         "source_manifest_sha256": "<SHA256 raw source manifest>"
@@ -79,6 +80,7 @@ repo root автоматически добавляется к allowlist для 
       {
         "source_id": "hel-lm-zero-train-en-v1",
         "language": "en",
+        "uri": "<absolute path to train_en.bin>",
         "sha256": "<SHA256 train_en.bin>",
         "source_manifest_uri": "<absolute path to wiki_20231101_en_sources.jsonl>",
         "source_manifest_sha256": "<SHA256 raw source manifest>"
@@ -86,6 +88,7 @@ repo root автоматически добавляется к allowlist для 
       {
         "source_id": "hel-lm-zero-train-zh-v1",
         "language": "zh",
+        "uri": "<absolute path to train_zh.bin>",
         "sha256": "<SHA256 train_zh.bin>",
         "source_manifest_uri": "<absolute path to wiki_20231101_zh_sources.jsonl>",
         "source_manifest_sha256": "<SHA256 raw source manifest>"
@@ -94,7 +97,7 @@ repo root автоматически добавляется к allowlist для 
 
 Пять полей в каждом элементе JSON должны точно совпадать с переданными объектами TrainingSource; это защищает от подмены декларации источников.
 
-Для EvaluationSource требуются те же format/language/dtype/tokenizer_sha256, source_manifest_uri и source_manifest_sha256 поля, но dataset_part должен быть held_out или test. Его source_id и sha256 должны быть отличными от всех TrainingSource. LearningPipeline дополнительно проверяет непересечение source IDs и content hashes. Для evaluation source permitted_purposes должен включать evaluation или validation; для training source — training или fine_tuning. License ID и attribution должны соответствовать реальному исходному корпусу. Trainer сверяет training_sources из training_config с фактически переданными объектами TrainingSource, а evaluator повторно сверяет их с provenance training report; список в JSON не может подменить исходные файлы.
+Для EvaluationSource требуются те же format/language/dtype/tokenizer_sha256, source_manifest_uri и source_manifest_sha256 поля, но dataset_part должен быть held_out или test. Его source_id и sha256 должны быть отличными от всех TrainingSource. LearningPipeline дополнительно проверяет непересечение source IDs и content hashes. Для evaluation source permitted_purposes должен включать evaluation или validation; для training source — training или fine_tuning. License ID и attribution должны соответствовать реальному исходному корпусу. Trainer сверяет training_sources из training_config с фактически переданными объектами TrainingSource. Evaluator повторно сверяет source IDs, URI, SHA-256 и source-manifest fingerprints из training report, а также повторно хэширует сами train token streams после evaluation; список в JSON не может подменить исходные файлы. Baseline SHA-256 должен точно совпадать с parent checkpoint, от которого candidate начал обучение.
 
 Пример исходной training выборки из пользовательского архива — train_ru.bin, train_en.bin и train_zh.bin в data/processed. Их SHA-256 уже зафиксированы в HEL_LM_ZERO_IMPORT_MANIFEST_RU.md. В provenance каждого TrainingSource добавь source_manifest_uri и source_manifest_sha256 — абсолютный путь и SHA-256 raw JSONL manifest из data/raw/<lang>/wiki_20231101_<lang>_sources.jsonl. Callback проверяет article_id/content_sha256 в каждом manifest и требует его полного непересечения с held-out manifests. Для отдельного held-out набора исходный ZIP файлов не содержит.
 

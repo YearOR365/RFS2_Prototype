@@ -301,13 +301,13 @@ def make_hel_lm_zero_trainer(allowlisted_roots: Iterable[str | Path]):
             if (
                 not isinstance(item, Mapping)
                 or set(item) != {
-                    "source_id", "language", "sha256",
+                    "source_id", "language", "uri", "sha256",
                     "source_manifest_uri", "source_manifest_sha256",
                 }
                 or not all(
                     isinstance(item.get(key), str) and item[key]
                     for key in (
-                        "source_id", "language", "sha256",
+                        "source_id", "language", "uri", "sha256",
                         "source_manifest_uri", "source_manifest_sha256",
                     )
                 )
@@ -321,6 +321,7 @@ def make_hel_lm_zero_trainer(allowlisted_roots: Iterable[str | Path]):
                 raise LearningPipelineError(f"Duplicate declared training language: {language}")
             declared_sources[language] = {
                 "source_id": item["source_id"],
+                "uri": item["uri"],
                 "sha256": item["sha256"].lower(),
                 "source_manifest_uri": item["source_manifest_uri"],
                 "source_manifest_sha256": item["source_manifest_sha256"].lower(),
@@ -331,6 +332,7 @@ def make_hel_lm_zero_trainer(allowlisted_roots: Iterable[str | Path]):
             language = source.provenance["language"]
             if (
                 declared_sources[language]["source_id"] != source.source_id
+                or declared_sources[language]["uri"] != source.uri
                 or declared_sources[language]["sha256"] != source.sha256.lower()
                 or declared_sources[language]["source_manifest_uri"] != source.provenance.get("source_manifest_uri")
                 or declared_sources[language]["source_manifest_sha256"] != source.provenance.get("source_manifest_sha256", "").lower()
@@ -561,6 +563,7 @@ def make_hel_lm_zero_trainer(allowlisted_roots: Iterable[str | Path]):
                         source.source_id for source in sources
                         if source.provenance.get("language") == language
                     ),
+                    "uri": declared_sources[language]["uri"],
                     "sha256": source_map[language][2],
                     "source_manifest_sha256": training_documents[language]["sha256"],
                     "document_count": training_documents[language]["document_count"],
@@ -688,13 +691,13 @@ def make_hel_lm_zero_evaluator(
             if (
                 not isinstance(item, Mapping)
                 or set(item) != {
-                    "source_id", "language", "sha256",
+                    "source_id", "language", "uri", "sha256",
                     "source_manifest_uri", "source_manifest_sha256",
                 }
                 or not all(
                     isinstance(item.get(key), str) and item[key]
                     for key in (
-                        "source_id", "language", "sha256",
+                        "source_id", "language", "uri", "sha256",
                         "source_manifest_uri", "source_manifest_sha256",
                     )
                 )
@@ -708,7 +711,10 @@ def make_hel_lm_zero_evaluator(
                 "sha256": item["sha256"].lower(),
                 "source_manifest_sha256": item["source_manifest_sha256"].lower(),
             })
-        if {item["language"] for item in training_sources} != set(_LANGUAGES):
+        if (
+            len(training_sources) != len(_LANGUAGES)
+            or {item["language"] for item in training_sources} != set(_LANGUAGES)
+        ):
             raise LearningPipelineError("training_sources must describe ru, en and zh exactly once")
         training_ids = {item["source_id"] for item in training_sources}
         training_ids_by_language = {item["language"]: item["source_id"] for item in training_sources}
@@ -722,6 +728,15 @@ def make_hel_lm_zero_evaluator(
             or len(set(training_manifest_hashes.values())) != 3
         ):
             raise LearningPipelineError("Training source IDs and token stream hashes must be unique")
+        training_token_paths: dict[str, Path] = {}
+        for item in training_sources:
+            language = item["language"]
+            train_path = _resolve_uri(item["uri"], roots)
+            if _sha256_file(train_path)[0] != item["sha256"]:
+                raise LearningPipelineError(
+                    f"Training token stream SHA-256 mismatch before evaluation: {language}"
+                )
+            training_token_paths[language] = train_path
         eval_map = _validate_sources(sources, roots, evaluation=True)
         evaluation_documents = {
             source.provenance["language"]: _source_document_index(
@@ -810,6 +825,15 @@ def make_hel_lm_zero_evaluator(
         baseline_sha, _ = _sha256_file(baseline_path)
         if settings.get("baseline_checkpoint_sha256") != baseline_sha:
             raise LearningPipelineError("baseline_checkpoint_sha256 does not match the baseline file")
+        training_report = dict(artifact.training_report)
+        if training_report.get("parent_checkpoint_sha256") != baseline_sha:
+            raise LearningPipelineError(
+                "Regression baseline is not the exact parent checkpoint used for this candidate"
+            )
+        if training_report.get("candidate_checkpoint_sha256") != candidate_sha:
+            raise LearningPipelineError("Training report is not bound to the candidate checkpoint SHA-256")
+        if training_report.get("tokenizer_sha256") != tokenizer_sha:
+            raise LearningPipelineError("Training report tokenizer SHA-256 differs from held-out tokenizer")
         candidate_meta = _safe_torch_checkpoint(candidate_path, map_location="meta")
         baseline_meta = _safe_torch_checkpoint(baseline_path, map_location="meta")
         same_architecture = (
@@ -855,6 +879,10 @@ def make_hel_lm_zero_evaluator(
             if _sha256_file(Path(manifest_info["path"]))[0] != manifest_info["sha256"]:
                 raise LearningPipelineError(
                     f"Training source manifest changed during evaluation: {language}"
+                )
+            if _sha256_file(training_token_paths[language])[0] != training_hashes[language]:
+                raise LearningPipelineError(
+                    f"Training token stream changed during evaluation: {language}"
                 )
 
         max_mean_loss = settings.get("max_held_out_mean_loss")
@@ -928,6 +956,22 @@ def make_hel_lm_zero_evaluator(
                 + ("passed." if safety_gate else "did not pass.")
             )
 
+        if _sha256_file(candidate_path)[0] != candidate_sha:
+            raise LearningPipelineError("Candidate checkpoint changed before validation evidence was recorded")
+        if _sha256_file(baseline_path)[0] != baseline_sha:
+            raise LearningPipelineError("Baseline checkpoint changed before validation evidence was recorded")
+        for source in sources:
+            language = source.provenance["language"]
+            if _sha256_file(eval_map[language][0])[0] != source.sha256.lower():
+                raise LearningPipelineError(f"Held-out token stream changed before evidence: {language}")
+            if _sha256_file(Path(evaluation_documents[language]["path"]))[0] != evaluation_documents[language]["sha256"]:
+                raise LearningPipelineError(f"Held-out source manifest changed before evidence: {language}")
+        for language in _LANGUAGES:
+            if _sha256_file(training_token_paths[language])[0] != training_hashes[language]:
+                raise LearningPipelineError(f"Training token stream changed before evidence: {language}")
+            if _sha256_file(Path(training_documents[language]["path"]))[0] != training_documents[language]["sha256"]:
+                raise LearningPipelineError(f"Training source manifest changed before evidence: {language}")
+
         training_seconds = artifact.resources.get("training_seconds")
         checkpoint_bytes = artifact.resources.get("checkpoint_bytes")
         max_training_seconds = spec.resource_estimates.get("max_training_seconds")
@@ -946,7 +990,10 @@ def make_hel_lm_zero_evaluator(
         training_source_gate = isinstance(training_source_report, Mapping) and all(
             isinstance(training_source_report.get(language), Mapping)
             and training_source_report[language].get("source_id") == training_ids_by_language[language]
-            and training_source_report[language].get("sha256") == train_hashes[language]
+            and training_source_report[language].get("uri") == next(
+                item["uri"] for item in training_sources if item["language"] == language
+            )
+            and training_source_report[language].get("sha256") == training_hashes[language]
             and training_source_report[language].get("source_manifest_sha256") == training_manifest_hashes[language]
             and training_source_report[language].get("document_count") == training_documents[language]["document_count"]
             and training_source_report[language].get("article_index_sha256") == training_documents[language]["article_index_sha256"]
