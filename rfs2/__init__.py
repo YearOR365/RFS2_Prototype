@@ -83,6 +83,7 @@ _LAZY_EXPORTS = {
     "RowBlock": ".streaming_ops",
     "StreamingOperationError": ".streaming_ops",
     "iter_row_blocks": ".streaming_ops",
+    "make_streaming_linear_executor": ".streaming_ops",
     "stream_linear": ".streaming_ops",
 }
 
