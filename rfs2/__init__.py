@@ -79,6 +79,11 @@ _LAZY_EXPORTS = {
     "HELMemoryCatalog": ".hel_memory",
     "MemoryCatalogError": ".hel_memory",
     "MemoryRecord": ".hel_memory",
+    # Bounded streaming tensor operations
+    "RowBlock": ".streaming_ops",
+    "StreamingOperationError": ".streaming_ops",
+    "iter_row_blocks": ".streaming_ops",
+    "stream_linear": ".streaming_ops",
 }
 
 
