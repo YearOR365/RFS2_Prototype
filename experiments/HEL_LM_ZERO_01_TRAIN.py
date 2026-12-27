@@ -35,6 +35,14 @@ def _load_safe_checkpoint(path: Path) -> dict[str, Any]:
     return checkpoint
 
 
+def _sha256_file(path: Path) -> str:
+    digest = __import__("hashlib").sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(4 * 1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def load_config(path: Path) -> dict[str, Any]:
     with path.open("r", encoding="utf-8") as handle:
         return json.load(handle)
@@ -112,7 +120,7 @@ def learning_rate(step: int, max_steps: int, warmup_steps: int, max_lr: float, m
     return min_lr + cosine * (max_lr - min_lr)
 
 
-def save_checkpoint(path: Path, model, optimizer, step, model_config, train_config, best_val, tokens_seen, scaler=None):
+def save_checkpoint(path: Path, model, optimizer, step, model_config, train_config, best_val, tokens_seen, scaler=None, tokenizer_sha256=""):
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "format": "HEL-LM-Zero-checkpoint-v1",
@@ -123,6 +131,7 @@ def save_checkpoint(path: Path, model, optimizer, step, model_config, train_conf
         "train_config": train_config,
         "best_val_loss": best_val,
         "tokens_seen": tokens_seen,
+        "tokenizer_sha256": tokenizer_sha256,
         "scaler_state": (
             scaler.state_dict() if scaler is not None and scaler.is_enabled() else {}
         ),
@@ -148,6 +157,13 @@ def main() -> None:
     model_values = dict(raw_config["model"])
     train_cfg = dict(raw_config["training"])
     metadata = json.loads((args.data_dir / "metadata.json").read_text(encoding="utf-8"))
+    tokenizer_relative = Path(str(metadata.get("tokenizer", "tokenizer.json")))
+    if tokenizer_relative.is_absolute() or ".." in tokenizer_relative.parts:
+        raise ValueError("metadata tokenizer path must stay inside --data-dir")
+    tokenizer_path = (args.data_dir / tokenizer_relative).resolve(strict=True)
+    if not tokenizer_path.is_file():
+        raise FileNotFoundError("The tokenizer referenced by metadata.json is not a regular file")
+    tokenizer_sha256 = _sha256_file(tokenizer_path)
     model_values["vocab_size"] = int(metadata["vocab_size"])
     model_config = ModelConfig(**model_values)
     model_config.validate()
@@ -182,6 +198,9 @@ def main() -> None:
         checkpoint = _load_safe_checkpoint(args.resume)
         if checkpoint.get("format") != "HEL-LM-Zero-checkpoint-v1":
             raise ValueError("Unsupported or untrusted checkpoint format")
+        parent_tokenizer_sha = checkpoint.get("tokenizer_sha256")
+        if parent_tokenizer_sha and parent_tokenizer_sha != tokenizer_sha256:
+            raise ValueError("Parent checkpoint was trained with a different tokenizer artifact")
         if checkpoint.get("model_config") != asdict(model_config):
             raise ValueError("Checkpoint architecture differs from current data/config; refusing unsafe resume")
         model.load_state_dict(checkpoint["model_state"])
@@ -257,10 +276,10 @@ def main() -> None:
             )
             if losses["mean"] < best_val:
                 best_val = losses["mean"]
-                save_checkpoint(output_dir / "best.pt", model, optimizer, step + 1, model_config, train_cfg, best_val, tokens_seen, scaler)
+                save_checkpoint(output_dir / "best.pt", model, optimizer, step + 1, model_config, train_cfg, best_val, tokens_seen, scaler, tokenizer_sha256)
 
         if (step + 1) % save_interval == 0 or step + 1 == args.steps:
-            save_checkpoint(output_dir / "latest.pt", model, optimizer, step + 1, model_config, train_cfg, best_val, tokens_seen, scaler)
+            save_checkpoint(output_dir / "latest.pt", model, optimizer, step + 1, model_config, train_cfg, best_val, tokens_seen, scaler, tokenizer_sha256)
 
     print(f"Training finished. Best mean validation loss: {best_val:.4f}")
     print(f"Checkpoints: {output_dir.resolve()}")

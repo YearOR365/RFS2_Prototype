@@ -250,6 +250,14 @@ class LocalHELLMZeroManifest:
             raise HELLMZeroBackendError(
                 "Tokenizer vocabulary size differs from the model checkpoint vocabulary"
             )
+        checkpoint_tokenizer_sha = checkpoint.get("tokenizer_sha256")
+        if (
+            checkpoint_tokenizer_sha is not None
+            and checkpoint_tokenizer_sha != tokenizer_sha
+        ):
+            raise HELLMZeroBackendError(
+                "Checkpoint embeds a tokenizer SHA-256 that differs from the supplied tokenizer"
+            )
         required_tokens = ("[EOS]", "<|ru|>", "<|en|>", "<|zh|>")
         missing_tokens = [token for token in required_tokens if tokenizer.token_to_id(token) is None]
         if missing_tokens:
@@ -633,31 +641,79 @@ class HELLMZeroCausalLMBackend:
             raise HELLMZeroBackendError("HEL-LM-Zero text payload must be a string")
         if objective is not None and not isinstance(objective, str):
             raise HELLMZeroBackendError("HEL task objective must be text")
-        prompt_parts = [value.strip() for value in (objective, payload) if isinstance(value, str) and value.strip()]
-        prompt = "\n\n".join(prompt_parts)
-        if not prompt:
-            raise HELLMZeroBackendError("HEL-LM-Zero requires a non-empty objective or text payload")
-        if len(prompt) > self.max_prompt_chars:
-            raise HELLMZeroBackendError("HEL-LM-Zero prompt exceeds max_prompt_chars")
-
+        labels = {
+            "ru": {
+                "objective": "Цель",
+                "payload": "Входные данные",
+                "memory": "Релевантная память",
+                "context": "Контекст",
+                "previous": "Предыдущая попытка",
+                "feedback": "Замечания критика",
+            },
+            "en": {
+                "objective": "Objective",
+                "payload": "Input",
+                "memory": "Relevant memory",
+                "context": "Context",
+                "previous": "Previous attempt",
+                "feedback": "Critic feedback",
+            },
+            "zh": {
+                "objective": "目标",
+                "payload": "输入",
+                "memory": "相关记忆",
+                "context": "上下文",
+                "previous": "上一次尝试",
+                "feedback": "批评反馈",
+            },
+        }
         task_metadata = task.get("metadata", {})
         if not isinstance(task_metadata, Mapping):
             task_metadata = {}
         language = task_metadata.get("language", "ru")
         if not isinstance(language, str) or language not in _LANGUAGES:
             raise HELLMZeroBackendError("task.metadata.language must be one of ru, en or zh")
+        field_labels = labels[language]
+        prompt_parts: list[str] = []
+        if isinstance(objective, str) and objective.strip():
+            prompt_parts.append(field_labels["objective"] + ":\n" + objective.strip())
+        if isinstance(payload, str) and payload.strip():
+            prompt_parts.append(field_labels["payload"] + ":\n" + payload.strip())
 
-        token_sequence = task.get("token_sequence")
-        if (
-            payload
-            and not objective
-            and token_sequence is not None
-            and getattr(token_sequence, "tokenizer_id", None) == contract.tokenizer_id
-            and getattr(token_sequence, "tokenizer_version", None) == contract.tokenizer_version
-        ):
-            payload_tokens = list(token_sequence.token_ids)
-        else:
-            payload_tokens = list(self.tokenizer_backend.encode(prompt))
+        memory = inputs.get("memory_context", [])
+        if isinstance(memory, list):
+            summaries = [
+                str(item.get("summary", ""))
+                for item in memory
+                if isinstance(item, Mapping) and item.get("summary")
+            ]
+            if summaries:
+                prompt_parts.append(field_labels["memory"] + ":\n" + "\n".join(summaries))
+
+        context_pack = inputs.get("context_pack", {})
+        if isinstance(context_pack, Mapping):
+            segments = context_pack.get("segments", [])
+            if isinstance(segments, list):
+                summaries = [
+                    str(item.get("summary", ""))
+                    for item in segments
+                    if isinstance(item, Mapping) and item.get("summary")
+                ]
+                if summaries:
+                    prompt_parts.append(field_labels["context"] + ":\n" + "\n".join(summaries))
+
+        previous = inputs.get("previous_attempt")
+        if isinstance(previous, str) and previous.strip():
+            prompt_parts.append(field_labels["previous"] + ":\n" + previous.strip())
+        feedback = inputs.get("critic_feedback")
+        if isinstance(feedback, str) and feedback.strip():
+            prompt_parts.append(field_labels["feedback"] + ":\n" + feedback.strip())
+
+        prompt = "\n\n".join(prompt_parts) or field_labels["payload"] + ":\n"
+        if len(prompt) > self.max_prompt_chars:
+            raise HELLMZeroBackendError("HEL-LM-Zero prompt exceeds max_prompt_chars")
+
+        payload_tokens = list(self.tokenizer_backend.encode(prompt))
         prompt_ids = [self.tokenizer_backend.language_token_id(language), *payload_tokens]
         prompt_tokens = len(prompt_ids)
         max_context = contract.max_context_tokens

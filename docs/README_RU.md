@@ -10,6 +10,7 @@
 - [HEL Cognitive Core — текущий статус](architecture/HEL_COGNITIVE_CORE_STARTER_STATUS_RU.md)
 - [HEL-LM-Zero — архитектура](architecture/HEL_LM_ZERO_DESIGN_RU.md)
 - [HEL-LM-Zero — подключение к HELRuntime](architecture/HEL_LM_ZERO_HEL_RUNTIME_BINDING_RU.md)
+- [HEL-LM-Zero — LearningPipeline callbacks](architecture/HEL_LM_ZERO_LEARNING_PIPELINE_RU.md)
 - [HEL-LM-Zero — импорт и контрольные суммы](architecture/HEL_LM_ZERO_IMPORT_MANIFEST_RU.md)
 
 ## Планирование
@@ -22,6 +23,9 @@
 - [HEL-LM-Zero — исходная модель](../experiments/HEL_LM_ZERO_01_MODEL.py)
 - [HEL-LM-Zero — trainer](../experiments/HEL_LM_ZERO_01_TRAIN.py)
 - [HEL-LM-Zero — подготовка корпуса](../experiments/HEL_LM_ZERO_01_PREPARE_DATA.py)
+- [HEL-LM-Zero — построение независимого held-out набора](../experiments/HEL_LM_ZERO_01_BUILD_HELDOUT.py)
+- [HEL-LM-Zero — baseline/held-out evaluator](../experiments/HEL_LM_ZERO_01_EVALUATE.py)
+- [HEL-LM-Zero — LearningPipeline adapter](../hel/learning_hel_lm_zero.py)
 - Cognitive Core starter source snapshot находится в hel/experimental_core_starter__* и экспортируется через hel.experimental_core_starter.
 
 ## Отчёты

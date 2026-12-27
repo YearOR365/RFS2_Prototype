@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 from pathlib import Path
 
 import torch
@@ -49,7 +50,13 @@ def main() -> None:
     model.load_state_dict(checkpoint["model_state"])
     model.to(device).eval()
 
+    tokenizer_sha = hashlib.sha256(args.tokenizer.read_bytes()).hexdigest()
+    checkpoint_tokenizer_sha = checkpoint.get("tokenizer_sha256")
+    if checkpoint_tokenizer_sha is not None and checkpoint_tokenizer_sha != tokenizer_sha:
+        raise ValueError("Checkpoint tokenizer SHA-256 differs from the supplied tokenizer")
     tokenizer = Tokenizer.from_file(str(args.tokenizer))
+    if tokenizer.get_vocab_size() != config.vocab_size:
+        raise ValueError("Tokenizer vocabulary size differs from the checkpoint model config")
     language_tag = {"ru": "<|ru|>", "en": "<|en|>", "zh": "<|zh|>"}[args.language]
     prompt_ids = tokenizer.encode(language_tag + args.prompt, add_special_tokens=False).ids
     input_ids = torch.tensor([prompt_ids], dtype=torch.long, device=device)

@@ -15,7 +15,7 @@
 
 Существующие production-модули hel/, RFS2 package, CUDA experiment и runtime files не заменялись. Исходный RFS2 snapshot из архива не накладывался на текущие версии репозитория.
 
-Для переноса в плоскую структуру изменены только относительные импорты Cognitive Core и HEL-LM-Zero trainer/generator; они адресуют новые файлы по префиксам. Тренировочная конфигурация направляет новые checkpoints в уже существующий каталог outputs/.
+Для переноса в плоскую структуру изменены только относительные импорты Cognitive Core и HEL-LM-Zero trainer/generator; они адресуют новые файлы по префиксам. Trainer сохраняет в outputs/ по умолчанию, но поддерживает --output-dir для записи checkpoint в выбранную существующую папку.
 
 ## 2. HEL-LM-Zero 0.1
 
@@ -88,9 +88,9 @@ Split исходного pipeline группируется по файлам и�
 
 После распаковки исходного ZIP сначала сделай резервную копию обеих папок checkpoint. Затем из корня репозитория:
 
-    python -m experiments.HEL_LM_ZERO_01_TRAIN --config experiments/HEL_LM_ZERO_01_GTX1650.json --data-dir "<EXTRACTED_ARCHIVE>\experiments\hel_from_scratch_starter\data\processed" --steps 5000 --resume "<EXTRACTED_ARCHIVE>\experiments\hel_from_scratch_starter\checkpoints\latest.pt"
+    python -m experiments.HEL_LM_ZERO_01_TRAIN --config experiments/HEL_LM_ZERO_01_GTX1650.json --data-dir "<EXTRACTED_ARCHIVE>\experiments\hel_from_scratch_starter\data\processed" --steps 5000 --resume "<EXTRACTED_ARCHIVE>\experiments\hel_from_scratch_starter\checkpoints\latest.pt" --output-dir "<EXTRACTED_ARCHIVE>\experiments\hel_from_scratch_starter\checkpoints"
 
-Здесь 5000 — конечное значение шага; существующий checkpoint уже содержит шаг 200. Новые checkpoints trainer пишет в существующий каталог outputs/.
+Здесь 5000 — конечное значение шага; существующий checkpoint уже содержит шаг 200. Новые candidate checkpoints trainer пишет в ту же исходную папку checkpoints; перед запуском сделай резервную копию best.pt и latest.pt.
 
 Для возобновления используй checkpoint только из доверенного собственного архива. Текущая реализация использует torch.load(..., weights_only=True) с узким allowlist для служебного torch.torch_version.TorchVersion, присутствующего в первоначальном checkpoint. Новые checkpoint сохраняют torch_version строкой. Не загружай неизвестные checkpoint-файлы.
 
@@ -112,7 +112,21 @@ Split исходного pipeline группируется по файлам и�
 
 Для собственной модели добавлен native PyTorch backend в hel/backends/hel_lm_zero.py. Он подключает checkpoint и Byte-Level BPE tokenizer через существующие ModelContract / ModelExecutorAdapter / TokenizerRegistry / FamilyGraph / HELRuntime, проверяет SHA-256 и поддерживает rebind после рестарта без изменения графа. Инструкции: HEL_LM_ZERO_HEL_RUNTIME_BINDING_RU.md. Также исправлен путь rebind существующего local Transformers backend: регистрируется обработчик ComputeRequest через ModelExecutorAdapter, а не backend object напрямую.
 
-## 8. Следующий инженерный этап
+## 8. Trainer/evaluator callbacks в LearningPipeline
+
+Добавлен opt-in adapter hel/learning_hel_lm_zero.py. Он запускает существующий trainer в candidate-папке, требует точный parent checkpoint/tokenizer SHA-256 и отдельные train/held-out RU/EN/ZH streams. Evaluator сравнивает candidate с parent на одинаковых независимых тестовых позициях; quality/regression/resource/schema/provenance gates вычисляются явно. Safety gate закрыт без отдельно зарегистрированного trusted safety_evaluator. Существующий LearningPipeline публикует только после прохождения всех gates и отдельного publish_candidate. Инструкции: HEL_LM_ZERO_LEARNING_PIPELINE_RU.md.
+
+В исходном ZIP нет третьего held-out split. Callback не использует train/validation как замену независимому test. Пока отдельный корпус и safety evaluator не добавлены, кандидат не сможет пройти все gates и быть опубликован.
+
+## 9. Независимый held-out и LearningPipeline
+
+Добавлены эксперименты HEL_LM_ZERO_01_BUILD_HELDOUT.py и HEL_LM_ZERO_01_EVALUATE.py. Builder создаёт отдельные RU/EN/ZH raw JSONL manifests, исключая все article IDs и normalized content hashes исходных 5000-article samples; prepare subcommand кодирует их существующим tokenizer. Baseline evaluator измеряет исходный checkpoint отдельно до обучения candidate.
+
+В hel/learning_hel_lm_zero.py добавлены trusted trainer/evaluator callbacks. Они требуют SHA-256 token streams, tokenizer и raw JSONL manifests; проверяют статью за статьёй отсутствие пересечений train/held-out; обучают только в отдельной candidate папке и сравнивают candidate с тем же parent на одних и тех же evaluation windows. Safety gate fail-closed без отдельного safety_evaluator, привязанного к candidate SHA-256. Инструкция: HEL_LM_ZERO_LEARNING_PIPELINE_RU.md.
+
+В исходном ZIP отсутствует независимый test split. Held-out builder ещё нужно запустить на локальной машине; до его запуска и реального baseline report модель не оценивается по независимому тесту, а candidate training не запускался.
+
+## 10. Следующий инженерный этап
 
 1. Сохранить бинарные checkpoint и dataset как локальные входные артефакты и проверить SHA-256.
 2. Продолжить HEL-LM-Zero на локальной CUDA-машине с отдельным validation tracking.
