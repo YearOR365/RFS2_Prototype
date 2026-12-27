@@ -868,9 +868,14 @@ class HELRuntime:
                 ).hexdigest(),
             }
             previous_manifest_result = None
+            trusted_previous_manifest = (
+                self._loaded_checkpoint
+                if isinstance(self._loaded_checkpoint, Mapping)
+                else None
+            )
             previous_manifest_bytes = _validated_current_manifest_bytes(
                 primary_manifest_path,
-                self._loaded_checkpoint if isinstance(self._loaded_checkpoint, Mapping) else None,
+                trusted_previous_manifest,
             )
             previous_manifest_durable = (
                 previous_checkpoint_id is None
@@ -884,6 +889,24 @@ class HELRuntime:
                 previous_manifest_durable = bool(
                     previous_manifest_result.get("directory_fsynced")
                 )
+            elif previous_checkpoint_id is not None:
+                # The process may have started from the backup because the
+                # primary manifest was corrupt. Preserve that already-verified
+                # backup rather than copying the corrupt primary over it.
+                existing_backup = _validated_current_manifest_bytes(
+                    previous_manifest_path,
+                    trusted_previous_manifest,
+                )
+                if existing_backup is not None:
+                    previous_manifest_result = {
+                        "ok": True,
+                        "path": str(previous_manifest_path),
+                        "bytes": len(existing_backup),
+                        "sha256": hashlib.sha256(existing_backup).hexdigest(),
+                        "reused_verified_backup": True,
+                        "directory_fsynced": True,
+                    }
+                    previous_manifest_durable = True
             try:
                 manifest_result = _atomic_runtime_write(
                     primary_manifest_path,
