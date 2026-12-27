@@ -40,6 +40,15 @@ HELRuntime can bind a local Hugging Face causal-LM checkpoint through the option
 
 The local adapter currently implements text causal-LM inference only. It has a bounded prompt size and max-new-token limit, a request-deadline stopping criterion, CPU execution and optional CUDA/dtype selection. CPU streaming reference kernels reserve declared NumPy buffers; trusted accelerator callbacks own their internal device allocation and synchronization budgets. `HELRuntime.register_local_transformers_model()` revalidates the persisted model_executor contract and re-registers the runtime callback after restart without mutating the graph. Model modality input/output adapters are frozen per contract after binding; adapters for other modalities can still be registered for subsequent models. Image/audio/video/document encoders and decoders, trained weights and production deployment profiles remain application-owned. See HEL_RUNTIME_QUICKSTART_RU.md for the manifest authoring and binding example.
 
+## 1.3 Compute resource estimates
+
+Compute node resources distinguish two memory estimates:
+
+- `estimated_memory_bytes` is the per-call working set. It is reserved before executor invocation and released after the call completes.
+- `resident_memory_bytes` is the declared memory footprint of weights or other executor state that remains resident after first use. It is reserved once per executor ID in the shared request budget and remains charged across reasoning/critic phases.
+
+MoE memory feasibility uses the sum of both estimates for an agent/expert candidate. The request-wide memory cap remains a declared estimate, not process RSS or CUDA VRAM telemetry. Concurrent requests each account for the executors they use; this is intentionally conservative and does not claim global deduplication of shared physical allocations. Applications must size ExecutionBudget for the sum of resident weights and working buffers that a request can touch.
+
 ## 2. Modalities
 
 The hel.modalities module defines one registry contract for:
