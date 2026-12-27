@@ -151,6 +151,66 @@ Callback вызывается после обучения, когда хэш can
 
 После успешной проверки и ручной публикации модель отдельно привязывается к новой model_executor node. Для candidate checkpoint можно создать LocalHELLMZeroManifest от корня artifact_root с checkpoint_relative вида checkpoints/<skill_id>/<version>/latest.pt и tokenizer_relative data/processed/tokenizer.json, затем вызвать runtime.bind_local_hel_lm_zero_model с новым node_id и executor_id. Старая graph/model версия остаётся доступной для rollback.
 
+## Подключение прошедшего gates candidate к FamilyGraph
+
+После завершения LearningPipeline candidate имеет status=validated, но ещё не опубликован и не доступен через router. Для нового HEL-LM-Zero эксперта используется staged порядок:
+
+    from hel.learning_hel_lm_zero import prepare_validated_hel_lm_zero_agent_binding
+    from hel.backends.hel_lm_zero import LocalHELLMZeroManifest
+
+    manifest = LocalHELLMZeroManifest.load(
+        artifact_root,
+        allowed_roots=(artifact_root,),
+        checkpoint_relative="checkpoints/<skill_id>/<version>/latest.pt",
+        tokenizer_relative="data/processed/tokenizer.json",
+    )
+
+    staged_graph, executor_id = prepare_validated_hel_lm_zero_agent_binding(
+        runtime,
+        parent_graph,
+        agent_id="<skill_id>",
+        version="<candidate_version>",
+        manifest=manifest,
+        model_node_id="hel.model_executor.<candidate_version>",
+        device="cuda",
+        compute_dtype="F16",
+    )
+
+Helper сверяет status=validated, все шесть agent validation gates, agent artifact URI и SHA-256 с manifest. Он создаёт глубокую копию parent graph, привязывает к ней model_executor node и регистрирует executor, но не публикует агента и не изменяет исходный graph.
+
+Теперь executor зарегистрирован; можно явно опубликовать AgentCatalog version:
+
+    runtime.publish_agent_candidate("<skill_id>", "<candidate_version>")
+
+Затем добавь expert route в staged graph:
+
+    candidate_graph = runtime.extend_graph_with_published_agent(
+        staged_graph,
+        "<skill_id>",
+        "<candidate_version>",
+        new_revision="<new_graph_revision>",
+        node_id="hel.expert.<skill_id>.<candidate_version>",
+        router_node_ids=("hel.router",),
+    )
+
+Зарегистрируй новую неизменяемую FamilyGraph revision в каталоге, сохранив файл внутри настроенного FamilyGraph root:
+
+    runtime.register_graph_revision(
+        candidate_graph,
+        "<absolute path inside configured graph root>",
+        provenance={
+            "change": "add-validated-hel-lm-zero-expert",
+            "agent_id": "<skill_id>",
+            "agent_version": "<candidate_version>",
+        },
+    )
+
+После независимой проверки graph revision запиши реальные gate results через runtime.validate_graph_revision. Требуемые gate names: graph_schema, data_refs, compute_dag, agent_versions, resource_budget, security. Нельзя передавать True без подтверждённых проверок. Затем вызови runtime.publish_graph_revision(family_id, new_revision).
+
+**Публикация FamilyGraph revision ещё не переключает активную serving generation.** Для live traffic требуется отдельный candidate ServingGeneration, проверка её gates и явный runtime.activate_serving_generation. Старая generation и её pinned graph остаются доступны для coordinated rollback. Не выполнять этот шаг автоматически из trainer или evaluator.
+
+Если привязка Executor прошла, но последующая graph publication не удалась, candidate не должен считаться активным маршрутом. Выполни управляемый rollback/deprecation AgentCatalog version и не создавай serving generation на неполной graph revision.
+
 ## Границы текущего этапа
 
 - Callback source code добавлен, но не запускался.

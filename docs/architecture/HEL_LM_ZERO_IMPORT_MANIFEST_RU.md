@@ -126,7 +126,13 @@ Split исходного pipeline группируется по файлам и�
 
 В исходном ZIP отсутствует независимый test split. Held-out builder ещё нужно запустить на локальной машине; до его запуска и реального baseline report модель не оценивается по независимому тесту, а candidate training не запускался.
 
-## 10. Следующий инженерный этап
+## 10. Candidate-to-FamilyGraph promotion
+
+The trusted HEL-LM-Zero LearningPipeline returns a validated AgentCatalog candidate, but it does not switch the active graph. A preparation helper, prepare_validated_hel_lm_zero_agent_binding, now checks all six agent gates, binds the candidate checkpoint as a model_executor on a deep copy of the parent graph, and registers the native executor. The caller then explicitly publishes the agent, adds its expert route using extend_graph_with_published_agent, registers/validates/publishes the new FamilyGraph revision, and separately validates/activates a new ServingGeneration. The active generation remains pinned until that last explicit transition. Details: HEL_LM_ZERO_LEARNING_PIPELINE_RU.md.
+
+The helper validates the artifact path and checkpoint SHA-256 against the AgentCatalog candidate and leaves the original parent graph unmodified. It is only a preparation step; it does not publish an agent, graph revision or serving generation.
+
+## 11. Следующий инженерный этап
 
 1. Сохранить бинарные checkpoint и dataset как локальные входные артефакты и проверить SHA-256.
 2. Продолжить HEL-LM-Zero на локальной CUDA-машине с отдельным validation tracking.

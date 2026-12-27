@@ -8,6 +8,7 @@ not supplied.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -1056,6 +1057,94 @@ def _max_token_id(path: Path, dtype_name: str) -> int:
     return int(np.max(stream))
 
 
+
+def prepare_validated_hel_lm_zero_agent_binding(
+    runtime: Any,
+    graph: Any,
+    agent_id: str,
+    version: str,
+    manifest: Any,
+    *,
+    model_node_id: str,
+    device: str = "cpu",
+    compute_dtype: str = "F32",
+    max_prompt_chars: int = 262_144,
+    generation_defaults: Mapping[str, Any] | None = None,
+    max_new_tokens_limit: int = 256,
+) -> tuple[Any, str]:
+    """Stage a validated HEL-LM-Zero candidate's executor without mutating the parent graph.
+
+    The returned graph is a deep copy with a model_executor node added. The
+    candidate remains validated (not published). After this call succeeds,
+    the caller may publish the AgentCatalog candidate, add its expert route to
+    this staged graph, and register/validate/publish the new FamilyGraph
+    revision through HELRuntime's existing lifecycle APIs.
+    """
+    from .backends.hel_lm_zero import LocalHELLMZeroManifest
+
+    if not isinstance(manifest, LocalHELLMZeroManifest):
+        raise TypeError("manifest must be a LocalHELLMZeroManifest")
+    graph_report = graph.validate()
+    if not isinstance(graph_report, Mapping) or graph_report.get("ok") is not True:
+        raise LearningPipelineError("Parent FamilyGraph must pass schema validation before candidate binding")
+    candidate = runtime.agent_catalog.get(agent_id, version)
+    if candidate.status != "validated":
+        raise LearningPipelineError(
+            f"HEL-LM-Zero agent candidate must be validated before binding: {agent_id}@{version}"
+        )
+    evidence = candidate.validation_evidence
+    required_gates = (
+        "provenance",
+        "schema",
+        "held_out_quality",
+        "regression",
+        "safety",
+        "resource_budget",
+    )
+    gates = evidence.get("gates", {}) if isinstance(evidence, Mapping) else {}
+    if not isinstance(gates, Mapping) or not all(gates.get(gate) is True for gate in required_gates):
+        raise LearningPipelineError(
+            f"HEL-LM-Zero candidate lacks complete passing validation evidence: {agent_id}@{version}"
+        )
+    if candidate.artifact_sha256.lower() != manifest.checkpoint_sha256:
+        raise LearningPipelineError("AgentCatalog candidate SHA-256 differs from the HEL-LM-Zero checkpoint")
+    artifact_path = Path(candidate.artifact_uri).expanduser()
+    if artifact_path.is_symlink():
+        raise LearningPipelineError("Candidate checkpoint path must not be a symlink")
+    try:
+        resolved_artifact = artifact_path.resolve(strict=True)
+    except OSError as exc:
+        raise LearningPipelineError("Candidate checkpoint artifact URI cannot be resolved") from exc
+    if resolved_artifact != manifest.checkpoint_path:
+        raise LearningPipelineError(
+            "AgentCatalog candidate artifact URI differs from the pinned HEL-LM-Zero manifest checkpoint path"
+        )
+    manifest.verify_current_files()
+
+    staged_graph = copy.deepcopy(graph)
+    if model_node_id in staged_graph.nodes:
+        raise LearningPipelineError(f"Staged FamilyGraph already has model node: {model_node_id}")
+    runtime.bind_local_hel_lm_zero_model(
+        staged_graph,
+        manifest,
+        executor_id=candidate.executor_id,
+        node_id=model_node_id,
+        device=device,
+        compute_dtype=compute_dtype,
+        max_prompt_chars=max_prompt_chars,
+        generation_defaults=generation_defaults,
+        max_new_tokens_limit=max_new_tokens_limit,
+        provenance={
+            "agent_id": agent_id,
+            "agent_version": version,
+            "agent_artifact_sha256": candidate.artifact_sha256,
+            "agent_validation_evidence_id": evidence.get("evidence_id"),
+            "prepared_candidate_binding": True,
+        },
+        resources=dict(candidate.resources),
+    )
+    return staged_graph, candidate.executor_id
+
 def register_hel_lm_zero_learning_callbacks(
     runtime: Any,
     *,
@@ -1078,4 +1167,5 @@ __all__ = [
     "make_hel_lm_zero_trainer",
     "make_hel_lm_zero_evaluator",
     "register_hel_lm_zero_learning_callbacks",
+    "prepare_validated_hel_lm_zero_agent_binding",
 ]
