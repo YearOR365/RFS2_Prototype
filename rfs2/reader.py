@@ -286,9 +286,10 @@ class RFS2Reader:
         while remaining:
             requested = min(block_bytes, remaining)
             if context is not None:
-                context.before_data_block_read()
                 context.reserve_external_memory(requested)
             try:
+                if context is not None:
+                    context.before_data_block_read()
                 block = self._file.read(requested)
             except Exception:
                 if context is not None:
