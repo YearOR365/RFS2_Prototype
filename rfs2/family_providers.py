@@ -233,7 +233,7 @@ class RFSRFDataView:
             self.context.reserve_external_memory(reservation)
         try:
             if self.context is not None:
-                self.context.check_deadline()
+                self.context.before_data_block_read()
             if self.region is None:
                 value = self.reader.read_tensor(self.version, self.tensor_name)
             else:
