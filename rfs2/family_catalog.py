@@ -458,6 +458,16 @@ class FamilyGraphCatalog:
             "sha256": hashlib.sha256(_canonical(body)).hexdigest(),
         }
 
+    def save(self, path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
+        destination = (
+            Path(path).expanduser().resolve()
+            if path is not None
+            else self.catalog_path
+        )
+        if destination is None:
+            raise FamilyGraphCatalogError("FamilyGraphCatalog has no catalog path")
+        return _atomic_write(destination, _canonical(self.to_dict()))
+
     def _persist_locked(self) -> None:
         if self.catalog_path is None:
             return
