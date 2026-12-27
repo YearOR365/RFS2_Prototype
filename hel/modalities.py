@@ -110,7 +110,11 @@ class ModalityAdapterRegistry:
     @property
     def frozen(self) -> bool:
         with self._lock:
-            return self._freeze_all
+            return (
+                self._freeze_all
+                or bool(self._frozen_inputs)
+                or bool(self._frozen_outputs)
+            )
 
     def frozen_modalities(self) -> dict[str, Any]:
         with self._lock:
@@ -128,18 +132,15 @@ class ModalityAdapterRegistry:
         *,
         replace: bool = False,
     ) -> None:
+        if modality not in SUPPORTED_MODALITIES:
+            raise ModalityError(f"Unsupported input modality: {modality}")
+        if not isinstance(adapter_id, str) or not adapter_id.strip() or not callable(adapter):
+            raise ModalityError("Input adapter id and callable are required")
         with self._lock:
             if self._freeze_all or modality in self._frozen_inputs:
                 raise ModalityError(
                     f"Input modality adapter is frozen after model binding: {modality}"
                 )
-        if modality not in SUPPORTED_MODALITIES:
-            raise ModalityError(f"Unsupported input modality: {modality}")
-        if not isinstance(adapter_id, str) or not adapter_id.strip() or not callable(adapter):
-            raise ModalityError("Input adapter id and callable are required")
-        if modality in self._inputs and not replace:
-            raise ModalityError(f"Input adapter already registered for {modality}")
-        with self._lock:
             if self._freeze_all or modality in self._frozen_inputs:
                 raise ModalityError(
                     f"Input modality adapter is frozen after model binding: {modality}"
@@ -156,18 +157,15 @@ class ModalityAdapterRegistry:
         *,
         replace: bool = False,
     ) -> None:
+        if modality not in SUPPORTED_MODALITIES:
+            raise ModalityError(f"Unsupported output modality: {modality}")
+        if not isinstance(adapter_id, str) or not adapter_id.strip() or not callable(adapter):
+            raise ModalityError("Output adapter id and callable are required")
         with self._lock:
             if self._freeze_all or modality in self._frozen_outputs:
                 raise ModalityError(
                     f"Output modality adapter is frozen after model binding: {modality}"
                 )
-        if modality not in SUPPORTED_MODALITIES:
-            raise ModalityError(f"Unsupported output modality: {modality}")
-        if not isinstance(adapter_id, str) or not adapter_id.strip() or not callable(adapter):
-            raise ModalityError("Output adapter id and callable are required")
-        if modality in self._outputs and not replace:
-            raise ModalityError(f"Output adapter already registered for {modality}")
-        with self._lock:
             if self._freeze_all or modality in self._frozen_outputs:
                 raise ModalityError(
                     f"Output modality adapter is frozen after model binding: {modality}"
