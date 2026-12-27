@@ -433,6 +433,8 @@ class ContextCatalog:
 
     @classmethod
     def from_dict(cls, envelope: Mapping[str, Any]) -> "ContextCatalog":
+        if not isinstance(envelope, Mapping):
+            raise ContextError("Invalid context catalog envelope")
         body = envelope.get("catalog")
         digest = envelope.get("sha256")
         if not isinstance(body, Mapping) or not isinstance(digest, str):
@@ -442,7 +444,13 @@ class ContextCatalog:
         ).encode("utf-8")
         if hashlib.sha256(canonical).hexdigest() != digest:
             raise ContextError("Context catalog SHA-256 mismatch")
-        if body.get("format") != "HEL-CONTEXT-CATALOG" or body.get("schema_version") != 1:
+        schema_version = body.get("schema_version")
+        if (
+            body.get("format") != "HEL-CONTEXT-CATALOG"
+            or isinstance(schema_version, bool)
+            or not isinstance(schema_version, int)
+            or schema_version != 1
+        ):
             raise ContextError("Unsupported context catalog schema")
         raw_segments = body.get("segments")
         if not isinstance(raw_segments, list):
