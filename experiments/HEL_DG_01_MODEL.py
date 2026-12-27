@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Sequence
 
+from rfs2.family_graph import FamilyGraph
 from rfs2.reader import RFS2Reader
 from rfs2.writer import RFS2Writer
 
@@ -1559,6 +1560,7 @@ class HELDynamicGraph:
         try:
             self._snapshot_database(snapshot)
             snapshot_size = snapshot.stat().st_size
+            graph_payload_sha256 = sha256_file(snapshot)
             stats = self.statistics()
             metadata = {
                 "model_format": CHECKPOINT_FORMAT,
@@ -1587,6 +1589,7 @@ class HELDynamicGraph:
                 "statistics": stats,
                 "config": config,
                 "sqlite_snapshot_bytes": snapshot_size,
+                "graph_payload_sha256": graph_payload_sha256,
             }
             with RFS2Writer(
                 destination,
@@ -1606,6 +1609,89 @@ class HELDynamicGraph:
                     },
                 )
                 writer.finalize()
+
+            archive_sha256 = sha256_file(destination)
+            family = FamilyGraph(
+                family_id="hel.dynamic-growth",
+                revision=f"epoch-{epoch:08d}",
+                parent_revision=(
+                    f"epoch-{epoch - 1:08d}" if epoch > 1 else None
+                ),
+                metadata={
+                    "model": "HEL Fractal Dynamic Growth",
+                    "model_schema_version": CHECKPOINT_VERSION,
+                    "archive_path": destination.as_posix(),
+                    "archive_sha256": archive_sha256,
+                    "graph_tensor": GRAPH_TENSOR_NAME,
+                    "graph_payload_sha256": graph_payload_sha256,
+                    "executor_status": "declared_not_yet_registered_in_runtime",
+                },
+            )
+            version = f"epoch-{epoch:08d}"
+            family.add_data_ref(
+                "hel_dynamic_graph_payload",
+                provider="rfs2.archive",
+                uri=destination.as_posix(),
+                key=GRAPH_TENSOR_NAME,
+                version=version,
+                data_kind="tensor",
+                dtype="U8",
+                shape=[snapshot_size],
+                sha256=graph_payload_sha256,
+                metadata={
+                    "graph_format": GRAPH_FORMAT,
+                    "graph_schema_version": GRAPH_SCHEMA_VERSION,
+                    "payload_kind": "HEL_DYNAMIC_DOMAIN_GRAPH",
+                },
+                provenance={"archive_sha256": archive_sha256},
+            )
+            family.add_data_ref(
+                "hel_rfs2_archive",
+                provider="local.artifact",
+                uri=destination.as_posix(),
+                key="archive",
+                version=version,
+                data_kind="artifact",
+                sha256=archive_sha256,
+                metadata={"container_format": "RFS2", "format_version": "2.0"},
+            )
+            family.add_compute_node(
+                "hel_dynamic_growth_executor",
+                node_type="model_executor",
+                executor_id="hel.dynamic_growth.cpu_graph.v1",
+                version="0.1",
+                capabilities=[
+                    "recursive_domain_lookup",
+                    "context_resolution",
+                    "evidence_retrieval",
+                    "online_sparse_relation_learning",
+                ],
+                config={
+                    "graph_format": GRAPH_FORMAT,
+                    "graph_schema_version": GRAPH_SCHEMA_VERSION,
+                    "fixed_global_width": False,
+                    "fixed_context_window": False,
+                },
+                resources={
+                    "preferred_backend": "cpu",
+                    "gpu_required": False,
+                    "memory_policy": "bounded_active_subgraph",
+                },
+                provenance={"archive_sha256": archive_sha256},
+            )
+            family.add_edge(
+                "READS",
+                "hel_dynamic_growth_executor",
+                "hel_dynamic_graph_payload",
+                spec={"purpose": "load variable recursive domain graph"},
+            )
+            family.add_edge(
+                "READS",
+                "hel_dynamic_growth_executor",
+                "hel_rfs2_archive",
+                spec={"purpose": "verify source RFS2 archive and provenance"},
+            )
+            family.save(destination.with_suffix(".family.json"))
             return destination
         finally:
             snapshot.unlink(missing_ok=True)
