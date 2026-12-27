@@ -1613,6 +1613,167 @@ class HELRuntime:
                 backend.close()
                 raise
 
+    def register_local_transformers_model(
+        self,
+        graph: FamilyGraph,
+        contract: ModelContract,
+        manifest: Any,
+        *,
+        executor_id: str,
+        node_id: str = "hel.model_executor",
+        device: str = "cpu",
+        max_prompt_chars: int = 262_144,
+        generation_defaults: Mapping[str, Any] | None = None,
+        max_new_tokens_limit: int = 2_048,
+        prompt_builder: Callable[[ModelContract, Mapping[str, Any]], str] | None = None,
+    ) -> str:
+        """Rebind a persisted local Transformers model_executor after restart.
+
+        Unlike bind_local_transformers_model(), this method never mutates the
+        FamilyGraph. It verifies the immutable model_executor contract already
+        stored in the graph and only registers the trusted runtime callback.
+        """
+        with self._deployment_lock:
+            self._ensure_open()
+            from .backends.transformers import (
+                LocalTransformersManifest,
+                TransformersCausalLMBackend,
+                TransformersTokenizerBackend,
+            )
+            if not isinstance(manifest, LocalTransformersManifest):
+                raise TypeError("manifest must be a LocalTransformersManifest")
+            contract.validate()
+            manifest.validate_contract(contract)
+            graph.validate()
+
+            node = graph.nodes.get(node_id)
+            if node is None or node.node_type != "model_executor":
+                raise RuntimeError(
+                    f"Persisted FamilyGraph has no model_executor node: {node_id}"
+                )
+            if node.spec.get("executor_id") != executor_id:
+                raise RuntimeError(
+                    "Requested executor_id differs from the persisted model_executor node"
+                )
+            if self.executors.contains(executor_id):
+                raise RuntimeError(f"Executor id is already registered: {executor_id}")
+
+            missing_input_adapters = [
+                modality for modality in contract.input_modalities
+                if not self.modality_adapters.has_input(modality)
+            ]
+            missing_output_adapters = [
+                modality for modality in contract.output_modalities
+                if not self.modality_adapters.has_output(modality)
+            ]
+            if missing_input_adapters or missing_output_adapters:
+                missing = sorted(set(missing_input_adapters + missing_output_adapters))
+                raise RuntimeError(
+                    "Model modality adapters must be re-registered before model executor binding: "
+                    + ", ".join(missing)
+                )
+
+            adapter_manifest = self.modality_adapter_manifest(
+                contract.input_modalities,
+                contract.output_modalities,
+            )
+            adapter_manifest_sha256 = hashlib.sha256(
+                json.dumps(
+                    adapter_manifest,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                ).encode("utf-8")
+            ).hexdigest()
+            if (
+                contract.kv_cache_compatibility is not None
+                and contract.kv_cache_compatibility.adapter_set_sha256 != adapter_manifest_sha256
+            ):
+                raise RuntimeError(
+                    "KV-cache adapter_set_sha256 differs from re-registered modality adapters"
+                )
+            pinned_contract = replace(
+                contract,
+                metadata={
+                    **dict(contract.metadata),
+                    "modality_adapter_manifest": adapter_manifest,
+                    "modality_adapter_set_sha256": adapter_manifest_sha256,
+                },
+            )
+            expected_contract_sha = ModelExecutorAdapter.contract_sha256_for(
+                pinned_contract,
+                binding_manifest=(),
+            )
+            stored_config = dict(node.spec.get("config", {}))
+            exact_fields = {
+                "model_id": pinned_contract.model_id,
+                "model_version": pinned_contract.model_version,
+                "contract_sha256": expected_contract_sha,
+                "tokenizer_id": pinned_contract.tokenizer_id,
+                "tokenizer_version": pinned_contract.tokenizer_version,
+                "tokenizer_artifact_sha256": pinned_contract.tokenizer_artifact_sha256.lower(),
+                "tokenizer_vocab_size": pinned_contract.tokenizer_vocab_size,
+                "input_modalities": sorted(pinned_contract.input_modalities),
+                "output_modalities": sorted(pinned_contract.output_modalities),
+                "max_context_tokens": pinned_contract.max_context_tokens,
+                "compute_dtype": pinned_contract.compute_dtype,
+                "metadata": dict(pinned_contract.metadata),
+                "kv_cache_compatibility": (
+                    pinned_contract.kv_cache_compatibility.compatibility_key()
+                    if pinned_contract.kv_cache_compatibility is not None else None
+                ),
+            }
+            if any(stored_config.get(key) != value for key, value in exact_fields.items()):
+                raise RuntimeError(
+                    "Local model/tokenizer contract differs from the immutable persisted model_executor node"
+                )
+
+            tokenizer_backend = None
+            tokenizer_needs_registration = False
+            if self.tokenizers.contains(contract.tokenizer_id, contract.tokenizer_version):
+                descriptor = self.tokenizers.get(
+                    contract.tokenizer_id,
+                    contract.tokenizer_version,
+                )
+                if (
+                    descriptor.artifact_sha256 != manifest.tokenizer_artifact_sha256
+                    or descriptor.vocab_size != manifest.tokenizer_vocab_size
+                ):
+                    raise RuntimeError(
+                        "Registered tokenizer does not match the pinned local artifact manifest"
+                    )
+                if isinstance(descriptor.backend, TransformersTokenizerBackend):
+                    tokenizer_backend = descriptor.backend
+            else:
+                tokenizer_backend = TransformersTokenizerBackend(manifest)
+                tokenizer_needs_registration = True
+
+            backend = TransformersCausalLMBackend(
+                manifest,
+                device=device,
+                max_prompt_chars=max_prompt_chars,
+                generation_defaults=generation_defaults,
+                max_new_tokens_limit=max_new_tokens_limit,
+                tokenizer_backend=tokenizer_backend,
+                prompt_builder=prompt_builder,
+            )
+            backend.validate_contract(pinned_contract)
+            if tokenizer_needs_registration:
+                self.register_tokenizer(
+                    contract.tokenizer_id,
+                    contract.tokenizer_version,
+                    tokenizer_backend,
+                    vocab_size=manifest.tokenizer_vocab_size,
+                    artifact_sha256=manifest.tokenizer_artifact_sha256,
+                )
+            try:
+                self.register_executor(executor_id, backend)
+            except Exception:
+                backend.close()
+                raise
+            return executor_id
+
     def register_tokenizer(
         self,
         tokenizer_id: str,
