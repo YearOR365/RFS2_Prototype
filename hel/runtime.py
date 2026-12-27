@@ -1630,6 +1630,18 @@ class HELRuntime:
     ) -> str:
         with self._deployment_lock:
             self._ensure_open()
+            if resources is not None:
+                if not isinstance(resources, Mapping):
+                    raise TypeError("resources must be a mapping")
+                json.dumps(dict(resources), ensure_ascii=False, sort_keys=True, allow_nan=False)
+                for memory_key in ("estimated_memory_bytes", "resident_memory_bytes"):
+                    memory_value = resources.get(memory_key, 0)
+                    if (
+                        isinstance(memory_value, bool)
+                        or not isinstance(memory_value, int)
+                        or memory_value < 0
+                    ):
+                        raise ValueError(f"{memory_key} must be a non-negative integer")
             missing_input_adapters = [
                 modality for modality in contract.input_modalities
                 if not self.modality_adapters.has_input(modality)
@@ -1773,14 +1785,17 @@ class HELRuntime:
             if provenance is not None:
                 json.dumps(dict(provenance), ensure_ascii=False, sort_keys=True, allow_nan=False)
             if resources is not None:
+                if not isinstance(resources, Mapping):
+                    raise TypeError("resources must be a mapping")
                 json.dumps(dict(resources), ensure_ascii=False, sort_keys=True, allow_nan=False)
-                memory_estimate = resources.get("estimated_memory_bytes", 0)
-                if (
-                    isinstance(memory_estimate, bool)
-                    or not isinstance(memory_estimate, int)
-                    or memory_estimate < 0
-                ):
-                    raise ValueError("estimated_memory_bytes must be a non-negative integer")
+                for memory_key in ("estimated_memory_bytes", "resident_memory_bytes"):
+                    memory_value = resources.get(memory_key, 0)
+                    if (
+                        isinstance(memory_value, bool)
+                        or not isinstance(memory_value, int)
+                        or memory_value < 0
+                    ):
+                        raise ValueError(f"{memory_key} must be a non-negative integer")
 
             # Resolve or construct the tokenizer and model adapters before the
             # immutable registry write. All predictable graph/executor/
