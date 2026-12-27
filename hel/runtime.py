@@ -1836,6 +1836,12 @@ class HELRuntime:
                 )
             except Exception:
                 backend.close()
+                if tokenizer_needs_registration:
+                    self.tokenizers._rollback_registration(
+                        contract.tokenizer_id,
+                        contract.tokenizer_version,
+                        tokenizer_backend,
+                    )
                 raise
 
     def register_local_transformers_model(
@@ -2019,6 +2025,12 @@ class HELRuntime:
                 )
             except Exception:
                 backend.close()
+                if tokenizer_needs_registration:
+                    self.tokenizers._rollback_registration(
+                        contract.tokenizer_id,
+                        contract.tokenizer_version,
+                        tokenizer_backend,
+                    )
                 raise
             return executor_id
 
