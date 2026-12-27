@@ -54,6 +54,21 @@ def _accepts_keyword(callable_object: Any, keyword: str) -> bool:
     )
 
 
+def _call_with_context(
+    method: Any,
+    *args: Any,
+    context: Any = None,
+    **kwargs: Any,
+) -> Any:
+    if _accepts_keyword(method, "context"):
+        kwargs["context"] = context
+    elif context is not None:
+        raise DataProviderError(
+            "Custom RFSRF reader method must accept context to enforce request budgets"
+        )
+    return method(*args, **kwargs)
+
+
 def _reader_tensor_descriptor(reader: Any, tensor_name: str) -> dict[str, Any] | None:
     descriptors = getattr(reader, "tensors", None)
     if isinstance(descriptors, Mapping):
@@ -156,7 +171,13 @@ class RFSRFDataView:
     def _iter_region_blocks(self, max_block_bytes: int) -> Iterator[bytes]:
         assert self.region is not None
         if not self.shape:
-            yield self.reader.read_region_bytes(self.version, self.tensor_name, self.region, context=self.context)[0]
+            yield _call_with_context(
+                self.reader.read_region_bytes,
+                self.version,
+                self.tensor_name,
+                self.region,
+                context=self.context,
+            )[0]
             return
         base = self.region
         if len(self.shape) == 1:
@@ -165,7 +186,13 @@ class RFSRFDataView:
             stop = int(base[0].stop)
             for position in range(start, stop, items_per_block):
                 region = (slice(position, min(stop, position + items_per_block)),)
-                yield self.reader.read_region_bytes(self.version, self.tensor_name, region, context=self.context)[0]
+                yield _call_with_context(
+                    self.reader.read_region_bytes,
+                    self.version,
+                    self.tensor_name,
+                    region,
+                    context=self.context,
+                )[0]
             return
         # Walk each prefix coordinate and split the final axis into byte-bounded
         # slices. This preserves C-order byte layout while also bounding very
@@ -184,13 +211,20 @@ class RFSRFDataView:
                 ) + (
                     slice(position, min(last_stop, position + items_per_block)),
                 )
-                yield self.reader.read_region_bytes(self.version, self.tensor_name, region, context=self.context)[0]
+                yield _call_with_context(
+                    self.reader.read_region_bytes,
+                    self.version,
+                    self.tensor_name,
+                    region,
+                    context=self.context,
+                )[0]
 
     def iter_blocks(self, *, max_block_bytes: int = 4 * 1024 * 1024) -> Iterator[bytes]:
         if isinstance(max_block_bytes, bool) or not isinstance(max_block_bytes, int) or max_block_bytes <= 0:
             raise ValueError("max_block_bytes must be a positive integer")
         if self.region is None:
-            blocks = self.reader.iter_tensor_blocks(
+            blocks = _call_with_context(
+                self.reader.iter_tensor_blocks,
                 self.version,
                 self.tensor_name,
                 max_block_bytes=max_block_bytes,
@@ -276,13 +310,15 @@ class RFSRFDataView:
             if self.context is not None:
                 self.context.check_deadline()
             if self.region is None:
-                value = self.reader.read_tensor(
+                value = _call_with_context(
+                    self.reader.read_tensor,
                     self.version,
                     self.tensor_name,
                     context=self.context,
                 )
             else:
-                value = self.reader.read_region(
+                value = _call_with_context(
+                    self.reader.read_region,
                     self.version,
                     self.tensor_name,
                     self.region,
@@ -362,7 +398,7 @@ class RFSRFDataProvider:
                     "read_tensor",
                 ):
                     method = getattr(reader, method_name, None)
-                    if method is not None and not _accepts_keyword(method, "context"):
+                    if not callable(method) or not _accepts_keyword(method, "context"):
                         reader.close()
                         raise DataProviderError(
                             f"Custom RFSRF reader method {method_name} must accept context"
