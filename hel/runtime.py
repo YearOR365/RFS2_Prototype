@@ -405,7 +405,9 @@ class HELRuntime:
                 record.revision,
             )
             self._validate_graph_agent_references(graph)
-            self._validate_graph_data_provider_bindings(graph)
+            # Python provider callbacks are application-owned and are
+            # re-registered after HELRuntime construction. Provider availability
+            # is enforced at activation and every dispatch, not at restore.
             graph_cache[(record.family_id, record.revision)] = graph
 
         runnable_generation_states = {
@@ -1338,6 +1340,23 @@ class HELRuntime:
                     "uri": record.uri,
                 }
             active_generation = self.serving_registry.active_generation()
+            required_providers: set[str] = set()
+            for record in self.family_graph_catalog.list_revisions():
+                if record.status not in {"published", "deprecated"}:
+                    continue
+                graph = self.family_graph_catalog.load_revision(
+                    record.family_id,
+                    record.revision,
+                )
+                for edge in graph.edges:
+                    if edge.edge_type in {"READS", "WRITES", "PRODUCES"}:
+                        required_providers.add(
+                            str(graph.nodes[edge.target].spec.get("provider", ""))
+                        )
+            missing_providers = sorted(
+                provider_id for provider_id in required_providers
+                if provider_id and not self.data_providers.contains(provider_id)
+            )
             return {
                 "runtime": "open",
                 "state_dir_configured": self.state_dir is not None,
@@ -1355,6 +1374,8 @@ class HELRuntime:
                     for state in ("candidate", "validated", "published", "deprecated", "rejected")
                 },
                 "data_providers": list(self.data_providers.provider_ids()),
+                "required_data_providers": sorted(required_providers),
+                "missing_data_providers": missing_providers,
                 "executor_ids": list(self.executors.executor_ids()),
                 "managed_backend_ids": sorted(self._managed_backends),
                 "tokenizers": self.tokenizers.describe(),
