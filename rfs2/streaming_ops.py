@@ -217,6 +217,8 @@ def stream_linear(
             view=view,
             vector=vector,
             max_block_bytes=max_block_bytes,
+            max_output_bytes=max_output_bytes,
+            output_dtype=output_dtype,
             output_sink=output_sink,
             context=context,
         )
