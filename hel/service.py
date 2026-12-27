@@ -136,10 +136,14 @@ class HELService:
                     tokenizer_id,
                     tokenizer_version,
                 )
+                expected_tokenizer_sha = config.get("tokenizer_artifact_sha256")
+                expected_vocab_size = config.get("tokenizer_vocab_size")
                 if (
-                    tokenizer_descriptor.artifact_sha256
-                    != str(config.get("tokenizer_artifact_sha256", "")).lower()
-                    or tokenizer_descriptor.vocab_size != config.get("tokenizer_vocab_size")
+                    not isinstance(expected_tokenizer_sha, str)
+                    or isinstance(expected_vocab_size, bool)
+                    or not isinstance(expected_vocab_size, int)
+                    or tokenizer_descriptor.artifact_sha256 != expected_tokenizer_sha.lower()
+                    or tokenizer_descriptor.vocab_size != expected_vocab_size
                 ):
                     raise HELServiceError(
                         f"Registered tokenizer differs from pinned model contract: "
