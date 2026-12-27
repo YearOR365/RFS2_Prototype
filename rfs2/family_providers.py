@@ -444,7 +444,11 @@ def _locked_tensor_chunks(
             if context is not None:
                 context.before_data_block_read()
             with entry.lock:
+                if context is not None:
+                    context.check_deadline()
                 block = entry.reader.read_chunk(chunk_id)
+            if context is not None:
+                context.check_deadline()
             if len(block) != int(descriptor["raw_size"]):
                 raise DataProviderError(f"RFS2 chunk decoded to an unexpected byte count: {chunk_id}")
             yield block
