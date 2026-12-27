@@ -460,6 +460,26 @@ class RFS2ArchiveDataProvider:
         self.close()
 
 
+def _budgeted_chunks(
+    blocks: Iterator[bytes],
+    context: Any = None,
+) -> Iterator[bytes]:
+    """Charge each physical source chunk, not only the XOR output chunk."""
+    iterator = iter(blocks)
+    while True:
+        if context is not None:
+            context.before_data_block_read()
+        try:
+            block = next(iterator)
+        except StopIteration:
+            if context is not None:
+                context.refund_empty_data_block_read()
+            return
+        if context is not None:
+            context.check_deadline()
+        yield block
+
+
 def _xor_aligned(
     left_blocks: Iterator[bytes],
     right_blocks: Iterator[bytes],
@@ -532,27 +552,32 @@ class RFS2FamilyXORView:
             self.version == self.base_version
             or self.pair.get("base_sha256") == self.pair.get("target_sha256")
         ):
-            source = _locked_tensor_chunks(self._entry, str(self.pair["base_tensor"]))
+            base = _locked_tensor_chunks(self._entry, str(self.pair["base_tensor"]))
+            source = _budgeted_chunks(base, self.context)
         else:
             delta_name = self.pair.get("delta_tensor")
             if not isinstance(delta_name, str) or not delta_name:
                 raise DataProviderError(
                     f"RFS2 Family Delta tensor is missing for {self.pair['logical_name']}"
                 )
-            base = _locked_tensor_chunks(self._entry, str(self.pair["base_tensor"]))
-            delta = _locked_tensor_chunks(self._entry, delta_name)
+            base = _budgeted_chunks(
+                _locked_tensor_chunks(self._entry, str(self.pair["base_tensor"])),
+                self.context,
+            )
+            delta = _budgeted_chunks(
+                _locked_tensor_chunks(self._entry, delta_name),
+                self.context,
+            )
             source = _xor_aligned(base, delta, self.nbytes)
         digest = hashlib.sha256()
         total = 0
         iterator = iter(source)
         while True:
             if self.context is not None:
-                self.context.before_data_block_read()
+                self.context.check_deadline()
             try:
                 block = next(iterator)
             except StopIteration:
-                if self.context is not None:
-                    self.context.refund_empty_data_block_read()
                 break
             view = memoryview(block)
             for offset in range(0, len(view), max_block_bytes):
