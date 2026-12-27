@@ -215,6 +215,7 @@ class LocalTransformersManifest:
             raise TransformersBackendError(
                 "Manifest architecture must exactly match an entry in config.json architectures"
             )
+        _validate_context_window(model_config, max_context_tokens)
 
         weight_files = [
             name for name in clean_model_files
@@ -433,6 +434,7 @@ def write_local_transformers_manifest(
         raise TransformersBackendError(
             "Manifest architecture must exactly match an entry in config.json architectures"
         )
+    _validate_context_window(model_config, max_context_tokens)
     safetensors_files = [
         name for name in model_hashes if name.endswith(".safetensors")
     ]
@@ -570,6 +572,26 @@ def _validate_file_map(raw: Mapping[str, Any], name: str) -> dict[str, str]:
             raise TransformersBackendError(f"Duplicate path in {name}: {relative_name}")
         result[relative_name] = raw_sha.lower()
     return result
+
+
+def _validate_context_window(config: Mapping[str, Any], max_context_tokens: int) -> None:
+    configured_limits = []
+    for key in ("max_position_embeddings", "n_positions", "max_seq_len", "seq_length"):
+        value = config.get(key)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise TransformersBackendError(
+                f"config.json {key} must be a positive integer when provided"
+            )
+        configured_limits.append((key, value))
+    if configured_limits:
+        declared_limit = min(value for _key, value in configured_limits)
+        if max_context_tokens > declared_limit:
+            detail = ", ".join(f"{key}={value}" for key, value in configured_limits)
+            raise TransformersBackendError(
+                f"Manifest max_context_tokens={max_context_tokens} exceeds config.json limits ({detail})"
+            )
 
 
 def _validate_transformers_file_selection(
