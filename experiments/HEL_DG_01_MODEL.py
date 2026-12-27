@@ -678,7 +678,7 @@ class HELDynamicGraph:
             left_depth = self._domain_depth(left_id)
             right_depth = self._domain_depth(right_id)
             depth = max(left_depth, right_depth) + 1
-            label = f"({left_label})·({right_label})"
+            label = f"compose:{left_id}:{right_id}"
             composite_id = self._new_domain(
                 "composite", label, None, epoch=epoch
             )
@@ -1641,7 +1641,7 @@ class HELDynamicGraph:
                 metadata={
                     "model": "HEL Fractal Dynamic Growth",
                     "model_schema_version": CHECKPOINT_VERSION,
-                    "archive_path": destination.as_posix(),
+                    "archive_path": destination.name,
                     "archive_sha256": archive_sha256,
                     "graph_tensor": GRAPH_TENSOR_NAME,
                     "graph_payload_sha256": graph_payload_sha256,
@@ -1652,7 +1652,7 @@ class HELDynamicGraph:
             family.add_data_ref(
                 "hel_dynamic_graph_payload",
                 provider="rfs2.archive",
-                uri=destination.as_posix(),
+                uri=destination.name,
                 key=GRAPH_TENSOR_NAME,
                 version=version,
                 data_kind="tensor",
