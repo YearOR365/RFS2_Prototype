@@ -148,14 +148,15 @@ def _atomic_runtime_write(path: Path, payload: bytes) -> dict[str, Any]:
     }
 
 
-def _resolve_runtime_state_source(state_dir: Path) -> tuple[Path, dict[str, Any] | None]:
-    manifest_path = state_dir / "runtime_state.json"
+def _resolve_runtime_manifest(
+    state_dir: Path,
+    manifest_name: str,
+) -> tuple[Path, dict[str, Any]]:
+    manifest_path = state_dir / manifest_name
     if manifest_path.is_symlink():
-        raise RuntimeError("HEL runtime state manifest must not be a symlink")
+        raise RuntimeError(f"HEL runtime manifest must not be a symlink: {manifest_name}")
     if not manifest_path.is_file():
-        # One-time compatibility path for state directories created before
-        # checkpoint manifests were introduced.
-        return state_dir, None
+        raise RuntimeError(f"HEL runtime manifest is missing: {manifest_name}")
     try:
         manifest_path.resolve().relative_to(state_dir.resolve())
     except ValueError as exc:
@@ -244,6 +245,65 @@ def _resolve_runtime_state_source(state_dir: Path) -> tuple[Path, dict[str, Any]
         if hashlib.sha256(target.read_bytes()).hexdigest() != expected_sha:
             raise RuntimeError(f"HEL runtime checkpoint file SHA-256 mismatch: {filename}")
     return source, dict(body)
+
+
+def _resolve_runtime_state_source(state_dir: Path) -> tuple[Path, dict[str, Any] | None]:
+    current_name = "runtime_state.json"
+    previous_name = "runtime_state.previous.json"
+    current_path = state_dir / current_name
+    previous_path = state_dir / previous_name
+    if current_path.is_symlink():
+        raise RuntimeError("HEL runtime state manifest must not be a symlink")
+    if previous_path.is_symlink():
+        raise RuntimeError("HEL previous runtime manifest must not be a symlink")
+    if current_path.exists() and not current_path.is_file():
+        raise RuntimeError("HEL runtime state manifest path is not a regular file")
+    if previous_path.exists() and not previous_path.is_file():
+        raise RuntimeError("HEL previous runtime manifest path is not a regular file")
+
+    if current_path.is_file():
+        try:
+            return _resolve_runtime_manifest(state_dir, current_name)
+        except Exception as current_error:
+            if previous_path.is_file():
+                try:
+                    return _resolve_runtime_manifest(state_dir, previous_name)
+                except Exception as previous_error:
+                    raise RuntimeError(
+                        "Both current and previous HEL runtime checkpoints are invalid"
+                    ) from current_error
+            raise
+    if previous_path.is_file():
+        return _resolve_runtime_manifest(state_dir, previous_name)
+    # One-time compatibility path for state directories created before
+    # manifest-committed checkpoints were introduced.
+    return state_dir, None
+
+
+def _validated_current_manifest_bytes(
+    path: Path,
+    expected_checkpoint_id: str | None,
+) -> bytes | None:
+    if expected_checkpoint_id is None or path.is_symlink() or not path.is_file():
+        return None
+    if path.stat().st_size > _RUNTIME_STATE_MAX_MANIFEST_BYTES:
+        return None
+    try:
+        raw = path.read_bytes()
+        envelope = json.loads(raw.decode("utf-8"))
+        if not isinstance(envelope, Mapping):
+            return None
+        body = envelope.get("manifest")
+        digest = envelope.get("sha256")
+        if not isinstance(body, Mapping) or not isinstance(digest, str):
+            return None
+        if body.get("checkpoint_id") != expected_checkpoint_id:
+            return None
+        if hashlib.sha256(_canonical_runtime_json(dict(body))).hexdigest() != digest:
+            return None
+        return raw
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError):
+        return None
 
 
 class HELRuntime:
