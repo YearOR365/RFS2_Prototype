@@ -220,8 +220,8 @@ def sample_windows(
     target_device: torch.device,
 ) -> torch.Tensor:
     max_start = stream.numel() - context_bytes - 1
-    if max_start <= 0:
-        raise ValueError(f"Stream contains fewer than {context_bytes + 2} bytes")
+    if max_start < 0:
+        raise ValueError(f"Stream contains fewer than {context_bytes + 1} bytes")
     sample_device = stream.device
     starts = torch.randint(
         0,
@@ -448,22 +448,20 @@ def main() -> None:
         for language in LANGUAGES
     }
 
-    model = HELFractalModel(model_config).to(device)
     start_step = 0
     best_validation_loss = float("inf")
     bytes_seen = 0
 
     if args.resume:
-        resumed_model, checkpoint_metadata, runtime_state = load_fractal_rfs2(
+        model, checkpoint_metadata, runtime_state = load_fractal_rfs2(
             args.resume,
             device=device,
         )
-        if resumed_model.config_dict() != model.config_dict():
+        if model.config_dict() != model_config.__dict__:
             raise ValueError("Resume checkpoint architecture differs from config")
         checkpoint_training = checkpoint_metadata.get("training_state", {})
         if checkpoint_training.get("dataset_metadata_sha256") != dataset_sha:
             raise ValueError("Resume checkpoint belongs to a different dataset manifest")
-        model = resumed_model
         start_step = int(checkpoint_training.get("step", 0))
         best_validation_loss = float(
             checkpoint_training.get("best_validation_loss", float("inf"))
@@ -471,6 +469,8 @@ def main() -> None:
         bytes_seen = int(checkpoint_training.get("bytes_seen", 0))
         restore_rng(runtime_state, device)
         print(f"Resumed HEL Fractal from step {start_step}: {args.resume}", flush=True)
+    else:
+        model = HELFractalModel(model_config).to(device)
 
     if start_step >= total_steps:
         raise ValueError(
