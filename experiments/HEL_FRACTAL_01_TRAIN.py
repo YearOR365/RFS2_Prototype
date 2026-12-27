@@ -138,9 +138,16 @@ def load_byte_streams(
             info = metadata["languages"][language][split]
         except (KeyError, TypeError) as exc:
             raise ValueError(f"Missing {language}/{split} byte stream metadata") from exc
-        path = data_dir / str(info["file"])
-        if path.is_symlink() or not path.is_file():
-            raise FileNotFoundError(f"Byte stream is missing or unsafe: {path}")
+        relative_path = Path(str(info["file"]))
+        if relative_path.is_absolute() or ".." in relative_path.parts:
+            raise ValueError(f"Unsafe dataset file reference for {language}/{split}")
+        root = data_dir.resolve(strict=True)
+        candidate = root / relative_path
+        if candidate.is_symlink():
+            raise ValueError(f"Dataset stream must not be a symlink: {candidate}")
+        path = candidate.resolve(strict=True)
+        if root not in path.parents or not path.is_file():
+            raise FileNotFoundError(f"Byte stream is missing or outside dataset root: {candidate}")
         if path.stat().st_size != int(info["bytes"]):
             raise ValueError(f"Byte stream size mismatch: {path}")
         if sha256_file(path) != info["sha256"]:
