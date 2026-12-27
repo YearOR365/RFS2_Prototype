@@ -668,9 +668,11 @@ print(status["missing_data_providers"])
 print(status["missing_executors"])
 print(status["missing_input_modalities"], status["missing_output_modalities"])
 print(status["missing_tokenizers"])
+print(status["invalid_tokenizers"])
+print(status["active_generation_dependencies"])
 ~~~
 
-Проверка доступности data providers выполняется при graph validation/activation и перед каждым dispatch, потому что пользовательские callbacks регистрируются после создания HELRuntime. `runtime_status()` показывает необходимые и ещё не зарегистрированные providers.
+Проверка доступности data providers, executors, tokenizer ID/version + exact artifact SHA/vocab, и model modality adapters выполняется при graph validation/activation и перед каждым dispatch, потому что пользовательские callbacks регистрируются после создания HELRuntime. `runtime_status()` показывает missing/invalid dependencies для всех published/retained graphs, а `active_generation_dependencies.ready` — readiness именно текущей serving generation, включая pinned agents и write-provider capabilities.
 
 Для операций с KV-cache используйте фасады HELRuntime: `create_kv_cache_snapshot`, `acquire_kv_cache_lease`, `renew_kv_cache_lease`, `advance_kv_cache_snapshot`, `release_kv_cache_lease` и `purge_expired_kv_cache`. Создание/advance/expiry purge включаются в единый checkpoint; live leases остаются процесс-локальными. Для memory/context доступны `search_memory`, `delete_memory_record`, `purge_expired_working_memory`, `pack_context` и `compact_context`. `runtime.runtime_status()` возвращает metadata-only inventory runtime, каталогов, executor/provider IDs и активной serving generation.
 
