@@ -333,8 +333,9 @@ class HELServingRegistry:
             self._generations = restored
             self._active_generation_id = active_id
             self._leases.clear()
-            if normalized_draining:
-                self._persist_locked()
+            # Do not rewrite the source checkpoint while restoring it. The
+            # normalized draining->retired state is committed by HELRuntime's
+            # next full checkpoint.
 
     @staticmethod
     def _now() -> datetime:
