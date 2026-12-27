@@ -1234,6 +1234,14 @@ class HELDynamicGraph:
                             if position + 1 < len(token_surface_ids) else eos_domain_id
                         )
                         byte_start, byte_end = token_spans[position]
+                        left_id = (
+                            token_surface_ids[position - 1]
+                            if position > 0 else bos_domain_id
+                        )
+                        right_id = (
+                            token_surface_ids[position + 1]
+                            if position + 1 < len(token_surface_ids) else eos_domain_id
+                        )
                         context_features = self._context_features(
                             token_surface_ids,
                             position,
