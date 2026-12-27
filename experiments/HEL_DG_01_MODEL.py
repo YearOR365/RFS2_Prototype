@@ -1508,9 +1508,17 @@ class HELDynamicGraph:
         if not seed_ids:
             return []
         expanded = self._expand_domains(seed_ids, depth=expansion_depth)
-        placeholders = ",".join("?" for _ in expanded)
+        self.connection.execute(
+            "CREATE TEMP TABLE IF NOT EXISTS active_query_domains ("
+            "domain_id INTEGER PRIMARY KEY)"
+        )
+        self.connection.execute("DELETE FROM active_query_domains")
+        self.connection.executemany(
+            "INSERT OR IGNORE INTO active_query_domains(domain_id) VALUES(?)",
+            ((domain_id,) for domain_id in expanded),
+        )
         rows = self.connection.execute(
-            f"""
+            """
             SELECT cr.context_domain_id,cr.parent_context_id,cr.source_id,
                    cr.byte_start,cr.byte_end,cr.content,cr.epoch,
                    COUNT(DISTINCT cm.domain_id) AS matched_domains,
@@ -1518,13 +1526,17 @@ class HELDynamicGraph:
             FROM context_records cr
             JOIN context_members cm ON cm.context_id=cr.context_domain_id
             WHERE cr.kind='sentence'
-              AND (cm.domain_id IN ({placeholders}) OR cm.surface_id IN ({placeholders}))
+              AND EXISTS (
+                  SELECT 1 FROM active_query_domains q
+                  WHERE q.domain_id=cm.domain_id OR q.domain_id=cm.surface_id
+              )
             GROUP BY cr.context_domain_id
             ORDER BY matched_surfaces DESC,matched_domains DESC,cr.source_id
             LIMIT ?
             """,
-            (*sorted(expanded), *sorted(expanded), int(limit)),
+            (int(limit),),
         ).fetchall()
+        self.connection.execute("DELETE FROM active_query_domains")
 
         evidence: list[dict[str, Any]] = []
         for row in rows:
@@ -1801,11 +1813,27 @@ class HELDynamicGraph:
                         output.write(block)
                     output.flush()
                     os.fsync(output.fileno())
+                expected_size = int(metadata.get("sqlite_snapshot_bytes", -1))
+                if temporary.stat().st_size != expected_size:
+                    raise ValueError("Embedded HEL graph payload size differs from checkpoint metadata")
+                expected_sha = metadata.get("graph_payload_sha256")
+                if not isinstance(expected_sha, str) or sha256_file(temporary) != expected_sha:
+                    raise ValueError("Embedded HEL graph payload SHA-256 differs from checkpoint metadata")
                 check = sqlite3.connect(str(temporary))
                 try:
                     result = check.execute("PRAGMA quick_check").fetchone()
                     if result is None or result[0] != "ok":
                         raise ValueError("Embedded HEL graph database failed integrity check")
+                    graph_format = check.execute(
+                        "SELECT value FROM meta WHERE key='graph_format'"
+                    ).fetchone()
+                    schema_version = check.execute(
+                        "SELECT value FROM meta WHERE key='schema_version'"
+                    ).fetchone()
+                    if graph_format is None or graph_format[0] != GRAPH_FORMAT:
+                        raise ValueError("Embedded HEL graph format marker is invalid")
+                    if schema_version is None or schema_version[0] != str(GRAPH_SCHEMA_VERSION):
+                        raise ValueError("Embedded HEL graph schema version is unsupported")
                 finally:
                     check.close()
                 os.replace(temporary, destination)
