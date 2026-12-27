@@ -82,6 +82,7 @@ class LocalTransformersManifest:
     model_id: str
     model_version: str
     architecture: str
+    max_context_tokens: int
     tokenizer_id: str
     tokenizer_version: str
     tokenizer_vocab_size: int
@@ -144,6 +145,13 @@ class LocalTransformersManifest:
         model_id = _required_text(body.get("model_id"), "model_id", 256)
         model_version = _required_text(body.get("model_version"), "model_version", 128)
         architecture = _required_text(body.get("architecture"), "architecture", 256)
+        max_context_tokens = body.get("max_context_tokens")
+        if (
+            isinstance(max_context_tokens, bool)
+            or not isinstance(max_context_tokens, int)
+            or max_context_tokens <= 0
+        ):
+            raise TransformersBackendError("max_context_tokens must be a positive integer")
         tokenizer_id = _required_text(body.get("tokenizer_id"), "tokenizer_id", 256)
         tokenizer_version = _required_text(body.get("tokenizer_version"), "tokenizer_version", 128)
         vocab_size = body.get("tokenizer_vocab_size")
@@ -251,6 +259,7 @@ class LocalTransformersManifest:
             model_id=model_id,
             model_version=model_version,
             architecture=architecture,
+            max_context_tokens=max_context_tokens,
             tokenizer_id=tokenizer_id,
             tokenizer_version=tokenizer_version,
             tokenizer_vocab_size=vocab_size,
@@ -289,6 +298,7 @@ class LocalTransformersManifest:
             contract.model_id,
             contract.model_version,
             contract.architecture,
+            contract.max_context_tokens,
             contract.tokenizer_id,
             contract.tokenizer_version,
             contract.tokenizer_artifact_sha256.lower(),
@@ -298,6 +308,7 @@ class LocalTransformersManifest:
             self.model_id,
             self.model_version,
             self.architecture,
+            self.max_context_tokens,
             self.tokenizer_id,
             self.tokenizer_version,
             self.tokenizer_artifact_sha256,
@@ -318,6 +329,7 @@ def write_local_transformers_manifest(
     model_id: str,
     model_version: str,
     architecture: str,
+    max_context_tokens: int,
     tokenizer_id: str,
     tokenizer_version: str,
     tokenizer_vocab_size: int,
@@ -337,6 +349,8 @@ def write_local_transformers_manifest(
         raise TransformersBackendError("Model artifact path must be a directory")
     if isinstance(tokenizer_vocab_size, bool) or not isinstance(tokenizer_vocab_size, int) or tokenizer_vocab_size <= 0:
         raise ValueError("tokenizer_vocab_size must be a positive integer")
+    if isinstance(max_context_tokens, bool) or not isinstance(max_context_tokens, int) or max_context_tokens <= 0:
+        raise ValueError("max_context_tokens must be a positive integer")
     clean_model_names = sorted(set(_required_text(item, "model file", 4096) for item in model_files))
     clean_tokenizer_names = sorted(set(_required_text(item, "tokenizer file", 4096) for item in tokenizer_files))
     if not clean_model_names or not clean_tokenizer_names:
@@ -358,6 +372,7 @@ def write_local_transformers_manifest(
         "model_id": _required_text(model_id, "model_id", 256),
         "model_version": _required_text(model_version, "model_version", 128),
         "architecture": _required_text(architecture, "architecture", 256),
+        "max_context_tokens": max_context_tokens,
         "tokenizer_id": _required_text(tokenizer_id, "tokenizer_id", 256),
         "tokenizer_version": _required_text(tokenizer_version, "tokenizer_version", 128),
         "tokenizer_vocab_size": tokenizer_vocab_size,
