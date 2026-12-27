@@ -258,8 +258,6 @@ class ExecutionContext:
                 raise ExecutionBudgetExceeded("Maximum started node count exceeded")
             assert self.budget_state is not None
             self.budget_state.consume_node()
-        if self.calls >= self.budget.max_calls:
-            raise ExecutionBudgetExceeded("Maximum executor call count exceeded")
         elapsed_ms = (time.monotonic() - self.started_at) * 1000.0
         if elapsed_ms > self.budget.max_wall_time_ms:
             raise ExecutionBudgetExceeded("Maximum execution wall time exceeded")
@@ -761,6 +759,8 @@ class ComputeGraphRuntime:
         if isinstance(memory, bool) or not isinstance(memory, int) or memory < 0:
             raise ComputeRuntimeError(f"Invalid estimated_memory_bytes on {node.node_id}")
         context.check(0, starting_node=False)
+        if context.calls >= context.budget.max_calls:
+            raise ExecutionBudgetExceeded("Maximum executor call count exceeded")
         context.reserve(memory)
         assert context.budget_state is not None
         context.budget_state.consume_executor_call()
@@ -954,6 +954,8 @@ class ComputeGraphRuntime:
         if aggregation_id:
             aggregation = self.executors.get(str(aggregation_id))
             context.check(depth + 1, starting_node=False)
+            if context.calls >= context.budget.max_calls:
+                raise ExecutionBudgetExceeded("Maximum executor call count exceeded")
             resources = dict(node.spec.get("resources", {}))
             memory = resources.get("estimated_memory_bytes", 0)
             if isinstance(memory, bool) or not isinstance(memory, int) or memory < 0:
