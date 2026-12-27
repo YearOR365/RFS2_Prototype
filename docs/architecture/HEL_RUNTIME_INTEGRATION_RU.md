@@ -17,6 +17,10 @@ Each TensorBinding maps one model parameter name to one Family Graph data node a
 
 The generic adapter is an integration boundary for trusted model backends. A concrete local-only Hugging Face causal-LM backend is now provided as an optional deployment integration, but the selected model weights/tokenizer files are supplied by the deployment and are not embedded in RFS2. Other architectures, optimized prefill/decode, custom attention/rotary kernels and accelerators remain application integrations.
 
+## 1.2 Runtime checkpoint durability
+
+HELRuntime stages seven catalog files in a new checkpoint directory, fsyncs each file, verifies SHA-256 digests and atomically publishes the new runtime_state.json manifest. Restore checks schema, hashes, directory confinement and rejects symlinks before loading any catalog. The previous committed snapshot remains as a recovery fallback. Garbage collection of older snapshots is allowed only after snapshot-directory and manifest-directory durability is confirmed (including the supported Windows write-through rename path). When the filesystem cannot confirm directory-entry durability, cleanup is deferred and older checkpoints are retained. The runtime fails closed after a checkpoint error and does not overwrite the last committed pointer on close.
+
 Example shape of a backend:
 
 ~~~python
