@@ -282,9 +282,9 @@ def _resolve_runtime_state_source(state_dir: Path) -> tuple[Path, dict[str, Any]
 
 def _validated_current_manifest_bytes(
     path: Path,
-    expected_checkpoint_id: str | None,
+    expected_manifest: Mapping[str, Any] | None,
 ) -> bytes | None:
-    if expected_checkpoint_id is None or path.is_symlink() or not path.is_file():
+    if not isinstance(expected_manifest, Mapping) or path.is_symlink() or not path.is_file():
         return None
     if path.stat().st_size > _RUNTIME_STATE_MAX_MANIFEST_BYTES:
         return None
@@ -297,7 +297,7 @@ def _validated_current_manifest_bytes(
         digest = envelope.get("sha256")
         if not isinstance(body, Mapping) or not isinstance(digest, str):
             return None
-        if body.get("checkpoint_id") != expected_checkpoint_id:
+        if dict(body) != dict(expected_manifest):
             return None
         if hashlib.sha256(_canonical_runtime_json(dict(body))).hexdigest() != digest:
             return None
@@ -827,9 +827,12 @@ class HELRuntime:
             previous_manifest_result = None
             previous_manifest_bytes = _validated_current_manifest_bytes(
                 primary_manifest_path,
-                previous_checkpoint_id,
+                self._loaded_checkpoint if isinstance(self._loaded_checkpoint, Mapping) else None,
             )
-            previous_manifest_durable = previous_checkpoint_id is None
+            previous_manifest_durable = (
+                previous_checkpoint_id is None
+                and not primary_manifest_path.exists()
+            )
             if previous_manifest_bytes is not None:
                 previous_manifest_result = _atomic_runtime_write(
                     previous_manifest_path,
