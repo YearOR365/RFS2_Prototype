@@ -185,6 +185,7 @@ class ExecutionBudgetState:
                 "persistent_memory_reservation_count": len(self.persistent_memory_reservations),
                 "peak_reserved_memory_bytes": self.peak_reserved_memory_bytes,
                 "elapsed_ms": max(0.0, (time.monotonic() - self.started_at) * 1000.0),
+                "max_parallelism": self.budget.max_parallelism,
             }
 
 @dataclass(frozen=True)
@@ -365,6 +366,7 @@ class ExecutionContext:
         """Return a stable node-grouped trace independent of thread completion order."""
         with self._lock:
             events = list(self.trace)
+
         def sort_key(event: ExecutionTraceEvent) -> tuple[int, str, int]:
             if event.event_type == "request_started":
                 phase = 0
@@ -529,7 +531,7 @@ class ExecutorRegistry:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._executors: dict[str, ExecutorCallable] = {}
-        self._execution_slots: dict[str, threading.BoundedSemaphore] = {}
+        self._execution_slots: dict[str, Any] = {}
 
     def register(
         self,
@@ -554,7 +556,11 @@ class ExecutorRegistry:
                     f"Executor identity is immutable and already registered: {executor_id}"
                 )
             self._executors[executor_id] = handler
-            self._execution_slots[executor_id] = threading.BoundedSemaphore(max_concurrency)
+            self._execution_slots[executor_id] = (
+                threading.RLock()
+                if max_concurrency == 1
+                else threading.BoundedSemaphore(max_concurrency)
+            )
 
     def invoke(self, executor_id: str, request: ComputeRequest) -> Any:
         with self._lock:
@@ -596,7 +602,7 @@ class DataProviderRegistry:
             tuple[
                 DataReaderCallable,
                 DataWriterCallable | None,
-                threading.BoundedSemaphore,
+                Any,
             ],
         ] = {}
 
@@ -625,7 +631,11 @@ class DataProviderRegistry:
             self._providers[provider_id] = (
                 reader,
                 writer,
-                threading.BoundedSemaphore(max_concurrency),
+                (
+                    threading.RLock()
+                    if max_concurrency == 1
+                    else threading.BoundedSemaphore(max_concurrency)
+                ),
             )
 
     @staticmethod
@@ -634,7 +644,7 @@ class DataProviderRegistry:
         callback: Callable[..., Any],
         args: tuple[Any, ...],
         context: ExecutionContext | None,
-        slots: threading.BoundedSemaphore,
+        slots: Any,
     ) -> Any:
         while not slots.acquire(timeout=0.05):
             if context is not None:
@@ -900,17 +910,21 @@ class ComputeGraphRuntime:
         """Collect all data nodes a branch may write, including routed experts."""
         pending = [entry_node_id]
         visited: set[str] = set()
-        targets: set[str] = set()
+        targets: set[tuple[str, str, str, str]] = set()
         traversal_edges = set(CONTROL_EDGE_TYPES) | {"ROUTES_TO"}
         while pending:
             node_id = pending.pop()
             if node_id in visited:
                 continue
             visited.add(node_id)
-            targets.update(
-                edge.target
-                for edge in graph.edges_from(node_id, {"WRITES", "PRODUCES"})
-            )
+            for edge in graph.edges_from(node_id, {"WRITES", "PRODUCES"}):
+                spec = graph.nodes[edge.target].spec
+                targets.add((
+                    str(spec["provider"]),
+                    str(spec["uri"]),
+                    str(spec["key"]),
+                    str(spec["version"]),
+                ))
             pending.extend(
                 edge.target
                 for edge in graph.edges_from(node_id, traversal_edges)
@@ -939,7 +953,11 @@ class ComputeGraphRuntime:
         if not ordered_children:
             return {}
 
-        conflict_pair: tuple[str, str, str] | None = None
+        conflict_pair: tuple[
+            str,
+            str,
+            tuple[str, str, str, str],
+        ] | None = None
         if len(ordered_children) > 1 and context.budget.max_parallelism > 1:
             writes_by_child = {
                 child_id: self._branch_write_targets(graph, child_id)
@@ -969,7 +987,9 @@ class ComputeGraphRuntime:
                         "reason": "overlapping_branch_writes",
                         "left_branch": conflict_pair[0],
                         "right_branch": conflict_pair[1],
-                        "data_node_id": conflict_pair[2],
+                        "provider": conflict_pair[2][0],
+                        "key": conflict_pair[2][2],
+                        "version": conflict_pair[2][3],
                     },
                 )
             results: dict[str, Any] = {}
@@ -981,7 +1001,7 @@ class ComputeGraphRuntime:
             return results
 
         context.record_event(
-            "parallel_group_started",
+            "parallel_group_scheduled",
             node_id=parent_node_id,
             depth=depth,
             details={
@@ -1005,23 +1025,37 @@ class ComputeGraphRuntime:
                 assert context._parallel_slots is not None
                 context._parallel_slots.release()
 
-        for child_id in ordered_children:
-            if context.failure is not None:
-                break
-            context.check(depth, starting_node=False)
-            semaphore = context._parallel_slots
-            assert semaphore is not None
-            if semaphore.acquire(blocking=False):
-                worker = threading.Thread(
-                    target=run_worker,
-                    args=(child_id,),
-                    name="rfs2-compute-worker",
-                    daemon=False,
-                )
-                try:
-                    worker.start()
-                except BaseException:
-                    semaphore.release()
+        try:
+            for child_id in ordered_children:
+                if context.failure is not None:
+                    break
+                context.check(depth, starting_node=False)
+                semaphore = context._parallel_slots
+                assert semaphore is not None
+                if semaphore.acquire(blocking=False):
+                    worker = threading.Thread(
+                        target=run_worker,
+                        args=(child_id,),
+                        name="rfs2-compute-worker",
+                        daemon=False,
+                    )
+                    try:
+                        worker.start()
+                    except BaseException:
+                        semaphore.release()
+                        try:
+                            value = self._run_node(
+                                graph, child_id, inputs, context, routing_request,
+                                depth=depth + 1,
+                            )
+                            with context._lock:
+                                results[child_id] = value
+                        except BaseException as exc:
+                            context.fail(exc)
+                            break
+                    else:
+                        worker_threads.append(worker)
+                else:
                     try:
                         value = self._run_node(
                             graph, child_id, inputs, context, routing_request,
@@ -1032,24 +1066,13 @@ class ComputeGraphRuntime:
                     except BaseException as exc:
                         context.fail(exc)
                         break
-                else:
-                    worker_threads.append(worker)
-            else:
-                try:
-                    value = self._run_node(
-                        graph, child_id, inputs, context, routing_request,
-                        depth=depth + 1,
-                    )
-                    with context._lock:
-                        results[child_id] = value
-                except BaseException as exc:
-                    context.fail(exc)
-                    break
-
-        # Never return while a worker can still mutate request state. Python
-        # callbacks must poll ExecutionContext.check_deadline() to stop promptly.
-        for worker in worker_threads:
-            worker.join()
+        except BaseException as exc:
+            context.fail(exc)
+        finally:
+            # Never return while a worker can still mutate request state.
+            # Callbacks must poll ExecutionContext.check_deadline() to stop promptly.
+            for worker in worker_threads:
+                worker.join()
 
         failure = context.failure
         if failure is not None:
