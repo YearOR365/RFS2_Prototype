@@ -72,6 +72,7 @@ class ExecutionBudgetState:
         self.trace_events = 0
         self.reserved_memory_bytes = 0
         self.peak_reserved_memory_bytes = 0
+        self.persistent_memory_reservations: dict[str, int] = {}
 
     def _consume(self, attribute: str, amount: int, limit: int, label: str) -> int:
         if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
@@ -130,6 +131,33 @@ class ExecutionBudgetState:
             self.peak_reserved_memory_bytes = max(self.peak_reserved_memory_bytes, projected)
             return projected
 
+    def reserve_persistent(self, key: str, amount: int, limit: int) -> bool:
+        if not isinstance(key, str) or not key.strip():
+            raise ComputeRuntimeError("Persistent memory reservation key must be non-empty")
+        if isinstance(amount, bool) or not isinstance(amount, int) or amount < 0:
+            raise ComputeRuntimeError("Persistent memory estimate must be a non-negative integer")
+        if amount == 0:
+            return False
+        with self._lock:
+            previous = self.persistent_memory_reservations.get(key)
+            if previous is not None:
+                if previous != amount:
+                    raise ComputeRuntimeError(
+                        f"Persistent memory estimate changed within request for {key}"
+                    )
+                return False
+            projected = self.reserved_memory_bytes + amount
+            effective_limit = min(limit, self.budget.max_estimated_memory_bytes)
+            if projected > effective_limit:
+                raise ExecutionBudgetExceeded(
+                    f"Persistent resident-memory budget exceeded: {projected} > "
+                    f"{effective_limit} bytes"
+                )
+            self.persistent_memory_reservations[key] = amount
+            self.reserved_memory_bytes = projected
+            self.peak_reserved_memory_bytes = max(self.peak_reserved_memory_bytes, projected)
+            return True
+
     def release(self, amount: int) -> None:
         if isinstance(amount, bool) or not isinstance(amount, int) or amount < 0:
             raise ComputeRuntimeError("Released memory estimate must be a non-negative integer")
@@ -151,6 +179,8 @@ class ExecutionBudgetState:
                 "router_candidates": self.router_candidates,
                 "trace_events": self.trace_events,
                 "reserved_memory_bytes": self.reserved_memory_bytes,
+                "persistent_memory_bytes": sum(self.persistent_memory_reservations.values()),
+                "persistent_memory_reservation_count": len(self.persistent_memory_reservations),
                 "peak_reserved_memory_bytes": self.peak_reserved_memory_bytes,
                 "elapsed_ms": max(0.0, (time.monotonic() - self.started_at) * 1000.0),
             }
@@ -319,6 +349,16 @@ class ExecutionContext:
     def release_external_memory(self, amount: int) -> None:
         assert self.budget_state is not None
         self.budget_state.release(amount)
+
+    def reserve_persistent_memory(self, key: str, amount: int) -> None:
+        """Charge resident executor/model weights once for this whole request."""
+        self.check_deadline()
+        assert self.budget_state is not None
+        self.budget_state.reserve_persistent(
+            key,
+            amount,
+            self.budget.max_estimated_memory_bytes,
+        )
 
     def reserve(self, amount: int) -> None:
         assert self.budget_state is not None
@@ -815,9 +855,18 @@ class ComputeGraphRuntime:
         memory = resources.get("estimated_memory_bytes", 0)
         if isinstance(memory, bool) or not isinstance(memory, int) or memory < 0:
             raise ComputeRuntimeError(f"Invalid estimated_memory_bytes on {node.node_id}")
+        resident_memory = resources.get("resident_memory_bytes", 0)
+        if (
+            isinstance(resident_memory, bool)
+            or not isinstance(resident_memory, int)
+            or resident_memory < 0
+        ):
+            raise ComputeRuntimeError(f"Invalid resident_memory_bytes on {node.node_id}")
         context.check(0, starting_node=False)
         if context.calls >= context.budget.max_calls:
             raise ExecutionBudgetExceeded("Maximum executor call count exceeded")
+        if resident_memory:
+            context.reserve_persistent_memory(f"executor:{executor_id}", resident_memory)
         context.reserve(memory)
         try:
             assert context.budget_state is not None
