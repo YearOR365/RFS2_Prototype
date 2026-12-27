@@ -914,34 +914,42 @@ class ComputeGraphRuntime:
             },
         )
 
-    def _branch_write_targets(
+    def _branch_resource_accesses(
         self,
         graph: FamilyGraph,
         entry_node_id: str,
-    ) -> frozenset[str]:
-        """Collect all data nodes a branch may write, including routed experts."""
+    ) -> tuple[
+        frozenset[tuple[str, str, str, str]],
+        frozenset[tuple[str, str, str, str]],
+    ]:
+        """Collect declared read/write resources, including reachable routed experts."""
         pending = [entry_node_id]
         visited: set[str] = set()
-        targets: set[tuple[str, str, str, str]] = set()
+        reads: set[tuple[str, str, str, str]] = set()
+        writes: set[tuple[str, str, str, str]] = set()
         traversal_edges = set(CONTROL_EDGE_TYPES) | {"ROUTES_TO"}
         while pending:
             node_id = pending.pop()
             if node_id in visited:
                 continue
             visited.add(node_id)
-            for edge in graph.edges_from(node_id, {"WRITES", "PRODUCES"}):
+            for edge in graph.edges_from(node_id, {"READS", "WRITES", "PRODUCES"}):
                 spec = graph.nodes[edge.target].spec
-                targets.add((
+                resource = (
                     str(spec["provider"]),
                     str(spec["uri"]),
                     str(spec["key"]),
                     str(spec["version"]),
-                ))
+                )
+                if edge.edge_type == "READS":
+                    reads.add(resource)
+                else:
+                    writes.add(resource)
             pending.extend(
                 edge.target
                 for edge in graph.edges_from(node_id, traversal_edges)
             )
-        return frozenset(targets)
+        return frozenset(reads), frozenset(writes)
 
     def _run_children(
         self,
@@ -969,17 +977,38 @@ class ComputeGraphRuntime:
             str,
             str,
             tuple[str, str, str, str],
+            str,
         ] | None = None
         if len(ordered_children) > 1 and context.budget.max_parallelism > 1:
-            writes_by_child = {
-                child_id: self._branch_write_targets(graph, child_id)
+            accesses_by_child = {
+                child_id: self._branch_resource_accesses(graph, child_id)
                 for child_id in ordered_children
             }
             for index, left_id in enumerate(ordered_children):
+                left_reads, left_writes = accesses_by_child[left_id]
                 for right_id in ordered_children[index + 1:]:
-                    overlap = writes_by_child[left_id] & writes_by_child[right_id]
-                    if overlap:
-                        conflict_pair = (left_id, right_id, sorted(overlap)[0])
+                    right_reads, right_writes = accesses_by_child[right_id]
+                    write_write = left_writes & right_writes
+                    left_write_right_read = left_writes & right_reads
+                    right_write_left_read = right_writes & left_reads
+                    conflicts = [
+                        (resource, "write_write")
+                        for resource in write_write
+                    ] + [
+                        (resource, "write_read")
+                        for resource in left_write_right_read | right_write_left_read
+                    ]
+                    if conflicts:
+                        resource, access_conflict = sorted(
+                            conflicts,
+                            key=lambda item: (item[0], item[1]),
+                        )[0]
+                        conflict_pair = (
+                            left_id,
+                            right_id,
+                            resource,
+                            access_conflict,
+                        )
                         break
                 if conflict_pair is not None:
                     break
@@ -996,7 +1025,8 @@ class ComputeGraphRuntime:
                     node_id=parent_node_id,
                     depth=depth,
                     details={
-                        "reason": "overlapping_branch_writes",
+                        "reason": "declared_resource_access_conflict",
+                        "access_conflict": conflict_pair[3],
                         "left_branch": conflict_pair[0],
                         "right_branch": conflict_pair[1],
                         "provider": conflict_pair[2][0],

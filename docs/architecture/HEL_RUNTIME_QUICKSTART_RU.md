@@ -646,7 +646,7 @@ response = runtime.handle(
 runtime.save_persistent_state()
 ~~~
 
-`max_parallelism` bounds concurrent independent control branches and selected MoE experts within one graph request. The default is 4; set it to 1 to force sequential execution. Branches whose reachable `WRITES/PRODUCES` edges target the same physical resource are automatically run sequentially. Shared upstream graph nodes are executed once per request.
+`max_parallelism` bounds concurrent independent control branches and selected MoE experts within one graph request. The default is 4; set it to 1 to force sequential execution. Before forking, the scheduler compares reachable `READS/WRITES/PRODUCES` references across sibling branches: declared write↔write and write↔read conflicts on the same `provider + uri + key + version` resource force stable sequential execution, while read↔read remains parallel. Shared upstream graph nodes are executed once per request. Resource aliases and side effects not declared in graph edges remain the provider/application's responsibility.
 
 Registered executor and custom provider callbacks are serialized by default (`max_concurrency=1`). Raise `max_concurrency` when calling `runtime.register_executor(...)` or `runtime.register_data_provider(...)` only if that specific callback is safe for concurrent calls. A running Python callback cannot be forcibly interrupted: handlers should periodically call `ExecutionContext.check_deadline()` so cancellation and request deadlines are observed; the runtime waits for worker branches to unwind before returning.
 
