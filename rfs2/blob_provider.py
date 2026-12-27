@@ -69,15 +69,31 @@ class BlobView:
             stream.seek(self.offset)
             remaining = self.length
             while remaining:
+                requested = min(block_size, remaining)
                 if self.context is not None:
                     self.context.before_data_block_read()
-                block = stream.read(min(block_size, remaining))
+                    self.context.reserve_external_memory(requested)
+                try:
+                    block = stream.read(requested)
+                except Exception:
+                    if self.context is not None:
+                        self.context.release_external_memory(requested)
+                    raise
                 if not block:
+                    if self.context is not None:
+                        self.context.release_external_memory(requested)
                     raise BlobProviderError(f"Unexpected EOF while reading blob: {self.path.name}")
-                digest.update(block)
-                total += len(block)
-                remaining -= len(block)
-                yield block
+                actual_size = len(block)
+                if self.context is not None and actual_size < requested:
+                    self.context.release_external_memory(requested - actual_size)
+                try:
+                    digest.update(block)
+                    total += actual_size
+                    remaining -= actual_size
+                    yield block
+                finally:
+                    if self.context is not None:
+                        self.context.release_external_memory(actual_size)
         if total != self.length:
             raise BlobProviderError("Blob byte count mismatch")
         if self.expected_sha256 and digest.hexdigest() != self.expected_sha256:
