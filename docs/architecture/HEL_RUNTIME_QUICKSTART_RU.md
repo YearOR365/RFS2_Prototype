@@ -15,7 +15,7 @@ runtime = HELRuntime(
 )
 ~~~
 
-`archive_roots` и `graph_roots` обязательны. Archive/blob providers не читают произвольные локальные пути из графа: путь должен находиться внутри настроенного allowlist-каталога. `blob_roots` включает provider `blob` для token/context/artifact/KV/state объектов. `state_dir` восстанавливает и сохраняет agent catalog, долговременную memory и context index.
+`archive_roots` и `graph_roots` обязательны. Archive/blob providers не читают произвольные локальные пути из графа: путь должен находиться внутри настроенного allowlist-каталога. `blob_roots` включает provider `blob` для token/context/artifact/KV/state объектов. `state_dir` атомарно сохраняет и восстанавливает agent catalog, FamilyGraph revisions, долговременную memory, context index, KV-cache snapshot metadata и serving generations. Сами бинарные KV-cache payloads остаются внешними blob-объектами по data_ref.
 
 ## 2. Регистрация tokenizer и привязка модели
 Перед первым bind_model зарегистрируйте все image/audio/video/document handlers, которые будут нужны моделям. После успешного bind modality adapter registry замораживается: нельзя незаметно заменить обработчик под уже закреплённым model contract. Идентификаторы адаптеров должны включать версию, например vision-preprocessor-v1.
@@ -46,13 +46,19 @@ class HelTokenizer:
         # Return decoded text.
         ...
 
-runtime.register_tokenizer("hel-bpe", "v1", HelTokenizer(), vocab_size=16000)
+runtime.register_tokenizer(
+    "hel-bpe",
+    "v1",
+    HelTokenizer(),
+    vocab_size=16000,
+    artifact_sha256="<sha256-of-exact-tokenizer-vocabulary-and-merges>",
+)
 ~~~
 
 Модельный контракт закрепляет architecture, tokenizer, modality, context window и точные tensor bindings:
 
 ~~~python
-from hel import ModelContract, TensorBinding
+from hel import KVCacheCompatibility, ModelContract, TensorBinding
 
 contract = ModelContract(
     model_id="hel-base",
@@ -61,7 +67,7 @@ contract = ModelContract(
     tokenizer_id="hel-bpe",
     tokenizer_version="v1",
     tokenizer_artifact_sha256="<sha256-of-exact-tokenizer-vocabulary-and-merges>",
-    tokenizer_vocab_size=32000,
+    tokenizer_vocab_size=16000,
     input_modalities=frozenset({"text"}),
     output_modalities=frozenset({"text"}),
     max_context_tokens=8192,
@@ -75,26 +81,39 @@ contract = ModelContract(
         ),
         # Bind every other required model parameter explicitly.
     ),
+    kv_cache_compatibility=kv_cache_compatibility,
 )
 ~~~
 
-Для модели с KV-cache добавьте `kv_cache_compatibility=KVCacheCompatibility(...)` в `ModelContract`. Этот объект закрепляет модель/tokenizer, KV head layout, dtype, attention layout, RoPE config hash и adapter-set hash.
+Для модели с KV-cache создайте точный compatibility contract до ModelContract. Все SHA-256 должны относиться к реальным артефактам/конфигурациям, а tokenizer fields должны совпадать с уже зарегистрированным tokenizer:
+
+~~~python
+kv_cache_compatibility = KVCacheCompatibility(
+    model_id="hel-base",
+    model_version="v1",
+    architecture="custom-transformer",
+    tokenizer_id="hel-bpe",
+    tokenizer_version="v1",
+    tokenizer_artifact_sha256="<sha256-of-exact-tokenizer-vocabulary-and-merges>",
+    tokenizer_vocab_size=16000,
+    layer_count=32,
+    num_kv_heads=8,
+    head_dim=128,
+    dtype="F16",
+    rope_scheme="rope",
+    rope_config_sha256="<sha256-of-exact-rope-configuration>",
+    attention_layout="grouped-query",
+    adapter_set_sha256=adapter_set_sha256,
+)
+~~~
+
+Этот объект закрепляет модель/tokenizer, KV head layout, dtype, attention layout, RoPE config hash и adapter-set hash. Передавая его в ModelContract, backend обязан использовать тот же layout/configuration при создании и чтении cache snapshots.
 
 `runtime.bind_model(graph, contract, backend, executor_id=...)` создаёт узел `model_executor`, проверяет dtype/shape всех bindings, добавляет `READS` edges и регистрирует доверенный backend callback.
 
 Backend implements `execute(contract, inputs, tensors, dependencies, context)`. Он получает lazy RFS2 tensor views. Через `context.services` доступны `kv_cache_catalog`, `tokenizer_registry`, `modality_adapter_registry`, `agent_catalog`, `memory_catalog` и `context_catalog`. Backend отвечает за реальные prefill/decode, tokenizer, attention, rotary positions, normalization и CPU/CUDA kernels.
 
-До bind_model зарегистрируйте точную реализацию tokenizer-а под тем же ID/version и artifact digest:
-
-~~~python
-runtime.register_tokenizer(
-    "hel-bpe",
-    "v1",
-    trusted_tokenizer_backend,
-    vocab_size=32000,
-    artifact_sha256="<sha256-of-exact-tokenizer-vocabulary-and-merges>",
-)
-~~~
+Регистрация выше выполняется один раз для неизменяемой пары `tokenizer_id@version`; повторная регистрация под тем же ID/version отклоняется. Укажите один и тот же digest и vocabulary size в TokenizerRegistry, ModelContract и KVCacheCompatibility.
 
 ## 3. Базовый Family Graph и первая опубликованная версия агента
 
@@ -508,7 +527,7 @@ response = runtime.handle(
     )
 )
 
-# Persist long-term agents, memory and context metadata.
+# Persist all durable runtime catalogs; leases remain process-local.
 runtime.save_persistent_state()
 ~~~
 
@@ -522,7 +541,7 @@ KV-cache reuse — отдельный контракт: `KVCacheCompatibility`, 
 runtime.close()
 ~~~
 
-close() прекращает принимать новые запросы, дожидается завершения уже запущенных HELService requests, сохраняет agent/graph/memory/context catalogs в state_dir и затем закрывает archive readers/blob providers. Рабочую память по умолчанию не сериализует; передайте include_working_memory=True только когда это осознанно нужно. Agent catalog, FamilyGraphCatalog, долговременная memory и context metadata восстанавливаются при старте. KVCacheCatalog и HELServingRegistry пока process-local; для multi-process/multi-host deployments требуется внешний durable coordinator, CAS/fencing epochs, lease renewal, crash recovery и persistent object store.
+close() прекращает принимать новые запросы, дожидается завершения уже запущенных HELService requests, сохраняет agent, FamilyGraph, memory, context, KV-cache snapshot и serving-generation catalogs в state_dir и затем закрывает archive readers/blob providers. Рабочую память по умолчанию не сериализует; передайте include_working_memory=True только когда это осознанно нужно. При старте восстанавливаются каталоги и active serving generation. KV-cache payloads остаются внешними объектами, доступными через blob data_ref. Serving/KV request leases процесс-локальны, не сохраняются и не восстанавливаются после перезапуска: старые запросы не продолжаются автоматически. Для multi-process/multi-host deployments по-прежнему требуются внешний durable coordinator, CAS/fencing epochs, cross-host lease renewal, crash recovery и persistent object store.
 
 Этот runtime не поставляет фактические веса модели, tokenizer vocabulary, CUDA kernels, multimodal encoders/decoders, learned MoE gate или готовый trainer. Он задаёт единые контракты хранения, маршрутизации, безопасного исполнения, памяти, кандидатов агентов и serving. Модельный backend, тренировка и evaluation jobs остаются подключаемыми trusted integrations.
 
