@@ -1195,46 +1195,51 @@ class HELRuntime:
     ) -> None:
         with self._deployment_lock:
             self._ensure_open()
+            if replace:
+                raise RuntimeError(
+                    "HELRuntime provider identities are immutable; register a new versioned provider_id instead"
+                )
             self.data_providers.register(
                 provider_id,
                 reader,
                 writer,
-                replace=replace,
+                replace=False,
             )
 
     def runtime_status(self) -> dict[str, Any]:
         """Return a metadata-only inventory of runtime lifecycle and registrations."""
-        self._ensure_open()
-        active_graphs = {}
-        for record in self.family_graph_catalog.list_revisions(status="published"):
-            active_graphs[record.family_id] = {
-                "revision": record.revision,
-                "sha256": record.sha256,
-                "uri": record.uri,
+        with self._deployment_lock:
+            self._ensure_open()
+            active_graphs = {}
+            for record in self.family_graph_catalog.list_revisions(status="published"):
+                active_graphs[record.family_id] = {
+                    "revision": record.revision,
+                    "sha256": record.sha256,
+                    "uri": record.uri,
+                }
+            active_generation = self.serving_registry.active_generation()
+            return {
+                "runtime": "open",
+                "state_dir_configured": self.state_dir is not None,
+                "checkpoint_id": (
+                    self._loaded_checkpoint.get("checkpoint_id")
+                    if isinstance(self._loaded_checkpoint, Mapping)
+                    else None
+                ),
+                "families": active_graphs,
+                "active_serving_generation": (
+                    active_generation.generation_id if active_generation else None
+                ),
+                "agent_counts": {
+                    state: len(self.agent_catalog.list_agents(status=state))
+                    for state in ("candidate", "validated", "published", "deprecated", "rejected")
+                },
+                "data_providers": list(self.data_providers.provider_ids()),
+                "executor_ids": list(self.executors.executor_ids()),
+                "managed_backend_ids": sorted(self._managed_backends),
+                "tokenizers": self.tokenizers.describe(),
+                "modality_adapters": self.modality_adapters.describe(),
             }
-        active_generation = self.serving_registry.active_generation()
-        return {
-            "runtime": "open",
-            "state_dir_configured": self.state_dir is not None,
-            "checkpoint_id": (
-                self._loaded_checkpoint.get("checkpoint_id")
-                if isinstance(self._loaded_checkpoint, Mapping)
-                else None
-            ),
-            "families": active_graphs,
-            "active_serving_generation": (
-                active_generation.generation_id if active_generation else None
-            ),
-            "agent_counts": {
-                state: len(self.agent_catalog.list_agents(status=state))
-                for state in ("candidate", "validated", "published", "deprecated", "rejected")
-            },
-            "data_providers": list(self.data_providers.provider_ids()),
-            "executor_ids": list(self.executors.executor_ids()),
-            "managed_backend_ids": sorted(self._managed_backends),
-            "tokenizers": self.tokenizers.describe(),
-            "modality_adapters": self.modality_adapters.describe(),
-        }
 
     def modality_adapter_manifest(
         self,
