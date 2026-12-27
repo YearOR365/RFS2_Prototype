@@ -353,6 +353,7 @@ class HELDynamicGraph:
                 right_domain_id INTEGER NOT NULL,
                 support_count INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'provisional',
+                promoted_sense_id INTEGER,
                 UNIQUE(surface_domain_id, left_domain_id, right_domain_id),
                 FOREIGN KEY(surface_domain_id) REFERENCES domains(domain_id),
                 FOREIGN KEY(left_domain_id) REFERENCES domains(domain_id),
@@ -469,6 +470,20 @@ class HELDynamicGraph:
         self.connection.execute(
             "INSERT INTO surface_index(language,normalized,surface_domain_id) VALUES(?,?,?)",
             (language, normalized, domain_id),
+        )
+        return domain_id
+
+    def _get_boundary(self, language: str, role: str, epoch: int, *, create: bool = True) -> int | None:
+        row = self.connection.execute(
+            "SELECT domain_id FROM domains WHERE kind='boundary' AND language=? AND label=?",
+            (language, role),
+        ).fetchone()
+        if row is not None:
+            return int(row["domain_id"])
+        if not create:
+            return None
+        domain_id = self._new_domain(
+            "boundary", role, language, status="active", epoch=epoch
         )
         return domain_id
 
@@ -772,8 +787,13 @@ class HELDynamicGraph:
             )
             self._add_edge(context_id, sense_id, "OBSERVES", role="promoted_sense")
         self.connection.execute(
-            "UPDATE sense_candidates SET status='promoted' WHERE candidate_id=?",
-            (candidate_id,),
+            "UPDATE sense_candidates SET status='promoted',promoted_sense_id=? "
+            "WHERE candidate_id=?",
+            (sense_id, candidate_id),
+        )
+        self.connection.execute(
+            "UPDATE domains SET support_count=? WHERE domain_id=?",
+            (int(candidate["support_count"]), sense_id),
         )
         return sense_id
 
@@ -802,20 +822,22 @@ class HELDynamicGraph:
         ).fetchone()
         candidate_id = int(candidate["candidate_id"])
         if candidate["status"] == "promoted":
-            sense = self.connection.execute(
-                "SELECT sense_id FROM senses WHERE surface_domain_id=? AND ordinal=("
-                "SELECT COUNT(*) FROM sense_candidates WHERE surface_domain_id=? "
-                "AND status='promoted' AND candidate_id<=?)",
-                (surface_id, surface_id, candidate_id),
-            ).fetchone()
-            return None if sense is None else int(sense["sense_id"])
+            promoted_id = candidate["promoted_sense_id"]
+            return None if promoted_id is None else int(promoted_id)
 
-        cursor = self.connection.execute(
-            "INSERT OR IGNORE INTO sense_candidate_occurrences(candidate_id,source_id,"
-            "byte_start,context_id,position) VALUES(?,?,?,?,?)",
+        existing_occurrence = self.connection.execute(
+            "SELECT 1 FROM sense_candidate_occurrences "
+            "WHERE candidate_id=? AND source_id=? AND byte_start=?",
+            (candidate_id, source_id, byte_start),
+        ).fetchone()
+        self.connection.execute(
+            "INSERT INTO sense_candidate_occurrences(candidate_id,source_id,byte_start,"
+            "context_id,position) VALUES(?,?,?,?,?) "
+            "ON CONFLICT(candidate_id,source_id,byte_start) DO UPDATE SET "
+            "context_id=excluded.context_id,position=excluded.position",
             (candidate_id, source_id, byte_start, context_id, position),
         )
-        if cursor.rowcount:
+        if existing_occurrence is None:
             self.connection.execute(
                 "UPDATE sense_candidates SET support_count=support_count+1 "
                 "WHERE candidate_id=?",
@@ -857,7 +879,19 @@ class HELDynamicGraph:
         ).fetchall()
 
         if not senses:
-            return surface_id, None, 1.0
+            promoted = self._record_sense_candidate(
+                surface_id,
+                left_id,
+                right_id,
+                source_id,
+                context_id,
+                position,
+                byte_start,
+                epoch,
+            )
+            if promoted is not None:
+                return promoted, promoted, 0.0
+            return surface_id, None, 0.0
 
         scored = [
             (
@@ -933,29 +967,29 @@ class HELDynamicGraph:
         units: Sequence[Unit],
         selected_domains: Sequence[int],
         *,
+        bos_domain_id: int,
+        eos_domain_id: int,
         rate_scale: float = 1.0,
     ) -> None:
-        if len(units) < 2:
+        if not units:
             return
         ids = [unit.domain_id for unit in units]
         length = len(units)
         for index, current_domain in enumerate(selected_domains):
-            left = ids[index - 1] if index > 0 else None
-            right = ids[index + 1] if index + 1 < length else None
+            left = ids[index - 1] if index > 0 else bos_domain_id
+            right = ids[index + 1] if index + 1 < length else eos_domain_id
 
-            if left is not None:
-                self._update_weight(
-                    current_domain, "left", left, 1, rate_scale=rate_scale
-                )
-            if right is not None:
-                self._update_weight(
-                    current_domain, "right", right, 1, rate_scale=rate_scale
-                )
+            self._update_weight(
+                current_domain, "left", left, 1, rate_scale=rate_scale
+            )
+            self._update_weight(
+                current_domain, "right", right, 1, rate_scale=rate_scale
+            )
 
             if self.negative_samples <= 0:
                 continue
             for role, actual in (("left", left), ("right", right)):
-                if actual is None or length < 4:
+                if length < 4:
                     continue
                 selected = 0
                 offset = 2 if role == "left" else -2
@@ -1034,8 +1068,16 @@ class HELDynamicGraph:
                 epoch,
             )
 
+            bos_domain_id = self._get_boundary(language, "BOS", epoch)
+            eos_domain_id = self._get_boundary(language, "EOS", epoch)
+            document_char_cursor = 0
+            document_byte_cursor = 0
+
             for paragraph, paragraph_start, paragraph_end in iter_paragraph_spans(text):
-                prefix_bytes = len(text[:paragraph_start].encode("utf-8"))
+                document_byte_cursor += len(
+                    text[document_char_cursor:paragraph_start].encode("utf-8")
+                )
+                prefix_bytes = document_byte_cursor
                 paragraph_bytes = len(paragraph.encode("utf-8"))
                 paragraph_id = self._create_context(
                     "paragraph",
@@ -1080,16 +1122,30 @@ class HELDynamicGraph:
                     for token in tokens:
                         surface_id = self._get_surface(language, token.normalized, epoch)
                         token_surface_ids.append(surface_id)
-                        byte_start = sentence_start_byte + len(
-                            sentence[:token.char_start].encode("utf-8")
+                        self.connection.execute(
+                            "UPDATE domains SET support_count=support_count+1 WHERE domain_id=?",
+                            (surface_id,),
                         )
-                        byte_end = sentence_start_byte + len(
-                            sentence[:token.char_end].encode("utf-8")
-                        )
-                        token_spans.append((byte_start, byte_end))
+                        token_spans.append((0, 0))
                         base_units.append(
                             Unit(surface_id, surface_id, token.char_start, token.char_end, 0)
                         )
+
+                    token_byte_offsets: dict[int, int] = {}
+                    token_spans = []
+                    local_char_cursor = 0
+                    local_byte_cursor = 0
+                    for token in tokens:
+                        local_byte_cursor += len(
+                            sentence[local_char_cursor:token.char_start].encode("utf-8")
+                        )
+                        byte_start = sentence_start_byte + local_byte_cursor
+                        token_byte_offsets[token.char_start] = local_byte_cursor
+                        local_byte_cursor += len(token.form.encode("utf-8"))
+                        byte_end = sentence_start_byte + local_byte_cursor
+                        token_byte_offsets[token.char_end] = local_byte_cursor
+                        token_spans.append((byte_start, byte_end))
+                        local_char_cursor = token.char_end
 
                     units = self._compose_units(base_units)
                     counters["surface_occurrences"] += len(tokens)
@@ -1113,33 +1169,21 @@ class HELDynamicGraph:
                     selected_domains: list[int] = []
                     unit_byte_ranges: list[tuple[int, int]] = []
                     for position, unit in enumerate(units):
-                        if unit.surface_id is not None:
-                            surface_token = next(
-                                (
-                                    token
-                                    for token, (a, b) in zip(tokens, token_spans)
-                                    if a >= sentence_start_byte
-                                    and b <= sentence_end_byte
-                                    and token.char_start == unit.start
-                                    and token.char_end == unit.end
-                                ),
-                                None,
-                            )
-                            surface_id = unit.surface_id
-                        else:
-                            surface_id = None
+                        surface_id = unit.surface_id
 
-                        left_id = units[position - 1].domain_id if position > 0 else None
+                        left_id = (
+                            units[position - 1].domain_id
+                            if position > 0 else bos_domain_id
+                        )
                         right_id = (
                             units[position + 1].domain_id
-                            if position + 1 < len(units)
-                            else None
+                            if position + 1 < len(units) else eos_domain_id
                         )
-                        unit_start_byte = sentence_start_byte + len(
-                            sentence[:unit.start].encode("utf-8")
-                        )
-                        unit_end_byte = sentence_start_byte + len(
-                            sentence[:unit.end].encode("utf-8")
+                        unit_start_byte = sentence_start_byte + token_byte_offsets[unit.start]
+                        unit_end_byte = sentence_start_byte + token_byte_offsets[unit.end]
+                        self.connection.execute(
+                            "UPDATE domains SET support_count=support_count+1 WHERE domain_id=?",
+                            (unit.domain_id,),
                         )
                         if surface_id is not None:
                             selected_id, sense_id, _ = self._resolve_surface_domain(
@@ -1171,7 +1215,12 @@ class HELDynamicGraph:
                         if selected_id != surface_id and surface_id is not None:
                             self._add_edge(surface_id, selected_id, "HAS_SENSE", role="contextual")
 
-                    self._train_relations(units, selected_domains)
+                    self._train_relations(
+                        units,
+                        selected_domains,
+                        bos_domain_id=bos_domain_id,
+                        eos_domain_id=eos_domain_id,
+                    )
 
                     for position in range(len(units) - 1):
                         self._add_edge(
@@ -1196,8 +1245,8 @@ class HELDynamicGraph:
                         + sentence_bytes
                     )
 
-                self._add_edge(document_id, paragraph_id, "CONTAINS", role="paragraph")
-            self._add_edge(paragraph_id, sentence_id, "CONTAINS", role="sentence") if counters["sentences"] and False else None
+                document_byte_cursor += paragraph_bytes
+                document_char_cursor = paragraph_end
 
             self.connection.execute(
                 "INSERT INTO training_sources(source_id,source_sha256,language,split,last_epoch,"
@@ -1244,6 +1293,8 @@ class HELDynamicGraph:
         for sentence, _, _ in iter_sentence_spans(text):
             tokens = tokenize_surface(sentence)
             surface_ids: list[int | None] = []
+            bos_id = self._get_boundary(language, "BOS", 0, create=False)
+            eos_id = self._get_boundary(language, "EOS", 0, create=False)
             for token in tokens:
                 row = self.connection.execute(
                     "SELECT surface_domain_id FROM surface_index "
@@ -1266,9 +1317,13 @@ class HELDynamicGraph:
 
                 known_total += 1
                 all_surface_ids.add(surface_id)
-                left_id = surface_ids[index - 1] if index > 0 else None
+                bos_id = self._get_boundary(language, "BOS", 0, create=False)
+                eos_id = self._get_boundary(language, "EOS", 0, create=False)
+                left_id = (
+                    surface_ids[index - 1] if index > 0 else bos_id
+                )
                 right_id = (
-                    surface_ids[index + 1] if index + 1 < len(surface_ids) else None
+                    surface_ids[index + 1] if index + 1 < len(surface_ids) else eos_id
                 )
                 selected_id, sense_id, score = self.choose_sense(
                     surface_id, left_id, right_id
