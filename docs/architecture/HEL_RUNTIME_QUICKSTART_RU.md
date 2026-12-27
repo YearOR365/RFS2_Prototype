@@ -156,6 +156,75 @@ graph_base.add_router_node(
 )
 ~~~
 
+
+### Альтернатива: подключение готового локального Transformers checkpoint
+
+Этот путь использует готовые локальные веса в формате safetensors вместо ручного набора TensorBinding для каждого параметра. Он не загружает модель из сети и не исполняет удалённый Python custom code. Нужны зависимости приложения: PyTorch, Transformers, Accelerate и Safetensors. Manifest-файл строится по явному списку файлов: включите config.json, все safetensors shards (и index json для multi-shard модели), а также все файлы токенизатора, которые использует AutoTokenizer.
+
+Пример ниже заменяет вызов runtime.bind_model(...) выше. Выполните его после создания graph_base и до регистрации r0. При этом не добавляйте placeholder data ref weights.embed, если модельные веса используются непосредственно из локального HF каталога, а не как RFS2 tensor refs:
+
+~~~python
+from hel import (
+    LocalTransformersManifest,
+    ModelContract,
+    write_local_transformers_manifest,
+)
+
+model_directory = "D:/HEL/models/hel-base"
+
+write_local_transformers_manifest(
+    model_directory,
+    model_id="hel-base",
+    model_version="v1",
+    architecture="LlamaForCausalLM",  # Must match config.json architectures.
+    tokenizer_id="hel-tokenizer",
+    tokenizer_version="v1",
+    tokenizer_vocab_size=32000,
+    model_files=[
+        "config.json",
+        "model.safetensors",
+    ],
+    tokenizer_files=[
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "special_tokens_map.json",
+    ],
+)
+manifest = LocalTransformersManifest.load(
+    model_directory,
+    allowed_roots=["D:/HEL/models"],
+    max_model_bytes=200 * 1024**3,
+)
+
+local_contract = ModelContract(
+    model_id=manifest.model_id,
+    model_version=manifest.model_version,
+    architecture=manifest.architecture,
+    tokenizer_id=manifest.tokenizer_id,
+    tokenizer_version=manifest.tokenizer_version,
+    tokenizer_artifact_sha256=manifest.tokenizer_artifact_sha256,
+    tokenizer_vocab_size=manifest.tokenizer_vocab_size,
+    input_modalities=frozenset({"text"}),
+    output_modalities=frozenset({"text"}),
+    max_context_tokens=8192,
+    compute_dtype="F32",
+    tensor_bindings=(),
+    metadata={"artifact_manifest_sha256": manifest.manifest_sha256},
+)
+
+runtime.bind_local_transformers_model(
+    graph_base,
+    local_contract,
+    manifest,
+    executor_id="hel.transformers.local.v1",
+    node_id="model.executor.v1",
+    device="cpu",
+    resources={"estimated_memory_bytes": 16 * 1024**3},
+)
+~~~
+
+Укажите точные имена файлов вашей модели; для sharded checkpoint перечислите index и каждый shard. Значение architecture должно присутствовать в config.json["architectures"]. При GPU используйте подходящий CUDA device и dtype, поддерживаемый моделью и hardware. estimated_memory_bytes — объявленная оценка для scheduler, не автоматическое измерение RAM/VRAM. Фактические веса, tokenizer files и зависимости поставляет deployment; в репозитории этих модельных артефактов нет. Если модельные веса должны храниться как RFS2 tensor refs, используйте обычный TensorBinding/provider путь вместо этого прямого локального Transformers loader.
+
 Зарегистрируйте trainer/evaluator и создайте первую версию reasoning-агента из отдельных training и held-out sources:
 
 ~~~python
@@ -178,9 +247,47 @@ runtime.create_agent_candidate(
     sources=training_sources_v1,
     evaluation_sources=held_out_sources_v1,
 )
-runtime.publish_agent_candidate("reasoning", "1")
 runtime.register_executor("hel.reasoning.v1", reasoning_handler)
+runtime.publish_agent_candidate("reasoning", "1")
 ~~~
+
+
+### Streaming compute executor для больших матриц
+
+Для row-block операций над lazy RFS2/RFSRF/Family XOR views зарегистрируйте готовый CPU reference executor. Matrix tensor связывается с operation node через READS, а имя data node закрепляется в config. Task payload содержит vector. Этот пример добавляется до регистрации r0, чтобы опубликованная FamilyGraph revision оставалась неизменяемой:
+
+~~~python
+runtime.register_streaming_linear_executor(
+    "rfs2.linear.cpu.v1",
+    max_block_bytes=4 * 1024 * 1024,
+    max_output_bytes=256 * 1024 * 1024,
+)
+
+graph_base.add_data_ref(
+    "weights.projection",
+    provider="rfs2",
+    uri="models/hel/projection.rfs2",
+    key="model.projection.weight",
+    version="base",
+    data_kind="tensor",
+    dtype="F32",
+    shape=[8192, 4096],
+)
+graph_base.add_compute_node(
+    "operation.projection",
+    node_type="operation",
+    executor_id="rfs2.linear.cpu.v1",
+    config={"matrix_data_node_id": "weights.projection"},
+    resources={
+        "estimated_memory_bytes": 64 * 1024 * 1024,
+        "stream_block_bytes": 4 * 1024 * 1024,
+        "max_output_bytes": 32 * 1024 * 1024,
+    },
+)
+graph_base.add_edge("READS", "operation.projection", "weights.projection")
+~~~
+
+CPU path использует NumPy reference kernel для W @ x. Для BF16/quantized/fused CUDA kernels передайте доверенный accelerator callback в register_streaming_linear_executor; device-resident vector и outputs не преобразуются неявно в NumPy. Request budget считает открытие data refs и каждый физический lazy block, а также router candidates и writes. estimated_memory_bytes — оценка scheduler; аппаратная RAM/VRAM автоматически не измеряется.
 
 Перед созданием дочерней ревизии зарегистрируйте и опубликуйте r0 в FamilyGraphCatalog. После этого опубликованный агент связывается с router-ом в новой ревизии:
 
@@ -528,6 +635,10 @@ runtime.save_persistent_state()
 ~~~
 
 Рабочую память нужно привязать явным `working_memory_ref` и TTL. Долгосрочную память можно пополнять только явными data references через `remember_output_ref`; чаты и ответы не записываются автоматически в веса.
+
+
+Для операций с KV-cache используйте фасады HELRuntime: create_kv_cache_snapshot, acquire_kv_cache_lease, renew_kv_cache_lease, advance_kv_cache_snapshot, release_kv_cache_lease и purge_expired_kv_cache. Создание/advance/expiry purge включаются в единый checkpoint; live leases остаются процесс-локальными. Для memory/context доступны search_memory, delete_memory_record, purge_expired_working_memory, pack_context и compact_context. runtime.runtime_status() возвращает metadata-only inventory runtime, каталогов, executor/provider IDs и активной serving generation.
+
 
 KV-cache reuse — отдельный контракт: `KVCacheCompatibility`, prefix SHA-256, sequence position, owner scope и lease должны совпасть. KV-cache snapshots — самостоятельные versioned data resources; catalog доступен backend-у через request-scoped services.
 
