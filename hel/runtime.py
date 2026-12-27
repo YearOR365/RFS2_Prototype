@@ -861,12 +861,17 @@ class HELRuntime:
             # directory and the manifest directory entry have confirmed fsync.
             # On Windows or filesystems without directory fsync, retaining old
             # checkpoints is safer than risking a dangling last-good manifest.
-            garbage_collection_safe = (
-                staging_directory_durable
-                and checkpoints_directory_fsynced
-                and bool(manifest_result.get("directory_fsynced"))
-                and previous_manifest_durable
+            garbage_collection_checks = {
+                "snapshot_directory_durable": staging_directory_durable,
+                "checkpoint_parent_durable": checkpoints_directory_fsynced,
+                "current_manifest_parent_durable": bool(manifest_result.get("directory_fsynced")),
+                "previous_manifest_durable": previous_manifest_durable,
+            }
+            garbage_collection_blockers = sorted(
+                name for name, confirmed in garbage_collection_checks.items()
+                if not confirmed
             )
+            garbage_collection_safe = not garbage_collection_blockers
             retained = {f"checkpoint-{checkpoint_id}"}
             if (
                 isinstance(previous_checkpoint_id, str)
@@ -906,9 +911,10 @@ class HELRuntime:
                 "files": save_results,
                 "file_sha256": file_hashes,
                 "garbage_collection": (
-                    "completed" if garbage_collection_safe
-                    else "deferred_directory_fsync_unavailable"
+                    "completed" if garbage_collection_safe else "deferred"
                 ),
+                "garbage_collection_checks": garbage_collection_checks,
+                "garbage_collection_blockers": garbage_collection_blockers,
             }
         except Exception:
             if staging_dir.exists():
