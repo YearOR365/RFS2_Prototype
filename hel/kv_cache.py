@@ -214,12 +214,15 @@ class KVCacheCatalog:
             _atomic_json_write(self.catalog_path, self.to_dict())
 
     def save(self, path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
-        if path is not None:
-            self.catalog_path = Path(path).expanduser().resolve()
-        if self.catalog_path is None:
+        destination = (
+            Path(path).expanduser().resolve()
+            if path is not None
+            else self.catalog_path
+        )
+        if destination is None:
             raise KVCacheError("KVCacheCatalog has no catalog_path")
         with self._lock:
-            return _atomic_json_write(self.catalog_path, self.to_dict())
+            return _atomic_json_write(destination, self.to_dict())
 
     def _load_state(self) -> None:
         assert self.catalog_path is not None
