@@ -1650,6 +1650,10 @@ class HELDynamicGraph:
                 "fixed_vocabulary": False,
                 "fixed_context_window": False,
                 "growth_policy": "evidence_gated_recursive_domain_birth",
+                "context_representation": (
+                    "persistent document/paragraph/sentence graph plus dynamic dyadic "
+                    "surface relations at sequence distances 1,2,4,8,..."
+                ),
                 "parameter_definition": (
                     "one trainable scalar per sparse typed domain-role-feature relation"
                 ),
