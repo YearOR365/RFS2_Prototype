@@ -433,11 +433,11 @@ if proposal is not None:
     )
     # Publish only as a separate explicit action after validation.
     if candidate.status == "validated":
-        runtime.publish_agent_candidate(candidate.agent_id, candidate.version)
         runtime.register_executor(
             candidate.executor_id,
             specialist_reasoning_handler,
         )
+        runtime.publish_agent_candidate(candidate.agent_id, candidate.version)
 
         graph_v3 = runtime.extend_graph_with_published_agent(
             graph_v2,
