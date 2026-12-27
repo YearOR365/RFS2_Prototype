@@ -325,13 +325,21 @@ class HELMemoryCatalog:
 
     @classmethod
     def from_dict(cls, envelope: Mapping[str, Any]) -> "HELMemoryCatalog":
+        if not isinstance(envelope, Mapping):
+            raise MemoryCatalogError("Invalid memory catalog envelope")
         body = envelope.get("catalog")
         digest = envelope.get("sha256")
         if not isinstance(body, Mapping) or not isinstance(digest, str):
             raise MemoryCatalogError("Invalid memory catalog envelope")
         if hashlib.sha256(_canonical(dict(body))).hexdigest() != digest:
             raise MemoryCatalogError("Memory catalog SHA-256 mismatch")
-        if body.get("format") != "HEL-MEMORY-CATALOG" or body.get("schema_version") != 1:
+        schema_version = body.get("schema_version")
+        if (
+            body.get("format") != "HEL-MEMORY-CATALOG"
+            or isinstance(schema_version, bool)
+            or not isinstance(schema_version, int)
+            or schema_version != 1
+        ):
             raise MemoryCatalogError("Unsupported memory catalog schema")
         catalog = cls()
         raw_records = body.get("records", [])
