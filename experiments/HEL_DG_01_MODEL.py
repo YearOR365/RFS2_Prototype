@@ -731,16 +731,50 @@ class HELDynamicGraph:
     def _sense_fit(
         self,
         sense_id: int,
-        left_id: int | None,
-        right_id: int | None,
+        context_features: Sequence[tuple[str, int]],
     ) -> float:
         values: list[float] = []
-        for role, feature_id in (("left", left_id), ("right", right_id)):
-            if feature_id is None:
-                continue
+        for role, feature_id in context_features:
             weight = self._feature_weight(sense_id, role, feature_id)
             values.append(-0.25 if weight is None else weight)
         return 0.0 if not values else sum(values) / len(values)
+
+    @staticmethod
+    def _context_features(
+        ids: Sequence[int],
+        index: int,
+        bos_domain_id: int | None,
+        eos_domain_id: int | None,
+    ) -> list[tuple[str, int]]:
+        """Build dyadic context shells: 1, 2, 4, 8... until sentence boundaries.
+
+        The scales are derived from the current sequence length. There is no
+        fixed context window; only existing positions produce context features.
+        """
+        features: list[tuple[str, int]] = []
+        distance = 1
+        length = len(ids)
+        while distance < length:
+            if index - distance >= 0:
+                role = "left" if distance == 1 else f"left@{distance}"
+                features.append((role, int(ids[index - distance])))
+            elif distance == 1 and bos_domain_id is not None:
+                features.append(("left", int(bos_domain_id)))
+
+            if index + distance < length:
+                role = "right" if distance == 1 else f"right@{distance}"
+                features.append((role, int(ids[index + distance])))
+            elif distance == 1 and eos_domain_id is not None:
+                features.append(("right", int(eos_domain_id)))
+
+            distance *= 2
+
+        if length == 1:
+            if bos_domain_id is not None:
+                features.append(("left", int(bos_domain_id)))
+            if eos_domain_id is not None:
+                features.append(("right", int(eos_domain_id)))
+        return features
 
     def _promote_sense_candidate(self, candidate_id: int, epoch: int) -> int:
         candidate = self.connection.execute(
@@ -884,6 +918,7 @@ class HELDynamicGraph:
         surface_id: int,
         left_id: int | None,
         right_id: int | None,
+        context_features: Sequence[tuple[str, int]],
         source_id: str,
         context_id: int,
         position: int,
@@ -912,7 +947,7 @@ class HELDynamicGraph:
 
         scored = [
             (
-                self._sense_fit(int(row["sense_id"]), left_id, right_id),
+                self._sense_fit(int(row["sense_id"]), context_features),
                 int(row["sense_id"]),
             )
             for row in senses
@@ -993,23 +1028,23 @@ class HELDynamicGraph:
         ids = [unit.domain_id for unit in units]
         length = len(units)
         for index, current_domain in enumerate(selected_domains):
-            left = ids[index - 1] if index > 0 else bos_domain_id
-            right = ids[index + 1] if index + 1 < length else eos_domain_id
-
-            self._update_weight(
-                current_domain, "left", left, 1, rate_scale=rate_scale
+            features = self._context_features(
+                ids, index, bos_domain_id, eos_domain_id
             )
-            self._update_weight(
-                current_domain, "right", right, 1, rate_scale=rate_scale
-            )
+            for role, actual in features:
+                self._update_weight(
+                    current_domain, role, actual, 1, rate_scale=rate_scale
+                )
 
-            if self.negative_samples <= 0:
-                continue
-            for role, actual in (("left", left), ("right", right)):
-                if length < 4:
+                if self.negative_samples <= 0 or length < 4:
                     continue
-                selected = 0
-                offset = 2 if role == "left" else -2
+                distance = 1
+                if "@" in role:
+                    try:
+                        distance = int(role.rsplit("@", 1)[1])
+                    except ValueError:
+                        distance = 1
+                offset = distance * 2 if role.startswith("left") else -distance * 2
                 candidate_index = (index + offset) % length
                 candidate = ids[candidate_index]
                 if candidate in {current_domain, actual}:
@@ -1023,9 +1058,6 @@ class HELDynamicGraph:
                         0,
                         rate_scale=rate_scale,
                     )
-                    selected += 1
-                if selected >= self.negative_samples:
-                    break
 
     def _add_context_member(
         self,
@@ -1192,10 +1224,17 @@ class HELDynamicGraph:
                             if position + 1 < len(token_surface_ids) else eos_domain_id
                         )
                         byte_start, byte_end = token_spans[position]
+                        context_features = self._context_features(
+                            token_surface_ids,
+                            position,
+                            bos_domain_id,
+                            eos_domain_id,
+                        )
                         selected_id, sense_id, _ = self._resolve_surface_domain(
                             surface_id,
                             left_id,
                             right_id,
+                            context_features,
                             source_id,
                             sentence_id,
                             position,
@@ -1322,8 +1361,7 @@ class HELDynamicGraph:
     def choose_sense(
         self,
         surface_id: int,
-        left_id: int | None,
-        right_id: int | None,
+        context_features: Sequence[tuple[str, int]],
     ) -> tuple[int, int | None, float]:
         senses = self.connection.execute(
             "SELECT sense_id FROM senses WHERE surface_domain_id=? AND status='active'",
@@ -1333,7 +1371,7 @@ class HELDynamicGraph:
             return surface_id, None, 0.0
         scored = [
             (
-                self._sense_fit(int(row["sense_id"]), left_id, right_id),
+                self._sense_fit(int(row["sense_id"]), context_features),
                 int(row["sense_id"]),
             )
             for row in senses
@@ -1378,14 +1416,14 @@ class HELDynamicGraph:
 
                 known_total += 1
                 all_surface_ids.add(surface_id)
-                left_id = (
-                    surface_ids[index - 1] if index > 0 else bos_id
-                )
-                right_id = (
-                    surface_ids[index + 1] if index + 1 < len(surface_ids) else eos_id
+                context_features = self._context_features(
+                    [item for item in surface_ids if item is not None],
+                    index,
+                    bos_id,
+                    eos_id,
                 )
                 selected_id, sense_id, score = self.choose_sense(
-                    surface_id, left_id, right_id
+                    surface_id, context_features
                 )
                 selected_ids.append(selected_id)
                 all_domain_ids.add(selected_id)
