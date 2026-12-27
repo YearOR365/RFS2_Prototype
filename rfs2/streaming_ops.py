@@ -243,9 +243,12 @@ def stream_linear(
 
     vector_materialized = not hasattr(vector, "nbytes")
     vector_materialization_reservation = columns * 8 if vector_materialized else 0
+    vector_reserved_bytes = 0
+    float_reserved_bytes = 0
     if context is not None and vector_materialized:
         # Reserve before np.asarray() materializes a list/other Python sequence.
         context.reserve_external_memory(vector_materialization_reservation)
+        vector_reserved_bytes = vector_materialization_reservation
     try:
         vector_array = np.asarray(vector)
         if vector_array.ndim != 1 or int(vector_array.shape[0]) != columns:
@@ -256,19 +259,21 @@ def stream_linear(
             raise StreamingOperationError(
                 "CPU streaming vector must use a real numeric dtype"
             )
-        if context is not None and vector_materialized and vector_array.nbytes > vector_materialization_reservation:
-            context.reserve_external_memory(
-                int(vector_array.nbytes) - vector_materialization_reservation
-            )
+        if context is not None and vector_materialized and vector_array.nbytes > vector_reserved_bytes:
+            extra = int(vector_array.nbytes) - vector_reserved_bytes
+            context.reserve_external_memory(extra)
+            vector_reserved_bytes += extra
         needs_float_copy = vector_array.dtype != np.dtype(np.float32)
         if context is not None and needs_float_copy:
-            context.reserve_external_memory(columns * np.dtype(np.float32).itemsize)
+            float_reserved_bytes = columns * np.dtype(np.float32).itemsize
+            context.reserve_external_memory(float_reserved_bytes)
         vector_float = vector_array.astype(np.float32, copy=False)
     except Exception:
-        if context is not None and vector_materialized:
-            # Release the pre-reservation if conversion failed. If the measured
-            # array exceeded it, the extra charge is tracked separately below.
-            context.release_external_memory(vector_materialization_reservation)
+        if context is not None:
+            if float_reserved_bytes:
+                context.release_external_memory(float_reserved_bytes)
+            if vector_reserved_bytes:
+                context.release_external_memory(vector_reserved_bytes)
         raise
 
     output = None
