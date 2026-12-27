@@ -108,8 +108,12 @@ class AllowlistedBlobProvider:
     ) -> None:
         if not roots:
             raise ValueError("At least one allowlisted blob root is required")
-        if max_blob_bytes <= 0 or block_bytes <= 0:
-            raise ValueError("max_blob_bytes and block_bytes must be positive")
+        for value, name in (
+            (max_blob_bytes, "max_blob_bytes"),
+            (block_bytes, "block_bytes"),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError(f"{name} must be a positive integer")
         self.roots = tuple(Path(root).expanduser().resolve() for root in roots)
         self.max_blob_bytes = int(max_blob_bytes)
         self.block_bytes = int(block_bytes)
