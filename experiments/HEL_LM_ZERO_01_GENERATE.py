@@ -1,0 +1,52 @@
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import torch
+from tokenizers import Tokenizer
+
+from .HEL_LM_ZERO_01_MODEL import HELLanguageModel, ModelConfig
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate text with a trained HEL-LM checkpoint.")
+    parser.add_argument("--checkpoint", type=Path, default=Path("outputs/latest.pt"))
+    parser.add_argument("--tokenizer", type=Path, required=True)
+    parser.add_argument("--prompt", required=True)
+    parser.add_argument("--max-new-tokens", type=int, default=100)
+    parser.add_argument("--temperature", type=float, default=0.8)
+    parser.add_argument("--top-k", type=int, default=50)
+    parser.add_argument("--language", choices=("ru", "en", "zh"), default="ru")
+    args = parser.parse_args()
+
+    if not args.checkpoint.exists():
+        raise FileNotFoundError(f"Checkpoint not found: {args.checkpoint}")
+    if not args.tokenizer.exists():
+        raise FileNotFoundError(f"Tokenizer not found: {args.tokenizer}")
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+    config = ModelConfig(**checkpoint["model_config"])
+    model = HELLanguageModel(config)
+    model.load_state_dict(checkpoint["model_state"])
+    model.to(device).eval()
+
+    tokenizer = Tokenizer.from_file(str(args.tokenizer))
+    language_tag = {"ru": "<|ru|>", "en": "<|en|>", "zh": "<|zh|>"}[args.language]
+    prompt_ids = tokenizer.encode(language_tag + args.prompt, add_special_tokens=False).ids
+    input_ids = torch.tensor([prompt_ids], dtype=torch.long, device=device)
+    eos_id = tokenizer.token_to_id("[EOS]")
+
+    output = model.generate(
+        input_ids,
+        max_new_tokens=args.max_new_tokens,
+        temperature=args.temperature,
+        top_k=args.top_k if args.top_k > 0 else None,
+        eos_token_id=eos_id,
+    )
+    print(tokenizer.decode(output[0].tolist(), skip_special_tokens=True))
+
+
+if __name__ == "__main__":
+    main()

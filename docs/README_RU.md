@@ -4,11 +4,24 @@
 - [Карта архитектуры проекта](architecture/PROJECT_ARCHITECTURE_RU.md)
 - [Архитектурная память RFS2/HEL](architecture/RFS2_ARCHITECTURE_MEMORY_RU.md)
 - [Research Vision и roadmap P0–P12](architecture/RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md)
+- [HEL + RFS2 — архитектура когнитивной системы](architecture/HEL_RFS2_COGNITIVE_SYSTEM_VISION_RU.md)
+- [HEL Cognitive Core — архитектура starter](architecture/HEL_COGNITIVE_CORE_STARTER_ARCHITECTURE_RU.md)
+- [HEL Cognitive Core — roadmap](architecture/HEL_COGNITIVE_CORE_STARTER_ROADMAP_RU.md)
+- [HEL Cognitive Core — текущий статус](architecture/HEL_COGNITIVE_CORE_STARTER_STATUS_RU.md)
+- [HEL-LM-Zero — архитектура](architecture/HEL_LM_ZERO_DESIGN_RU.md)
+- [HEL-LM-Zero — импорт и контрольные суммы](architecture/HEL_LM_ZERO_IMPORT_MANIFEST_RU.md)
 
 ## Планирование
 - [Master Roadmap](roadmap/RFS2_MASTER_ROADMAP_RU.md)
 - [План разработки](roadmap/RFS2_DEVELOPMENT_PLAN_RU.md)
 - [Fractal Core — модельные веса и вычисления](roadmap/RFS2_FRACTAL_WEIGHTS_COMPUTE_TRACK_RU.md) — специализированная линия внутри общей RFS2-архитектуры
+
+## Эксперименты и исходники
+- [HEL-LM-Zero 0.1 — инструкции и запуск](../experiments/HEL_LM_ZERO_01_README_RU.md)
+- [HEL-LM-Zero — исходная модель](../experiments/HEL_LM_ZERO_01_MODEL.py)
+- [HEL-LM-Zero — trainer](../experiments/HEL_LM_ZERO_01_TRAIN.py)
+- [HEL-LM-Zero — подготовка корпуса](../experiments/HEL_LM_ZERO_01_PREPARE_DATA.py)
+- Cognitive Core starter source snapshot находится в hel/experimental_core_starter__* и экспортируется через hel.experimental_core_starter.
 
 ## Отчёты
 - [W16.10 reports and audits](reports/w16_10/)

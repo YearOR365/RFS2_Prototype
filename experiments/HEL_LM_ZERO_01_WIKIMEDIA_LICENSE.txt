@@ -1,0 +1,1 @@
+The wikimedia/wikipedia dataset card states that original Wikipedia text is licensed under GNU Free Documentation License (GFDL) and Creative Commons Attribution-ShareAlike 3.0 (CC BY-SA 3.0). Some source texts may have additional or different terms. Preserve source metadata and review the dataset card and license terms before redistribution or commercial use.

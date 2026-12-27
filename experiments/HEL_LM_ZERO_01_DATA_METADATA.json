@@ -1,0 +1,30 @@
+{
+  "format": "HEL-LM-Zero-token-stream-v1",
+  "vocab_size": 16000,
+  "languages": {
+    "ru": {
+      "train": {"documents": 38413, "tokens": 4637892, "file": "train_ru.bin", "dtype": "uint16"},
+      "val": {"documents": 1782, "tokens": 188430, "file": "val_ru.bin", "dtype": "uint16"}
+    },
+    "en": {
+      "train": {"documents": 40324, "tokens": 5161199, "file": "train_en.bin", "dtype": "uint16"},
+      "val": {"documents": 2409, "tokens": 306103, "file": "val_en.bin", "dtype": "uint16"}
+    },
+    "zh": {
+      "train": {"documents": 68078, "tokens": 11561240, "file": "train_zh.bin", "dtype": "uint16"},
+      "val": {"documents": 3323, "tokens": 553478, "file": "val_zh.bin", "dtype": "uint16"}
+    }
+  },
+  "tokenizer": "tokenizer.json",
+  "special_tokens": {
+    "[PAD]": 0,
+    "[UNK]": 1,
+    "[BOS]": 2,
+    "[EOS]": 3,
+    "<|ru|>": 4,
+    "<|en|>": 5,
+    "<|zh|>": 6
+  },
+  "language_tags": {"ru": 4, "en": 5, "zh": 6},
+  "seed": 42
+}
