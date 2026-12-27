@@ -48,7 +48,7 @@ from .tokenizers import TokenizerBackend, TokenizerRegistry
 
 
 _RUNTIME_STATE_FORMAT = "HEL-RUNTIME-CHECKPOINT"
-_RUNTIME_STATE_SCHEMA_VERSION = 1
+_RUNTIME_STATE_SCHEMA_VERSION = 2
 _RUNTIME_STATE_FILES = (
     "agents.json",
     "family_graphs.json",
@@ -133,7 +133,7 @@ def _resolve_runtime_state_source(state_dir: Path) -> tuple[Path, dict[str, Any]
         body.get("format") != _RUNTIME_STATE_FORMAT
         or isinstance(schema_version, bool)
         or not isinstance(schema_version, int)
-        or schema_version != _RUNTIME_STATE_SCHEMA_VERSION
+        or schema_version not in {1, _RUNTIME_STATE_SCHEMA_VERSION}
     ):
         raise RuntimeError("Unsupported HEL runtime state manifest schema")
 
@@ -230,22 +230,30 @@ class HELRuntime:
             expected_weight_keys = {
                 "capability", "quality", "latency", "memory", "cost", "reliability",
             }
-            if not isinstance(raw_weights, Mapping) or set(raw_weights) != expected_weight_keys:
-                raise RuntimeError("HEL runtime checkpoint has invalid MoE route weights")
-            try:
-                restored_weights = RouteWeights(**dict(raw_weights))
-                restored_normalized = restored_weights.normalized()
-            except Exception as exc:
-                raise RuntimeError("HEL runtime checkpoint has invalid MoE route weights") from exc
-            if route_weights is None:
-                route_weights = restored_weights
-            elif any(
-                abs(route_weights.normalized()[key] - restored_normalized[key]) > 1e-12
-                for key in expected_weight_keys
-            ):
-                raise RuntimeError(
-                    "Configured MoE route weights differ from the committed HEL checkpoint"
-                )
+            checkpoint_schema = self._loaded_checkpoint.get("schema_version")
+            if raw_weights is None and checkpoint_schema == 1:
+                # Schema-v1 checkpoints predate route-weight pinning. Keep the
+                # caller's supplied configuration (or deterministic defaults);
+                # retained serving generations still have to pass route-hash
+                # integrity checks before the runtime can start.
+                pass
+            else:
+                if not isinstance(raw_weights, Mapping) or set(raw_weights) != expected_weight_keys:
+                    raise RuntimeError("HEL runtime checkpoint has invalid MoE route weights")
+                try:
+                    restored_weights = RouteWeights(**dict(raw_weights))
+                    restored_normalized = restored_weights.normalized()
+                except Exception as exc:
+                    raise RuntimeError("HEL runtime checkpoint has invalid MoE route weights") from exc
+                if route_weights is None:
+                    route_weights = restored_weights
+                elif any(
+                    abs(route_weights.normalized()[key] - restored_normalized[key]) > 1e-12
+                    for key in expected_weight_keys
+                ):
+                    raise RuntimeError(
+                        "Configured MoE route weights differ from the committed HEL checkpoint"
+                    )
         source_dir = self._state_source_dir
         agents_path = source_dir / "agents.json" if source_dir is not None else None
         memory_path = source_dir / "memory.json" if source_dir is not None else None
