@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import bisect
-import copy
 import hashlib
 import json
 import math
