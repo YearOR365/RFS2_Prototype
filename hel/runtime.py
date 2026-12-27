@@ -3,7 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
+import tempfile
 import threading
+import uuid
+from datetime import datetime, timezone
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
@@ -42,6 +47,128 @@ from .service import HELService, HELServiceResponse
 from .tokenizers import TokenizerBackend, TokenizerRegistry
 
 
+_RUNTIME_STATE_FORMAT = "HEL-RUNTIME-CHECKPOINT"
+_RUNTIME_STATE_SCHEMA_VERSION = 1
+_RUNTIME_STATE_FILES = (
+    "agents.json",
+    "family_graphs.json",
+    "memory.json",
+    "context.json",
+    "improvement.json",
+    "serving_generations.json",
+    "kv_cache.json",
+)
+_RUNTIME_STATE_MAX_MANIFEST_BYTES = 1024 * 1024
+
+
+def _canonical_runtime_json(value: Any) -> bytes:
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+
+
+def _atomic_runtime_write(path: Path, payload: bytes) -> dict[str, Any]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(
+        prefix=path.name + ".", suffix=".tmp", dir=str(path.parent)
+    )
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        try:
+            directory_fd = os.open(str(path.parent), getattr(os, "O_DIRECTORY", 0) | os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError:
+            # Directory fsync is unavailable on some supported filesystems/OSes.
+            pass
+    except Exception:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+    return {
+        "ok": True,
+        "path": str(path),
+        "bytes": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+    }
+
+
+def _resolve_runtime_state_source(state_dir: Path) -> tuple[Path, dict[str, Any] | None]:
+    manifest_path = state_dir / "runtime_state.json"
+    if not manifest_path.is_file():
+        # One-time compatibility path for state directories created before
+        # checkpoint manifests were introduced.
+        return state_dir, None
+    if manifest_path.stat().st_size > _RUNTIME_STATE_MAX_MANIFEST_BYTES:
+        raise RuntimeError("HEL runtime state manifest exceeds 1 MiB")
+    try:
+        envelope = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("HEL runtime state manifest is not valid UTF-8 JSON") from exc
+    if not isinstance(envelope, Mapping):
+        raise RuntimeError("Invalid HEL runtime state manifest envelope")
+    body = envelope.get("manifest")
+    digest = envelope.get("sha256")
+    if not isinstance(body, Mapping) or not isinstance(digest, str):
+        raise RuntimeError("Invalid HEL runtime state manifest envelope")
+    if hashlib.sha256(_canonical_runtime_json(dict(body))).hexdigest() != digest:
+        raise RuntimeError("HEL runtime state manifest SHA-256 mismatch")
+    schema_version = body.get("schema_version")
+    if (
+        body.get("format") != _RUNTIME_STATE_FORMAT
+        or isinstance(schema_version, bool)
+        or not isinstance(schema_version, int)
+        or schema_version != _RUNTIME_STATE_SCHEMA_VERSION
+    ):
+        raise RuntimeError("Unsupported HEL runtime state manifest schema")
+
+    checkpoint_id = body.get("checkpoint_id")
+    if (
+        not isinstance(checkpoint_id, str)
+        or len(checkpoint_id) != 32
+        or any(char not in "0123456789abcdef" for char in checkpoint_id)
+    ):
+        raise RuntimeError("Invalid HEL runtime checkpoint identity")
+    expected_directory = f"checkpoints/checkpoint-{checkpoint_id}"
+    if body.get("directory") != expected_directory:
+        raise RuntimeError("HEL runtime checkpoint directory does not match its identity")
+    source = (state_dir / expected_directory).resolve()
+    try:
+        source.relative_to((state_dir / "checkpoints").resolve())
+    except ValueError as exc:
+        raise RuntimeError("HEL runtime checkpoint path escapes the state directory") from exc
+
+    raw_files = body.get("files")
+    if not isinstance(raw_files, Mapping) or set(raw_files) != set(_RUNTIME_STATE_FILES):
+        raise RuntimeError("HEL runtime checkpoint has an incomplete file manifest")
+    for filename in _RUNTIME_STATE_FILES:
+        expected_sha = raw_files.get(filename)
+        if (
+            not isinstance(expected_sha, str)
+            or len(expected_sha) != 64
+            or any(char not in "0123456789abcdef" for char in expected_sha)
+        ):
+            raise RuntimeError(f"Invalid checkpoint SHA-256 for {filename}")
+        target = (source / filename).resolve()
+        try:
+            target.relative_to(source)
+        except ValueError as exc:
+            raise RuntimeError(f"Checkpoint file escapes snapshot directory: {filename}") from exc
+        if not target.is_file():
+            raise RuntimeError(f"HEL runtime checkpoint is missing {filename}")
+        if hashlib.sha256(target.read_bytes()).hexdigest() != expected_sha:
+            raise RuntimeError(f"HEL runtime checkpoint file SHA-256 mismatch: {filename}")
+    return source, dict(body)
+
+
 class HELRuntime:
     """Owns the shared registries and runtime lifecycle for one HEL process.
 
@@ -73,16 +200,23 @@ class HELRuntime:
         self.state_dir = Path(state_dir).expanduser().resolve() if state_dir is not None else None
         if self.state_dir is not None:
             self.state_dir.mkdir(parents=True, exist_ok=True)
-        agents_path = self.state_dir / "agents.json" if self.state_dir is not None else None
-        memory_path = self.state_dir / "memory.json" if self.state_dir is not None else None
-        context_path = self.state_dir / "context.json" if self.state_dir is not None else None
-        improvement_path = self.state_dir / "improvement.json" if self.state_dir is not None else None
+        self._state_source_dir, self._loaded_checkpoint = (
+            _resolve_runtime_state_source(self.state_dir)
+            if self.state_dir is not None
+            else (None, None)
+        )
+        source_dir = self._state_source_dir
+        agents_path = source_dir / "agents.json" if source_dir is not None else None
+        memory_path = source_dir / "memory.json" if source_dir is not None else None
+        context_path = source_dir / "context.json" if source_dir is not None else None
+        improvement_path = source_dir / "improvement.json" if source_dir is not None else None
+        family_graph_path = source_dir / "family_graphs.json" if source_dir is not None else None
+        kv_cache_path = source_dir / "kv_cache.json" if source_dir is not None else None
+        serving_path = source_dir / "serving_generations.json" if source_dir is not None else None
+
         self.family_graph_catalog = FamilyGraphCatalog(
             self.graph_roots,
-            catalog_path=(
-                self.state_dir / "family_graphs.json"
-                if self.state_dir is not None else None
-            ),
+            catalog_path=family_graph_path if family_graph_path is not None and family_graph_path.is_file() else None,
         )
         self.agent_catalog = (
             AgentCatalog.load(agents_path)
@@ -105,17 +239,17 @@ class HELRuntime:
             else ImprovementPlanner()
         )
         self.kv_cache = KVCacheCatalog(
-            catalog_path=(
-                self.state_dir / "kv_cache.json"
-                if self.state_dir is not None else None
-            )
+            catalog_path=kv_cache_path if kv_cache_path is not None and kv_cache_path.is_file() else None
         )
         self.serving_registry = HELServingRegistry(
-            catalog_path=(
-                self.state_dir / "serving_generations.json"
-                if self.state_dir is not None else None
-            )
+            catalog_path=serving_path if serving_path is not None and serving_path.is_file() else None
         )
+
+        # HELRuntime owns cross-catalog commits. Disable per-file persistence
+        # after loading so a mutation cannot update only one active checkpoint.
+        self.family_graph_catalog.catalog_path = None
+        self.kv_cache.catalog_path = None
+        self.serving_registry.catalog_path = None
 
         self.executors = ExecutorRegistry()
         self.data_providers = DataProviderRegistry()
@@ -183,6 +317,7 @@ class HELRuntime:
         self._active_requests = 0
         self._closing = False
         self._closed = False
+        self._persistence_error: Exception | None = None
 
     def register_graph_revision(
         self,
