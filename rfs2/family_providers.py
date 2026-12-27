@@ -49,7 +49,14 @@ def _accepts_keyword(callable_object: Any, keyword: str) -> bool:
     except (TypeError, ValueError):
         return False
     return any(
-        item.name == keyword or item.kind is inspect.Parameter.VAR_KEYWORD
+        (
+            item.name == keyword
+            and item.kind in {
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+            }
+        )
+        or item.kind is inspect.Parameter.VAR_KEYWORD
         for item in parameters
     )
 
