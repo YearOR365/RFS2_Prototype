@@ -1,8 +1,8 @@
 """HEL serving generations, request pinning, draining and rollback.
 
-This is a process-local coordination primitive. It provides atomic in-process
-activation and leases; durable distributed fencing/CAS is a later deployment
-layer and is deliberately not simulated here.
+Generation metadata can be persisted atomically in a local catalog. Activation
+and request leases are coordinated within one process; distributed fencing/CAS
+and multi-host lease recovery remain deployment-layer responsibilities.
 """
 from __future__ import annotations
 
