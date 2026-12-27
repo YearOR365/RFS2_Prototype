@@ -417,6 +417,8 @@ def _locked_tensor_chunks(
         if reserved:
             context.reserve_external_memory(reservation)
         try:
+            if context is not None:
+                context.before_data_block_read()
             with entry.lock:
                 block = entry.reader.read_chunk(chunk_id)
             if len(block) != int(descriptor["raw_size"]):
@@ -460,12 +462,10 @@ class RFS2TensorView:
         )
         while True:
             if self.context is not None:
-                self.context.before_data_block_read()
+                self.context.check_deadline()
             try:
                 block = next(iterator)
             except StopIteration:
-                if self.context is not None:
-                    self.context.refund_empty_data_block_read()
                 break
             view = memoryview(block)
             for offset in range(0, len(view), max_block_bytes):
