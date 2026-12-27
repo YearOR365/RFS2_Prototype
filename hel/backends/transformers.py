@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
+import tempfile
 import threading
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -166,6 +168,16 @@ class LocalTransformersManifest:
             raise TransformersBackendError("Tokenizer file manifest does not match tokenizer_artifact_sha256")
         if "config.json" not in clean_model_files:
             raise TransformersBackendError("Model manifest must include config.json")
+        config_path = _resolve_manifest_file(directory, "config.json")
+        try:
+            model_config = json.loads(config_path.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise TransformersBackendError("Model config.json is invalid JSON") from exc
+        architectures = model_config.get("architectures") if isinstance(model_config, Mapping) else None
+        if not isinstance(architectures, list) or not architectures or architecture not in architectures:
+            raise TransformersBackendError(
+                "Manifest architecture must exactly match an entry in config.json architectures"
+            )
 
         weight_files = [
             name for name in clean_model_files
@@ -202,8 +214,15 @@ class LocalTransformersManifest:
                 raise TransformersBackendError(
                     "Model manifest omits safetensors shards: " + ", ".join(unpinned_shards[:20])
                 )
-        if not any(name.endswith(".safetensors") for name in clean_model_files):
+        safetensors_files = [
+            name for name in clean_model_files if name.endswith(".safetensors")
+        ]
+        if not safetensors_files:
             raise TransformersBackendError("Safetensors index has no pinned safetensors shard files")
+        if len(safetensors_files) > 1 and not shard_indexes:
+            raise TransformersBackendError(
+                "Multiple safetensors shards require a pinned .safetensors.index.json file"
+            )
 
         total_bytes = 0
         all_files: dict[str, str] = {}
@@ -268,6 +287,92 @@ class LocalTransformersManifest:
             raise TransformersBackendError(
                 "ModelContract metadata.artifact_manifest_sha256 does not match local manifest"
             )
+
+
+def write_local_transformers_manifest(
+    model_directory: str | Path,
+    *,
+    model_id: str,
+    model_version: str,
+    architecture: str,
+    tokenizer_id: str,
+    tokenizer_version: str,
+    tokenizer_vocab_size: int,
+    model_files: Iterable[str],
+    tokenizer_files: Iterable[str],
+    manifest_name: str = _MANIFEST_NAME,
+) -> str:
+    """Create a hash manifest from explicit local file lists.
+
+    File selection is explicit; this helper does not recursively trust or add
+    every file in the directory. The caller should include config.json, all
+    safetensors shards/index files, and the complete tokenizer vocabulary and
+    configuration files needed by AutoTokenizer.
+    """
+    directory = Path(model_directory).expanduser().resolve(strict=True)
+    if not directory.is_dir():
+        raise TransformersBackendError("Model artifact path must be a directory")
+    if isinstance(tokenizer_vocab_size, bool) or not isinstance(tokenizer_vocab_size, int) or tokenizer_vocab_size <= 0:
+        raise ValueError("tokenizer_vocab_size must be a positive integer")
+    clean_model_names = sorted(set(_required_text(item, "model file", 4096) for item in model_files))
+    clean_tokenizer_names = sorted(set(_required_text(item, "tokenizer file", 4096) for item in tokenizer_files))
+    if not clean_model_names or not clean_tokenizer_names:
+        raise TransformersBackendError("Model and tokenizer file selections must be non-empty")
+
+    def build_hashes(names: list[str], label: str) -> dict[str, str]:
+        result: dict[str, str] = {}
+        for name in names:
+            path = _resolve_manifest_file(directory, name)
+            digest, _size = _hash_file(path)
+            result[name] = digest
+        return result
+
+    model_hashes = build_hashes(clean_model_names, "model_files")
+    tokenizer_hashes = build_hashes(clean_tokenizer_names, "tokenizer_files")
+    body = {
+        "format": _MANIFEST_FORMAT,
+        "schema_version": _MANIFEST_SCHEMA_VERSION,
+        "model_id": _required_text(model_id, "model_id", 256),
+        "model_version": _required_text(model_version, "model_version", 128),
+        "architecture": _required_text(architecture, "architecture", 256),
+        "tokenizer_id": _required_text(tokenizer_id, "tokenizer_id", 256),
+        "tokenizer_version": _required_text(tokenizer_version, "tokenizer_version", 128),
+        "tokenizer_vocab_size": tokenizer_vocab_size,
+        "tokenizer_artifact_sha256": tokenizer_files_fingerprint(tokenizer_hashes),
+        "model_files": model_hashes,
+        "tokenizer_files": tokenizer_hashes,
+    }
+    manifest_sha256 = hashlib.sha256(_canonical(body)).hexdigest()
+    envelope = {"manifest": body, "sha256": manifest_sha256}
+    target_candidate = directory / manifest_name
+    if target_candidate.is_symlink():
+        raise TransformersBackendError("Cannot replace a symlinked local model manifest")
+    target = target_candidate.resolve(strict=False)
+    if not _is_relative_to(target, directory):
+        raise TransformersBackendError("Model manifest output path escapes model directory")
+    payload = _canonical(envelope)
+    descriptor, temporary = tempfile.mkstemp(
+        prefix=target.name + ".", suffix=".tmp", dir=str(directory)
+    )
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, target)
+        if os.name != "nt" and hasattr(os, "O_DIRECTORY"):
+            directory_fd = os.open(str(directory), os.O_DIRECTORY | os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+    except Exception:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+    return manifest_sha256
 
 
 def _is_relative_to(path: Path, root: Path) -> bool:
@@ -539,6 +644,11 @@ class TransformersCausalLMBackend:
             raise TransformersBackendError("Invalid temperature, top_p or repetition_penalty")
         for key in ("top_k", "num_beams"):
             result[key] = _positive_int(result[key], key)
+        unknown = set(merged) - allowed
+        if unknown:
+            raise TransformersBackendError(
+                "Unsupported generation settings: " + ", ".join(sorted(unknown))
+            )
         return result
 
     def execute(
@@ -651,12 +761,10 @@ class TransformersCausalLMBackend:
             self._tokenizer = None
             self._torch = None
             self._stopping_criteria_type = None
-        if model is not None and torch is not None:
-            try:
-                model.to("cpu")
-            except Exception:
-                pass
+        if model is not None:
             del model
+        if torch is not None and self.device.startswith("cuda") and torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
 
 def _positive_int(value: Any, name: str) -> int:
@@ -671,4 +779,5 @@ __all__ = [
     "TransformersCausalLMBackend",
     "TransformersTokenizerBackend",
     "tokenizer_files_fingerprint",
+    "write_local_transformers_manifest",
 ]
