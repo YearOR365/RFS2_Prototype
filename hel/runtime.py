@@ -687,6 +687,14 @@ class HELRuntime:
         graph.validate()
         return self.service.route_policy_sha256(graph, route_policy_id)
 
+    def register_serving_candidate(self, **generation_fields: Any) -> Any:
+        """Register a generation through the runtime's atomic checkpoint boundary."""
+        with self._deployment_lock:
+            self._ensure_open()
+            candidate = self.serving_registry.register_candidate(**generation_fields)
+            self._commit_persistent_state()
+            return candidate
+
     def validate_serving_generation(
         self,
         generation_id: str,
@@ -1035,9 +1043,16 @@ class HELRuntime:
                 **controller_options,
             )
         finally:
-            with self._condition:
-                self._active_requests = max(0, self._active_requests - 1)
-                self._condition.notify_all()
+            # Request execution may have created KV snapshots or a failure
+            # signal. Commit before decrementing the active count so close()
+            # cannot finish while the request's checkpoint is still pending.
+            try:
+                with self._deployment_lock:
+                    self._commit_persistent_state()
+            finally:
+                with self._condition:
+                    self._active_requests = max(0, self._active_requests - 1)
+                    self._condition.notify_all()
 
     def provider_inventory(self) -> dict[str, Any]:
         self._ensure_open()
@@ -1055,7 +1070,7 @@ class HELRuntime:
         with self._condition:
             if self._persistence_error is not None:
                 raise RuntimeError(
-                    "HELRuntime is fail-closed after a persistence error; restart from the last committed checkpoint"
+                    "HELRuntime is fail-closed after a persistence error; close it and restart from the last committed checkpoint"
                 ) from self._persistence_error
             if self._closed or self._closing:
                 raise RuntimeError("HELRuntime is closing or closed")
