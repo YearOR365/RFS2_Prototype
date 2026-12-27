@@ -84,7 +84,7 @@ These are the next implementation layers, not evidence that the current contract
 - An actual HEL model adapter for the project's target model/runtime, including tensor binding, prefill/decode, tokenizer and modality handlers.
 - A concrete model-quality critic/evaluator and task-specific held-out datasets; current registries only supply the trusted callback interfaces.
 - Tokenizer-aware token store and source-offset context compaction; the blob provider supplies byte addressing but not semantic token/context policies.
-- KV-cache compatibility rules for model/layer/head/dtype/position/RoPE/mask/adapter state and request-scoped lifetime.
+- Backend integration for real KV tensor payload layout, efficient read/write lifecycle and measured cache resource accounting. Compatibility fingerprints, immutable snapshot metadata, prefix/position checks and process-local leases are already implemented.
 - Learned MoE gating; current routing is deterministic and interpretable.
 - Parallel scheduling and proper concurrent reservation of memory budgets.
 - Distributed catalog CAS/fencing, cross-process locks, multi-host request lease recovery, fencing epochs and crash recovery. Generation pinning, lease renewal, draining and rollback are implemented only within the single HEL process.
