@@ -1,0 +1,29 @@
+{
+  "model": {
+    "architecture": "recursive_variable_domain_semantic_context_graph",
+    "executor": "hel.dynamic_growth.cpu_graph.v2",
+    "fixed_global_width": false,
+    "fixed_layer_count": false,
+    "fixed_vocabulary": false,
+    "fixed_context_window": false,
+    "recursive_composition": "ordered_binary_domain_graph_with_evidence_gated_birth",
+    "context_scales": "dyadic_1_2_4_8_until_sequence_boundary",
+    "worker_topology": "isolated_document_shards_plus_single_canonical_reducer"
+  },
+  "training": {
+    "learning_rate": 0.08,
+    "l2": 0.015,
+    "min_sense_fit": -0.12,
+    "sense_min_occurrences": 4,
+    "sense_min_documents": 2,
+    "pair_min_occurrences": 3,
+    "pair_min_documents": 2,
+    "negative_samples": 1,
+    "workers": 8,
+    "epochs": 3,
+    "checkpoint_name": "latest.rfs2",
+    "checkpoint_executor": "HELDynamicGraph + HEL DG 0.2 Multi-Process Executor",
+    "rfs2_executor_id": "hel.dynamic_growth.cpu_graph.v2",
+    "rfs2_executor_version": "0.2"
+  }
+}
