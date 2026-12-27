@@ -528,6 +528,7 @@ class TransformersCausalLMBackend:
         max_prompt_chars: int = 262_144,
         generation_defaults: Mapping[str, Any] | None = None,
         max_new_tokens_limit: int = 2_048,
+        tokenizer_backend: TransformersTokenizerBackend | None = None,
         prompt_builder: Callable[[ModelContract, Mapping[str, Any]], str] | None = None,
     ) -> None:
         if device != "cpu" and not device.startswith("cuda"):
@@ -542,6 +543,7 @@ class TransformersCausalLMBackend:
         self.device = device
         self.max_prompt_chars = max_prompt_chars
         self.max_new_tokens_limit = max_new_tokens_limit
+        self.tokenizer_backend = tokenizer_backend
         self.generation_defaults = dict(generation_defaults or {})
         self.prompt_builder = prompt_builder
         self._lock = threading.RLock()
@@ -593,12 +595,16 @@ class TransformersCausalLMBackend:
                 )
 
             try:
-                tokenizer = AutoTokenizer.from_pretrained(
-                    str(self.manifest.directory),
-                    local_files_only=True,
-                    trust_remote_code=False,
-                    use_fast=True,
-                )
+                if self.tokenizer_backend is not None:
+                    self.manifest.verify_tokenizer_files()
+                    tokenizer = self.tokenizer_backend.tokenizer
+                else:
+                    tokenizer = AutoTokenizer.from_pretrained(
+                        str(self.manifest.directory),
+                        local_files_only=True,
+                        trust_remote_code=False,
+                        use_fast=True,
+                    )
                 if len(tokenizer) != contract.tokenizer_vocab_size:
                     raise TransformersBackendError("Transformers tokenizer vocabulary changed after manifest validation")
                 model = AutoModelForCausalLM.from_pretrained(
