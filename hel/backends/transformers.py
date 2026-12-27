@@ -344,6 +344,7 @@ def write_local_transformers_manifest(
     model_files: Iterable[str],
     tokenizer_files: Iterable[str],
     manifest_name: str = _MANIFEST_NAME,
+    max_model_bytes: int = 1024**4,
 ) -> str:
     """Create a hash manifest from explicit local file lists.
 
@@ -359,21 +360,82 @@ def write_local_transformers_manifest(
         raise ValueError("tokenizer_vocab_size must be a positive integer")
     if isinstance(max_context_tokens, bool) or not isinstance(max_context_tokens, int) or max_context_tokens <= 0:
         raise ValueError("max_context_tokens must be a positive integer")
-    clean_model_names = sorted(set(_required_text(item, "model file", 4096) for item in model_files))
-    clean_tokenizer_names = sorted(set(_required_text(item, "tokenizer file", 4096) for item in tokenizer_files))
+    if isinstance(max_model_bytes, bool) or not isinstance(max_model_bytes, int) or max_model_bytes <= 0:
+        raise ValueError("max_model_bytes must be a positive integer")
+    clean_model_names = sorted(set(
+        _validate_file_map({item: "0" * 64 for item in model_files}, "model_files")
+    ))
+    clean_tokenizer_names = sorted(set(
+        _validate_file_map({item: "0" * 64 for item in tokenizer_files}, "tokenizer_files")
+    ))
     if not clean_model_names or not clean_tokenizer_names:
         raise TransformersBackendError("Model and tokenizer file selections must be non-empty")
 
-    def build_hashes(names: list[str], label: str) -> dict[str, str]:
+    def build_hashes(names: list[str], label: str) -> tuple[dict[str, str], dict[str, int]]:
         result: dict[str, str] = {}
+        sizes: dict[str, int] = {}
         for name in names:
             path = _resolve_manifest_file(directory, name)
-            digest, _size = _hash_file(path)
+            digest, size = _hash_file(path)
             result[name] = digest
-        return result
+            sizes[name] = size
+        return result, sizes
 
-    model_hashes = build_hashes(clean_model_names, "model_files")
-    tokenizer_hashes = build_hashes(clean_tokenizer_names, "tokenizer_files")
+    model_hashes, model_sizes = build_hashes(clean_model_names, "model_files")
+    tokenizer_hashes, tokenizer_sizes = build_hashes(clean_tokenizer_names, "tokenizer_files")
+
+    if "config.json" not in model_hashes:
+        raise TransformersBackendError("Model manifest must include config.json")
+    config_path = _resolve_manifest_file(directory, "config.json")
+    try:
+        model_config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise TransformersBackendError("Model config.json is invalid JSON") from exc
+    architectures = model_config.get("architectures") if isinstance(model_config, Mapping) else None
+    if not isinstance(architectures, list) or not architectures or architecture not in architectures:
+        raise TransformersBackendError(
+            "Manifest architecture must exactly match an entry in config.json architectures"
+        )
+    safetensors_files = [
+        name for name in model_hashes if name.endswith(".safetensors")
+    ]
+    shard_indexes = [
+        name for name in model_hashes if name.endswith(".safetensors.index.json")
+    ]
+    if not safetensors_files:
+        raise TransformersBackendError("Model manifest must include at least one .safetensors weight file")
+    if any(name.endswith((".bin", ".pt", ".pth", ".py", ".pyc")) for name in model_hashes):
+        raise TransformersBackendError(
+            "Pickle-based model weights and Python model code are not accepted"
+        )
+    if len(safetensors_files) > 1 and not shard_indexes:
+        raise TransformersBackendError(
+            "Multiple safetensors shards require a pinned .safetensors.index.json file"
+        )
+    for index_name in shard_indexes:
+        try:
+            index_body = json.loads(_resolve_manifest_file(directory, index_name).read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise TransformersBackendError("Safetensors shard index is invalid JSON") from exc
+        weight_map = index_body.get("weight_map") if isinstance(index_body, Mapping) else None
+        if not isinstance(weight_map, Mapping) or not weight_map:
+            raise TransformersBackendError("Safetensors shard index has no weight_map")
+        missing_shards = sorted({
+            _required_text(item, "safetensors shard", 4096)
+            for item in weight_map.values()
+        } - set(model_hashes))
+        if missing_shards:
+            raise TransformersBackendError(
+                "Model manifest omits safetensors shards: " + ", ".join(missing_shards[:20])
+            )
+    merged_sizes = {**model_sizes, **tokenizer_sizes}
+    if sum(merged_sizes.values()) > max_model_bytes:
+        raise TransformersBackendError(
+            f"Selected model/tokenizer files exceed max_model_bytes={max_model_bytes}"
+        )
+    if len(model_hashes) + len(tokenizer_hashes) > _MAX_MANIFEST_FILES:
+        raise TransformersBackendError("Model artifact manifest contains too many files")
+
     body = {
         "format": _MANIFEST_FORMAT,
         "schema_version": _MANIFEST_SCHEMA_VERSION,
@@ -405,6 +467,8 @@ def write_local_transformers_manifest(
     if not _is_relative_to(target, directory):
         raise TransformersBackendError("Model manifest output path escapes model directory")
     payload = _canonical(envelope)
+    if len(payload) > _MAX_MANIFEST_BYTES:
+        raise TransformersBackendError("Generated model artifact manifest exceeds 4 MiB")
     descriptor, temporary = tempfile.mkstemp(
         prefix=target.name + ".", suffix=".tmp", dir=str(directory)
     )
