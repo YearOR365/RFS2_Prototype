@@ -15,7 +15,7 @@ runtime = HELRuntime(
 )
 ~~~
 
-`archive_roots` и `graph_roots` обязательны. Archive/blob providers не читают произвольные локальные пути из графа: путь должен находиться внутри настроенного allowlist-каталога. `blob_roots` включает provider `blob` для token/context/artifact/KV/state объектов. `state_dir` атомарно сохраняет и восстанавливает agent catalog, FamilyGraph revisions, долговременную memory, context index, KV-cache snapshot metadata и serving generations. Сами бинарные KV-cache payloads остаются внешними blob-объектами по data_ref.
+`archive_roots` и `graph_roots` обязательны. Archive/blob providers не читают произвольные локальные пути из графа: путь должен находиться внутри настроенного allowlist-каталога. `blob_roots` включает provider `blob` для token/context/artifact/KV/state объектов. `state_dir` использует manifest-committed checkpoints: семь каталогов сохраняются в отдельный snapshot directory, затем одним атомарным обновлением `runtime_state.json` публикуется новый checkpoint. При старте HEL проверяет хеш manifest и каждого файла и загружает только целиком committed snapshot; при повреждении checkpoint runtime отказывает в запуске, а не использует частичное состояние. Legacy-файлы старого формата поддерживаются для миграции. Сами бинарные KV-cache payloads остаются внешними blob-объектами по data_ref.
 
 ## 2. Регистрация tokenizer и привязка модели
 Перед первым bind_model зарегистрируйте все image/audio/video/document handlers, которые будут нужны моделям. После успешного bind modality adapter registry замораживается: нельзя незаметно заменить обработчик под уже закреплённым model contract. Идентификаторы адаптеров должны включать версию, например vision-preprocessor-v1.
@@ -367,7 +367,7 @@ if proposal is not None:
         runtime.publish_graph_revision("hel-core", "r3")
 
         generation_id = f"hel-gen-skill-{proposal.proposal_id[:8]}"
-        runtime.serving_registry.register_candidate(
+        runtime.register_serving_candidate(
             generation_id=generation_id,
             family_id="hel-core",
             graph_revision="r3",
@@ -461,7 +461,7 @@ graph_sha256 = graph_r2_record.sha256
 Generation закрепляет точный graph URI/hash, Family ID/revision, model ID/version/contract hash, route policy, agent-version map и modality contract. В provenance поколения указываются entrypoints:
 
 ~~~python
-generation = runtime.serving_registry.register_candidate(
+generation = runtime.register_serving_candidate(
     generation_id="hel-gen-2",
     family_id=graph_v2.family_id,
     graph_revision=graph_v2.revision,
@@ -537,7 +537,7 @@ KV-cache reuse — отдельный контракт: `KVCacheCompatibility`, 
 runtime.close()
 ~~~
 
-close() прекращает принимать новые запросы, дожидается завершения уже запущенных HELService requests, сохраняет agent, FamilyGraph, memory, context, KV-cache snapshot и serving-generation catalogs в state_dir и затем закрывает archive readers/blob providers. Рабочую память по умолчанию не сериализует; передайте include_working_memory=True только когда это осознанно нужно. При старте восстанавливаются каталоги и active serving generation. KV-cache payloads остаются внешними объектами, доступными через blob data_ref. Serving/KV request leases процесс-локальны, не сохраняются и не восстанавливаются после перезапуска: старые запросы не продолжаются автоматически. Для multi-process/multi-host deployments по-прежнему требуются внешний durable coordinator, CAS/fencing epochs, cross-host lease renewal, crash recovery и persistent object store.
+`HELRuntime` создаёт полный checkpoint после каждого изменения через публичные runtime-методы и после завершения запроса (включая failure-ledger/KV-cache mutations внутри backend). `save_persistent_state()` создаёт checkpoint вручную. `close()` прекращает принимать новые запросы, дожидается завершения уже запущенных HELService requests, создаёт финальный checkpoint и затем закрывает archive readers/blob providers. Рабочую память по умолчанию не сериализует; передайте include_working_memory=True только когда это осознанно нужно. При старте восстанавливаются каталоги и active serving generation. KV-cache payloads остаются внешними объектами, доступными через blob data_ref. Serving/KV request leases процесс-локальны, не сохраняются и не восстанавливаются после перезапуска: старые запросы не продолжаются автоматически. При ошибке создания checkpoint runtime переходит в fail-closed состояние; в работе остаётся последний committed checkpoint, и runtime нужно перезапустить. Не вызывайте методы внутренних каталогов в обход `HELRuntime`; для внешних KV-cache maintenance operations после изменений вызывайте `runtime.save_persistent_state()`. Для multi-process/multi-host deployments по-прежнему требуются внешний durable coordinator, CAS/fencing epochs, cross-host lease renewal, crash recovery и persistent object store.
 
 Этот runtime не поставляет фактические веса модели, tokenizer vocabulary, CUDA kernels, multimodal encoders/decoders, learned MoE gate или готовый trainer. Он задаёт единые контракты хранения, маршрутизации, безопасного исполнения, памяти, кандидатов агентов и serving. Модельный backend, тренировка и evaluation jobs остаются подключаемыми trusted integrations.
 
