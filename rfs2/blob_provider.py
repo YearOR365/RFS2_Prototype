@@ -10,6 +10,7 @@ import os
 import tempfile
 import threading
 from dataclasses import dataclass
+from typing import Any
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -27,6 +28,7 @@ class BlobView:
     length: int
     expected_sha256: str | None
     block_bytes: int
+    context: Any = None
 
     def iter_blocks(self) -> Iterator[bytes]:
         digest = hashlib.sha256()
@@ -35,6 +37,8 @@ class BlobView:
             stream.seek(self.offset)
             remaining = self.length
             while remaining:
+                if self.context is not None:
+                    self.context.check_deadline()
                 block = stream.read(min(self.block_bytes, remaining))
                 if not block:
                     raise BlobProviderError(f"Unexpected EOF while reading blob: {self.path.name}")
@@ -117,7 +121,7 @@ class AllowlistedBlobProvider:
         metadata = dict(node.spec.get("metadata", {}))
         # A hash on a sliced reference is the hash of the slice, not the entire
         # backing blob. BlobView verifies exactly the exposed range.
-        return BlobView(path, offset, length, expected, self.block_bytes)
+        return BlobView(path, offset, length, expected, self.block_bytes, context)
 
     def write(self, node: GraphNode, value: Any, context: Any = None) -> dict[str, Any]:
         if not node.spec.get("writable", False):
