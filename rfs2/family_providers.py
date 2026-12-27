@@ -503,6 +503,8 @@ class RFS2ArchiveDataProvider:
 def _budgeted_chunks(
     blocks: Iterator[bytes],
     context: Any = None,
+    *,
+    max_block_bytes: int | None = None,
 ) -> Iterator[bytes]:
     """Charge each physical source chunk, not only the XOR output chunk."""
     iterator = iter(blocks)
@@ -515,9 +517,16 @@ def _budgeted_chunks(
             if context is not None:
                 context.refund_empty_data_block_read()
             return
-        if context is not None:
-            context.check_deadline()
-        yield block
+        view = memoryview(block)
+        if max_block_bytes is None:
+            if context is not None:
+                context.check_deadline()
+            yield block
+        else:
+            for offset in range(0, len(view), max_block_bytes):
+                if context is not None:
+                    context.check_deadline()
+                yield bytes(view[offset:offset + max_block_bytes])
 
 
 def _xor_aligned(
@@ -630,7 +639,11 @@ class RFS2FamilyXORView:
                 str(self.pair["base_tensor"]),
                 context=self.context,
             )
-            source = _budgeted_chunks(base, self.context)
+            source = _budgeted_chunks(
+                base,
+                self.context,
+                max_block_bytes=max_block_bytes,
+            )
         else:
             delta_name = self.pair.get("delta_tensor")
             if not isinstance(delta_name, str) or not delta_name:
@@ -670,16 +683,15 @@ class RFS2FamilyXORView:
                 block = next(iterator)
             except StopIteration:
                 break
-            view = memoryview(block)
-            for offset in range(0, len(view), max_block_bytes):
-                if self.context is not None:
-                    self.context.check_deadline()
-                part = view[offset:offset + max_block_bytes]
-                digest.update(part)
-                total += len(part)
-                # The downstream row-block staging reservation accounts for
-                # this reconstructed chunk while it is consumed by streaming.
-                yield bytes(part)
+            if len(block) > max_block_bytes:
+                raise DataProviderError(
+                    "RFS2 Family source emitted a block above the requested bound"
+                )
+            digest.update(block)
+            total += len(block)
+            # _budgeted_chunks and _xor_aligned already bound every yielded
+            # block; pass it directly to the streaming row-block assembler.
+            yield block
         if total != self.nbytes:
             raise DataProviderError(f"RFS2 Family tensor size mismatch: {self.pair['logical_name']}")
         if self.expected_sha256 and digest.hexdigest() != self.expected_sha256:
