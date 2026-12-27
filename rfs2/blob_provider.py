@@ -84,7 +84,16 @@ class BlobView:
             raise BlobProviderError(f"Blob SHA-256 mismatch: {self.path.name}")
 
     def read_bytes(self) -> bytes:
-        return b"".join(self.iter_blocks())
+        reservation = self.length * 2
+        reserved = self.context is not None
+        if reserved:
+            self.context.reserve_external_memory(reservation)
+        try:
+            return b"".join(self.iter_blocks())
+        except Exception:
+            if reserved:
+                self.context.release_external_memory(reservation)
+            raise
 
 
 class AllowlistedBlobProvider:
