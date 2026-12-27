@@ -225,7 +225,7 @@ runtime.bind_local_transformers_model(
 )
 ~~~
 
-Укажите точные имена файлов вашей модели; для sharded checkpoint перечислите index и каждый shard. Значение architecture должно присутствовать в config.json["architectures"]. При GPU используйте подходящий CUDA device и dtype, поддерживаемый моделью и hardware. estimated_memory_bytes — объявленная оценка для scheduler, не автоматическое измерение RAM/VRAM. Фактические веса, tokenizer files и зависимости поставляет deployment; в репозитории этих модельных артефактов нет. Если модельные веса должны храниться как RFS2 tensor refs, используйте обычный TensorBinding/provider путь вместо этого прямого локального Transformers loader.
+Укажите точные имена файлов вашей модели; для sharded checkpoint перечислите index и каждый shard. Значение architecture должно присутствовать в config.json["architectures"]. SHA-256 manifest закрепляет точные байты, но сам по себе не подтверждает издателя модели: получайте checkpoint из доверенного источника и проверяйте его происхождение отдельно. При GPU используйте подходящий CUDA device и dtype, поддерживаемый моделью и hardware. estimated_memory_bytes — объявленная оценка для scheduler, не автоматическое измерение RAM/VRAM. Фактические веса, tokenizer files и зависимости поставляет deployment; в репозитории этих модельных артефактов нет. Если модельные веса должны храниться как RFS2 tensor refs, используйте обычный TensorBinding/provider путь вместо этого прямого локального Transformers loader.
 
 Зарегистрируйте trainer/evaluator и создайте первую версию reasoning-агента из отдельных training и held-out sources:
 
@@ -289,7 +289,7 @@ graph_base.add_compute_node(
 graph_base.add_edge("READS", "operation.projection", "weights.projection")
 ~~~
 
-CPU path использует NumPy reference kernel для W @ x. Для BF16/quantized/fused CUDA kernels передайте доверенный accelerator callback в register_streaming_linear_executor; device-resident vector и outputs не преобразуются неявно в NumPy. Request budget считает открытие data refs и каждый физический lazy block, а также router candidates и writes. estimated_memory_bytes — оценка scheduler; аппаратная RAM/VRAM автоматически не измеряется.
+CPU path использует NumPy reference kernel для W @ x и резервирует declared vector, matrix row-block, intermediate и output buffers. Для BF16/quantized/fused CUDA kernels передайте доверенный accelerator callback в register_streaming_linear_executor; device-resident vector и outputs не преобразуются неявно в NumPy. Callback обязан сам учитывать CUDA allocations, lifetime и synchronization своего kernel stack. Request budget считает открытие data refs и каждый физический lazy block, а также router candidates и writes. estimated_memory_bytes — оценка scheduler; аппаратная RAM/VRAM автоматически не измеряется.
 
 Перед созданием дочерней ревизии зарегистрируйте и опубликуйте r0 в FamilyGraphCatalog. После этого опубликованный агент связывается с router-ом в новой ревизии:
 
@@ -658,6 +658,7 @@ status = runtime.runtime_status()
 print(status["missing_data_providers"])
 print(status["missing_executors"])
 print(status["missing_input_modalities"], status["missing_output_modalities"])
+print(status["missing_tokenizers"])
 ~~~
 
 Проверка доступности data providers выполняется при graph validation/activation и перед каждым dispatch, потому что пользовательские callbacks регистрируются после создания HELRuntime. `runtime_status()` показывает необходимые и ещё не зарегистрированные providers.
