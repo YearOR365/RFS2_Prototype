@@ -658,6 +658,23 @@ class HELRuntime:
                             f"Model tokenizer is not registered for graph node {node.node_id}: "
                             f"{tokenizer_id}@{tokenizer_version}"
                         )
+                    tokenizer_descriptor = self.tokenizers.get(
+                        tokenizer_id,
+                        tokenizer_version,
+                    )
+                    expected_tokenizer_sha = config.get("tokenizer_artifact_sha256")
+                    expected_vocab_size = config.get("tokenizer_vocab_size")
+                    if (
+                        not isinstance(expected_tokenizer_sha, str)
+                        or tokenizer_descriptor.artifact_sha256 != expected_tokenizer_sha.lower()
+                        or isinstance(expected_vocab_size, bool)
+                        or not isinstance(expected_vocab_size, int)
+                        or tokenizer_descriptor.vocab_size != expected_vocab_size
+                    ):
+                        raise RuntimeError(
+                            f"Registered tokenizer artifacts differ from immutable graph contract: "
+                            f"{tokenizer_id}@{tokenizer_version}"
+                        )
                     missing_inputs = [
                         modality for modality in config.get("input_modalities", [])
                         if not self.modality_adapters.has_input(modality)
@@ -1569,6 +1586,29 @@ class HELRuntime:
                 for tokenizer_id, version in required_tokenizers
                 if (tokenizer_id, version) not in registered_tokenizers
             )
+            invalid_tokenizers: list[str] = []
+            for tokenizer_id, version in sorted(required_tokenizers & registered_tokenizers):
+                descriptor = self.tokenizers.get(tokenizer_id, version)
+                matching_contracts = []
+                for record in self.family_graph_catalog.list_revisions():
+                    if record.status not in {"published", "deprecated"}:
+                        continue
+                    graph = self.family_graph_catalog.load_revision(record.family_id, record.revision)
+                    for node in graph.nodes.values():
+                        if node.node_type != "model_executor":
+                            continue
+                        config = dict(node.spec.get("config", {}))
+                        if (
+                            config.get("tokenizer_id") == tokenizer_id
+                            and config.get("tokenizer_version") == version
+                        ):
+                            matching_contracts.append(config)
+                if any(
+                    config.get("tokenizer_artifact_sha256") != descriptor.artifact_sha256
+                    or config.get("tokenizer_vocab_size") != descriptor.vocab_size
+                    for config in matching_contracts
+                ):
+                    invalid_tokenizers.append(f"{tokenizer_id}@{version}")
 
             active_dependencies = {
                 "ready": False,
@@ -1576,6 +1616,7 @@ class HELRuntime:
                 "missing_data_providers": [],
                 "missing_data_provider_writers": [],
                 "missing_tokenizers": [],
+                "invalid_tokenizers": [],
                 "missing_input_modalities": [],
                 "missing_output_modalities": [],
                 "missing_agents": [],
@@ -1645,6 +1686,23 @@ class HELRuntime:
                         for tokenizer_id, version in active_tokenizers
                         if (tokenizer_id, version) not in registered_tokenizers
                     )
+                    active_dependencies["invalid_tokenizers"] = sorted(
+                        f"{tokenizer_id}@{version}"
+                        for tokenizer_id, version in active_tokenizers & registered_tokenizers
+                        if any(
+                            config.get("tokenizer_id") == tokenizer_id
+                            and config.get("tokenizer_version") == version
+                            and (
+                                config.get("tokenizer_artifact_sha256")
+                                != self.tokenizers.get(tokenizer_id, version).artifact_sha256
+                                or config.get("tokenizer_vocab_size")
+                                != self.tokenizers.get(tokenizer_id, version).vocab_size
+                            )
+                            for node in active_graph.nodes.values()
+                            if node.node_type == "model_executor"
+                            for config in [dict(node.spec.get("config", {}))]
+                        )
+                    )
                     active_dependencies["missing_input_modalities"] = sorted(
                         active_inputs - set(adapter_inventory["input_adapters"])
                     )
@@ -1663,6 +1721,7 @@ class HELRuntime:
                             "missing_data_providers",
                             "missing_data_provider_writers",
                             "missing_tokenizers",
+                            "invalid_tokenizers",
                             "missing_input_modalities",
                             "missing_output_modalities",
                             "missing_agents",
@@ -1701,6 +1760,7 @@ class HELRuntime:
                     for tokenizer_id, version in sorted(required_tokenizers)
                 ],
                 "missing_tokenizers": missing_tokenizers,
+                "invalid_tokenizers": sorted(set(invalid_tokenizers)),
                 "modality_adapters": adapter_inventory,
                 "frozen_modalities": self.modality_adapters.frozen_modalities(),
                 "required_input_modalities": sorted(required_input_modalities),
