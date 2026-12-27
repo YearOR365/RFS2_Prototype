@@ -108,7 +108,10 @@ class LocalTransformersManifest:
         if not any(_is_relative_to(directory, root) for root in roots):
             raise TransformersBackendError("Model artifact directory is outside configured allowlisted roots")
 
-        manifest_path = (directory / manifest_name).resolve(strict=True)
+        manifest_candidate = directory / manifest_name
+        if manifest_candidate.is_symlink():
+            raise TransformersBackendError("Model artifact manifest must not be a symlink")
+        manifest_path = manifest_candidate.resolve(strict=True)
         if not _is_relative_to(manifest_path, directory) or not manifest_path.is_file():
             raise TransformersBackendError("Model manifest path escapes or is not inside the model directory")
         if manifest_path.stat().st_size > _MAX_MANIFEST_BYTES:
@@ -172,8 +175,13 @@ class LocalTransformersManifest:
             raise TransformersBackendError(
                 "Only safetensors model weights are accepted; no .safetensors files were pinned"
             )
-        if any(name.endswith(".bin") or name.endswith(".pt") or name.endswith(".pth") for name in clean_model_files):
-            raise TransformersBackendError("Pickle-based model weight files are not accepted")
+        if any(
+            name.endswith((".bin", ".pt", ".pth", ".py", ".pyc"))
+            for name in clean_model_files
+        ):
+            raise TransformersBackendError(
+                "Pickle-based weights and Python model code are not accepted"
+            )
         shard_indexes = [
             name for name in clean_model_files if name.endswith(".safetensors.index.json")
         ]
@@ -234,6 +242,7 @@ class LocalTransformersManifest:
         )
 
     def validate_contract(self, contract: ModelContract) -> None:
+        contract.validate()
         identity = (
             contract.model_id,
             contract.model_version,
@@ -294,9 +303,19 @@ def _validate_file_map(raw: Mapping[str, Any], name: str) -> dict[str, str]:
 
 def _resolve_manifest_file(directory: Path, relative_name: str) -> Path:
     relative = PurePosixPath(relative_name)
-    if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
+    if (
+        relative.is_absolute()
+        or any(part in {"", ".", ".."} for part in relative.parts)
+        or (relative.parts and relative.parts[0].endswith(":"))
+    ):
         raise TransformersBackendError(f"Unsafe model artifact path: {relative_name}")
-    target = (directory / Path(*relative.parts)).resolve(strict=True)
+    candidate = directory / Path(*relative.parts)
+    current = directory
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            raise TransformersBackendError(f"Symlinked model artifact is not accepted: {relative_name}")
+    target = candidate.resolve(strict=True)
     if not _is_relative_to(target, directory):
         raise TransformersBackendError(f"Model artifact escapes model directory: {relative_name}")
     if not target.is_file():
@@ -366,6 +385,9 @@ class TransformersCausalLMBackend:
         self._tokenizer: Any = None
         self._torch: Any = None
         self._stopping_criteria_type: Any = None
+
+    def validate_contract(self, contract: ModelContract) -> None:
+        self.manifest.validate_contract(contract)
 
     def _load(self, contract: ModelContract) -> tuple[Any, Any, Any]:
         self.manifest.validate_contract(contract)
