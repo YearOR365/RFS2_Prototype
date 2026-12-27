@@ -71,9 +71,10 @@ class BlobView:
             while remaining:
                 requested = min(block_size, remaining)
                 if self.context is not None:
-                    self.context.before_data_block_read()
                     self.context.reserve_external_memory(requested)
                 try:
+                    if self.context is not None:
+                        self.context.before_data_block_read()
                     block = stream.read(requested)
                 except Exception:
                     if self.context is not None:
