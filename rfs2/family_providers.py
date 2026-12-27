@@ -217,6 +217,8 @@ class RFSRFDataView:
             actual_size = len(block)
             if self.context is not None and actual_size < max_block_bytes:
                 self.context.release_external_memory(max_block_bytes * 3 - actual_size)
+            elif self.context is not None and actual_size > max_block_bytes:
+                self.context.reserve_external_memory((actual_size - max_block_bytes) * 3)
             try:
                 digest.update(block)
                 total += actual_size
@@ -472,9 +474,26 @@ class RFS2TensorView:
                 if self.context is not None:
                     self.context.check_deadline()
                 part = view[offset:offset + max_block_bytes]
-                digest.update(part)
-                total += len(part)
-                yield bytes(part)
+                if offset == 0 and len(part) == len(view):
+                    output_block = block
+                    output_reserved = False
+                else:
+                    output_reserved = self.context is not None
+                    if output_reserved:
+                        self.context.reserve_external_memory(len(part))
+                    try:
+                        output_block = bytes(part)
+                    except Exception:
+                        if output_reserved:
+                            self.context.release_external_memory(len(part))
+                        raise
+                try:
+                    digest.update(part)
+                    total += len(part)
+                    yield output_block
+                finally:
+                    if output_reserved:
+                        self.context.release_external_memory(len(part))
         if total != self.nbytes:
             raise DataProviderError(f"RFS2 tensor byte count mismatch: {self.tensor_name}")
         if self.expected_sha256 and digest.hexdigest() != self.expected_sha256:
@@ -560,12 +579,10 @@ def _budgeted_chunks(
     iterator = iter(blocks)
     while True:
         if context is not None:
-            context.before_data_block_read()
+            context.check_deadline()
         try:
             block = next(iterator)
         except StopIteration:
-            if context is not None:
-                context.refund_empty_data_block_read()
             return
         view = memoryview(block)
         if max_block_bytes is None:
@@ -576,7 +593,16 @@ def _budgeted_chunks(
             for offset in range(0, len(view), max_block_bytes):
                 if context is not None:
                     context.check_deadline()
-                yield bytes(view[offset:offset + max_block_bytes])
+                part = view[offset:offset + max_block_bytes]
+                reserved = context is not None
+                if reserved:
+                    context.reserve_external_memory(len(part))
+                try:
+                    output_block = bytes(part)
+                    yield output_block
+                finally:
+                    if reserved:
+                        context.release_external_memory(len(part))
 
 
 def _xor_aligned(
