@@ -200,12 +200,6 @@ def stream_linear(
     context = context if context is not None else getattr(view, "context", None)
     if output_sink is not None and not callable(output_sink):
         raise TypeError("output_sink must be callable")
-    if output_sink is None and rows * 4 > max_output_bytes:
-        raise StreamingOperationError(
-            f"Output requires {rows * 4} bytes, above max_output_bytes={max_output_bytes}; "
-            "provide output_sink to stream results"
-        )
-
     if accelerator is not None:
         if not callable(accelerator):
             raise TypeError("accelerator must be callable")
@@ -240,6 +234,10 @@ def stream_linear(
             f"NumPy does not provide a usable dtype for {dtype!r} or {output_dtype!r}; "
             "register a trusted accelerator for BF16/quantized formats"
         ) from exc
+    if output_np_dtype.kind not in {"f", "i", "u"} or output_np_dtype.itemsize not in {1, 2, 4, 8}:
+        raise StreamingOperationError(
+            "CPU streaming output dtype must be a 1/2/4/8-byte real numeric dtype"
+        )
 
     vector_array = np.asarray(vector)
     if vector_array.ndim != 1 or int(vector_array.shape[0]) != columns:
