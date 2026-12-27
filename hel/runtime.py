@@ -127,6 +127,8 @@ def _atomic_runtime_write(path: Path, payload: bytes) -> dict[str, Any]:
 
 def _resolve_runtime_state_source(state_dir: Path) -> tuple[Path, dict[str, Any] | None]:
     manifest_path = state_dir / "runtime_state.json"
+    if manifest_path.is_symlink():
+        raise RuntimeError("HEL runtime state manifest must not be a symlink")
     if not manifest_path.is_file():
         # One-time compatibility path for state directories created before
         # checkpoint manifests were introduced.
@@ -168,10 +170,18 @@ def _resolve_runtime_state_source(state_dir: Path) -> tuple[Path, dict[str, Any]
     expected_directory = f"checkpoints/checkpoint-{checkpoint_id}"
     if body.get("directory") != expected_directory:
         raise RuntimeError("HEL runtime checkpoint directory does not match its identity")
-    checkpoints_root = (state_dir / "checkpoints").resolve()
+    checkpoints_candidate = state_dir / "checkpoints"
+    if checkpoints_candidate.is_symlink():
+        raise RuntimeError("HEL runtime checkpoints directory must not be a symlink")
+    if not checkpoints_candidate.is_dir():
+        raise RuntimeError("HEL runtime checkpoints directory is missing")
+    checkpoints_root = checkpoints_candidate.resolve()
     try:
         checkpoints_root.relative_to(state_dir.resolve())
-        source = (checkpoints_root / f"checkpoint-{checkpoint_id}").resolve()
+        source_candidate = checkpoints_root / f"checkpoint-{checkpoint_id}"
+        if source_candidate.is_symlink():
+            raise RuntimeError("HEL runtime checkpoint snapshot directory must not be a symlink")
+        source = source_candidate.resolve(strict=True)
         source.relative_to(checkpoints_root)
     except ValueError as exc:
         raise RuntimeError("HEL runtime checkpoint path escapes the state directory") from exc
@@ -196,7 +206,10 @@ def _resolve_runtime_state_source(state_dir: Path) -> tuple[Path, dict[str, Any]
             or any(char not in "0123456789abcdef" for char in expected_sha)
         ):
             raise RuntimeError(f"Invalid checkpoint SHA-256 for {filename}")
-        target = (source / filename).resolve()
+        target_candidate = source / filename
+        if target_candidate.is_symlink():
+            raise RuntimeError(f"HEL runtime checkpoint file must not be a symlink: {filename}")
+        target = target_candidate.resolve(strict=True)
         try:
             target.relative_to(source)
         except ValueError as exc:
@@ -662,6 +675,8 @@ class HELRuntime:
             return {"persisted": False, "reason": "state_dir_not_configured"}
 
         checkpoints_dir = self.state_dir / "checkpoints"
+        if checkpoints_dir.is_symlink():
+            raise RuntimeError("HEL runtime checkpoints directory must not be a symlink")
         checkpoints_dir.mkdir(parents=True, exist_ok=True)
         try:
             checkpoints_dir.resolve().relative_to(self.state_dir.resolve())
