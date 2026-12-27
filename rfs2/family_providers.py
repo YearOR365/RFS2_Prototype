@@ -405,7 +405,9 @@ class RFSRFDataProvider:
                     "read_tensor",
                 ):
                     method = getattr(reader, method_name, None)
-                    if not callable(method) or not _accepts_keyword(method, "context"):
+                    if method is not None and (
+                        not callable(method) or not _accepts_keyword(method, "context")
+                    ):
                         reader.close()
                         raise DataProviderError(
                             f"Custom RFSRF reader method {method_name} must accept context"
