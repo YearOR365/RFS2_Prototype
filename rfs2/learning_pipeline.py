@@ -309,17 +309,11 @@ class LearningPipeline:
             "training_report": dict(artifact.training_report),
             "created_by_pipeline": "RFS2-LearningPipeline-v1",
         }
-        candidate = self.catalog.add_candidate(
-            spec.skill_id,
-            spec.version,
-            executor_id=spec.executor_id,
-            artifact_uri=artifact.artifact_uri,
-            artifact_sha256=artifact.artifact_sha256.lower(),
-            capabilities=spec.capabilities,
-            provenance=provenance,
-            resources={**dict(spec.resource_estimates), **dict(artifact.resources)},
-            quality_score=float(quality_score),
-        )
+        raw_metrics = evaluation.get("metrics", {})
+        if not isinstance(raw_metrics, Mapping):
+            raise LearningPipelineError("Evaluator metrics must be a mapping")
+        if any(not isinstance(value, bool) for value in gates.values()):
+            raise LearningPipelineError("Every evaluator gate value must be boolean")
         evidence = {
             "evidence_id": str(evaluation.get("evidence_id") or hashlib.sha256(
                 json.dumps({
@@ -331,10 +325,26 @@ class LearningPipeline:
                 }, sort_keys=True).encode("utf-8")
             ).hexdigest()),
             "evaluator": spec.evaluator_id,
-            "gates": dict(evaluation["gates"]),
-            "metrics": dict(evaluation.get("metrics", {})),
+            "gates": dict(gates),
+            "metrics": dict(raw_metrics),
             "notes": str(evaluation.get("notes", "")),
         }
+        _jsonable(evidence, "validation evidence")
+
+        # Complete every caller-controlled validation step before inserting
+        # the candidate, so malformed evaluator output cannot leave a partial
+        # catalog mutation behind.
+        candidate = self.catalog.add_candidate(
+            spec.skill_id,
+            spec.version,
+            executor_id=spec.executor_id,
+            artifact_uri=artifact.artifact_uri,
+            artifact_sha256=artifact.artifact_sha256.lower(),
+            capabilities=spec.capabilities,
+            provenance=provenance,
+            resources={**dict(spec.resource_estimates), **dict(artifact.resources)},
+            quality_score=float(quality_score),
+        )
         return self.catalog.record_validation(candidate.agent_id, candidate.version, evidence)
 
     def publish_candidate(self, agent_id: str, version: str) -> dict[str, Any]:
