@@ -712,6 +712,7 @@ class TransformersCausalLMBackend:
         max_new_tokens_limit: int = 2_048,
         tokenizer_backend: TransformersTokenizerBackend | None = None,
         prompt_builder: Callable[[ModelContract, Mapping[str, Any]], str] | None = None,
+        prompt_builder_sha256: str | None = None,
     ) -> None:
         if device != "cpu" and not device.startswith("cuda"):
             raise ValueError("device must be 'cpu' or a CUDA device such as 'cuda:0'")
@@ -721,18 +722,46 @@ class TransformersCausalLMBackend:
             raise ValueError("max_new_tokens_limit must be a positive integer")
         if prompt_builder is not None and not callable(prompt_builder):
             raise TypeError("prompt_builder must be callable")
+        if prompt_builder is not None and not _valid_sha256(prompt_builder_sha256):
+            raise ValueError(
+                "A custom prompt_builder requires prompt_builder_sha256 to pin its application code"
+            )
+        if prompt_builder is None and prompt_builder_sha256 is not None:
+            raise ValueError("prompt_builder_sha256 requires a custom prompt_builder")
+        defaults = dict(generation_defaults or {})
+        try:
+            _canonical(defaults)
+            self._generation_config(defaults, {}, max_new_tokens_limit)
+        except (TypeError, ValueError, TransformersBackendError) as exc:
+            raise ValueError("generation_defaults must be valid canonical generation settings") from exc
         self.manifest = manifest
         self.device = device
         self.max_prompt_chars = max_prompt_chars
         self.max_new_tokens_limit = max_new_tokens_limit
         self.tokenizer_backend = tokenizer_backend
-        self.generation_defaults = dict(generation_defaults or {})
+        self.generation_defaults = defaults
         self.prompt_builder = prompt_builder
+        self.prompt_builder_sha256 = (
+            prompt_builder_sha256.lower() if prompt_builder_sha256 is not None else None
+        )
         self._lock = threading.RLock()
         self._model: Any = None
         self._tokenizer: Any = None
         self._torch: Any = None
         self._stopping_criteria_type: Any = None
+
+    def execution_profile(self) -> dict[str, Any]:
+        return {
+            "backend": "transformers-local-causal-lm-v1",
+            "device": self.device,
+            "max_prompt_chars": self.max_prompt_chars,
+            "max_new_tokens_limit": self.max_new_tokens_limit,
+            "generation_defaults": dict(self.generation_defaults),
+            "prompt_builder_sha256": self.prompt_builder_sha256,
+        }
+
+    def execution_profile_sha256(self) -> str:
+        return hashlib.sha256(_canonical(self.execution_profile())).hexdigest()
 
     def validate_contract(self, contract: ModelContract) -> None:
         self.manifest.validate_contract(contract)
