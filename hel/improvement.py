@@ -401,13 +401,21 @@ class ImprovementPlanner:
 
     @classmethod
     def from_dict(cls, envelope: Mapping[str, Any]) -> "ImprovementPlanner":
+        if not isinstance(envelope, Mapping):
+            raise ImprovementPlannerError("Invalid improvement ledger envelope")
         body = envelope.get("ledger")
         digest = envelope.get("sha256")
         if not isinstance(body, Mapping) or not isinstance(digest, str):
             raise ImprovementPlannerError("Invalid improvement ledger envelope")
         if hashlib.sha256(_canonical(dict(body))).hexdigest() != digest:
             raise ImprovementPlannerError("Improvement ledger SHA-256 mismatch")
-        if body.get("format") != "HEL-IMPROVEMENT-LEDGER" or body.get("schema_version") != 1:
+        schema_version = body.get("schema_version")
+        if (
+            body.get("format") != "HEL-IMPROVEMENT-LEDGER"
+            or isinstance(schema_version, bool)
+            or not isinstance(schema_version, int)
+            or schema_version != 1
+        ):
             raise ImprovementPlannerError("Unsupported improvement ledger schema")
         raw_signals = body.get("signals")
         if not isinstance(raw_signals, list):
