@@ -215,20 +215,38 @@ class RFSRFDataView:
             raise DataProviderError(f"RFSRF data reference SHA-256 mismatch: {self.tensor_name}")
 
     def read_bytes(self) -> bytes:
-        return b"".join(self.iter_blocks())
+        reservation = self.nbytes * 2
+        reserved = self.context is not None
+        if reserved:
+            self.context.reserve_external_memory(reservation)
+        try:
+            return b"".join(self.iter_blocks())
+        except Exception:
+            if reserved:
+                self.context.release_external_memory(reservation)
+            raise
 
     def read_numpy(self) -> Any:
-        if self.context is not None:
-            self.context.check_deadline()
-        if self.region is None:
-            value = self.reader.read_tensor(self.version, self.tensor_name)
-        else:
-            value = self.reader.read_region(self.version, self.tensor_name, self.region)
-        if self.expected_sha256 and hashlib.sha256(value.tobytes(order="C")).hexdigest() != self.expected_sha256:
-            raise DataProviderError(f"RFSRF data reference SHA-256 mismatch: {self.tensor_name}")
-        if self.context is not None:
-            self.context.check_deadline()
-        return value
+        reservation = self.nbytes * 2
+        reserved = self.context is not None
+        if reserved:
+            self.context.reserve_external_memory(reservation)
+        try:
+            if self.context is not None:
+                self.context.check_deadline()
+            if self.region is None:
+                value = self.reader.read_tensor(self.version, self.tensor_name)
+            else:
+                value = self.reader.read_region(self.version, self.tensor_name, self.region)
+            if self.expected_sha256 and hashlib.sha256(value.tobytes(order="C")).hexdigest() != self.expected_sha256:
+                raise DataProviderError(f"RFSRF data reference SHA-256 mismatch: {self.tensor_name}")
+            if self.context is not None:
+                self.context.check_deadline()
+            return value
+        except Exception:
+            if reserved:
+                self.context.release_external_memory(reservation)
+            raise
 
 
 @dataclass
@@ -379,7 +397,16 @@ class RFS2TensorView:
             raise DataProviderError(f"RFS2 tensor SHA-256 mismatch: {self.tensor_name}")
 
     def read_bytes(self) -> bytes:
-        return b"".join(self.iter_blocks())
+        reservation = self.nbytes * 2
+        reserved = self.context is not None
+        if reserved:
+            self.context.reserve_external_memory(reservation)
+        try:
+            return b"".join(self.iter_blocks())
+        except Exception:
+            if reserved:
+                self.context.release_external_memory(reservation)
+            raise
 
 
 class RFS2ArchiveDataProvider:
@@ -541,7 +568,16 @@ class RFS2FamilyXORView:
             raise DataProviderError(f"RFS2 Family tensor SHA-256 mismatch: {self.pair['logical_name']}")
 
     def read_bytes(self) -> bytes:
-        return b"".join(self.iter_blocks())
+        reservation = self.nbytes * 2
+        reserved = self.context is not None
+        if reserved:
+            self.context.reserve_external_memory(reservation)
+        try:
+            return b"".join(self.iter_blocks())
+        except Exception:
+            if reserved:
+                self.context.release_external_memory(reservation)
+            raise
 
 
 class RFS2FamilyXORDataProvider:
