@@ -57,12 +57,23 @@ def inspect_language(
     seed: int,
     prompt_dir: Path | None,
 ) -> dict[str, Any]:
-    windows = sample_windows(
-        stream,
-        windows_count,
-        model.config.context_bytes,
-        device,
-    )
+    torch.manual_seed(seed)
+    if device.type == "cuda":
+        torch.cuda.manual_seed_all(seed)
+    window_batches: list[torch.Tensor] = []
+    remaining = windows_count
+    while remaining > 0:
+        current_batch = min(batch_size, remaining)
+        window_batches.append(
+            sample_windows(
+                stream,
+                current_batch,
+                model.config.context_bytes,
+                device,
+            )
+        )
+        remaining -= current_batch
+    windows = torch.cat(window_batches, dim=0)
     # Reuse the exact sampled windows deterministically for every scale.
     scale_count = model.config.context_levels + 1
     loss_sums = [0.0] * scale_count
