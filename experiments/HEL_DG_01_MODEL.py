@@ -1683,7 +1683,9 @@ class HELDynamicGraph:
             metadata = {
                 "model_format": CHECKPOINT_FORMAT,
                 "model_schema_version": CHECKPOINT_VERSION,
-                "executor": str(config.get("checkpoint_executor", "HELDynamicGraph")),\n                "training_executor_id": str(config.get("rfs2_executor_id", "hel.dynamic_growth.cpu_graph.v1")),\n                "training_executor_version": str(config.get("rfs2_executor_version", "0.1")),
+                "executor": str(config.get("checkpoint_executor", "HELDynamicGraph")),
+                "training_executor_id": str(config.get("rfs2_executor_id", "hel.dynamic_growth.cpu_graph.v1")),
+                "training_executor_version": str(config.get("rfs2_executor_version", "0.1")),
                 "graph_format": GRAPH_FORMAT,
                 "graph_schema_version": GRAPH_SCHEMA_VERSION,
                 "graph_tensor": GRAPH_TENSOR_NAME,
