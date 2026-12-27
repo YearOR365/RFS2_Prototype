@@ -6,6 +6,7 @@ Each view exposes block iteration and an explicit read_bytes convenience path.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import threading
 from itertools import product
 from dataclasses import dataclass
@@ -144,7 +145,7 @@ class RFSRFDataView:
     def _iter_region_blocks(self, max_block_bytes: int) -> Iterator[bytes]:
         assert self.region is not None
         if not self.shape:
-            yield self.reader.read_region_bytes(self.version, self.tensor_name, self.region)[0]
+            yield self.reader.read_region_bytes(self.version, self.tensor_name, self.region, context=self.context)[0]
             return
         base = self.region
         if len(self.shape) == 1:
@@ -153,7 +154,7 @@ class RFSRFDataView:
             stop = int(base[0].stop)
             for position in range(start, stop, items_per_block):
                 region = (slice(position, min(stop, position + items_per_block)),)
-                yield self.reader.read_region_bytes(self.version, self.tensor_name, region)[0]
+                yield self.reader.read_region_bytes(self.version, self.tensor_name, region, context=self.context)[0]
             return
         # Walk each prefix coordinate and split the final axis into byte-bounded
         # slices. This preserves C-order byte layout while also bounding very
@@ -172,16 +173,18 @@ class RFSRFDataView:
                 ) + (
                     slice(position, min(last_stop, position + items_per_block)),
                 )
-                yield self.reader.read_region_bytes(self.version, self.tensor_name, region)[0]
+                yield self.reader.read_region_bytes(self.version, self.tensor_name, region, context=self.context)[0]
 
     def iter_blocks(self, *, max_block_bytes: int = 4 * 1024 * 1024) -> Iterator[bytes]:
         if isinstance(max_block_bytes, bool) or not isinstance(max_block_bytes, int) or max_block_bytes <= 0:
             raise ValueError("max_block_bytes must be a positive integer")
         if self.region is None:
             blocks = self.reader.iter_tensor_blocks(
-                self.version, self.tensor_name,
+                self.version,
+                self.tensor_name,
                 max_block_bytes=max_block_bytes,
                 verify_tensor_hash=True,
+                context=self.context,
             )
         else:
             blocks = self._iter_region_blocks(max_block_bytes)
