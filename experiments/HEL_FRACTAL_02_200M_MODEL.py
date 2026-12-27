@@ -15,9 +15,7 @@ from rfs2.reader import RFS2Reader
 @dataclass(frozen=True)
 class HELFractalConfig:
     context_bytes: int = 256
-    width: int = 768
-    domain_rank: int = 120
-    operator_rank: int = 32
+    width: int = 4080
 
     @property
     def bit_levels(self) -> int:
@@ -31,52 +29,32 @@ class HELFractalConfig:
     def total_levels(self) -> int:
         return self.bit_levels + self.context_levels
 
-    @property
-    def domain_positions(self) -> int:
-        # One address for each context byte and one address for the target byte.
-        return self.context_bytes + 1
-
     def validate(self) -> None:
         if self.context_bytes < 8 or self.context_bytes & (self.context_bytes - 1):
             raise ValueError("context_bytes must be a power of two and at least 8")
-        if self.width < 64 or self.width > 1024:
-            raise ValueError("width must be between 64 and 1024")
-        if self.domain_rank <= 0 or self.domain_rank > self.width:
-            raise ValueError("domain_rank must be in 1..width")
-        if self.operator_rank <= 0 or self.operator_rank > self.width:
-            raise ValueError("operator_rank must be in 1..width")
+        if self.width < 64 or self.width > 4096:
+            raise ValueError("width must be between 64 and 4096")
 
 
 class FractalComposer(nn.Module):
-    """Shared four-relation operator, recursively reused at every tree node.
+    """One shared binary composition law reused at every recursive node.
 
-    The four source relations are ordered-left, ordered-right, pair interaction
-    and carry. The full base kernels are shared across all positions and scales.
-    Each scale contributes only a low-rank correction to those shared kernels.
+    Four ordered relations are evaluated by four global kernels: left source,
+    right source, pair interaction and carry (sum). Only a small bias residual
+    is scale-specific; there are no node-specific or position-specific matrices.
     """
 
-    def __init__(self, width: int, total_levels: int, rank: int) -> None:
+    def __init__(self, width: int, total_levels: int) -> None:
         super().__init__()
         self.width = width
         self.total_levels = total_levels
-        self.rank = rank
-
         self.base_kernels = nn.Parameter(torch.empty(4, width, width))
-        self.level_left = nn.Parameter(
-            torch.empty(total_levels, 4, width, rank)
-        )
-        self.level_right = nn.Parameter(
-            torch.empty(total_levels, 4, rank, width)
-        )
         self.level_bias = nn.Parameter(torch.zeros(total_levels, 4, width))
-
         self.reset_parameters()
 
     def reset_parameters(self) -> None:
         for role in range(4):
             nn.init.xavier_uniform_(self.base_kernels[role])
-        nn.init.normal_(self.level_left, mean=0.0, std=0.001)
-        nn.init.normal_(self.level_right, mean=0.0, std=0.001)
         nn.init.zeros_(self.level_bias)
 
     def forward(
@@ -90,7 +68,7 @@ class FractalComposer(nn.Module):
         if left.shape != right.shape or left.shape[-1] != self.width:
             raise ValueError("Fractal child states must have identical [..., width] shapes")
 
-        sources = (
+        relations = (
             torch.roll(left, shifts=1, dims=-1),
             torch.roll(right, shifts=3, dims=-1),
             torch.roll(left * right, shifts=5, dims=-1),
@@ -98,51 +76,41 @@ class FractalComposer(nn.Module):
         )
 
         merged = torch.zeros_like(left)
-        for role, source in enumerate(sources):
-            base = F.linear(source, self.base_kernels[role])
-            low_rank_code = torch.matmul(source, self.level_left[level, role])
-            correction = torch.matmul(low_rank_code, self.level_right[level, role])
-            merged = merged + base + correction + self.level_bias[level, role]
-
+        for role, relation in enumerate(relations):
+            merged = merged + F.linear(
+                relation,
+                self.base_kernels[role],
+                self.level_bias[level, role],
+            )
         return torch.tanh(merged)
 
 
 class HELFractalModel(nn.Module):
-    """HEL Fractal 0.2: a recursive, domain-addressed byte model.
+    """HEL Fractal 0.2: shared-domain, self-similar recursive byte model.
 
-    There is no Transformer, attention, BPE, learned 256-row embedding table or
-    dense per-context-node operator. Byte leaves reference eight shared source
-    domains and receive address-specific low-rank residuals. The same recursive
-    composer is reused across the bit tree and the context tree.
+    The trainable parameter bank consists of eight bit-lane source matrices and
+    four recursive composition kernels. These twelve matrices are reused across
+    every byte position and every internal tree node. Context positions are
+    represented by their ordered path in the recursive tree, not by local weights.
+
+    There is no Transformer, attention, BPE, learned 256-row embedding table,
+    per-position residual matrix or per-node operator matrix.
     """
 
     def __init__(self, config: HELFractalConfig) -> None:
         super().__init__()
         config.validate()
         self.config = config
-
         width = config.width
-        positions = config.domain_positions
-        rank = config.domain_rank
 
-        # Eight binary source domains. Each is reused at every context position.
+        # Eight source domains correspond exactly to the eight bit lanes of a byte.
         self.bit_atoms = nn.Parameter(torch.empty(8, 2, width))
         self.bit_base_domains = nn.Parameter(torch.empty(8, width, width))
-        self.bit_shared_right = nn.Parameter(torch.empty(8, width, rank))
 
-        # One low-rank left factor per (context-position, bit-lane) address.
-        # The right factor is shared by all positions of the same bit-lane.
-        self.leaf_domain_left = nn.Parameter(
-            torch.empty(positions, 8, width, rank)
-        )
+        # One four-relation composer is shared by the bit tree and context tree.
+        self.composer = FractalComposer(width, config.total_levels)
 
-        self.composer = FractalComposer(
-            width=width,
-            total_levels=config.total_levels,
-            rank=config.operator_rank,
-        )
-
-        # A small derived-byte readout; no independently learned 256-symbol table.
+        # Small global readout vectors; byte prototypes are derived recursively.
         self.query_gain = nn.Parameter(torch.ones(width))
         self.query_shift = nn.Parameter(torch.full((width,), 0.05))
         self.query_bias = nn.Parameter(torch.zeros(width))
@@ -155,20 +123,35 @@ class HELFractalModel(nn.Module):
         with torch.no_grad():
             self.bit_atoms.normal_(mean=0.0, std=0.08)
             for bit_lane in range(8):
-                self.bit_base_domains[bit_lane].copy_(torch.eye(width))
-                self.bit_base_domains[bit_lane].add_(
-                    torch.randn_like(self.bit_base_domains[bit_lane]), alpha=0.002
-                )
-            self.bit_shared_right.normal_(mean=0.0, std=1.0 / math.sqrt(width))
-            self.leaf_domain_left.normal_(mean=0.0, std=0.001)
+                domain = self.bit_base_domains[bit_lane]
+                domain.zero_()
+                domain.diagonal().fill_(1.0)
+                domain.add_(torch.randn_like(domain), alpha=0.001)
 
     def parameter_count(self) -> int:
         return sum(p.numel() for p in self.parameters() if p.requires_grad)
 
+    def parameter_report(self) -> dict[str, int]:
+        report = {
+            name: parameter.numel()
+            for name, parameter in self.named_parameters()
+        }
+        report["__total__"] = sum(report.values())
+        return report
+
     def config_dict(self) -> dict[str, int]:
         return asdict(self.config)
 
-    def _bits(self, byte_ids: torch.Tensor) -> torch.Tensor:
+    def bit_domain_values(self) -> torch.Tensor:
+        """Evaluate the sixteen (bit-lane, bit-value) source domains once."""
+        return torch.einsum(
+            "kvi,koi->kvo",
+            self.bit_atoms,
+            self.bit_base_domains,
+        )
+
+    @staticmethod
+    def _bits(byte_ids: torch.Tensor) -> torch.Tensor:
         if byte_ids.dtype not in (
             torch.uint8,
             torch.int8,
@@ -183,11 +166,12 @@ class HELFractalModel(nn.Module):
                 raise ValueError("byte_ids must be in the range 0..255")
         shifts = torch.arange(8, device=values.device, dtype=torch.int64)
         return torch.bitwise_and(
-            torch.bitwise_right_shift(values.unsqueeze(-1), shifts), 1
+            torch.bitwise_right_shift(values.unsqueeze(-1), shifts),
+            1,
         )
 
     def _compose_bit_lanes(self, states: torch.Tensor) -> torch.Tensor:
-        # states: [..., 8, width], with an ordered least-significant-bit first axis.
+        # states: [..., 8, width], least-significant bit lane first.
         for level in range(self.config.bit_levels):
             states = self.composer(
                 states[..., 0::2, :],
@@ -196,62 +180,37 @@ class HELFractalModel(nn.Module):
             )
         return states.squeeze(-2)
 
-    def encode_context(self, byte_ids: torch.Tensor) -> torch.Tensor:
-        expected = self.config.context_bytes
-        if byte_ids.ndim != 2 or byte_ids.shape[1] != expected:
+    def encode_context(
+        self,
+        byte_ids: torch.Tensor,
+        bit_values: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if byte_ids.ndim != 2 or byte_ids.shape[1] != self.config.context_bytes:
             raise ValueError(
-                f"context bytes must have shape [batch, {expected}]"
+                f"context bytes must have shape [batch, {self.config.context_bytes}]"
             )
+        if bit_values is None:
+            bit_values = self.bit_domain_values()
 
         bits = self._bits(byte_ids)
-        bit_lanes = torch.arange(8, device=byte_ids.device)
-        atoms = self.bit_atoms[bit_lanes.view(1, 1, 8), bits]
-        # atoms: [batch, context-position, bit-lane, width]
-
-        base = torch.einsum(
-            "bpki,koi->bpko",
-            atoms,
-            self.bit_base_domains,
-        )
-        shared_code = torch.einsum(
-            "bpki,kir->bpkr",
-            atoms,
-            self.bit_shared_right,
-        )
-        address_residual = torch.einsum(
-            "bpkr,pkor->bpko",
-            shared_code,
-            self.leaf_domain_left[:expected],
-        )
-
-        states = torch.tanh(base + address_residual)
-        batch, positions, bit_count, width = states.shape
-        states = states.reshape(batch * positions, bit_count, width)
+        bit_lanes = torch.arange(8, device=byte_ids.device).view(1, 1, 8)
+        states = bit_values[bit_lanes, bits]
+        batch, positions, _, width = states.shape
+        states = states.reshape(batch * positions, 8, width)
         states = self._compose_bit_lanes(states)
         return states.reshape(batch, positions, width)
 
-    def symbol_prototypes(self, device: torch.device) -> torch.Tensor:
+    def symbol_prototypes(
+        self,
+        device: torch.device,
+        bit_values: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if bit_values is None:
+            bit_values = self.bit_domain_values()
         symbols = torch.arange(256, device=device, dtype=torch.uint8)
         bits = self._bits(symbols)
-        bit_lanes = torch.arange(8, device=device)
-        atoms = self.bit_atoms[bit_lanes.view(1, 8), bits]
-
-        base = torch.einsum(
-            "nki,koi->nko",
-            atoms,
-            self.bit_base_domains,
-        )
-        shared_code = torch.einsum(
-            "nki,kir->nkr",
-            atoms,
-            self.bit_shared_right,
-        )
-        target_residual = torch.einsum(
-            "nkr,kor->nko",
-            shared_code,
-            self.leaf_domain_left[self.config.context_bytes],
-        )
-        states = torch.tanh(base + target_residual)
+        bit_lanes = torch.arange(8, device=device).view(1, 8)
+        states = bit_values[bit_lanes, bits]
         return self._compose_bit_lanes(states)
 
     def score_nodes(
@@ -272,18 +231,19 @@ class HELFractalModel(nn.Module):
         self,
         windows: torch.Tensor,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-        """Multi-scale continuation objective for [batch, context_bytes + 1]."""
+        """Multi-scale continuation loss for [batch, context_bytes + 1]."""
         expected = self.config.context_bytes + 1
         if windows.ndim != 2 or windows.shape[1] != expected:
             raise ValueError(f"Expected byte windows with shape [batch, {expected}]")
         if windows.dtype != torch.uint8:
             windows = windows.to(dtype=torch.uint8)
 
-        nodes = self.encode_context(windows[:, :-1])
-        prototypes = self.symbol_prototypes(nodes.device)
+        bit_values = self.bit_domain_values()
+        nodes = self.encode_context(windows[:, :-1], bit_values)
+        prototypes = self.symbol_prototypes(nodes.device, bit_values)
+
         losses: list[torch.Tensor] = []
         scale_reports: dict[str, torch.Tensor] = {}
-
         for context_level in range(self.config.context_levels + 1):
             span = 1 << context_level
             targets = windows[:, span::span].to(dtype=torch.long)
@@ -315,19 +275,22 @@ class HELFractalModel(nn.Module):
             raise ValueError(
                 f"context must have shape [batch, {self.config.context_bytes}]"
             )
-        nodes = self.encode_context(context.to(dtype=torch.uint8))
+        bit_values = self.bit_domain_values()
+        nodes = self.encode_context(context.to(dtype=torch.uint8), bit_values)
         for context_level in range(self.config.context_levels):
             nodes = self.composer(
                 nodes[:, 0::2, :],
                 nodes[:, 1::2, :],
                 level=self.config.bit_levels + context_level,
             )
-        prototypes = self.symbol_prototypes(nodes.device)
+        prototypes = self.symbol_prototypes(nodes.device, bit_values)
         return self.score_nodes(nodes, prototypes)[:, 0, :]
 
     def fractal_graph_manifest(self, version_id: str) -> dict[str, Any]:
-        config = self.config
-        def tensor_ref(tensor_name: str, region_template: dict[str, Any]) -> dict[str, Any]:
+        def tensor_ref(
+            tensor_name: str,
+            region_template: dict[str, Any],
+        ) -> dict[str, Any]:
             return {
                 "object_id": "hel.fractal.02",
                 "version_id": version_id,
@@ -339,131 +302,122 @@ class HELFractalModel(nn.Module):
                 "digest_scope": "source_tensor",
             }
 
-        source_ref = tensor_ref(
-            "param.bit_base_domains",
-            {"bit_lane": "{bit_lane}", "rows": "all", "columns": "all"},
-        )
-
-        domain_family = {
-            "id": "leaf.bit_source_domains",
-            "op": "DOMAIN_REF",
-            "address_axes": {
-                "context_position": {
-                    "start": 0,
-                    "stop_exclusive": config.domain_positions,
-                    "meaning": "0..context_bytes-1 are context leaves; context_bytes is target prototype leaf",
-                },
-                "bit_lane": {
-                    "start": 0,
-                    "stop_exclusive": 8,
-                    "bit_order": "least_significant_bit_first",
-                },
-            },
-            "domain_count": config.domain_positions * 8,
-            "source": source_ref,
-            "transform": {
-                "op": "TRANSFORM",
-                "kind": "bit_atom_linear_source",
-                "source_ref": tensor_ref(
-                    "param.bit_atoms",
-                    {"bit_lane": "{bit_lane}", "bit_value": "{zero_or_one}"},
-                ),
-                "execution": "bit_base_domains[bit_lane] @ bit_atom",
-            },
-            "residual": {
-                "op": "LOW_RANK",
-                "left_factor_ref": tensor_ref(
-                    "param.leaf_domain_left",
-                    {
-                        "context_position": "{context_position}",
-                        "bit_lane": "{bit_lane}",
-                        "rows": "all",
-                        "columns": "all",
-                    },
-                ),
-                "right_factor_ref": tensor_ref(
-                    "param.bit_shared_right",
-                    {"bit_lane": "{bit_lane}", "rows": "all", "columns": "all"},
-                ),
-                "rank": config.domain_rank,
-                "execution": "U[position,bit] @ (V[bit].T @ bit_atom)",
-                "semantics": "trainable address-specific correction to a shared bit source domain",
-            },
-            "identity_fields": [
-                "object_id",
-                "version_id",
-                "tensor",
-                "region_template",
-                "dtype",
-                "layout",
-                "digest_ref",
-            ],
-        }
-
         return {
             "format": "RFS2-FRACTAL-COMPUTE-GRAPH",
-            "schema_version": 2,
-            "graph_semantics": "HEL-local executor graph; not the .rfsrf wire schema",
+            "schema_version": 3,
+            "graph_semantics": "HEL fixed executor schema; not the .rfsrf wire schema",
+            "version_id": version_id,
             "executor": "HELFractalModel",
             "root": "representation.context_tree",
             "acyclic": True,
-            "representation_mode": "recursive_domain_reference_plus_shared_low_rank_residuals",
-            "domain_families": [domain_family],
+            "representation_mode": "globally_shared_bit_domains_plus_one_recursive_composition_law",
+            "domain_families": [
+                {
+                    "id": "leaf.binary_source_domains",
+                    "op": "DOMAIN_REF",
+                    "address_axes": {
+                        "bit_lane": {
+                            "start": 0,
+                            "stop_exclusive": 8,
+                            "meaning": "the eight ordered bit lanes of one UTF-8 byte",
+                        },
+                        "bit_value": {
+                            "start": 0,
+                            "stop_exclusive": 2,
+                            "meaning": "binary zero or one",
+                        },
+                    },
+                    "domain_count": 16,
+                    "source_ref": tensor_ref(
+                        "param.bit_base_domains",
+                        {"bit_lane": "{bit_lane}", "rows": "all", "columns": "all"},
+                    ),
+                    "transform": {
+                        "op": "TRANSFORM",
+                        "source_ref": tensor_ref(
+                            "param.bit_atoms",
+                            {"bit_lane": "{bit_lane}", "bit_value": "{bit_value}"},
+                        ),
+                        "execution": "bit_base_domains[bit_lane] @ bit_atom[bit_lane, bit_value]",
+                    },
+                    "reuse_scope": "all context byte leaves and all 256 derived target prototypes",
+                    "identity_fields": [
+                        "object_id",
+                        "version_id",
+                        "tensor",
+                        "region_template",
+                        "dtype",
+                        "layout",
+                        "digest_ref",
+                    ],
+                }
+            ],
             "operator_domains": {
-                "base": {
+                "shared_composer": {
                     "op": "LEAF",
                     "source_ref": tensor_ref(
                         "param.composer.base_kernels",
                         {"relation_role": "{role}", "rows": "all", "columns": "all"},
                     ),
-                    "shape": [4, config.width, config.width],
-                    "reuse": "all internal nodes at all recursive scales",
-                    "roles": ["ordered_left", "ordered_right", "pair_interaction", "carry"],
-                },
-                "scale_corrections": {
-                    "op": "LOW_RANK",
-                    "left_factor_ref": tensor_ref(
-                        "param.composer.level_left",
-                        {"recursive_level": "{level}", "relation_role": "{role}", "rows": "all", "columns": "all"},
-                    ),
-                    "right_factor_ref": tensor_ref(
-                        "param.composer.level_right",
-                        {"recursive_level": "{level}", "relation_role": "{role}", "rows": "all", "columns": "all"},
-                    ),
-                    "rank": config.operator_rank,
-                    "scope": "one compact correction per recursive scale and relation role",
-                },
-                "scale_addresses": {
-                    "bit_tree_levels": [0, config.bit_levels - 1],
-                    "context_tree_levels": [
-                        config.bit_levels,
-                        config.total_levels - 1,
+                    "shape": [4, self.config.width, self.config.width],
+                    "roles": [
+                        "ordered_left",
+                        "ordered_right",
+                        "pair_interaction",
+                        "carry_sum",
                     ],
+                    "reuse_scope": "every internal node in both recursive trees and at every level",
+                },
+                "scale_residuals": {
+                    "op": "RESIDUAL",
+                    "source_ref": tensor_ref(
+                        "param.composer.level_bias",
+                        {
+                            "recursive_level": "{level}",
+                            "relation_role": "{role}",
+                            "channels": "all",
+                        },
+                    ),
+                    "shape": [
+                        self.config.total_levels,
+                        4,
+                        self.config.width,
+                    ],
+                    "semantics": "one small bias residual shared by all nodes of the same recursive level",
+                },
+                "level_assignment": {
+                    "bit_tree_levels": [0, self.config.bit_levels - 1],
+                    "context_tree_levels": [
+                        self.config.bit_levels,
+                        self.config.total_levels - 1,
+                    ],
+                    "same_base_operator_at_all_levels": True,
                 },
             },
             "representations": {
                 "byte_tree": {
                     "op": "RECURSIVE_COMPOSE",
-                    "leaf_source": "leaf.bit_source_domains",
-                    "branching": 2,
+                    "leaf_source": "leaf.binary_source_domains",
                     "leaf_count_per_byte": 8,
-                    "levels": config.bit_levels,
-                    "operator": "operator_domains",
+                    "branching": 2,
+                    "levels": self.config.bit_levels,
+                    "operator": "operator_domains.shared_composer",
+                    "position_specific_parameters": False,
                 },
                 "context_tree": {
                     "op": "RECURSIVE_COMPOSE",
                     "source": "representation.byte_tree",
+                    "leaf_count": self.config.context_bytes,
                     "branching": 2,
-                    "leaf_count": config.context_bytes,
-                    "levels": config.context_levels,
-                    "operator": "operator_domains",
+                    "levels": self.config.context_levels,
+                    "operator": "operator_domains.shared_composer",
                     "ordering": "original_UTF8_byte_order",
+                    "position_specific_parameters": False,
                 },
                 "target_prototypes": {
                     "op": "DERIVED_RECURSIVE_VIEW",
-                    "source": "leaf.bit_source_domains",
-                    "domain_position": config.context_bytes,
-                    "symbol_count": 256,
+                    "source": "leaf.binary_source_domains",
+                    "domain_count": 256,
                     "learned_256_row_embedding": False,
                 },
                 "readout": {
@@ -481,11 +435,7 @@ class HELFractalModel(nn.Module):
             "parameter_tensors": [
                 "param.bit_atoms",
                 "param.bit_base_domains",
-                "param.bit_shared_right",
-                "param.leaf_domain_left",
                 "param.composer.base_kernels",
-                "param.composer.level_left",
-                "param.composer.level_right",
                 "param.composer.level_bias",
                 "param.query_gain",
                 "param.query_shift",
@@ -501,39 +451,34 @@ class HELFractalModel(nn.Module):
                 }
                 for name, tensor in self.state_dict().items()
             },
-            "source_identity_contract": [
-                "object_id",
-                "version_id",
-                "tensor",
-                "region",
-                "dtype",
-                "layout",
-                "digest_ref",
-            ],
             "execution_contract": {
-                "input": "UTF-8 raw bytes, no tokenizer",
-                "recursive_rule": "one shared four-relation composer reused for all bit and context nodes",
-                "position_domains": "one source-reference family for 256 context positions plus one target position",
-                "prediction": "multi-scale byte continuation from spans 1..context_bytes",
+                "input": "UTF-8 raw bytes; eight ordered binary leaves per byte",
+                "recursive_rule": "one shared four-relation composer reused for every node and scale",
+                "position_encoding": "ordered path in the recursive context tree; no position-specific weights",
+                "continuation": "multi-scale byte prediction at spans 1..context_bytes",
                 "transformer": False,
                 "attention": False,
                 "bpe": False,
                 "adamw": False,
-                "dense_per_context_node_operator": False,
-                "native_compact_compute_scope": "inside HELFractalModel executor only",
+                "per_node_parameter_matrices": False,
+                "per_position_parameter_matrices": False,
             },
             "rfs2_boundary": {
                 "archive": ".rfs2 stores ordinary parameter tensor leaves and model metadata",
-                "domain_refs": "typed references are recorded in metadata; Python forward uses fixed module bindings, not a generic graph resolver",
+                "graph": "HEL fixed executor schema, not a generic RFS2 Family Compute Graph interpreter",
+                "domain_refs": "typed references are recorded in metadata; Python forward uses fixed module bindings",
                 "rfsrf": ".rfsrf DOMAIN_REF support is not claimed or required by this checkpoint",
                 "reader": "standard RFS2Reader verifies and reads tensors; it does not execute this graph",
             },
         }
 
     def parameter_report(self) -> dict[str, int]:
-        counts = {name: parameter.numel() for name, parameter in self.named_parameters()}
-        counts["__total__"] = sum(counts.values())
-        return counts
+        report = {
+            name: parameter.numel()
+            for name, parameter in self.named_parameters()
+        }
+        report["__total__"] = sum(report.values())
+        return report
 
 
 def load_fractal_rfs2(
@@ -556,23 +501,13 @@ def load_fractal_rfs2(
         model = HELFractalModel(config)
 
         graph = metadata.get("representation_graph")
-        if not isinstance(graph, dict) or graph.get("format") != "RFS2-FRACTAL-COMPUTE-GRAPH":
+        if not isinstance(graph, dict) or graph.get("schema_version") != 3:
             raise ValueError("Fractal checkpoint has no supported executor graph")
-        if graph.get("schema_version") != 2:
-            raise ValueError("Unsupported HEL fractal executor graph schema")
-        if graph.get("graph_semantics") != "HEL-local executor graph; not the .rfsrf wire schema":
-            raise ValueError("Checkpoint graph boundary declaration is missing")
-        families = graph.get("domain_families")
-        if not isinstance(families, list) or not families:
-            raise ValueError("Checkpoint graph has no source-domain family")
-        family = families[0]
-        if family.get("domain_count") != config.domain_positions * 8:
-            raise ValueError("Checkpoint source-domain address count differs from model config")
-        if family.get("residual", {}).get("rank") != config.domain_rank:
-            raise ValueError("Checkpoint source-domain residual rank differs from model config")
-        operator_domains = graph.get("operator_domains", {})
-        if operator_domains.get("scale_corrections", {}).get("rank") != config.operator_rank:
-            raise ValueError("Checkpoint operator residual rank differs from model config")
+        version_id = graph.get("version_id")
+        if not isinstance(version_id, str) or not version_id:
+            raise ValueError("Fractal checkpoint graph has no version identity")
+        if graph != model.fractal_graph_manifest(version_id):
+            raise ValueError("Fractal graph manifest does not match executable model schema")
         if metadata.get("parameter_count") != model.parameter_count():
             raise ValueError("Checkpoint parameter count differs from executable model")
 
@@ -597,7 +532,8 @@ def load_fractal_rfs2(
                     raise ValueError(f"Invalid RNG tensor dtype: {name}")
                 raw = reader.read_tensor(name)
                 runtime_state[name] = torch.frombuffer(
-                    bytearray(raw), dtype=torch.uint8
+                    bytearray(raw),
+                    dtype=torch.uint8,
                 ).clone()
 
     model.to(target_device)
