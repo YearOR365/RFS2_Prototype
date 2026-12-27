@@ -639,24 +639,19 @@ class RFS2FamilyXORView:
                 part = view[offset:offset + max_block_bytes]
                 digest.update(part)
                 total += len(part)
-                output_block = bytes(part)
-                reserved_output = self.context is not None
-                if reserved_output:
-                    self.context.reserve_external_memory(len(output_block))
-                try:
-                    yield output_block
-                finally:
-                    if reserved_output:
-                        self.context.release_external_memory(len(output_block))
+                # The downstream row-block staging reservation accounts for
+                # this reconstructed chunk while it is consumed by streaming.
+                yield bytes(part)
         if total != self.nbytes:
             raise DataProviderError(f"RFS2 Family tensor size mismatch: {self.pair['logical_name']}")
         if self.expected_sha256 and digest.hexdigest() != self.expected_sha256:
             raise DataProviderError(f"RFS2 Family tensor SHA-256 mismatch: {self.pair['logical_name']}")
 
     def read_bytes(self) -> bytes:
-        # Base + Delta input chunks and the reconstructed result can coexist
-        # while an eager XOR materialization is being assembled.
-        reservation = self.nbytes * 3
+        # b"".join retains yielded chunks and then allocates the contiguous
+        # result. Base and Delta source chunks are accounted independently by
+        # _locked_tensor_chunks while each is live.
+        reservation = self.nbytes * 2
         reserved = self.context is not None
         if reserved:
             self.context.reserve_external_memory(reservation)
