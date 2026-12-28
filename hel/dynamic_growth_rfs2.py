@@ -1583,6 +1583,58 @@ class HELDynamicGraphState:
 
     def export_delta_tables(self) -> dict[str, list[dict[str, Any]]]:
         result = {key: value for key, value in self.pending.items() if value}
+
+        members = result.get("members", [])
+        result["domain_context_index"] = [
+            {
+                "domain_id": int(row["domain_id"]),
+                "context_id": int(row["context_id"]),
+                "position": int(row["position"]),
+                "role": str(row["role"]),
+            }
+            for row in members
+        ]
+        result["surface_context_index"] = [
+            {
+                "surface_id": int(row["surface_id"]),
+                "context_id": int(row["context_id"]),
+                "position": int(row["position"]),
+                "role": str(row["role"]),
+            }
+            for row in members
+            if int(row["surface_id"]) >= 0
+        ]
+
+        contexts = result.get("contexts", [])
+        result["paragraph_sentence_index"] = [
+            {
+                "parent_context_id": int(row["parent_context_id"]),
+                "byte_start": int(row["byte_start"]),
+                "context_domain_id": int(row["context_domain_id"]),
+            }
+            for row in contexts
+            if row["kind"] == "sentence" and int(row["parent_context_id"]) >= 0
+        ]
+        result["domain_identity_index"] = [
+            {
+                "kind": str(row["kind"]),
+                "label": str(row["label"]),
+                "language": str(row.get("language") or ""),
+                "domain_id": int(row["domain_id"]),
+            }
+            for row in result.get("domains", [])
+        ]
+        result["context_source_index"] = [
+            {
+                "source_id": str(row["source_id"]),
+                "source_sha256": str(row["source_sha256"]),
+                "kind": str(row["kind"]),
+                "byte_start": int(row["byte_start"]),
+                "byte_end": int(row["byte_end"]),
+                "context_domain_id": int(row["context_domain_id"]),
+            }
+            for row in contexts
+        ]
         return result
 
     def clear_pending(self) -> None:
