@@ -537,6 +537,7 @@ def main() -> None:
         int(train_config.get("cpu_threads", 0)),
     )
     batch_size = choose_batch_size(int(train_config.get("batch_size", 0)), device)
+    prediction_steps = int(train_config.get("prediction_steps", 8))
     seed = int(train_config.get("seed", 20261228))
     random.seed(seed)
     torch.manual_seed(seed)
@@ -606,6 +607,7 @@ def main() -> None:
         training_state = checkpoint_metadata.get("training_state", {})
         if training_state.get("dataset_metadata_sha256") != dataset_sha:
             raise ValueError("Resume model belongs to a different dataset metadata revision")
+        stage = str(training_state.get("stage", "idle"))
         saved_training_config = training_state.get("training_config", {})
         if stage in {"train_base", "train_growth"} and int(
             saved_training_config.get("prediction_steps", prediction_steps)
@@ -686,7 +688,6 @@ def main() -> None:
     )
     progress_interval = int(train_config.get("progress_interval", 50))
     eval_batches = int(train_config.get("eval_batches", 3))
-    prediction_steps = int(train_config.get("prediction_steps", 8))
     eval_batch_size = int(train_config.get("eval_batch_size", max(1, min(4, batch_size // 2))))
     base_width = int(model_config.get("initial_width", 256))
     base_rank = int(model_config.get("initial_rank", max(8, base_width // 4)))
