@@ -115,7 +115,7 @@ if errorlevel 1 goto STEP_FAILED
 goto STEP_DONE
 
 :COMPACT
-if not exist "%OUT%\\latest.rfs2" (
+if not exist "%OUT%\latest.rfs2" (
   echo [ERROR] No HEL Elastic Fractal RFS2 model found in:
   echo %OUT%
   goto STEP_DONE
