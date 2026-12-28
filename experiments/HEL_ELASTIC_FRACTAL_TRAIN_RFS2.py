@@ -546,6 +546,8 @@ def main() -> None:
     parser.add_argument("--checkpoint-interval", type=int, default=None)
     parser.add_argument("--compact-history", action="store_true",
                         help="Explicitly prune old model-owned RFS2 revisions after training")
+    parser.add_argument("--allow-dataset-revision", action="store_true",
+                        help="Accept a new verified corpus revision only when no candidate is in progress")
     parser.add_argument("--resume", action="store_true",
                         help="Resume from output-dir/latest.rfs2")
     args = parser.parse_args()
@@ -636,10 +638,47 @@ def main() -> None:
         branch_catalog = [dict(x) for x in architecture["branch_catalog"]]
         growth_history = list(architecture.get("growth_history", []))
         training_state = checkpoint_metadata.get("training_state", {})
-        if training_state.get("dataset_metadata_sha256") != dataset_sha:
-            raise ValueError("Resume model belongs to a different dataset metadata revision")
         stage = str(training_state.get("stage", "idle"))
         saved_training_config = training_state.get("training_config", {})
+        saved_dataset_sha = training_state.get("dataset_metadata_sha256")
+        saved_hashes = training_state.get("dataset_split_hashes", {})
+        dataset_metadata_changed = saved_dataset_sha != dataset_sha
+        split_hashes_changed = any(
+            saved_hashes.get(language, {}).get("train") != train_hashes[language]
+            or saved_hashes.get(language, {}).get("validation") != validation_hashes[language]
+            for language in train_streams
+        )
+        dataset_revision_changed = dataset_metadata_changed or split_hashes_changed
+        if dataset_revision_changed:
+            if not args.allow_dataset_revision:
+                raise ValueError(
+                    "Resume model belongs to a different dataset revision. "
+                    "Use --allow-dataset-revision only after the previous candidate "
+                    "has completed and the new train/validation streams have been verified."
+                )
+            if stage != "idle":
+                raise ValueError(
+                    "A dataset revision cannot change while a candidate is in progress. "
+                    "Resume the candidate with its original dataset first."
+                )
+            growth_history.append({
+                "stage": "dataset_revision",
+                "decision": "accepted",
+                "from_dataset_metadata_sha256": saved_dataset_sha,
+                "to_dataset_metadata_sha256": dataset_sha,
+                "previous_split_hashes": saved_hashes,
+                "new_split_hashes": {
+                    language: {
+                        "train": train_hashes[language],
+                        "validation": validation_hashes[language],
+                    }
+                    for language in train_streams
+                },
+                "previous_languages": sorted(saved_hashes),
+                "new_languages": sorted(train_streams),
+                "global_step": int(training_state.get("global_step", 0)),
+                "note": "Explicitly accepted at an idle training boundary; prior weights remain immutable RFS2 artifacts.",
+            })
         if stage in {"train_base", "train_growth"}:
             if int(saved_training_config.get("prediction_steps", prediction_steps)) != prediction_steps:
                 raise ValueError(
@@ -670,12 +709,6 @@ def main() -> None:
                     "Cannot change candidate training/validation settings while resuming: "
                     + ", ".join(changed)
                 )
-        saved_hashes = training_state.get("dataset_split_hashes", {})
-        for language in train_streams:
-            if saved_hashes.get(language, {}).get("train") != train_hashes[language]:
-                raise ValueError(f"Resume training split changed for language {language}")
-            if saved_hashes.get(language, {}).get("validation") != validation_hashes[language]:
-                raise ValueError(f"Resume validation split changed for language {language}")
         current_branch_id = training_state.get("current_branch_id")
         step_in_round = int(training_state.get("step_in_round", 0))
         saved_steps_in_round = int(training_state.get("steps_in_round", 0))
