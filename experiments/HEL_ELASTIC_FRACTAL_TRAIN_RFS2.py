@@ -225,6 +225,40 @@ def candidate_width(initial_width: int, accepted_count: int) -> int:
     return max(32, int(round((initial_width * multiplier) / 8.0) * 8))
 
 
+def capture_training_rng(device: torch.device) -> dict[str, Any]:
+    python_state = random.getstate()
+    state: dict[str, Any] = {
+        "python_rng_state": {
+            "version": int(python_state[0]),
+            "internal": list(python_state[1]),
+            "gauss_next": python_state[2],
+        },
+        "torch_rng_cpu": torch.get_rng_state().tolist(),
+    }
+    if device.type == "cuda":
+        state["torch_rng_cuda"] = torch.cuda.get_rng_state(device).tolist()
+    return state
+
+
+def restore_training_rng(training_state: dict[str, Any], device: torch.device) -> None:
+    python_state = training_state.get("python_rng_state")
+    if isinstance(python_state, dict):
+        random.setstate((
+            int(python_state["version"]),
+            tuple(int(x) for x in python_state["internal"]),
+            python_state.get("gauss_next"),
+        ))
+    cpu_rng = training_state.get("torch_rng_cpu")
+    if isinstance(cpu_rng, list) and cpu_rng:
+        torch.set_rng_state(torch.tensor(cpu_rng, dtype=torch.uint8, device="cpu"))
+    cuda_rng = training_state.get("torch_rng_cuda")
+    if device.type == "cuda" and isinstance(cuda_rng, list) and cuda_rng:
+        torch.cuda.set_rng_state(
+            torch.tensor(cuda_rng, dtype=torch.uint8, device="cpu"),
+            device=device,
+        )
+
+
 def make_training_state(stage: str, branch_id: str | None, step_in_round: int,
                         steps_in_round: int, global_step: int, bytes_seen: int,
                         round_index: int, baseline: float,
@@ -248,6 +282,9 @@ def make_training_state(stage: str, branch_id: str | None, step_in_round: int,
         "training_config": training_config,
         "resources": resource_report,
         "parent_revision": parent_revision,
+        **capture_training_rng(
+            torch.device(str(resource_report.get("device", "cpu")))
+        ),
     }
 
 
@@ -320,6 +357,13 @@ def train_candidate(model: HELDynamicFractalModel,
                 candidate_id, momentum, momentum_config, update_best=False,
             )
             last_revision = revision_id
+            # Match the exact F16 RFS2 snapshot in the live process, so a
+            # resumed run starts from the same weights and momentum values.
+            with torch.no_grad():
+                for parameter in candidate.parameters():
+                    parameter.copy_(parameter.to(dtype=torch.float16).to(dtype=torch.float32))
+                for velocity in momentum.velocity.values():
+                    velocity.copy_(velocity.to(dtype=torch.float16).to(dtype=torch.float32))
 
         if (local_step + 1) % progress_interval == 0 or local_step == start_step:
             elapsed = max(0.001, time.time() - started)
@@ -459,6 +503,7 @@ def main() -> None:
         best_validation = float(training_state.get("best_validation_loss", float("inf")))
         baseline_validation = float(training_state.get("baseline_validation_loss", float("inf")))
         parent_revision = str(checkpoint_metadata.get("revision_id"))
+        restore_training_rng(training_state, device)
         print(
             f"resume={latest_path} revision={parent_revision} stage={stage} "
             f"global_step={global_step} active_branches={model.active_count} "
