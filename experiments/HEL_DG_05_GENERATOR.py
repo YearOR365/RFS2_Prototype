@@ -401,6 +401,8 @@ class HELGraphTextGenerator:
             raise ValueError("temperature must be finite and positive.")
         if not math.isfinite(context_strength) or context_strength < 0:
             raise ValueError("context_strength must be finite and non-negative.")
+        if minimum_tokens < 0:
+            raise ValueError("minimum_tokens must be non-negative.")
 
         history, current_id = self._resolve_prompt(prompt)
         rng = random.Random(seed)
@@ -416,11 +418,18 @@ class HELGraphTextGenerator:
                 stop_reason = "no_learned_outgoing_transition"
                 break
 
-            candidate_ids = list(direct_scores)
+            # Bound the context re-ranking query so it remains below the
+            # traditional SQLite bind-variable limit even when many senses exist.
+            candidate_ids = sorted(
+                direct_scores, key=direct_scores.get, reverse=True
+            )[:96]
+            if self.eos_id in direct_scores and self.eos_id not in candidate_ids:
+                candidate_ids.append(self.eos_id)
             context_scores = self._context_scores(candidate_ids, history)
             combined = {
-                candidate_id: score + context_strength * context_scores.get(candidate_id, 0.0)
-                for candidate_id, score in direct_scores.items()
+                candidate_id: direct_scores[candidate_id]
+                + context_strength * context_scores.get(candidate_id, 0.0)
+                for candidate_id in candidate_ids
             }
 
             selected_id = self._sample(
