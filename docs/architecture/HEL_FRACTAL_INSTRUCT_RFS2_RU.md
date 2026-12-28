@@ -88,8 +88,8 @@ At each growth boundary:
 1. Evaluate the currently published model on a fixed held-out validation sample.
 2. Score a deterministic sample of training records and select the highest-loss examples.
 3. Propose a new recursive block with increased width and rank.
-4. Check a per-run VRAM/RAM admission budget.
-5. Freeze the published backbone and train only the isolated candidate block and its new output projection.
+4. Estimate the next block, output head, gradients and AdamW state from dimensions before allocating them; check a per-run free-VRAM/free-RAM budget.
+5. Only after admission, allocate the candidate, freeze the published backbone and train the isolated block and its new output projection.
 6. Compare the candidate against the same held-out examples. Reject it if average loss does not improve by the configured threshold or if any measured length stratum regresses beyond its limit.
 7. On acceptance publish a new immutable RFS2 revision containing the new block, output head and optimizer state. On rejection publish only the updated growth history/RNG metadata; prior weights remain inherited unchanged.
 
