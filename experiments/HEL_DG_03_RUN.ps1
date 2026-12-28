@@ -75,7 +75,7 @@ Write-Host "Epochs: $Epochs"
 Write-Host "Output: $RunDir"
 Write-Host "Log: $LogPath"
 
-& $Python @Arguments *> $LogPath
+& $Python @Arguments *>> $LogPath
 $ExitCode = $LASTEXITCODE
 
 if ($ExitCode -ne 0) {
