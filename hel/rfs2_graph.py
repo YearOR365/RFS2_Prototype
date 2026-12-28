@@ -488,11 +488,13 @@ class RFS2GraphRepository:
                 raise ValueError(f"Unsupported HEL graph schema: {item_revision}")
             revision_type = metadata.get("hel_graph_revision_type")
             if revision_type == "legacy_import":
-                legacy_tables = self.read_legacy_tables(
-                    item_revision,
-                    max_materialized_bytes=max_legacy_materialized_bytes,
+                from hel.legacy_view import RFS2LegacyGraphView
+
+                # Open a bounded, chunk-cached RFS2 view. Do not turn the
+                # multi-GiB legacy graph into millions of Python dictionaries.
+                state.attach_legacy_view(
+                    RFS2LegacyGraphView(self, item_revision)
                 )
-                state.load_legacy_tables(legacy_tables)
                 legacy_progress = metadata.get("legacy_training_progress", {})
                 if isinstance(legacy_progress, dict) and legacy_progress:
                     state.progress = dict(legacy_progress)
