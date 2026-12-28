@@ -270,6 +270,8 @@ def train_steps(
     log_every: int,
     stage_name: str,
     candidate_only: bool,
+    checkpoint_interval: int = 0,
+    on_checkpoint: Any = None,
 ) -> int:
     if steps <= 0:
         return global_step
@@ -312,7 +314,14 @@ def train_steps(
         scaler.update()
 
         global_step += 1
-        target_bytes_seen += int((targets != -100).sum())
+        target_bytes_seen += batch_size * sequence_bytes
+
+        if (
+            checkpoint_interval > 0
+            and on_checkpoint is not None
+            and local_step % checkpoint_interval == 0
+        ):
+            on_checkpoint(global_step)
 
         if local_step == 1 or local_step % log_every == 0 or local_step == steps:
             if device.type == "cuda":
@@ -524,6 +533,7 @@ def main() -> None:
         report: dict[str, Any],
         status: str,
         active_optimizer: torch.optim.Optimizer | None,
+        checkpoint_step: int,
     ) -> None:
         nonlocal parent_revision, best_revision, best_validation_loss, last_saved_step
         current_loss = float(report["mean_loss"])
@@ -533,7 +543,7 @@ def main() -> None:
             model_store,
             model,
             active_optimizer,
-            global_step=global_step,
+            global_step=checkpoint_step,
             parent_revision=parent_revision,
             best_revision=proposed_best,
             best_validation_loss=current_loss if improved else best_validation_loss,
@@ -560,10 +570,11 @@ def main() -> None:
         if improved:
             best_revision = revision
             best_validation_loss = current_loss
-        last_saved_step = global_step
-        archive_path = model_store / result.get("archive_name", "")
+        last_saved_step = checkpoint_step
+        from rfs2.hel_native_store import RFS2HelStore
+        archive_path = RFS2HelStore(model_store, MODEL_FAMILY_ID)._archive_path(revision)
         print(
-            f"[RFS2 COMMIT] revision={revision} step={global_step} "
+            f"[RFS2 COMMIT] revision={revision} step={checkpoint_step} "
             f"parameters={model.parameter_count():,} "
             f"validation={current_loss:.5f} best={best_validation_loss:.5f} "
             f"archive_bytes={archive_path.stat().st_size if archive_path.is_file() else 'see store'}",
@@ -589,6 +600,23 @@ def main() -> None:
         log_every=log_every,
         stage_name="base",
         candidate_only=False,
+        checkpoint_interval=checkpoint_interval,
+        on_checkpoint=lambda step: save_revision(
+            evaluate(
+                model,
+                dataset,
+                validation_ids,
+                batch_size=batch_size,
+                sequence_bytes=sequence_bytes,
+                device=device,
+                sample_limit=eval_examples,
+                seed=eval_seed,
+                amp=amp_enabled,
+            )[0],
+            "base-training",
+            optimizer,
+            step,
+        ),
     )
 
     base_report, _base_scores = evaluate(
@@ -609,7 +637,7 @@ def main() -> None:
         flush=True,
     )
     if last_saved_step != global_step:
-        save_revision(base_report, "base-trained", optimizer)
+        save_revision(base_report, "base-trained", optimizer, global_step)
 
     if float(base_report["mean_loss"]) >= UNIFORM_BYTE_LOSS - 0.02:
         print(
@@ -741,7 +769,7 @@ def main() -> None:
                 f"active_blocks={len(model.blocks)} parameters={model.parameter_count():,}",
                 flush=True,
             )
-            save_revision(candidate_report, "growth-accepted", optimizer)
+            save_revision(candidate_report, "growth-accepted", optimizer, global_step)
         else:
             growth_history.append(growth_record)
             for parameter in candidate_parameters:
@@ -765,7 +793,7 @@ def main() -> None:
                 f"active_blocks={len(model.blocks)}",
                 flush=True,
             )
-            save_revision(baseline_report, "growth-rejected", optimizer)
+            save_revision(baseline_report, "growth-rejected", optimizer, global_step)
 
     final_report, _ = evaluate(
         model,
@@ -779,7 +807,7 @@ def main() -> None:
         amp=amp_enabled,
     )
     if last_saved_step != global_step:
-        save_revision(final_report, "training-complete", optimizer)
+        save_revision(final_report, "training-complete", optimizer, global_step)
 
     print(
         json.dumps(
