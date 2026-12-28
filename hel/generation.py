@@ -75,6 +75,19 @@ class HELGenerationExecutor:
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.close()
 
+    def close(self) -> None:
+        """Release the lazy RFS2 graph view and its bounded reader/cache pools."""
+        graph = getattr(self, "graph", None)
+        if graph is not None:
+            graph.close()
+            self.graph = None
+
+    def __enter__(self) -> "HELGenerationExecutor":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
     @staticmethod
     def _fit_context(
         prompt: str,
