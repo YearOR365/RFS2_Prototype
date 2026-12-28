@@ -17,6 +17,7 @@ from hel.elastic_fractal import (
     FractalExpert,
     FractalMomentum,
     HELDynamicFractalModel,
+    choose_expert_device,
     load_elastic_rfs2,
     save_model_revision,
 )
@@ -329,6 +330,9 @@ def train_candidate(model: HELDynamicFractalModel,
     if candidate is None:
         raise RuntimeError("Training checkpoint has no candidate expert")
     language_names = sorted(streams)
+    candidate_device = next(candidate.parameters()).device
+    resources = dict(resources)
+    resources["candidate_device"] = str(candidate_device)
     model.train()
     started = time.time()
     round_start_bytes = bytes_seen
@@ -338,7 +342,7 @@ def train_candidate(model: HELDynamicFractalModel,
         language = language_names[global_step % len(language_names)]
         context_length = random.choice(sizes[language])
         context, target = sample_batch(
-            streams[language], batch_size, context_length, device
+            streams[language], batch_size, context_length, candidate_device
         )
         candidate.zero_grad(set_to_none=True)
         logits = model(context, candidate_only=True)
@@ -595,8 +599,9 @@ def main() -> None:
                          momentum: FractalMomentum) -> tuple[bool, float, str | None]:
         nonlocal model, branch_catalog, growth_history, best_validation, parent_revision
         nonlocal current_branch_id, stage, step_in_round
+        candidate_device = next(model.candidate.parameters()).device
         report = evaluate(
-            model, validation_streams, validation_sizes, device,
+            model, validation_streams, validation_sizes, candidate_device,
             eval_batch_size, eval_batches, candidate_only=False,
         )
         after = float(report["mean"])
@@ -608,7 +613,7 @@ def main() -> None:
         if candidate_stage == "train_growth":
             before_report = evaluate(
                 model_without_candidate(), validation_streams, validation_sizes,
-                device, eval_batch_size, eval_batches, candidate_only=False,
+                candidate_device, eval_batch_size, eval_batches, candidate_only=False,
             )
         accepted = (
             candidate_stage == "train_base"
@@ -753,7 +758,10 @@ def main() -> None:
     # Train the first generator from scratch when no published expert exists.
     if model.active_count == 0:
         branch_id = next_branch_id(branch_catalog)
-        expert = FractalExpert(base_width, base_rank, gain=1.0).to(device)
+        base_device = choose_expert_device(
+            device, base_width, base_rank, training_candidate=True
+        )
+        expert = FractalExpert(base_width, base_rank, gain=1.0).to(base_device)
         model.add_expert(expert, active=False)
         branch_catalog.append({
             "branch_id": branch_id, "status": "candidate",
@@ -787,7 +795,7 @@ def main() -> None:
     # invocation to continue growth; there is no global architecture-size cap.
     while growth_attempts_this_run < growth_rounds and failed_growth < max_failed_growth:
         baseline_report = evaluate(
-            model, validation_streams, validation_sizes, device,
+            model, validation_streams, validation_sizes, torch.device("cpu"),
             eval_batch_size, eval_batches, candidate_only=False,
         )
         baseline_validation = float(baseline_report["mean"])
@@ -795,7 +803,10 @@ def main() -> None:
         branch_id = next_branch_id(branch_catalog)
         width = candidate_width(base_width, accepted_count)
         rank = max(8, width // 4)
-        expert = FractalExpert(width, rank, gain=0.10).to(device)
+        candidate_device = choose_expert_device(
+            device, width, rank, training_candidate=True
+        )
+        expert = FractalExpert(width, rank, gain=0.10).to(candidate_device)
         model.add_expert(expert, active=False)
         branch_catalog.append({
             "branch_id": branch_id, "status": "candidate",
