@@ -12,6 +12,7 @@ import os
 import sqlite3
 import struct
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping
@@ -36,14 +37,33 @@ class ColumnDescriptor:
     primary_key_ordinal: int
 
 
-def _sha256_file(path: Path) -> str:
+def _sha256_file(path: Path, *, label: str = "file") -> str:
     digest = hashlib.sha256()
+    total = max(0, int(path.stat().st_size))
+    processed = 0
+    next_report = time.monotonic() + 5.0
     with path.open("rb") as stream:
         while True:
             block = stream.read(BLOCK_BYTES)
             if not block:
                 break
             digest.update(block)
+            processed += len(block)
+            now = time.monotonic()
+            if now >= next_report:
+                percent = 100.0 if total == 0 else processed * 100.0 / total
+                print(
+                    f"[DG4->RFS2] SHA-256 {label}: "
+                    f"{processed / (1024**3):.2f}/{total / (1024**3):.2f} GiB "
+                    f"({percent:.1f}%)",
+                    flush=True,
+                )
+                next_report = now + 5.0
+    print(
+        f"[DG4->RFS2] SHA-256 {label}: complete "
+        f"({processed / (1024**3):.2f} GiB)",
+        flush=True,
+    )
     return digest.hexdigest()
 
 
@@ -252,6 +272,10 @@ class ReadOnlySQLiteMigrator:
         if not self.source_path.is_file():
             raise FileNotFoundError(self.source_path)
 
+    @staticmethod
+    def _progress(message: str) -> None:
+        print(f"[DG4->RFS2] {message}", flush=True)
+
     def _open_read_only(
         self,
         path: str | os.PathLike[str] | None = None,
@@ -278,7 +302,9 @@ class ReadOnlySQLiteMigrator:
         written = 0
 
         with RFS2Reader(checkpoint_file) as reader:
+            self._progress("checkpoint: verifying RFS2 archive and tensor chunks...")
             reader.verify_all()
+            self._progress("checkpoint: RFS2 archive integrity verified.")
             metadata = dict(reader.manifest.get("model", {}))
             if metadata.get("model_format") != "HEL-FRACTAL-DYNAMIC-GROWTH":
                 raise ValueError(
@@ -306,13 +332,27 @@ class ReadOnlySQLiteMigrator:
                     "DG4 checkpoint lacks a valid graph payload SHA-256"
                 )
 
+            self._progress(
+                f"checkpoint: extracting {expected_tensor} "
+                f"({expected_size / (1024**3):.2f} GiB)..."
+            )
+            next_report = time.monotonic() + 5.0
             with destination.open("wb") as output:
                 for block in reader.iter_tensor_chunks(expected_tensor):
                     output.write(block)
                     digest.update(block)
                     written += len(block)
+                    now = time.monotonic()
+                    if now >= next_report:
+                        percent = 100.0 if expected_size == 0 else written * 100.0 / expected_size
+                        self._progress(
+                            f"checkpoint extraction: {written / (1024**3):.2f}/"
+                            f"{expected_size / (1024**3):.2f} GiB ({percent:.1f}%)"
+                        )
+                        next_report = now + 5.0
                 output.flush()
                 os.fsync(output.fileno())
+            self._progress("checkpoint: graph tensor extraction complete.")
 
         actual_sha = digest.hexdigest()
         if written != expected_size or destination.stat().st_size != expected_size:
@@ -324,6 +364,7 @@ class ReadOnlySQLiteMigrator:
                 "Embedded DG4 graph payload SHA-256 differs from checkpoint metadata"
             )
 
+        self._progress("checkpoint: checking extracted SQLite graph markers...")
         snapshot = self._open_read_only(destination)
         try:
             snapshot.execute("BEGIN")
@@ -339,6 +380,7 @@ class ReadOnlySQLiteMigrator:
                 raise ValueError("Embedded DG4 graph schema version is unsupported")
         finally:
             snapshot.close()
+        self._progress("checkpoint: embedded graph payload verified.")
 
         return {
             "bytes": expected_size,
@@ -399,6 +441,7 @@ class ReadOnlySQLiteMigrator:
                 (source, "source SQLite"),
                 (embedded, "embedded checkpoint snapshot"),
             ):
+                self._progress(f"integrity_check: starting {label} (can take several minutes)...")
                 rows = connection.execute("PRAGMA integrity_check").fetchall()
                 integrity = [str(row[0]) for row in rows]
                 if integrity != ["ok"]:
@@ -406,6 +449,7 @@ class ReadOnlySQLiteMigrator:
                         f"{label} failed SQLite integrity_check: "
                         + "; ".join(integrity[:8])
                     )
+                self._progress(f"integrity_check: {label} OK.")
 
             source_tables = {
                 str(row[0]) for row in source.execute(
@@ -446,6 +490,12 @@ class ReadOnlySQLiteMigrator:
                     )
 
                 quoted_table = _quote_identifier(table)
+                total_rows = int(source.execute(
+                    f"SELECT COUNT(*) FROM {quoted_table}"
+                ).fetchone()[0])
+                self._progress(
+                    f"compare: {table} ({total_rows:,} rows) started."
+                )
                 names = ",".join(
                     _quote_identifier(column.name) for column in source_columns
                 )
@@ -460,6 +510,7 @@ class ReadOnlySQLiteMigrator:
                     f"SELECT {names} FROM {quoted_table}{order_sql}"
                 )
                 count = 0
+                next_report = time.monotonic() + 5.0
                 while True:
                     source_batch = source_cursor.fetchmany(chunk_rows)
                     embedded_batch = embedded_cursor.fetchmany(chunk_rows)
@@ -486,7 +537,16 @@ class ReadOnlySQLiteMigrator:
                                 "migration stopped without changing either source"
                             )
                     count += len(source_batch)
+                    now = time.monotonic()
+                    if now >= next_report:
+                        percent = 100.0 if total_rows == 0 else count * 100.0 / total_rows
+                        self._progress(
+                            f"compare: {table} {count:,}/{total_rows:,} "
+                            f"({percent:.1f}%)"
+                        )
+                        next_report = now + 5.0
                 compared[table] = count
+                self._progress(f"compare: {table} OK ({count:,} rows).")
         finally:
             source.close()
             embedded.close()
@@ -508,6 +568,7 @@ class ReadOnlySQLiteMigrator:
         count = int(connection.execute(
             f"SELECT COUNT(*) FROM {quoted_table}"
         ).fetchone()[0])
+        self._progress(f"export: {table} ({count:,} rows) started.")
         spools = [
             _ColumnSpool(temp_dir, table, column, count)
             for column in columns
@@ -517,6 +578,7 @@ class ReadOnlySQLiteMigrator:
             f"SELECT {names} FROM {quoted_table}{order_sql}"
         )
         read_rows = 0
+        next_report = time.monotonic() + 5.0
         try:
             while True:
                 batch = cursor.fetchmany(chunk_rows)
@@ -526,12 +588,20 @@ class ReadOnlySQLiteMigrator:
                     for index, spool in enumerate(spools):
                         spool.append(row[index])
                     read_rows += 1
+                now = time.monotonic()
+                if now >= next_report:
+                    percent = 100.0 if count == 0 else read_rows * 100.0 / count
+                    self._progress(
+                        f"export: {table} {read_rows:,}/{count:,} ({percent:.1f}%)"
+                    )
+                    next_report = now + 5.0
             if read_rows != count:
                 raise ValueError(
                     f"SQLite migration row count changed for {table}: {read_rows} != {count}"
                 )
             for spool in spools:
                 spool.close()
+            self._progress(f"export: {table} complete ({count:,} rows).")
             return count, columns, spools
         except Exception:
             for spool in spools:
@@ -549,12 +619,14 @@ class ReadOnlySQLiteMigrator:
         temp_dir: Path,
         chunk_rows: int,
     ) -> list[_ColumnSpool]:
+        self._progress(f"index: {table} ({row_count:,} rows) started.")
         spools = [
             _ColumnSpool(temp_dir, table, column, row_count)
             for column in columns
         ]
         cursor = connection.execute(query)
         observed = 0
+        next_report = time.monotonic() + 5.0
         try:
             while True:
                 batch = cursor.fetchmany(chunk_rows)
@@ -564,6 +636,13 @@ class ReadOnlySQLiteMigrator:
                     for index, spool in enumerate(spools):
                         spool.append(row[index])
                     observed += 1
+                now = time.monotonic()
+                if now >= next_report:
+                    percent = 100.0 if row_count == 0 else observed * 100.0 / row_count
+                    self._progress(
+                        f"index: {table} {observed:,}/{row_count:,} ({percent:.1f}%)"
+                    )
+                    next_report = now + 5.0
             if observed != row_count:
                 raise ValueError(
                     f"Derived RFS2 index row count changed for {table}: "
@@ -571,6 +650,7 @@ class ReadOnlySQLiteMigrator:
                 )
             for spool in spools:
                 spool.close()
+            self._progress(f"index: {table} complete ({row_count:,} rows).")
             return spools
         except Exception:
             for spool in spools:
@@ -598,7 +678,8 @@ class ReadOnlySQLiteMigrator:
                 "before migration; the WAL is never modified by this migrator."
             )
         source_size = self.source_path.stat().st_size
-        source_sha256 = _sha256_file(self.source_path)
+        self._progress(f"migration started; source SQLite size={source_size / (1024**3):.2f} GiB.")
+        source_sha256 = _sha256_file(self.source_path, label="legacy SQLite")
         checkpoint_metadata: dict[str, Any] = {}
         checkpoint_sha256: str | None = None
         checkpoint_graph: dict[str, Any] = {}
@@ -621,7 +702,9 @@ class ReadOnlySQLiteMigrator:
             migration_source_path = self.source_path
             if checkpoint_path is not None:
                 checkpoint_file = Path(checkpoint_path).expanduser().resolve(strict=True)
-                checkpoint_sha256 = _sha256_file(checkpoint_file)
+                self._progress("checkpoint: hashing source RFS2 archive...")
+                checkpoint_sha256 = _sha256_file(checkpoint_file, label="DG4 checkpoint")
+                self._progress("checkpoint: source archive hash complete.")
                 checkpoint_snapshot_path = spool_root / "checkpoint.graph.sqlite3"
                 checkpoint_graph = self._extract_checkpoint_graph_snapshot(
                     checkpoint_file,
@@ -635,11 +718,16 @@ class ReadOnlySQLiteMigrator:
                 # The checkpoint's graph hash covers its embedded SQLite backup,
                 # not the external database file. Compare actual logical rows
                 # instead of requiring two SQLite files to be byte-identical.
+                self._progress("parity: comparing source DB with embedded checkpoint snapshot...")
                 logical_match_rows = self._assert_logical_database_match(
                     checkpoint_snapshot_path,
                     chunk_rows=chunk_rows,
                 )
                 migration_source_path = checkpoint_snapshot_path
+                self._progress(
+                    "parity: all DG4 tables match; "
+                    f"{sum(logical_match_rows.values()):,} rows compared."
+                )
 
             connection = self._open_read_only(migration_source_path)
             # One read transaction pins all table/index scans to the same
@@ -669,6 +757,7 @@ class ReadOnlySQLiteMigrator:
                     + ", ".join(missing)
                 )
 
+            self._progress("export: writing base DG4 tables to typed column spools...")
             for table in self.LEGACY_TABLES:
                 row_count, columns, spools = self._spool_table(
                     connection, table, spool_root, chunk_rows
@@ -783,6 +872,7 @@ class ReadOnlySQLiteMigrator:
                 ),
             }
             derived_meta: dict[str, Any] = {}
+            self._progress("export: generating typed secondary indexes...")
             for index_name, (query, columns, count_sql) in derived_specs.items():
                 row_count = int(connection.execute(count_sql).fetchone()[0])
                 spools = self._spool_query(
@@ -824,8 +914,9 @@ class ReadOnlySQLiteMigrator:
                 ).fetchall()
             ]
 
+            self._progress("finalize: rechecking that the source SQLite file did not change...")
             current_size = self.source_path.stat().st_size
-            current_sha256 = _sha256_file(self.source_path)
+            current_sha256 = _sha256_file(self.source_path, label="legacy SQLite recheck")
             if current_size != source_size or current_sha256 != source_sha256:
                 raise ValueError(
                     "Legacy SQLite changed during migration; refusing to publish "
@@ -836,6 +927,10 @@ class ReadOnlySQLiteMigrator:
                     "A non-empty SQLite WAL appeared during migration; refusing commit."
                 )
 
+            self._progress(
+                f"RFS2 commit: streaming {len(payloads):,} typed tensor payloads "
+                "into an immutable revision..."
+            )
             result = RFS2GraphRepository(
                 str(store_root), family_id
             ).commit_legacy_import(
@@ -890,6 +985,10 @@ class ReadOnlySQLiteMigrator:
             )
             result["source_sha256"] = source_sha256
             result["tables"] = tables_meta
+            self._progress(
+                f"RFS2 commit complete: revision={revision}, "
+                f"archive_bytes={int(result.get('archive_bytes', 0)):,}."
+            )
             return result
         finally:
             if connection is not None:
