@@ -336,8 +336,7 @@ class HELGraphTextGenerator:
                 result[candidate_id] = weighted_sum / weight_total
         return result
 
-    @staticmethod
-    def _append_piece(text: str, piece: str) -> str:
+    def _append_piece(self, text: str, piece: str) -> str:
         if not piece:
             return text
         if not text or text[-1].isspace():
@@ -345,6 +344,8 @@ class HELGraphTextGenerator:
         no_space_before = set(",.;:!?%)]}»”’…،؛؟。！？")
         no_space_after = set("([{«“‘")
         if piece[0] in no_space_before or text[-1] in no_space_after:
+            return text + piece
+        if self.language == "zh":
             return text + piece
         return text + " " + piece
 
