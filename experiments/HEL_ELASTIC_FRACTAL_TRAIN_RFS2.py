@@ -202,8 +202,7 @@ def evaluate(model: HELDynamicFractalModel,
              device: torch.device,
              batch_size: int,
              eval_batches: int,
-             prediction_steps: int,
-             candidate_only: bool) -> dict[str, float]:
+             prediction_steps: int) -> dict[str, float]:
     was_training = model.training
     model.eval()
     report: dict[str, float] = {}
@@ -607,6 +606,13 @@ def main() -> None:
         training_state = checkpoint_metadata.get("training_state", {})
         if training_state.get("dataset_metadata_sha256") != dataset_sha:
             raise ValueError("Resume model belongs to a different dataset metadata revision")
+        saved_training_config = training_state.get("training_config", {})
+        if stage in {"train_base", "train_growth"} and int(
+            saved_training_config.get("prediction_steps", prediction_steps)
+        ) != prediction_steps:
+            raise ValueError(
+                "Cannot change prediction_steps while resuming an in-progress candidate"
+            )
         saved_hashes = training_state.get("dataset_split_hashes", {})
         for language in train_streams:
             if saved_hashes.get(language, {}).get("train") != train_hashes[language]:
@@ -680,6 +686,7 @@ def main() -> None:
     )
     progress_interval = int(train_config.get("progress_interval", 50))
     eval_batches = int(train_config.get("eval_batches", 3))
+    prediction_steps = int(train_config.get("prediction_steps", 8))
     eval_batch_size = int(train_config.get("eval_batch_size", max(1, min(4, batch_size // 2))))
     base_width = int(model_config.get("initial_width", 256))
     base_rank = int(model_config.get("initial_rank", max(8, base_width // 4)))
@@ -693,7 +700,8 @@ def main() -> None:
     momentum_config = {"momentum": momentum_value, "weight_decay": weight_decay}
 
     if min(base_steps, growth_steps, checkpoint_interval, progress_interval,
-           eval_batches, eval_batch_size, growth_rounds if growth_rounds else 1) <= 0:
+           eval_batches, eval_batch_size, prediction_steps,
+           growth_rounds if growth_rounds else 1) <= 0:
         raise ValueError("Training steps, intervals, batch sizes and growth rounds must be positive")
 
     growth_attempts_this_run = 0
@@ -707,7 +715,7 @@ def main() -> None:
         candidate_device = next(model.candidate.parameters()).device
         report = evaluate(
             model, validation_streams, validation_sizes, candidate_device,
-            eval_batch_size, eval_batches, candidate_only=False,
+            eval_batch_size, eval_batches, prediction_steps,
         )
         after = float(report["mean"])
         print(
@@ -718,7 +726,7 @@ def main() -> None:
         if candidate_stage == "train_growth":
             before_report = evaluate(
                 model_without_candidate(), validation_streams, validation_sizes,
-                candidate_device, eval_batch_size, eval_batches, candidate_only=False,
+                candidate_device, eval_batch_size, eval_batches, prediction_steps,
             )
         accepted = (
             candidate_stage == "train_base"
@@ -842,7 +850,7 @@ def main() -> None:
         )
         branch_catalog, global_step, bytes_seen, _, parent_revision = train_candidate(
             model, current_branch_id, branch_catalog, momentum, momentum_config,
-            train_streams, train_sizes, device, batch_size,
+            train_streams, train_sizes, device, batch_size, prediction_steps,
             steps_for_current, step_in_round, global_step, bytes_seen,
             base_lr, max_grad_norm, progress_interval, checkpoint_interval,
             baseline_validation, best_validation, dataset_sha,
@@ -881,7 +889,7 @@ def main() -> None:
         current_branch_id = branch_id
         branch_catalog, global_step, bytes_seen, _, parent_revision = train_candidate(
             model, branch_id, branch_catalog, momentum, momentum_config,
-            train_streams, train_sizes, device, batch_size,
+            train_streams, train_sizes, device, batch_size, prediction_steps,
             base_steps, 0, global_step, bytes_seen,
             base_lr, max_grad_norm, progress_interval, checkpoint_interval,
             baseline_validation, best_validation, dataset_sha,
@@ -901,7 +909,7 @@ def main() -> None:
     while growth_attempts_this_run < growth_rounds and failed_growth < max_failed_growth:
         baseline_report = evaluate(
             model, validation_streams, validation_sizes, torch.device("cpu"),
-            eval_batch_size, eval_batches, candidate_only=False,
+            eval_batch_size, eval_batches, prediction_steps,
         )
         baseline_validation = float(baseline_report["mean"])
         accepted_count = model.active_count
@@ -931,7 +939,7 @@ def main() -> None:
         )
         branch_catalog, global_step, bytes_seen, _, parent_revision = train_candidate(
             model, branch_id, branch_catalog, momentum, momentum_config,
-            train_streams, train_sizes, device, batch_size,
+            train_streams, train_sizes, device, batch_size, prediction_steps,
             growth_steps, 0, global_step, bytes_seen,
             base_lr * 0.7, max_grad_norm, progress_interval, checkpoint_interval,
             baseline_validation, best_validation, dataset_sha,
