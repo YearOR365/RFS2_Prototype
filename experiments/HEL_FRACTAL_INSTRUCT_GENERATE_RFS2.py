@@ -139,6 +139,7 @@ def main() -> None:
     parser.add_argument("--temperature", type=float, default=0.8)
     parser.add_argument("--top-k", type=int, default=40)
     parser.add_argument("--greedy", action="store_true")
+    parser.add_argument("--seed", type=int, default=20261228)
     parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     parser.add_argument("--cpu-threads", type=int, default=0)
     parser.add_argument("--cache-budget-mib", type=int, default=0, help="0 uses an automatic per-run cache budget")
@@ -174,6 +175,9 @@ def main() -> None:
         pass
 
     device = choose_device(args.device)
+    torch.manual_seed(args.seed)
+    if device.type == "cuda":
+        torch.cuda.manual_seed_all(args.seed)
     revision = resolve_model_revision(args.model_store_dir, args.revision)
     model, metadata = load_model_from_rfs2(args.model_store_dir, revision, device)
     model.eval()
@@ -325,6 +329,7 @@ def main() -> None:
         "active_blocks": metadata.get("active_blocks"),
         "parameters": metadata.get("parameter_count"),
         "device": device.type,
+        "seed": args.seed,
         "gpu_name": gpu_name,
         "cpu_threads": torch.get_num_threads(),
         "prompt_bytes": len(prompt_bytes),
