@@ -253,11 +253,11 @@ def main() -> None:
                     "composite_units": 0,
                     "skipped_duplicate": 0,
                 }
-                for worker_result in worker_results:
+                for worker_offset, worker_result in enumerate(worker_results):
                     shard = Path(worker_result["path"])
                     observation = read_observation_shard(shard)
                     shard_meta = observation["metadata"]
-                    expected_index = next_document_index + totals["documents"]
+                    expected_index = next_document_index + worker_offset
                     if int(shard_meta["document_index"]) != expected_index:
                         raise ValueError("Worker shard order/cursor mismatch")
                     result = state.ingest_observation(observation, epoch=epoch)
