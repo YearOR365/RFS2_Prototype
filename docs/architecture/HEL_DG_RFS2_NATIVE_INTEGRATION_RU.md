@@ -166,7 +166,9 @@ foreach ($Relative in $Files) {
 
     if (Test-Path -LiteralPath $Destination) {
         $Backup = "$Destination.pre-rfs2-native.bak"
-        Copy-Item -LiteralPath $Destination -Destination $Backup -Force
+        if (-not (Test-Path -LiteralPath $Backup)) {
+            Copy-Item -LiteralPath $Destination -Destination $Backup
+        }
     }
 
     Invoke-WebRequest -Uri "$Raw/$Relative" -OutFile $Destination
