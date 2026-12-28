@@ -808,6 +808,13 @@ def main() -> None:
         nonlocal model, branch_catalog, growth_history, best_validation, parent_revision
         nonlocal current_branch_id, stage, step_in_round
         candidate_device = next(model.candidate.parameters()).device
+        # Run the final gate at the exact published F16 weight precision.
+        # Checkpointed candidates remain F32 until they reach this gate.
+        with torch.no_grad():
+            for parameter in model.candidate.parameters():
+                parameter.copy_(
+                    parameter.to(dtype=torch.float16).to(dtype=torch.float32)
+                )
         report = evaluate(
             model, validation_streams, validation_sizes, candidate_device,
             eval_batch_size, eval_batches, prediction_steps,
