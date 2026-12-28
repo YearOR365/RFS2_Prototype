@@ -491,6 +491,10 @@ def main() -> None:
         )
 
     scaler = torch.cuda.amp.GradScaler(enabled=amp)
+    if args.resume:
+        saved_scaler_state = resume_training_config.get("grad_scaler_state")
+        if isinstance(saved_scaler_state, dict) and saved_scaler_state:
+            scaler.load_state_dict(saved_scaler_state)
     steps = int(args.steps or train_cfg.get("base_steps", 8000))
     growth_rounds = int(args.growth_rounds if args.growth_rounds is not None else train_cfg.get("growth_rounds", 2))
     growth_steps = int(args.growth_steps or train_cfg.get("growth_steps", 1200))
@@ -542,6 +546,7 @@ def main() -> None:
         status: str,
         active_optimizer: torch.optim.Optimizer | None,
         checkpoint_step: int,
+        progress: dict[str, Any],
     ) -> None:
         nonlocal parent_revision, best_revision, best_validation_loss, last_saved_step
         current_loss = float(report["mean_loss"])
@@ -568,8 +573,10 @@ def main() -> None:
                 "optimizer": "AdamW",
                 "learning_rate": base_lr,
                 "checkpoint_interval": checkpoint_interval,
+                "grad_scaler_state": scaler.state_dict(),
             },
             growth_history=growth_history,
+            training_progress=progress,
             status=status,
             sampler=sampler,
             device=device,
