@@ -26,6 +26,63 @@ _NUMERIC_FORMATS = {
 }
 
 
+class _ReaderPool:
+    """LRU pool that bounds open archive handles across a long RFS2 lineage."""
+
+    def __init__(self, maximum_open: int = 16) -> None:
+        if maximum_open <= 0:
+            raise ValueError("maximum_open must be positive")
+        self.maximum_open = int(maximum_open)
+        self.readers: OrderedDict[str, RFS2Reader] = OrderedDict()
+
+    def get(self, path: str | Path) -> RFS2Reader:
+        key = str(Path(path).resolve())
+        reader = self.readers.pop(key, None)
+        if reader is None:
+            reader = RFS2Reader(key)
+        self.readers[key] = reader
+        while len(self.readers) > self.maximum_open:
+            _, evicted = self.readers.popitem(last=False)
+            evicted.close()
+        return reader
+
+    def handle(self, path: str | Path) -> "_ReaderHandle":
+        return _ReaderHandle(self, Path(path).resolve())
+
+    def release(self, path: str | Path) -> None:
+        key = str(Path(path).resolve())
+        reader = self.readers.pop(key, None)
+        if reader is not None:
+            reader.close()
+
+    def close(self) -> None:
+        while self.readers:
+            _, reader = self.readers.popitem(last=False)
+            reader.close()
+
+
+class _ReaderHandle:
+    """Stable archive reference; the pool may close/reopen its file handle."""
+
+    def __init__(self, pool: _ReaderPool, path: Path) -> None:
+        self.pool = pool
+        self.path = path
+
+    @property
+    def tensors(self) -> dict[str, dict[str, Any]]:
+        return self.pool.get(self.path).tensors
+
+    @property
+    def chunks(self) -> dict[str, dict[str, Any]]:
+        return self.pool.get(self.path).chunks
+
+    def read_chunk(self, chunk_id: str) -> bytes:
+        return self.pool.get(self.path).read_chunk(chunk_id)
+
+    def close(self) -> None:
+        self.pool.release(self.path)
+
+
 class _ChunkCache:
     def __init__(self, maximum_bytes: int = 32 * 1024 * 1024) -> None:
         if maximum_bytes <= 0:
@@ -34,7 +91,7 @@ class _ChunkCache:
         self.bytes_used = 0
         self.entries: OrderedDict[str, bytes] = OrderedDict()
 
-    def get(self, reader: RFS2Reader, chunk_id: str) -> bytes:
+    def get(self, reader: _ReaderHandle, chunk_id: str) -> bytes:
         cache_key = f"{reader.path.resolve()}::{chunk_id}"
         cached = self.entries.pop(cache_key, None)
         if cached is not None:
@@ -59,7 +116,7 @@ class _TensorRange:
 
     def __init__(
         self,
-        reader: RFS2Reader,
+        reader: _ReaderHandle,
         name: str,
         cache: _ChunkCache,
     ) -> None:
@@ -125,7 +182,7 @@ class _TensorRange:
 class _LegacyColumn:
     def __init__(
         self,
-        reader: RFS2Reader,
+        reader: _ReaderHandle,
         cache: _ChunkCache,
         *,
         revision: str,
@@ -327,6 +384,7 @@ class RFS2LegacyGraphView:
         *,
         cache_bytes: int = 32 * 1024 * 1024,
         cache: _ChunkCache | None = None,
+        reader_pool: _ReaderPool | None = None,
     ) -> None:
         self.repository = repository
         self.store = repository.store
@@ -351,11 +409,9 @@ class RFS2LegacyGraphView:
             )
 
         self.archive_path = self.store._archive_path(self.revision)
-        # The immutable store verifies every chunk before publishing a
-        # revision. Normal lazy reads verify the SHA-256/CRC of each chunk
-        # when it is accessed; the explicit inspector performs whole-container
-        # verification when requested.
-        self.reader = RFS2Reader(self.archive_path)
+        self._owns_reader_pool = reader_pool is None
+        self.reader_pool = reader_pool or _ReaderPool()
+        self.reader = self.reader_pool.handle(self.archive_path)
         self.cache = cache if cache is not None else _ChunkCache(cache_bytes)
         self.tables = {
             name: _LegacyTable(
@@ -647,6 +703,8 @@ class RFS2LegacyGraphView:
         if not self._closed:
             self.cache.clear()
             self.reader.close()
+            if self._owns_reader_pool:
+                self.reader_pool.close()
             self._closed = True
 
     def __enter__(self) -> "RFS2LegacyGraphView":
@@ -665,12 +723,13 @@ class _RFS2DeltaSegment:
         revision: str,
         metadata: Mapping[str, Any],
         cache: _ChunkCache,
+        reader_pool: _ReaderPool,
     ) -> None:
         self.revision = str(revision)
         self.archive_path = repository.store._archive_path(self.revision)
         # Chunks are verified on first read; a full-container scan is
         # deliberately reserved for the explicit revision inspector.
-        self.reader = RFS2Reader(self.archive_path)
+        self.reader = reader_pool.handle(self.archive_path)
         tables_meta = metadata.get("hel_graph_tables", {})
         if not isinstance(tables_meta, dict):
             raise ValueError(f"Revision {revision!r} has no HEL table directory")
@@ -715,6 +774,7 @@ class RFS2GraphView:
         self.store = repository.store
         self.revision = str(revision)
         self.cache = _ChunkCache(cache_bytes)
+        self.reader_pool = _ReaderPool(maximum_open=16)
         self.legacy: RFS2LegacyGraphView | None = None
         self.segments: list[_RFS2DeltaSegment] = []
         self._closed = False
@@ -741,10 +801,17 @@ class RFS2GraphView:
                         item_revision,
                         cache_bytes=cache_bytes,
                         cache=self.cache,
+                        reader_pool=self.reader_pool,
                     )
                 elif kind in {"delta", "snapshot"}:
                     self.segments.append(
-                        _RFS2DeltaSegment(repository, item_revision, metadata, self.cache)
+                        _RFS2DeltaSegment(
+                            repository,
+                            item_revision,
+                            metadata,
+                            self.cache,
+                            self.reader_pool,
+                        )
                     )
                 else:
                     raise ValueError(
@@ -825,6 +892,7 @@ class RFS2GraphView:
             revision,
             metadata,
             self.cache,
+            self.reader_pool,
         )
         self.segments.append(segment)
         self.revision = revision
@@ -1439,6 +1507,7 @@ class RFS2GraphView:
         if self.legacy is not None:
             self.legacy.close()
         self.cache.clear()
+        self.reader_pool.close()
         self._closed = True
 
     def __enter__(self) -> "RFS2GraphView":
