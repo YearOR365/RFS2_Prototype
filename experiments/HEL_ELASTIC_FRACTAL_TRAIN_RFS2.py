@@ -285,6 +285,7 @@ def train_candidate(model: HELDynamicFractalModel,
     language_names = sorted(streams)
     model.train()
     started = time.time()
+    round_start_bytes = bytes_seen
     last_revision = parent_revision
 
     for local_step in range(start_step, steps):
@@ -322,7 +323,8 @@ def train_candidate(model: HELDynamicFractalModel,
 
         if (local_step + 1) % progress_interval == 0 or local_step == start_step:
             elapsed = max(0.001, time.time() - started)
-            rate_bps = (bytes_seen / max(0.001, elapsed))
+            round_bytes = bytes_seen - round_start_bytes
+            rate_bps = (round_bytes / max(0.001, elapsed))
             print(
                 f"round={round_index} step={local_step + 1}/{steps} "
                 f"global={global_step} lang={language} context={context_length} "
@@ -595,9 +597,12 @@ def main() -> None:
             )
             branch_catalog, revision_id, _ = save_model_revision(
                 output_dir, branch_catalog, model, final_state, growth_history,
-                candidate_id, momentum, momentum_config,
+                candidate_id, None, None,
                 update_best=(after <= best_validation),
             )
+            # Accepted branches are now immutable published experts. Keep them
+            # in host RAM so only the next trainable candidate occupies VRAM.
+            model.experts[-1].to(device=torch.device("cpu"))
             parent_revision = revision_id
             print(
                 f"[GROWTH ACCEPTED] {candidate_id} | width={branch_catalog[catalog_index]['width']} "
