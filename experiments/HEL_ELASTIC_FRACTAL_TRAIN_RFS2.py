@@ -191,7 +191,12 @@ def evaluate(model: HELDynamicFractalModel,
                 )
                 logits = model(context, candidate_only=candidate_only)
                 loss = F.cross_entropy(logits.float(), target)
-                values.append(float(loss.detach().cpu()))
+                value = float(loss.detach().cpu())
+                if not math.isfinite(value):
+                    raise FloatingPointError(
+                        f"Non-finite held-out loss for {language}, context={context_length}"
+                    )
+                values.append(value)
         report[language] = sum(values) / len(values)
     report["mean"] = sum(report.values()) / len(streams)
     model.train(was_training)
@@ -275,8 +280,12 @@ def make_training_state(stage: str, branch_id: str | None, step_in_round: int,
         "global_step": int(global_step),
         "bytes_seen": int(bytes_seen),
         "round_index": int(round_index),
-        "baseline_validation_loss": float(baseline),
-        "best_validation_loss": float(best_validation),
+        "baseline_validation_loss": (
+            float(baseline) if math.isfinite(float(baseline)) else None
+        ),
+        "best_validation_loss": (
+            float(best_validation) if math.isfinite(float(best_validation)) else None
+        ),
         "dataset_metadata_sha256": dataset_sha,
         "dataset_split_hashes": split_hashes,
         "training_config": training_config,
@@ -500,8 +509,14 @@ def main() -> None:
         global_step = int(training_state.get("global_step", 0))
         bytes_seen = int(training_state.get("bytes_seen", 0))
         round_index = int(training_state.get("round_index", 0))
-        best_validation = float(training_state.get("best_validation_loss", float("inf")))
-        baseline_validation = float(training_state.get("baseline_validation_loss", float("inf")))
+        saved_best = training_state.get("best_validation_loss")
+        best_validation = (
+            float(saved_best) if saved_best is not None else float("inf")
+        )
+        saved_baseline = training_state.get("baseline_validation_loss")
+        baseline_validation = (
+            float(saved_baseline) if saved_baseline is not None else float("inf")
+        )
         parent_revision = str(checkpoint_metadata.get("revision_id"))
         restore_training_rng(training_state, device)
         print(
@@ -615,7 +630,9 @@ def main() -> None:
             "branch_id": candidate_id,
             "round_index": current_round,
             "stage": candidate_stage,
-            "baseline_validation_loss": baseline,
+            "baseline_validation_loss": (
+                float(baseline) if math.isfinite(float(baseline)) else None
+            ),
             "candidate_validation": report,
             "mean_improvement": baseline - after if math.isfinite(baseline) else None,
             "per_language_regression": regression_report,
