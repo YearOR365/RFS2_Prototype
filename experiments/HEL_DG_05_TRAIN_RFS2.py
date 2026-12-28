@@ -162,6 +162,13 @@ def main() -> None:
     if resume_revision == "latest":
         resume_revision = repository.store.latest_revision()
     if resume_revision:
+        latest_revision = repository.store.latest_revision()
+        if resume_revision != latest_revision:
+            raise ValueError(
+                f"Resume revision {resume_revision!r} is not the sole current "
+                f"RFS2 family leaf {latest_revision!r}. Refusing to fork the "
+                "family implicitly; resume only from the latest committed leaf."
+            )
         state = repository.load_state(
             resume_revision,
             legacy_cache_bytes=args.legacy_cache_mib * 1024 * 1024,
@@ -169,6 +176,25 @@ def main() -> None:
         parent_revision = resume_revision
         saved_progress = dict(state.progress)
         saved_queue_sha = saved_progress.get("queue_sha256")
+        if saved_progress:
+            progress_format = saved_progress.get("format")
+            if progress_format not in {
+                "HEL_DG04_PROGRESS",
+                "HEL_RFS2_PROGRESS",
+            }:
+                raise ValueError(
+                    f"Unsupported saved training progress format: {progress_format!r}"
+                )
+            if not saved_queue_sha:
+                raise ValueError(
+                    "Saved training cursor has no queue SHA-256; refusing to resume "
+                    "without source-order provenance."
+                )
+            saved_total = saved_progress.get("total_documents")
+            if saved_total is not None and int(saved_total) != total_documents:
+                raise ValueError(
+                    "Saved cursor total_documents differs from the current queue."
+                )
         if saved_queue_sha and saved_queue_sha != queue_sha256:
             raise ValueError(
                 "Resume queue SHA-256 differs from the RFS2 checkpoint. "
@@ -198,6 +224,26 @@ def main() -> None:
             next_batch_index = int(saved_progress.get("next_batch_index", 1))
         if not 0 <= next_document_index <= total_documents:
             raise ValueError("Saved queue cursor is outside this document queue")
+        if next_batch_index < 1:
+            raise ValueError("Saved next_batch_index must be positive")
+        if saved_progress:
+            saved_epoch_complete = bool(saved_progress.get("epoch_complete", False))
+            if saved_epoch_complete and next_document_index != total_documents:
+                raise ValueError(
+                    "Saved epoch_complete cursor does not point to the end of the queue."
+                )
+            if not saved_epoch_complete and next_document_index == total_documents:
+                raise ValueError(
+                    "Saved cursor reached queue end but epoch_complete is false."
+                )
+            completed_documents = saved_progress.get("completed_documents")
+            if (
+                completed_documents is not None
+                and int(completed_documents) != next_document_index
+            ):
+                raise ValueError(
+                    "Saved completed_documents does not match next_document_index."
+                )
     else:
         try:
             latest = repository.store.latest_revision()
@@ -291,12 +337,38 @@ def main() -> None:
                     "skipped_duplicate": 0,
                 }
                 for worker_offset, worker_result in enumerate(worker_results):
-                    shard = Path(worker_result["path"])
+                    expected_index = next_document_index + worker_offset
+                    expected_document = documents[worker_offset]
+                    expected_shard = (
+                        work_dir / f"observation_{expected_index:08d}.rfs2"
+                    ).resolve()
+                    shard = Path(worker_result["path"]).expanduser().resolve(strict=True)
+                    if shard != expected_shard:
+                        raise ValueError(
+                            "Worker returned a shard outside its assigned batch path"
+                        )
+                    if not bool(worker_result.get("integrity", False)):
+                        raise ValueError("Worker reported an unverified RFS2 observation shard")
+                    if (
+                        str(worker_result.get("source_id")) != expected_document["source_id"]
+                        or str(worker_result.get("source_sha256")) != expected_document["source_sha256"]
+                        or int(worker_result.get("document_index", -1)) != expected_index
+                    ):
+                        raise ValueError("Worker result provenance does not match its input document")
+
                     observation = read_observation_shard(shard)
                     shard_meta = observation["metadata"]
-                    expected_index = next_document_index + worker_offset
                     if int(shard_meta["document_index"]) != expected_index:
                         raise ValueError("Worker shard order/cursor mismatch")
+                    if (
+                        str(shard_meta["source_id"]) != expected_document["source_id"]
+                        or str(shard_meta["source_sha256"]) != expected_document["source_sha256"]
+                        or str(shard_meta["language"]) != expected_document["language"]
+                        or int(shard_meta["epoch"]) != epoch
+                    ):
+                        raise ValueError(
+                            "Observation shard metadata does not match its queue record"
+                        )
                     result = state.ingest_observation(observation, epoch=epoch)
                     for key in totals:
                         totals[key] += int(result.get(key, 0))
