@@ -455,9 +455,14 @@ class HELElasticGenerationExecutor:
     def _prepare_stream_states(
         self,
         initial_context: bytes,
+        language: str,
     ) -> list[FractalExpertStreamState]:
+        routed_indices = self.model.expert_indices_for_language(language)
+        if not routed_indices:
+            raise RuntimeError(f"No fractal experts are routed for language {language!r}")
+        routed_experts = [self.model.experts[index] for index in routed_indices]
         gpu_experts = [
-            expert for expert in self.model.experts
+            expert for expert in routed_experts
             if next(expert.parameters()).device.type == "cuda"
         ]
         if gpu_experts:
@@ -476,7 +481,7 @@ class HELElasticGenerationExecutor:
                     expert.to(device=torch.device("cpu"))
 
         cpu_experts = [
-            expert for expert in self.model.experts
+            expert for expert in routed_experts
             if next(expert.parameters()).device.type == "cpu"
         ]
         if cpu_experts:
@@ -498,7 +503,7 @@ class HELElasticGenerationExecutor:
 
         return [
             FractalExpertStreamState(expert, initial_context)
-            for expert in self.model.experts
+            for expert in routed_experts
         ]
 
     def generate(
@@ -539,7 +544,7 @@ class HELElasticGenerationExecutor:
         )
         if not initial_context:
             initial_context = b"\n"
-        stream_states = self._prepare_stream_states(initial_context)
+        stream_states = self._prepare_stream_states(initial_context, language)
 
         utf8_remaining = 0
         utf8_minimum = 0x80
@@ -622,6 +627,14 @@ class HELElasticGenerationExecutor:
                 if isinstance(training_state, dict) else None
             ),
             "active_branches": len(architecture.get("active_branch_ids", [])),
+            "routed_branches": len(stream_states),
+            "routed_parameters": sum(
+                sum(parameter.numel() for parameter in expert.parameters())
+                for expert in (
+                    self.model.experts[index]
+                    for index in self.model.expert_indices_for_language(language)
+                )
+            ),
             "active_parameters": self.generator_metadata.get("parameter_count_active"),
             "device": str(self.device),
             "cpu_threads": self.cpu_threads,
