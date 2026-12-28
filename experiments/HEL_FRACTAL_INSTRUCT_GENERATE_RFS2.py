@@ -209,8 +209,8 @@ def main() -> None:
     use_amp = amp
     with torch.inference_mode():
         with torch.autocast(
-            device_type="cuda",
-            dtype=torch.float16,
+            device_type=device.type,
+            dtype=torch.float16 if device.type == "cuda" else torch.bfloat16,
             enabled=use_amp,
         ):
             logits, state = model.prefill(
@@ -238,6 +238,8 @@ def main() -> None:
         del generated[constraint.pending_start :]
 
     output_text = bytes(generated).decode("utf-8", errors="strict")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="strict")
     if args.save_text:
         args.save_text.parent.mkdir(parents=True, exist_ok=True)
         args.save_text.write_text(output_text, encoding="utf-8", newline="")
