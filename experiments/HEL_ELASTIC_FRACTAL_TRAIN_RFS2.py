@@ -485,6 +485,7 @@ def main() -> None:
     stage = "idle"
     current_branch_id: str | None = None
     step_in_round = 0
+    saved_steps_in_round = 0
     baseline_validation = float("inf")
 
     if args.resume:
@@ -506,6 +507,7 @@ def main() -> None:
         stage = str(training_state.get("stage", "idle"))
         current_branch_id = training_state.get("current_branch_id")
         step_in_round = int(training_state.get("step_in_round", 0))
+        saved_steps_in_round = int(training_state.get("steps_in_round", 0))
         global_step = int(training_state.get("global_step", 0))
         bytes_seen = int(training_state.get("bytes_seen", 0))
         round_index = int(training_state.get("round_index", 0))
@@ -709,7 +711,13 @@ def main() -> None:
     if stage in {"train_base", "train_growth"}:
         if model.candidate is None or not current_branch_id:
             raise ValueError("Resume checkpoint is missing its in-progress branch")
-        steps_for_current = base_steps if stage == "train_base" else growth_steps
+        steps_for_current = (
+            saved_steps_in_round
+            if saved_steps_in_round > 0
+            else (base_steps if stage == "train_base" else growth_steps)
+        )
+        if step_in_round < 0 or step_in_round > steps_for_current:
+            raise ValueError("Saved candidate step cursor is outside its training round")
         momentum = FractalMomentum(momentum_value, weight_decay)
         momentum.velocity = restored_momentum
         catalog_index = next(i for i, x in enumerate(branch_catalog)
