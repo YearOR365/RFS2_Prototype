@@ -611,14 +611,16 @@ class HELElasticGenerationExecutor:
         )
         if not initial_context:
             initial_context = b"\n"
-        stream_states = self._prepare_stream_states(initial_context, language)
-
         utf8_remaining = 0
         utf8_minimum = 0x80
         utf8_maximum = 0xBF
         utf8_pending_start: int | None = None
 
+        # Build the initial recursive trees without autograd history. Unlike
+        # training, generation never backpropagates through prompt encoding;
+        # retaining those graphs would waste RAM/VRAM in proportion to prompt size.
         with torch.inference_mode():
+            stream_states = self._prepare_stream_states(initial_context, language)
             for _ in range(max_new_bytes):
                 logits = None
                 for state in stream_states:
