@@ -142,6 +142,13 @@ def main() -> None:
     parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     parser.add_argument("--cpu-threads", type=int, default=0)
     parser.add_argument("--cache-budget-mib", type=int, default=0, help="0 uses an automatic per-run cache budget")
+    parser.add_argument("--graph-dir", type=Path, help="Optional read-only RFS2 DG05 semantic-memory store")
+    parser.add_argument("--graph-family-id", default="hel.dynamic-growth")
+    parser.add_argument("--graph-revision")
+    parser.add_argument("--language", default="ru")
+    parser.add_argument("--evidence-limit", type=int, default=8)
+    parser.add_argument("--expansion-depth", type=int, default=1)
+    parser.add_argument("--graph-cache-mib", type=int, default=32)
     parser.add_argument("--save-text", type=Path)
     args = parser.parse_args()
 
@@ -153,6 +160,10 @@ def main() -> None:
         raise ValueError("--top-k cannot be negative")
     if args.cache_budget_mib < 0:
         raise ValueError("--cache-budget-mib cannot be negative")
+    if args.evidence_limit < 0 or args.expansion_depth < 0:
+        raise ValueError("evidence-limit and expansion-depth cannot be negative")
+    if args.graph_cache_mib <= 0:
+        raise ValueError("--graph-cache-mib must be positive")
 
     cores = os.cpu_count() or 1
     threads = args.cpu_threads if args.cpu_threads > 0 else cores
@@ -172,14 +183,77 @@ def main() -> None:
     else:
         prompt_text = str(args.prompt)
 
+    graph_report: dict[str, Any] | None = None
+    if args.graph_dir is not None:
+        from hel.rfs2_graph import RFS2GraphRepository
+
+        repository = RFS2GraphRepository(
+            str(args.graph_dir.expanduser().resolve(strict=True)),
+            args.graph_family_id,
+        )
+        graph_revision = (
+            repository.store.latest_revision()
+            if args.graph_revision is None
+            else args.graph_revision
+        )
+        graph_state = repository.load_state(
+            graph_revision,
+            legacy_cache_bytes=args.graph_cache_mib * 1024 * 1024,
+        )
+        try:
+            memory = graph_state.query(
+                prompt_text,
+                args.language,
+                evidence_limit=args.evidence_limit,
+                expansion_depth=args.expansion_depth,
+            )
+        finally:
+            graph_state.close()
+
+        evidence = list(memory.get("evidence", []))
+        evidence_lines: list[str] = []
+        for item in evidence:
+            neighbours = [
+                str(value).strip()
+                for value in item.get("neighboring_sentences", [])
+                if str(value).strip()
+            ]
+            evidence_lines.extend(neighbours)
+            sentence = str(item.get("sentence", "")).strip()
+            if sentence:
+                evidence_lines.append(sentence)
+
+        graph_report = {
+            "graph_revision": graph_revision,
+            "evidence_count": len(evidence),
+            "evidence": [
+                {
+                    "source_id": item.get("source_id"),
+                    "source_sha256": item.get("source_sha256"),
+                    "byte_start": item.get("byte_start"),
+                    "byte_end": item.get("byte_end"),
+                    "matched_domains": item.get("matched_domains"),
+                }
+                for item in evidence
+            ],
+            "interpretation": memory.get("interpretation"),
+        }
+    else:
+        evidence_lines = []
+
     if args.raw_prompt:
         formatted_prompt = prompt_text
     else:
-        formatted_prompt = (
-            "### Инструкция:\n"
-            + prompt_text.strip()
-            + "\n### Ответ:\n"
-        )
+        sections: list[str] = []
+        if evidence_lines:
+            sections.append(
+                "### Система:\n"
+                "Используй найденные фрагменты памяти как справочный контекст. "
+                "Не выдумывай факты, которых нет в запросе или памяти."
+            )
+            sections.append("### Контекст:\n" + "\n".join(evidence_lines))
+        sections.append("### Инструкция:\n" + prompt_text.strip())
+        formatted_prompt = "\n".join(sections) + "\n### Ответ:\n"
 
     prompt_bytes = formatted_prompt.encode("utf-8")
     input_ids = torch.tensor(
@@ -261,6 +335,7 @@ def main() -> None:
         "gpu_free_bytes_at_start": free_start,
         "gpu_total_bytes": total_gpu,
         "saved_text": str(args.save_text) if args.save_text else None,
+        "semantic_memory": graph_report,
     }
     print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
 
