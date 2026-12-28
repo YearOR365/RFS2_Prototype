@@ -335,18 +335,33 @@ def save_expert_archive(path: Path, expert: FractalExpert, branch_id: str,
     return sha256_file(path)
 
 
-def _read_f16(reader: RFS2Reader, name: str, shape: tuple[int, ...],
-              device: torch.device) -> torch.Tensor:
+def _copy_f16_tensor(reader: RFS2Reader, name: str, target: torch.Tensor) -> None:
     descriptor = reader.tensors.get(name)
     if descriptor is None or descriptor.get("dtype") != "F16":
         raise ValueError(f"Missing F16 tensor {name}")
-    if tuple(descriptor.get("shape", [])) != shape:
+    if tuple(descriptor.get("shape", [])) != tuple(target.shape):
         raise ValueError(f"Tensor shape mismatch for {name}")
-    raw = reader.read_tensor(name)
-    if len(raw) != math.prod(shape) * 2:
-        raise ValueError(f"Tensor byte count mismatch for {name}")
-    value = torch.frombuffer(bytearray(raw), dtype=torch.float16).clone()
-    return value.reshape(shape).to(device=device, dtype=torch.float32)
+    digest = hashlib.sha256()
+    flat_target = target.view(-1)
+    elements_written = 0
+
+    for raw in reader.iter_tensor_chunks(name):
+        digest.update(raw)
+        if len(raw) % 2:
+            raise ValueError(f"F16 tensor chunk is not element-aligned: {name}")
+        block = torch.frombuffer(bytearray(raw), dtype=torch.float16)
+        block = block.to(device=target.device, dtype=torch.float32, non_blocking=True)
+        end = elements_written + block.numel()
+        if end > flat_target.numel():
+            raise ValueError(f"Tensor contains too many elements: {name}")
+        flat_target[elements_written:end].copy_(block)
+        elements_written = end
+
+    if elements_written != flat_target.numel():
+        raise ValueError(f"Tensor contains too few elements: {name}")
+    expected_hash = descriptor.get("raw_sha256")
+    if expected_hash is not None and digest.hexdigest() != expected_hash:
+        raise ValueError(f"Tensor SHA-256 mismatch: {name}")
 
 
 def load_expert_archive(path: Path, branch_id: str, device: torch.device,
@@ -357,18 +372,18 @@ def load_expert_archive(path: Path, branch_id: str, device: torch.device,
         if metadata.get("model_format") != EXPERT_FORMAT or metadata.get("branch_id") != branch_id:
             raise ValueError(f"Invalid RFS2 expert identity: {path}")
         width, rank = int(metadata.get("width", 0)), int(metadata.get("rank", 0))
-        expert = FractalExpert(width, rank)
+        expert = FractalExpert(width, rank).to(device)
         with torch.no_grad():
             for name, current in expert.state_dict().items():
-                current.copy_(_read_f16(reader, f"param.{name}", tuple(current.shape),
-                                        torch.device("cpu")))
-        expert.to(device)
+                _copy_f16_tensor(reader, f"param.{name}", current)
         momentum: dict[str, torch.Tensor] = {}
         if restore_momentum and metadata.get("optimizer_state_included"):
             for name, parameter in expert.named_parameters():
                 key = f"optimizer.momentum.{name}"
                 if key in reader.tensors:
-                    momentum[name] = _read_f16(reader, key, tuple(parameter.shape), device)
+                    velocity = torch.empty_like(parameter, memory_format=torch.contiguous_format)
+                    _copy_f16_tensor(reader, key, velocity)
+                    momentum[name] = velocity
         if int(metadata.get("parameter_count", -1)) != expert_parameter_count(width, rank):
             raise ValueError("Expert RFS2 parameter count mismatch")
         return expert, momentum
