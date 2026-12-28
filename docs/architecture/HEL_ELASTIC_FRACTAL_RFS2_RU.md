@@ -59,7 +59,7 @@ experiments/hel_fractal_01/data
 
 It must contain metadata.json with format HEL-FRACTAL-BYTE-DATA-v1. Each language entry must have train and validation records containing a relative file path, byte count and SHA-256. The trainer verifies each referenced stream and refuses to resume if the dataset metadata or split hashes have changed. Training and validation streams with identical content hashes are rejected.
 
-Sampling is stochastic with replacement; base_steps and growth_steps are optimizer update counts, not literal epochs or a promise to traverse every byte exactly once. For more corpus exposure, increase these values. The model-size estimate is independent of dataset byte count: a 24 MB source corpus does not force a 24 MB, 200 MB, or multi-gigabyte parameter file.
+Sampling is stochastic with replacement; base_steps=4,000 and growth_steps=1,500 by default; base_steps and growth_steps are optimizer update counts, not literal epochs or a promise to traverse every byte exactly once. For more corpus exposure, increase these values. The model-size estimate is independent of dataset byte count: a 24 MB source corpus does not force a 24 MB, 200 MB, or multi-gigabyte parameter file.
 
 ## HEL and DG05 memory integration
 
