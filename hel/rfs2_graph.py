@@ -73,6 +73,11 @@ TABLE_SCHEMAS: dict[str, tuple[tuple[str, str], ...]] = {
         ("candidate_id", "U64"), ("source_id", "TEXT"),
         ("byte_start", "U64"), ("context_id", "U64"), ("position", "U64"),
     ),
+    "sense_candidate_index": (
+        ("surface_domain_id", "U64"), ("left_domain_id", "I64"),
+        ("right_domain_id", "I64"), ("context_signature", "TEXT"),
+        ("candidate_id", "U64"),
+    ),
     "feature_weights": (
         ("domain_id", "U64"), ("role", "TEXT"),
         ("feature_domain_id", "U64"), ("weight", "F64"),
@@ -115,7 +120,7 @@ TABLE_SCHEMAS: dict[str, tuple[tuple[str, str], ...]] = {
 DELTA_TABLES = frozenset({
     "domains", "surface_index", "contexts", "members", "edge_deltas",
     "composites", "pair_observations", "senses", "sense_candidates",
-    "sense_occurrences", "feature_weights", "training_sources",
+    "sense_occurrences", "sense_candidate_index", "feature_weights", "training_sources",
     "domain_support_deltas", "graph_meta", "domain_context_index",
     "surface_context_index", "paragraph_sentence_index",
     "domain_identity_index", "context_source_index",
@@ -123,7 +128,7 @@ DELTA_TABLES = frozenset({
 SNAPSHOT_TABLES = frozenset({
     "domains", "surface_index", "contexts", "members", "edges",
     "composites", "pair_observations", "senses", "sense_candidates",
-    "sense_occurrences", "feature_weights", "training_sources", "graph_meta",
+    "sense_occurrences", "sense_candidate_index", "feature_weights", "training_sources", "graph_meta",
     "domain_context_index", "surface_context_index", "paragraph_sentence_index",
     "domain_identity_index", "context_source_index",
 })
@@ -138,7 +143,8 @@ TABLE_SORT_KEYS: dict[str, tuple[str, ...]] = {
     "composites": ("left_domain_id", "right_domain_id"),
     "pair_observations": ("left_domain_id", "right_domain_id", "source_id", "byte_start"),
     "senses": ("surface_domain_id", "ordinal", "sense_id"),
-    "sense_candidates": ("surface_domain_id", "left_domain_id", "right_domain_id", "context_signature", "candidate_id"),
+    "sense_candidates": ("candidate_id",),
+    "sense_candidate_index": ("surface_domain_id", "left_domain_id", "right_domain_id", "context_signature", "candidate_id"),
     "sense_occurrences": ("candidate_id", "source_id", "byte_start"),
     "feature_weights": ("domain_id", "role", "feature_domain_id"),
     "training_sources": ("source_id",),
