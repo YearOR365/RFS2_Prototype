@@ -14,6 +14,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from rfs2.family_graph import FamilyGraph
 from rfs2.reader import RFS2Reader
 from rfs2.writer import RFS2Writer
 
@@ -450,6 +451,108 @@ def _write_pointer(path: Path, manifest_name: str, manifest_sha: str,
         raise
 
 
+def build_model_family_graph(
+    revision_id: str,
+    parent_revision: str | None,
+    branch_catalog: list[dict[str, Any]],
+    parameter_count_active: int,
+    dataset_metadata_sha256: str | None,
+) -> FamilyGraph:
+    """Describe model artifacts and executors with the typed RFS2 FamilyGraph."""
+    graph = FamilyGraph(
+        family_id="hel.elastic-fractal",
+        revision=revision_id,
+        parent_revision=parent_revision,
+        metadata={
+            "model_format": MODEL_FORMAT,
+            "model_version": MODEL_VERSION,
+            "dataset_metadata_sha256": dataset_metadata_sha256,
+            "storage_contract": "RFS2-only",
+        },
+    )
+    executor_id = "hel.elastic-fractal.executor"
+    graph.add_compute_node(
+        executor_id,
+        node_type="model_executor",
+        executor_id="hel.elastic-fractal.autoregressive-byte",
+        version=MODEL_VERSION,
+        capabilities=[
+            "autoregressive_next_utf8_byte_prediction",
+            "recursive_fractal_composition",
+            "variable_length_context",
+        ],
+        config={
+            "input_alphabet": "raw_utf8_bytes",
+            "active_branch_count": sum(
+                1 for item in branch_catalog if item.get("status") == "active"
+            ),
+        },
+        resources={
+            "estimated_memory_bytes": int(parameter_count_active) * 4,
+        },
+        provenance={"revision_id": revision_id},
+    )
+
+    for item in branch_catalog:
+        branch_id = str(item.get("branch_id", ""))
+        status = item.get("status")
+        artifact = item.get("artifact")
+        artifact_sha = item.get("sha256")
+        if not branch_id or status not in {"active", "candidate", "rejected"}:
+            raise ValueError("Invalid branch entry while creating the RFS2 FamilyGraph")
+        if not artifact or not artifact_sha:
+            if status in {"active", "candidate"}:
+                raise ValueError(f"Published/candidate branch {branch_id} has no RFS2 artifact")
+            continue
+
+        data_id = f"artifact.{branch_id}"
+        expert_id = f"expert.{branch_id}"
+        graph.add_data_ref(
+            data_id,
+            provider="rfs2",
+            uri=str(artifact),
+            key="fractal_expert_weights",
+            version=revision_id,
+            data_kind="artifact",
+            sha256=str(artifact_sha),
+            metadata={
+                "branch_id": branch_id,
+                "width": int(item["width"]),
+                "rank": int(item["rank"]),
+                "parameter_count": int(item["parameter_count"]),
+            },
+            provenance={"revision_id": revision_id},
+        )
+        graph.add_compute_node(
+            expert_id,
+            node_type="expert",
+            executor_id="hel.elastic-fractal.fractal-expert",
+            version=MODEL_VERSION,
+            capabilities=["next_utf8_byte_logits", "recursive_fractal_composition"],
+            config={
+                "width": int(item["width"]),
+                "rank": int(item["rank"]),
+                "parameter_count": int(item["parameter_count"]),
+            },
+            resources={
+                "estimated_memory_bytes": int(item["parameter_count"]) * 4,
+            },
+            status={
+                "active": "published",
+                "candidate": "candidate",
+                "rejected": "rejected",
+            }[status],
+            provenance={"revision_id": revision_id, "branch_id": branch_id},
+            artifact_sha256=str(artifact_sha),
+        )
+        graph.add_edge("READS", expert_id, data_id)
+        if status == "active":
+            graph.add_edge("CALLS", executor_id, expert_id)
+
+    graph.validate()
+    return graph
+
+
 def save_model_revision(output_dir: Path, branch_catalog: list[dict[str, Any]],
                         model: HELDynamicFractalModel,
                         training_state: Mapping[str, Any],
@@ -560,17 +663,33 @@ def save_model_revision(output_dir: Path, branch_catalog: list[dict[str, Any]],
         },
     }
 
+    family_graph = build_model_family_graph(
+        revision_id,
+        training_state.get("parent_revision"),
+        catalog,
+        model.active_parameter_count(),
+        training_state.get("dataset_metadata_sha256"),
+    )
     revision_path = output_dir / f"model-revision-{revision_number:08d}.rfs2"
     if revision_path.exists() or revision_path.is_symlink():
         raise FileExistsError(f"Refusing to overwrite immutable RFS2 model revision: {revision_path}")
     with RFS2Writer(revision_path, model_metadata=metadata,
                     max_chunk_bytes=64 * 1024, deflate_level=6) as writer:
         _write_json_tensor(writer, "architecture", architecture)
+        _write_json_tensor(writer, "family_graph", family_graph.to_dict())
         writer.finalize()
     with RFS2Reader(revision_path) as reader:
         reader.verify_all()
         if _read_json_tensor(reader, "architecture").get("revision_id") != revision_id:
             raise ValueError("Architecture manifest verification failed")
+        stored_family_graph = FamilyGraph.from_dict(
+            _read_json_tensor(reader, "family_graph")
+        )
+        if (
+            stored_family_graph.family_id != "hel.elastic-fractal"
+            or stored_family_graph.revision != revision_id
+        ):
+            raise ValueError("RFS2 FamilyGraph identity verification failed")
     revision_sha = sha256_file(revision_path)
     _write_pointer(output_dir / "latest.rfs2", revision_path.name, revision_sha, revision_id)
     if update_best:
@@ -627,14 +746,18 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
         if metadata.get("model_format") != MODEL_FORMAT or metadata.get("model_version") != MODEL_VERSION:
             raise ValueError("Unsupported HEL Elastic Fractal RFS2 revision")
         architecture = _read_json_tensor(reader, "architecture")
+        family_graph = FamilyGraph.from_dict(_read_json_tensor(reader, "family_graph"))
     if architecture.get("format") != ARCH_FORMAT or architecture.get("schema_version") != 1:
         raise ValueError("Unsupported HEL Elastic Fractal architecture schema")
     revision_id = metadata.get("revision_id")
     if (
         pointer_data.get("revision_id") != revision_id
         or architecture.get("revision_id") != revision_id
+        or family_graph.family_id != "hel.elastic-fractal"
+        or family_graph.revision != revision_id
+        or family_graph.parent_revision != metadata.get("parent_revision")
     ):
-        raise ValueError("RFS2 pointer, revision and architecture identities differ")
+        raise ValueError("RFS2 pointer, revision, architecture and FamilyGraph identities differ")
 
     catalog = architecture.get("branch_catalog")
     if not isinstance(catalog, list):
