@@ -685,8 +685,13 @@ def main() -> None:
             flush=True,
         )
 
-        model.add_growth_block(rank)
-        candidate_parameters = list(model.blocks[-1].parameters())
+        width_increment = int(model_cfg.get("growth_width_increment", 40))
+        model.add_growth_block(rank, width_increment=width_increment)
+        candidate_parameters = (
+            list(model.blocks[-1].parameters())
+            + list(model.final_norm.parameters())
+            + list(model.lm_head.parameters())
+        )
         for parameter in model.parameters():
             parameter.requires_grad_(False)
         for parameter in candidate_parameters:
@@ -742,6 +747,8 @@ def main() -> None:
             "round": growth_round,
             "block_index": len(model.blocks) - 1,
             "rank": rank,
+            "width": model.block_widths[-1] if accepted else int(model.block_widths[-1]),
+            "width_increment": width_increment,
             "trained_examples": len(hard_ids),
             "baseline_validation_loss": float(baseline_report["mean_loss"]),
             "candidate_validation_loss": float(candidate_report["mean_loss"]),
@@ -761,6 +768,7 @@ def main() -> None:
 
         if accepted:
             growth_history.append(growth_record)
+            model.accept_growth_block()
             restore_trainable(model)
             optimizer = candidate_optimizer
             print(
