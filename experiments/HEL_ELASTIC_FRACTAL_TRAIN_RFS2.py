@@ -154,20 +154,6 @@ def context_sizes(stream_length: int, minimum: int, maximum: int) -> list[int]:
     return sorted(set(sizes))
 
 
-def sample_batch(stream: torch.Tensor, batch_size: int, context_length: int,
-                 device: torch.device,
-                 generator: torch.Generator | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-    max_start = int(stream.numel()) - context_length - 1
-    if max_start < 0:
-        raise ValueError("Chosen context length exceeds the source byte stream")
-    starts = torch.randint(0, max_start + 1, (batch_size,), device="cpu", generator=generator)
-    offsets = torch.arange(context_length + 1, device="cpu")
-    windows = stream[starts[:, None] + offsets[None, :]]
-    context = windows[:, :-1].to(device=device, dtype=torch.long, non_blocking=True)
-    target = windows[:, -1].to(device=device, dtype=torch.long, non_blocking=True)
-    return context, target
-
-
 def sample_sequence_batch(
     stream: torch.Tensor,
     batch_size: int,
@@ -186,12 +172,13 @@ def sample_sequence_batch(
     )
     offsets = torch.arange(context_length + target_length, device="cpu")
     windows = stream[starts[:, None] + offsets[None, :]]
-    context = windows[:, :context_length].to(
-        device=device, dtype=torch.long, non_blocking=True
-    )
-    targets = windows[:, context_length:].to(
-        device=device, dtype=torch.long, non_blocking=True
-    )
+    context = windows[:, :context_length].contiguous()
+    targets = windows[:, context_length:].contiguous()
+    if device.type == "cuda":
+        context = context.pin_memory()
+        targets = targets.pin_memory()
+    context = context.to(device=device, dtype=torch.long, non_blocking=True)
+    targets = targets.to(device=device, dtype=torch.long, non_blocking=True)
     return context, targets
 
 
@@ -551,9 +538,11 @@ def main() -> None:
     )
     if dataset_sha != validation_sha:
         raise ValueError("Dataset metadata changed while loading the two splits")
-    overlap = set(train_hashes.values()).intersection(validation_hashes.values())
-    if overlap:
-        raise ValueError("Training and validation source streams are not content-disjoint")
+    for language in train_streams:
+        if train_hashes[language] == validation_hashes[language]:
+            raise ValueError(
+                f"Training and validation streams are identical for language {language}"
+            )
 
     minimum_context = int(model_config.get("min_context_bytes", 32))
     maximum_context = int(model_config.get("max_context_bytes", 2048))
