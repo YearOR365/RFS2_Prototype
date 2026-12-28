@@ -261,8 +261,6 @@ def math_is_finite_positive(value: float) -> bool:
     return math.isfinite(float(value)) and float(value) > 0.0
 
 
-__all__ = ["HELGenerationExecutor", "HELElasticGenerationExecutor"]
-
 
 class HELElasticGenerationExecutor:
     """Autoregressive HEL executor backed by a dynamically growing RFS2 model.
@@ -300,7 +298,7 @@ class HELElasticGenerationExecutor:
                 try:
                     free_bytes, _ = torch.cuda.mem_get_info(0)
                     target = torch.device(
-                        "cuda" if free_bytes >= 512 * 1024 * 1024 else "cpu"
+                        "cuda" if free_bytes >= 768 * 1024 * 1024 else "cpu"
                     )
                 except Exception:
                     target = torch.device("cpu")
@@ -325,6 +323,8 @@ class HELElasticGenerationExecutor:
         self.sampling_generator = torch.Generator(device=target)
         self.sampling_generator.manual_seed(int(sampling_seed))
 
+        if legacy_cache_bytes <= 0:
+            raise ValueError("legacy_cache_bytes must be positive")
         self.repository = None
         self.graph = None
         self.graph_revision = None
@@ -631,3 +631,6 @@ class HELElasticGenerationExecutor:
         }
 
 
+
+
+__all__ = ["HELGenerationExecutor", "HELElasticGenerationExecutor"]
