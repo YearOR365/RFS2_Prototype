@@ -336,8 +336,10 @@ class HELDynamicGraphState:
             int(byte_start), int(byte_end),
         )
         existing = self.context_lookup.get(key)
+        if existing is None and self.legacy_view is not None:
+            existing = self.legacy_view.context_by_region(*key)
         if existing is not None:
-            return existing
+            return int(existing)
         domain_id = self._new_domain(
             f"context.{kind}",
             label,
@@ -660,9 +662,8 @@ class HELDynamicGraphState:
             position = int(occurrence["position"])
             existing_member = self.members.get((context_id, position, "base_unit"))
             if existing_member is None and self.legacy_view is not None:
-                existing_member = self.legacy_view.tables["context_members"].find_exact(
-                    ("context_id", "position", "role"),
-                    (context_id, position, "base_unit"),
+                existing_member = self.legacy_view.member(
+                    context_id, position, "base_unit"
                 )
             if existing_member is not None:
                 self._add_member(
@@ -831,11 +832,10 @@ class HELDynamicGraphState:
             None if self.legacy_view is None
             else self.legacy_view.pair_candidate(*pair)
         )
-        candidate_id = (
-            -1 if base_candidate is None else int(base_candidate["candidate_id"])
-        )
-        if candidate_id >= 0 and self.legacy_view.pair_observation_exists(
-            candidate_id, source_id, int(byte_start)
+        if self.legacy_view is not None and (
+            self.legacy_view.pair_observation_exists_for_pair(
+                pair[0], pair[1], source_id, int(byte_start)
+            )
         ):
             return
         composite_exists = (
@@ -853,15 +853,17 @@ class HELDynamicGraphState:
                     else int(base_candidate["support_count"])
                 )
                 self.pair_base_source_counts[pair] = (
-                    0 if candidate_id < 0
-                    else self.legacy_view.pair_source_count(candidate_id)
+                    0 if self.legacy_view is None
+                    else self.legacy_view.pair_source_count_for_pair(*pair)
                 )
                 self.pair_sources.setdefault(pair, set())
                 self.unpromoted_pairs.add(pair)
             self.pair_support[pair] += 1
             base_has_source = (
-                candidate_id >= 0
-                and self.legacy_view.pair_has_source(candidate_id, source_id)
+                self.legacy_view is not None
+                and self.legacy_view.pair_has_source_for_pair(
+                    pair[0], pair[1], source_id
+                )
             )
             if not base_has_source:
                 self.pair_sources.setdefault(pair, set()).add(source_id)
