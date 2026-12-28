@@ -105,6 +105,8 @@ def _score(value: Any, name: str) -> float:
 
 
 def _validate_resource_map(value: Mapping[str, Any], name: str) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise HELLearningError(f"{name} must be a mapping")
     result = dict(value)
     _jsonable(result, name)
     for key in ("estimated_memory_bytes", "resident_memory_bytes"):
@@ -315,7 +317,7 @@ class TrainingArtifact:
 
     def validate(self) -> None:
         uri = _text(self.artifact_uri, "artifact_uri", 4096)
-        if not uri.startswith("rfs2://"):
+        if not uri.startswith("rfs2://") or not uri[7:].strip():
             raise HELLearningError(
                 "Candidate artifacts must be immutable RFS2 archives referenced with rfs2://"
             )
@@ -420,6 +422,10 @@ class RFS2AgentCatalog:
         _validate_resource_map(resources, "stored candidate resources")
         _jsonable(provenance, "stored candidate provenance")
         _validate_provenance_sources(provenance)
+        if status == "candidate" and evidence is not None:
+            raise HELLearningError("An unvalidated candidate cannot carry validation evidence")
+        if status == "rejected" and evidence is None:
+            raise HELLearningError("A rejected candidate must retain a rejection audit record")
         if evidence is not None:
             gates = evidence.get("gates")
             if gates is not None:
@@ -624,7 +630,7 @@ class RFS2AgentCatalog:
         version = _identifier(version, "version")
         executor_id = _text(executor_id, "executor_id", 256)
         artifact_uri = _text(artifact_uri, "artifact_uri", 4096)
-        if not artifact_uri.startswith("rfs2://"):
+        if not artifact_uri.startswith("rfs2://") or not artifact_uri[7:].strip():
             raise HELLearningError("Agent artifact_uri must reference an immutable RFS2 artifact")
         artifact_sha256 = _sha256(artifact_sha256, "artifact_sha256")
         if isinstance(capabilities, (str, bytes)):
