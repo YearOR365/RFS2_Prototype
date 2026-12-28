@@ -27,6 +27,30 @@ from hel.rfs2_graph import (
 )
 
 
+_PENDING_ADDITIVE_KEYS = {
+    "domain_support_deltas": ("domain_id",),
+    "edge_deltas": (
+        "source_domain_id", "target_domain_id", "edge_type", "role", "ordinal"
+    ),
+}
+_PENDING_ENTITY_KEYS = {
+    "domains": ("domain_id",),
+    "surface_index": ("language", "normalized"),
+    "contexts": ("context_domain_id",),
+    "members": ("context_id", "position", "role"),
+    "composites": ("left_domain_id", "right_domain_id"),
+    "pair_observations": (
+        "left_domain_id", "right_domain_id", "source_id", "byte_start"
+    ),
+    "senses": ("sense_id",),
+    "sense_candidates": ("candidate_id",),
+    "sense_occurrences": ("candidate_id", "source_id", "byte_start"),
+    "feature_weights": ("domain_id", "role", "feature_domain_id"),
+    "training_sources": ("source_id",),
+    "graph_meta": ("key",),
+}
+
+
 @dataclass(frozen=True)
 class Unit:
     domain_id: int
@@ -174,13 +198,7 @@ class HELDynamicGraphState:
         delta segment with redundant copies of the same logical row.
         """
         value = dict(row)
-        additive_keys = {
-            "domain_support_deltas": ("domain_id",),
-            "edge_deltas": (
-                "source_domain_id", "target_domain_id", "edge_type", "role", "ordinal"
-            ),
-        }
-        key_fields = additive_keys.get(table)
+        key_fields = _PENDING_ADDITIVE_KEYS.get(table)
         if key_fields is not None:
             key = tuple(value[field] for field in key_fields)
             index = self._pending_index.setdefault(table, {})
@@ -199,23 +217,7 @@ class HELDynamicGraphState:
                 )
             return
 
-        entity_keys = {
-            "domains": ("domain_id",),
-            "surface_index": ("language", "normalized"),
-            "contexts": ("context_domain_id",),
-            "members": ("context_id", "position", "role"),
-            "composites": ("left_domain_id", "right_domain_id"),
-            "pair_observations": (
-                "left_domain_id", "right_domain_id", "source_id", "byte_start"
-            ),
-            "senses": ("sense_id",),
-            "sense_candidates": ("candidate_id",),
-            "sense_occurrences": ("candidate_id", "source_id", "byte_start"),
-            "feature_weights": ("domain_id", "role", "feature_domain_id"),
-            "training_sources": ("source_id",),
-            "graph_meta": ("key",),
-        }
-        key_fields = entity_keys.get(table)
+        key_fields = _PENDING_ENTITY_KEYS.get(table)
         if key_fields is None:
             self.pending.setdefault(table, []).append(value)
             return
