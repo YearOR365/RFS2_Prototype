@@ -78,7 +78,7 @@ Write-Host "Resume: $ResumePath"
 Write-Host "Output: $RunDir"
 Write-Host "Log: $LogPath"
 
-& $Python @Arguments *>> $LogPath
+& $Python @Arguments 2>&1 | Tee-Object -FilePath $LogPath -Append
 $ExitCode = $LASTEXITCODE
 
 if ($ExitCode -ne 0) {
