@@ -383,7 +383,13 @@ class RFS2HelStore:
                         "parent_revision": parent_revision,
                     },
                 )
-                for logical_name in sorted(tensor_heads):
+                # Only this revision's changed tensor heads are read
+                # dependencies of its writer/executor. Inherited immutable
+                # tensors remain addressed by FamilyGraph data refs; adding a
+                # fresh READS edge for every historical tensor on every
+                # revision would make commits quadratic in lineage length.
+                for item in changed:
+                    logical_name = str(item["name"])
                     graph.add_edge(
                         "READS",
                         executor_node_id,
