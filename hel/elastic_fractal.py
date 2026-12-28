@@ -664,7 +664,9 @@ def compact_rfs2_history(
             with RFS2Reader(path) as reader:
                 metadata = reader.manifest.get("model", {})
                 return metadata.get("model_format") == expected_format
-        except (OSError, ValueError, KeyError, TypeError):
+        except Exception:
+            # Unknown or damaged archives are never treated as owned and are
+            # therefore retained rather than deleted by the compactor.
             return False
 
     def read_pointer(pointer_path: Path) -> tuple[str | None, set[str]]:
@@ -950,8 +952,8 @@ def save_model_revision(output_dir: Path, branch_catalog: list[dict[str, Any]],
         if not isinstance(history, list):
             raise ValueError("Branch artifact_history must be a list")
         # A current branch and at most one preceding candidate snapshot are
-        # retained. Older checkpoints are kept only when required by the
-        # bounded recent-revision or best-model history.
+        # referenced by each new manifest. Older immutable RFS2 files remain
+        # untouched unless the user explicitly invokes the history compactor.
         item["artifact_history"] = history[-1:]
 
     revision_number = 1
