@@ -653,6 +653,11 @@ class ResourcePlanner:
         else:
             self.job.update_limits(cpu_rate_percent, job_memory_cap)
         plan.enforcement = self.job.status
+        if "cpu_limit_update_failed" in plan.enforcement:
+            raise RuntimeError(
+                "Windows failed to refresh the process-tree CPU cap; "
+                "refusing to start another worker batch."
+            )
         if documents and self.job._handle is None:
             # Without a Windows process-tree hard cap, fall back to a
             # conservative whole-core count. Never round the soft fallback
@@ -721,6 +726,11 @@ class ResourcePlanner:
             )
         self.job.update_limits(plan.cpu_rate_percent, plan.job_memory_cap_bytes)
         plan.enforcement = self.job.status
+        if "cpu_limit_update_failed" in plan.enforcement:
+            raise RuntimeError(
+                "Windows failed to refresh the process-tree CPU cap before reducer; "
+                "the current batch will remain uncommitted and can be replayed."
+            )
 
         gpu_ok, gpu_index, gpu_name, gpu_total, gpu_free, gpu_warning = gpu_memory()
         gpu_budget = int(gpu_free * self.gpu_fraction) if gpu_ok else 0
