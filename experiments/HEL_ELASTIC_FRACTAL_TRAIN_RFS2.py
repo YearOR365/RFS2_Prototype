@@ -883,7 +883,8 @@ def main() -> None:
         if accepted:
             branch_catalog[catalog_index]["status"] = "active"
             model.active_count += 1
-            if after < best_validation:
+            is_new_best = after < best_validation
+            if is_new_best:
                 best_validation = after
             final_state = make_training_state(
                 "idle", None, 0, 0, global_step, bytes_seen, current_round,
@@ -895,7 +896,7 @@ def main() -> None:
             branch_catalog, revision_id, _ = save_model_revision(
                 output_dir, branch_catalog, model, final_state, growth_history,
                 candidate_id, None, None,
-                update_best=(after <= best_validation),
+                update_best=is_new_best,
             )
             # Accepted branches are now immutable published experts. Keep them
             # in host RAM so only the next trainable candidate occupies VRAM.
