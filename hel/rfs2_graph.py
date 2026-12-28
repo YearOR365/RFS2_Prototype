@@ -89,8 +89,6 @@ TABLE_SCHEMAS: dict[str, tuple[tuple[str, str], ...]] = {
     "graph_meta": (
         ("key", "TEXT"), ("value", "TEXT"),
     ),
-}
-
     "domain_context_index": (
         ("domain_id", "U64"), ("context_id", "U64"),
         ("position", "U64"), ("role", "TEXT"),
@@ -112,6 +110,8 @@ TABLE_SCHEMAS: dict[str, tuple[tuple[str, str], ...]] = {
         ("kind", "TEXT"), ("byte_start", "U64"),
         ("byte_end", "U64"), ("context_domain_id", "U64"),
     ),
+}
+
 DELTA_TABLES = frozenset({
     "domains", "surface_index", "contexts", "members", "edge_deltas",
     "composites", "pair_observations", "senses", "sense_candidates",
