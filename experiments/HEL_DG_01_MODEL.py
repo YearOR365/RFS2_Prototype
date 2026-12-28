@@ -638,7 +638,7 @@ class HELDynamicGraph:
                 (candidate_id, source_id),
             )
 
-    def promote_composites(self, *, epoch: int) -> int:
+    def promote_composites(self, *, epoch: int, commit: bool = True) -> int:
         """Promote repeated ordered pairs into recursively reusable domains.
 
         The birth rule is corpus-evidence plus a simple description-length
@@ -699,7 +699,8 @@ class HELDynamicGraph:
             self._add_edge(composite_id, right_id, "COMPOSES", role="right", ordinal=1)
             created += 1
 
-        self.connection.commit()
+        if commit:
+            self.connection.commit()
         return created
 
     def _domain_depth(self, domain_id: int) -> int:
