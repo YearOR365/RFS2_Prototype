@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import math
 import os
@@ -314,13 +315,11 @@ class HELElasticGenerationExecutor:
             strict=True
         )
         self.device = target
-        self.model, self.generator_metadata, self.runtime_state = load_elastic_rfs2(
-            self.generator_checkpoint,
-            device=target,
-            include_candidate=False,
-            max_host_memory_bytes=max_host_memory_bytes,
-        )
-        self.model.eval()
+        self.max_host_memory_bytes = max_host_memory_bytes
+        self.model: Any = None
+        self.generator_metadata: dict[str, Any] | None = None
+        self.runtime_state: dict[str, Any] | None = None
+        self._loaded_language: str | None = None
         self.sampling_generator = torch.Generator(device=target)
         self.sampling_generator.manual_seed(int(sampling_seed))
 
@@ -355,6 +354,33 @@ class HELElasticGenerationExecutor:
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.close()
+
+    def _ensure_model_loaded(self, language: str) -> None:
+        if self.model is not None and self._loaded_language == language:
+            return
+
+        # Release the previous route before loading another language. This
+        # keeps VRAM/RAM proportional to the requested expert family instead
+        # of the total number of language specialists in the RFS2 catalogue.
+        self.model = None
+        self.generator_metadata = None
+        self.runtime_state = None
+        if self.device.type == "cuda":
+            gc.collect()
+            torch.cuda.empty_cache()
+
+        model, metadata, runtime_state = load_elastic_rfs2(
+            self.generator_checkpoint,
+            device=self.device,
+            include_candidate=False,
+            max_host_memory_bytes=self.max_host_memory_bytes,
+            language=language,
+        )
+        model.eval()
+        self.model = model
+        self.generator_metadata = metadata
+        self.runtime_state = runtime_state
+        self._loaded_language = language
 
     @staticmethod
     def _utf8_allowed_mask(
@@ -458,6 +484,8 @@ class HELElasticGenerationExecutor:
         initial_context: bytes,
         language: str,
     ) -> list[FractalExpertStreamState]:
+        if self.model is None:
+            raise RuntimeError("The HEL Elastic Fractal model is not loaded")
         routed_indices = self.model.expert_indices_for_language(language)
         if not routed_indices:
             raise RuntimeError(f"No fractal experts are routed for language {language!r}")
@@ -563,7 +591,10 @@ class HELElasticGenerationExecutor:
             raise ValueError("top_k and context_budget_bytes must be non-negative")
         if evidence_limit < 0 or expansion_depth < 0:
             raise ValueError("evidence_limit and expansion_depth must be non-negative")
+        if not isinstance(language, str) or not language.strip():
+            raise ValueError("language must be a non-empty language ID")
 
+        self._ensure_model_loaded(language)
         prompt = str(prompt)
         augmented_prompt, memory_report = self._augment_prompt(
             prompt, language, evidence_limit, expansion_depth
@@ -649,6 +680,8 @@ class HELElasticGenerationExecutor:
             del generated[utf8_pending_start:]
             del output[len(raw_prompt) + utf8_pending_start:]
 
+        if self.generator_metadata is None:
+            raise RuntimeError("HEL Elastic Fractal checkpoint metadata is unavailable")
         training_state = self.generator_metadata.get("training_state", {})
         architecture = self.generator_metadata.get("architecture", {})
         return {
@@ -671,7 +704,10 @@ class HELElasticGenerationExecutor:
                     for index in self.model.expert_indices_for_language(language)
                 )
             ),
-            "active_parameters": self.generator_metadata.get("parameter_count_active"),
+            "active_parameters_total": self.generator_metadata.get("parameter_count_active"),
+            "active_parameters_loaded": self.generator_metadata.get(
+                "parameter_count_loaded_active"
+            ),
             "device": str(self.device),
             "cpu_threads": self.cpu_threads,
             "initial_context_bytes": len(initial_context),
