@@ -18,6 +18,7 @@ from typing import Any, Iterable, Iterator, Mapping
 from urllib.parse import quote
 
 from rfs2.hel_native_store import RFS2HelStore, TensorPayload
+from rfs2.reader import RFS2Reader
 
 
 MIGRATION_SCHEMA_VERSION = 1
@@ -335,12 +336,33 @@ class ReadOnlySQLiteMigrator:
         revision: str,
         parent_revision: str | None = None,
         chunk_rows: int = 4096,
+        checkpoint_path: str | os.PathLike[str] | None = None,
     ) -> dict[str, Any]:
         if chunk_rows <= 0:
             raise ValueError("chunk_rows must be positive")
         store = RFS2HelStore(store_root, family_id)
         source_size = self.source_path.stat().st_size
         source_sha256 = _sha256_file(self.source_path)
+        checkpoint_metadata: dict[str, Any] = {}
+        checkpoint_sha256: str | None = None
+        if checkpoint_path is not None:
+            checkpoint_file = Path(checkpoint_path).expanduser().resolve(strict=True)
+            checkpoint_sha256 = _sha256_file(checkpoint_file)
+            with RFS2Reader(checkpoint_file) as checkpoint_reader:
+                checkpoint_reader.verify_all()
+                checkpoint_metadata = dict(
+                    checkpoint_reader.manifest.get("model", {})
+                )
+            if checkpoint_metadata.get("model_format") != "HEL-FRACTAL-DYNAMIC-GROWTH":
+                raise ValueError("The supplied RFS2 checkpoint is not a HEL DG4 checkpoint")
+            if int(checkpoint_metadata.get("sqlite_snapshot_bytes", -1)) != source_size:
+                raise ValueError(
+                    "SQLite source size does not match the embedded checkpoint snapshot"
+                )
+            if checkpoint_metadata.get("graph_payload_sha256") != source_sha256:
+                raise ValueError(
+                    "SQLite source SHA-256 does not match the checkpoint graph payload"
+                )
         spool_root = Path(tempfile.mkdtemp(prefix="hel-rfs2-dg4-migration-"))
         payloads: list[TensorPayload] = []
         tables_meta: dict[str, Any] = {}
@@ -410,6 +432,22 @@ class ReadOnlySQLiteMigrator:
                         "migration_mode": "read-only-columnar-export",
                         "sqlite_database_is_not_runtime_storage": True,
                     },
+                    "legacy_checkpoint": (
+                        {
+                            "source_filename": Path(checkpoint_path).name,
+                            "source_sha256": checkpoint_sha256,
+                            "checkpoint_revision": checkpoint_metadata.get("checkpoint_revision"),
+                            "epoch": checkpoint_metadata.get("epoch"),
+                            "dataset_manifest_sha256": checkpoint_metadata.get("dataset_manifest_sha256"),
+                            "training_progress": checkpoint_metadata.get("training_progress", {}),
+                            "training_config": checkpoint_metadata.get("config", {}),
+                        }
+                        if checkpoint_path is not None else {}
+                    ),
+                    "legacy_training_progress": (
+                        checkpoint_metadata.get("training_progress", {})
+                        if checkpoint_path is not None else {}
+                    ),
                     "legacy_tables": tables_meta,
                 },
             )
