@@ -47,6 +47,12 @@ echo Invalid selection.
 goto MENU
 
 :TRAIN_NEW
+if not exist "%DATA%\metadata.json" (
+  echo [ERROR] Prepared byte dataset not found:
+  echo %DATA%\metadata.json
+  echo Keep the prepared train/validation streams and metadata.json in place.
+  goto STEP_DONE
+)
 if exist "%OUT%\latest.rfs2" (
   echo [ERROR] Existing RFS2 model found:
   echo %OUT%\latest.rfs2
