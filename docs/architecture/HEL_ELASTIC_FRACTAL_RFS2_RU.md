@@ -92,7 +92,7 @@ Run HEL_ELASTIC_FRACTAL_PIPELINE.bat from the repository root. It expects the ex
 
 Menu:
 1. Start a new model in experiments/hel_elastic_fractal/checkpoints_rfs2.
-2. Resume from latest.rfs2 and continue growth.
+2. Resume from latest.rfs2 and continue growth; optionally accept a new verified corpus revision at an idle boundary.
 3. Generate using best.rfs2. If the DG05 graph store exists in the configured path, the launcher enables optional evidence retrieval.
 4. Print the compact architecture/resource profile.
 5. Compact model-owned RFS2 history only after explicit confirmation; only matching HEL Elastic Fractal archive types inside the dedicated output directory are eligible.
@@ -112,6 +112,12 @@ python -u -m experiments.HEL_ELASTIC_FRACTAL_TRAIN_RFS2 --cpu-threads 10
 Continue a saved candidate and perform more growth attempts:
 
 python -u -m experiments.HEL_ELASTIC_FRACTAL_TRAIN_RFS2 --resume --growth-rounds 5 --growth-steps 2000
+
+Accept a new corpus revision (new/updated verified train and validation files) at an idle boundary, preserve all existing branches and grow against the new data:
+
+python -u -m experiments.HEL_ELASTIC_FRACTAL_TRAIN_RFS2 --resume --allow-dataset-revision --growth-rounds 5
+
+The flag is rejected while a candidate is in progress. Resume that candidate with the exact original dataset first.
 
 Explicitly compact old model-owned RFS2 files (the command requires --confirm):
 
