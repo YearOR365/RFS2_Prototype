@@ -199,9 +199,25 @@ class _LegacyTable:
     ) -> None:
         self.name = name
         self.row_count = int(metadata["row_count"])
-        self.columns_meta = list(metadata["columns"])
-        tensor_root = "hel/legacy_index" if index else "hel/legacy"
-        tensor_table = f"{tensor_root}/{name}"
+        if isinstance(metadata.get("columns"), list):
+            self.columns_meta = list(metadata["columns"])
+        elif isinstance(metadata.get("schema"), list):
+            self.columns_meta = [
+                {
+                    "name": str(field),
+                    "storage": "text" if str(dtype) == "TEXT" else "numeric",
+                    "dtype": None if str(dtype) == "TEXT" else str(dtype),
+                }
+                for field, dtype in metadata["schema"]
+            ]
+        else:
+            raise ValueError(f"Missing column schema for RFS2 table {name!r}")
+        tensor_prefix = metadata.get("prefix")
+        if tensor_prefix:
+            tensor_table = f"{str(tensor_prefix)}/{name}"
+        else:
+            tensor_root = "hel/legacy_index" if index else "hel/legacy"
+            tensor_table = f"{tensor_root}/{name}"
         self.columns = {
             str(column["name"]): _LegacyColumn(
                 reader,
