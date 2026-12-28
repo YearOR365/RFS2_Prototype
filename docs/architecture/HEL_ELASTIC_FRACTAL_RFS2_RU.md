@@ -35,7 +35,7 @@ The trainer uses PyTorch intra-op threads. By default it sets the CPU thread cou
 
 The trainer memory-maps the prepared byte streams from disk and samples only small batches into the execution device. It does not copy the full data corpus into GPU memory. CUDA is selected automatically when available and at least 768 MiB of free device memory is reported. The automatic CUDA batch size is conservative (1–8) to leave headroom on 4 GiB cards; CPU batch size is also selected conservatively. Published experts are kept in host memory while a new candidate occupies the GPU; the model transfers the small branch outputs to the active execution device. This trades some CPU/GPU transfer overhead for more VRAM headroom as branches accumulate.
 
-Published expert weights are computed in F32 and stored in RFS2 as F16 tensors with Deflate compression. An in-progress candidate and its SGD-momentum state are stored in RFS2 as F32, so checkpoint/resume does not quantize away small optimizer updates. Candidate state is converted to compact F16 only when the independent validation gate accepts and publishes that branch. Active experts do not retain optimizer moments. The trainer records Python and PyTorch RNG state in the RFS2 revision so a resumed candidate continues from its persisted training position.
+Published expert weights are computed in F32 and stored in RFS2 as F16 tensors with Deflate compression. An in-progress candidate and its SGD-momentum state are stored in RFS2 as F32, so checkpoint/resume does not quantize away small optimizer updates. At the end of candidate training, weights are rounded once to F16 before the final held-out gate, so the gate evaluates the exact precision that will be deployed. Accepted branches are then published as F16; rejected branches are discarded. Intermediate candidate checkpoints and momentum remain lossless F32. Active experts do not retain optimizer moments. The trainer records Python and PyTorch RNG state in the RFS2 revision so a resumed candidate continues from its persisted training position.
 
 CUDA minibatches are pinned before transfer when CUDA is active. The auto resource policy is a conservative default, not a benchmark-derived optimum for every CPU, memory configuration, or GTX 1650 variant. The loader checks estimated resident expert memory against a per-run fraction of currently available host RAM and refuses to overcommit; this is not a global parameter cap. Batch size, threads, context range and training steps can be overridden.
 
@@ -112,9 +112,9 @@ Continue a saved candidate and perform more growth attempts:
 
 python -u -m experiments.HEL_ELASTIC_FRACTAL_TRAIN_RFS2 --resume --growth-rounds 5 --growth-steps 2000
 
-Explicitly compact old model-owned RFS2 files after training (no cleanup is automatic):
+Explicitly compact old model-owned RFS2 files (the command requires --confirm):
 
-python -u -m experiments.HEL_ELASTIC_FRACTAL_TRAIN_RFS2 --resume --growth-rounds 0 --compact-history
+python -u -m experiments.HEL_ELASTIC_FRACTAL_COMPACT_RFS2 --output-dir experiments/hel_elastic_fractal/checkpoints_rfs2 --keep-last-revisions 8 --confirm
 
 Generate without graph retrieval:
 
