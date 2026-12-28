@@ -537,6 +537,9 @@ def load_expert_archive(path: Path, branch_id: str, device: torch.device,
         return expert, momentum
 
 
+DEFAULT_HISTORY_KEEP_REVISIONS = 8
+
+
 def _write_pointer(path: Path, manifest_name: str, manifest_sha: str,
                    revision_id: str) -> None:
     fd, temp_name = tempfile.mkstemp(prefix=f".{path.stem}.",
@@ -559,6 +562,155 @@ def _write_pointer(path: Path, manifest_name: str, manifest_sha: str,
     except Exception:
         temporary.unlink(missing_ok=True)
         raise
+
+
+def compact_rfs2_history(
+    output_dir: Path,
+    *,
+    keep_last_revisions: int = DEFAULT_HISTORY_KEEP_REVISIONS,
+) -> dict[str, int]:
+    """Retain latest/best plus a bounded recent history inside this model directory.
+
+    Only model-revision-*.rfs2 and branch-*.rfs2 files created by the elastic
+    trainer are eligible for pruning. The latest/best pointers and every
+    current/previous artifact referenced by retained manifests are preserved.
+    Dataset inputs, DG05 stores and files outside output_dir are never touched.
+    """
+    if isinstance(keep_last_revisions, bool) or keep_last_revisions < 1:
+        raise ValueError("keep_last_revisions must be a positive integer")
+    output_dir = output_dir.expanduser().resolve(strict=True)
+
+    def read_pointer(pointer_path: Path) -> tuple[str | None, set[str]]:
+        if not pointer_path.is_file():
+            return None, set()
+        if pointer_path.is_symlink():
+            raise ValueError(f"Refusing to compact through a symlinked pointer: {pointer_path}")
+        with RFS2Reader(pointer_path) as reader:
+            reader.verify_integrity()
+            pointer_model = reader.manifest.get("model", {})
+            if pointer_model.get("model_format") != POINTER_FORMAT:
+                raise ValueError(f"Unexpected RFS2 pointer format: {pointer_path}")
+            pointer_data = _read_json_tensor(reader, "pointer")
+        manifest_name = _safe_name(pointer_data.get("target_manifest"), "target_manifest")
+        expected_sha = str(pointer_data.get("target_sha256", ""))
+        manifest_path = output_dir / manifest_name
+        if (
+            len(expected_sha) != 64
+            or manifest_path.is_symlink()
+            or not manifest_path.is_file()
+            or sha256_file(manifest_path) != expected_sha
+        ):
+            raise ValueError(f"Pointer target is missing or corrupted: {pointer_path}")
+
+        with RFS2Reader(manifest_path) as reader:
+            reader.verify_integrity()
+            model_metadata = reader.manifest.get("model", {})
+            if model_metadata.get("model_format") != MODEL_FORMAT:
+                raise ValueError(f"Unexpected model revision format: {manifest_path}")
+            architecture = _read_json_tensor(reader, "architecture")
+        if (
+            architecture.get("format") != ARCH_FORMAT
+            or architecture.get("revision_id") != pointer_data.get("revision_id")
+        ):
+            raise ValueError(f"Pointer and architecture do not match: {pointer_path}")
+
+        artifacts: set[str] = set()
+        catalog = architecture.get("branch_catalog", [])
+        if not isinstance(catalog, list):
+            raise ValueError(f"Invalid branch catalogue: {manifest_path}")
+        for item in catalog:
+            if not isinstance(item, dict):
+                raise ValueError(f"Invalid branch record in {manifest_path}")
+            artifact_name = item.get("artifact")
+            if artifact_name:
+                safe_artifact = _safe_name(artifact_name, "branch artifact")
+                artifact_path = output_dir / safe_artifact
+                if artifact_path.is_symlink() or not artifact_path.is_file():
+                    raise ValueError(
+                        f"Retained revision references a missing artifact: {safe_artifact}"
+                    )
+                artifacts.add(safe_artifact)
+            history = item.get("artifact_history", [])
+            if not isinstance(history, list):
+                raise ValueError(f"Invalid artifact history for branch in {manifest_path}")
+            for historical in history:
+                if not isinstance(historical, dict) or not historical.get("artifact"):
+                    continue
+                historical_name = _safe_name(
+                    historical["artifact"], "historical branch artifact"
+                )
+                historical_path = output_dir / historical_name
+                if historical_path.is_file() and not historical_path.is_symlink():
+                    artifacts.add(historical_name)
+        return manifest_name, artifacts
+
+    latest_manifest, latest_artifacts = read_pointer(output_dir / "latest.rfs2")
+    if latest_manifest is None:
+        raise FileNotFoundError("Cannot compact an RFS2 model store without latest.rfs2")
+    best_manifest, best_artifacts = read_pointer(output_dir / "best.rfs2")
+
+    revisions = sorted(
+        (
+            path for path in output_dir.glob("model-revision-*.rfs2")
+            if path.is_file() and not path.is_symlink()
+        ),
+        key=lambda path: path.name,
+    )
+    keep_manifests = {
+        path.name for path in revisions[-keep_last_revisions:]
+    }
+    keep_manifests.add(latest_manifest)
+    if best_manifest is not None:
+        keep_manifests.add(best_manifest)
+
+    keep_artifacts = set(latest_artifacts) | set(best_artifacts)
+    for manifest_name in keep_manifests:
+        manifest_path = output_dir / _safe_name(manifest_name, "retained manifest")
+        if manifest_path.is_symlink() or not manifest_path.is_file():
+            raise ValueError(f"Retained RFS2 revision is missing: {manifest_name}")
+        with RFS2Reader(manifest_path) as reader:
+            reader.verify_integrity()
+            architecture = _read_u8_json(reader, "architecture")
+        for item in architecture.get("branch_catalog", []):
+            if not isinstance(item, dict):
+                raise ValueError(f"Invalid branch record in {manifest_name}")
+            artifact_name = item.get("artifact")
+            if artifact_name:
+                safe_artifact = _safe_name(artifact_name, "branch artifact")
+                artifact_path = output_dir / safe_artifact
+                if artifact_path.is_symlink() or not artifact_path.is_file():
+                    raise ValueError(
+                        f"Retained revision references a missing artifact: {safe_artifact}"
+                    )
+                keep_artifacts.add(safe_artifact)
+            for historical in item.get("artifact_history", []):
+                if not isinstance(historical, dict) or not historical.get("artifact"):
+                    continue
+                safe_history = _safe_name(
+                    historical["artifact"], "historical branch artifact"
+                )
+                history_path = output_dir / safe_history
+                if history_path.is_file() and not history_path.is_symlink():
+                    keep_artifacts.add(safe_history)
+
+    removed_manifests = 0
+    for path in revisions:
+        if path.name not in keep_manifests:
+            path.unlink()
+            removed_manifests += 1
+
+    removed_artifacts = 0
+    for path in output_dir.glob("branch-*.rfs2"):
+        if path.is_file() and not path.is_symlink() and path.name not in keep_artifacts:
+            path.unlink()
+            removed_artifacts += 1
+
+    return {
+        "kept_revisions": len(keep_manifests),
+        "removed_revisions": removed_manifests,
+        "kept_branch_artifacts": len(keep_artifacts),
+        "removed_branch_artifacts": removed_artifacts,
+    }
 
 
 def build_model_family_graph(
@@ -699,6 +851,14 @@ def save_model_revision(output_dir: Path, branch_catalog: list[dict[str, Any]],
     output_dir = output_dir.expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     catalog = [dict(item) for item in branch_catalog]
+    for item in catalog:
+        history = item.get("artifact_history", [])
+        if not isinstance(history, list):
+            raise ValueError("Branch artifact_history must be a list")
+        # A current branch and at most one preceding candidate snapshot are
+        # retained. Older checkpoints are kept only when required by the
+        # bounded recent-revision or best-model history.
+        item["artifact_history"] = history[-1:]
 
     revision_number = 1
     for existing in output_dir.glob("model-revision-*.rfs2"):
@@ -842,6 +1002,7 @@ def save_model_revision(output_dir: Path, branch_catalog: list[dict[str, Any]],
     _write_pointer(output_dir / "latest.rfs2", revision_path.name, revision_sha, revision_id)
     if update_best:
         _write_pointer(output_dir / "best.rfs2", revision_path.name, revision_sha, revision_id)
+    compact_rfs2_history(output_dir)
     return catalog, revision_id, revision_sha
 
 
