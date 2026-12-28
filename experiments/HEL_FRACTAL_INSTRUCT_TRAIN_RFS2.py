@@ -111,17 +111,41 @@ def choose_batch_size(
     return max(1, min(2, int(ram // (3 * 1024**3))))
 
 
+def growth_candidate_parameter_count(
+    *,
+    input_width: int,
+    output_width: int,
+    rank: int,
+    ff_mult: int,
+    vocab_size: int = 259,
+) -> int:
+    if output_width <= 0 or rank <= 0 or ff_mult <= 0:
+        raise ValueError("Growth candidate dimensions must be positive")
+    # New causal block (including its width-expansion projection), plus its
+    # replacement output LayerNorm and byte-vocabulary head.
+    block_parameters = (
+        (4 + 2 * ff_mult) * output_width * output_width
+        + input_width * output_width
+        + 2 * rank * output_width
+        + 18 * output_width
+        + 1
+    )
+    output_parameters = 2 * output_width + vocab_size * output_width
+    return int(block_parameters + output_parameters)
+
+
 def candidate_resource_budget(
-    candidate_parameters: list[torch.nn.Parameter],
+    candidate_parameter_count: int,
     *,
     sequence_bytes: int,
     batch_size: int,
     candidate_width: int,
     device: torch.device,
 ) -> dict[str, Any]:
-    parameter_count = sum(parameter.numel() for parameter in candidate_parameters)
-    # FP32 weights + gradients + two Adam moments. The activation estimate
-    # covers QKV, attention output and feed-forward intermediates for one layer.
+    parameter_count = int(candidate_parameter_count)
+    if parameter_count <= 0:
+        raise ValueError("candidate_parameter_count must be positive")
+    # FP32 weights + gradients + two Adam moments.
     persistent_bytes = parameter_count * 16
     candidate_width = int(candidate_width)
     event_count = 2 * sequence_bytes
@@ -875,25 +899,26 @@ def main() -> None:
         )
 
         width_increment = int(model_cfg.get("growth_width_increment", 40))
-        model.add_growth_block(rank, width_increment=width_increment)
-        candidate_parameters = (
-            list(model.blocks[-1].parameters())
-            + list(model.final_norm.parameters())
-            + list(model.lm_head.parameters())
+        candidate_width = model.current_width + width_increment
+        candidate_parameter_count = growth_candidate_parameter_count(
+            input_width=model.current_width,
+            output_width=candidate_width,
+            rank=rank,
+            ff_mult=int(model_cfg.get("ff_mult", 3)),
         )
         resource_report = candidate_resource_budget(
-            candidate_parameters,
+            candidate_parameter_count,
             sequence_bytes=sequence_bytes,
             batch_size=batch_size,
-            candidate_width=model.current_width,
+            candidate_width=candidate_width,
             device=device,
         )
         if not resource_report["fits"]:
             growth_record = {
                 "round": growth_round,
-                "block_index": len(model.blocks) - 1,
+                "block_index": len(model.blocks),
                 "rank": rank,
-                "width": model.block_widths[-1],
+                "width": candidate_width,
                 "width_increment": width_increment,
                 "status": "rejected-resource-budget",
                 "resource_report": resource_report,
@@ -907,12 +932,11 @@ def main() -> None:
                 },
             }
             growth_history.append(growth_record)
-            model.remove_growth_block()
-            restore_trainable(model)
             print(
                 f"[GROWTH REJECTED: RESOURCE BUDGET] "
                 f"required={resource_report['required_bytes']:,} "
-                f"safe_budget={resource_report['safe_budget_bytes']:,}",
+                f"safe_budget={resource_report['safe_budget_bytes']:,} "
+                f"candidate_width={candidate_width}",
                 flush=True,
             )
             save_revision(
@@ -931,6 +955,13 @@ def main() -> None:
             )
             continue
 
+        # Allocate the new block only after the hardware budget has approved it.
+        model.add_growth_block(rank, width_increment=width_increment)
+        candidate_parameters = (
+            list(model.blocks[-1].parameters())
+            + list(model.final_norm.parameters())
+            + list(model.lm_head.parameters())
+        )
         retired_output_parameters = (
             list(model._growth_previous[0].parameters())
             + list(model._growth_previous[1].parameters())
