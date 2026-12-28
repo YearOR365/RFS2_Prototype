@@ -6,6 +6,7 @@
     "base_layers": 4,
     "base_rank": 80,
     "growth_rank_increment": 16,
+    "growth_width_increment": 40,
     "dropout": 0.05
   },
   "training": {
