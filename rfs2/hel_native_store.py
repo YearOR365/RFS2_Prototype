@@ -210,6 +210,7 @@ class RFS2HelStore:
         parent_revision: str | None = None,
         metadata: Mapping[str, Any] | None = None,
         executor_id: str = "hel.rfs2.native-store",
+        inherit_existing: bool = True,
     ) -> dict[str, Any]:
         """Commit changed tensors as a new immutable RFS2 revision.
 
@@ -247,27 +248,26 @@ class RFS2HelStore:
             inherited_heads = inherited_metadata.get("tensor_heads")
             if not isinstance(inherited_heads, dict):
                 raise ValueError("Parent FamilyGraph has no valid tensor_heads index")
-            tensor_heads = dict(inherited_heads)
+            tensor_heads = dict(inherited_heads) if inherit_existing else {}
             graph = FamilyGraph(
                 family_id=self.family_id,
                 revision=revision,
                 parent_revision=parent_revision,
                 metadata=inherited_metadata,
             )
-            # Carry only the current data heads forward. Historical revisions
-            # retain their own graphs in their own archives; copying every old
-            # executor and READS edge here would make each commit grow the
-            # current FamilyGraph and turn edge creation into repeated scans.
-            for logical_name, node_id in tensor_heads.items():
-                parent_node = parent_graph.nodes.get(node_id)
-                if parent_node is None or parent_node.node_type != "tensor_ref":
-                    raise ValueError(
-                        f"Parent FamilyGraph head is invalid: {logical_name!r}"
-                    )
-                graph.nodes[node_id] = copy.deepcopy(parent_node)
+            # Normal revisions inherit current tensor heads. A compaction
+            # revision retains lineage but starts a fresh logical head index.
+            if inherit_existing:
+                for logical_name, node_id in tensor_heads.items():
+                    parent_node = parent_graph.nodes.get(node_id)
+                    if parent_node is None or parent_node.node_type != "tensor_ref":
+                        raise ValueError(
+                            f"Parent FamilyGraph head is invalid: {logical_name!r}"
+                        )
+                    graph.nodes[node_id] = copy.deepcopy(parent_node)
 
         supplied_metadata = {} if metadata is None else dict(metadata)
-        reserved = {"tensor_heads", "store_schema_version"}
+        reserved = {"tensor_heads", "store_schema_version", "inherit_existing"}
         if reserved.intersection(supplied_metadata):
             raise ValueError(
                 "metadata cannot override reserved FamilyGraph keys: "
@@ -275,6 +275,7 @@ class RFS2HelStore:
             )
         graph.metadata.update(copy.deepcopy(supplied_metadata))
         graph.metadata["store_schema_version"] = STORE_SCHEMA_VERSION
+        graph.metadata["inherit_existing"] = bool(inherit_existing)
 
         seen_names: set[str] = set()
         changed: list[dict[str, Any]] = []
@@ -555,6 +556,29 @@ class RFS2HelStore:
             "logical_tensor_count": len(visible),
             "family_graph": graph.validate(),
         }
+
+    def revision_chain(self, revision: str) -> list[str]:
+        """Return the retained revision chain, oldest first.
+
+        A compaction revision (inherit_existing=False) is a new storage root
+        even though its parent_revision preserves historical provenance.
+        """
+        chain: list[str] = []
+        seen: set[str] = set()
+        current: str | None = revision
+        while current is not None:
+            if current in seen:
+                raise ValueError(
+                    f"Cycle detected in RFS2 revision lineage at {current!r}"
+                )
+            seen.add(current)
+            graph = self.load_family_graph(current)
+            chain.append(current)
+            if not bool(graph.metadata.get("inherit_existing", True)):
+                break
+            current = graph.parent_revision
+        chain.reverse()
+        return chain
 
     def latest_revision(self) -> str:
         """Return the sole leaf revision; fail when candidate branches diverge."""
