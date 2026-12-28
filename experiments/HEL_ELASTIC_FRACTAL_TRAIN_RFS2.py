@@ -681,6 +681,9 @@ def main() -> None:
     base_width = int(model_config.get("initial_width", 256))
     base_rank = int(model_config.get("initial_rank", max(8, base_width // 4)))
     min_improvement = float(train_config.get("min_growth_improvement", 0.003))
+    min_base_improvement = float(
+        train_config.get("min_base_improvement_vs_uniform", 0.01)
+    )
     max_language_regression = float(train_config.get("max_language_regression", 0.08))
     max_failed_growth = int(train_config.get("max_failed_growth", 2))
     base_lr = float(train_config.get("learning_rate", 0.035))
@@ -693,6 +696,12 @@ def main() -> None:
            eval_batches, eval_batch_size, prediction_steps,
            growth_rounds if growth_rounds else 1) <= 0:
         raise ValueError("Training steps, intervals, batch sizes and growth rounds must be positive")
+    if (
+        not math.isfinite(min_base_improvement)
+        or min_base_improvement < 0
+        or min_base_improvement >= math.log(256)
+    ):
+        raise ValueError("min_base_improvement_vs_uniform must be finite and in [0, ln(256))")
 
     growth_attempts_this_run = 0
     failed_growth = 0
@@ -718,14 +727,22 @@ def main() -> None:
                 model_without_candidate(), validation_streams, validation_sizes,
                 candidate_device, eval_batch_size, eval_batches, prediction_steps,
             )
-        accepted = (
-            candidate_stage == "train_base"
-            or (
+        if candidate_stage == "train_base":
+            uniform_byte_loss = math.log(256.0)
+            required_base_loss = uniform_byte_loss - min_base_improvement
+            accepted = (
+                math.isfinite(after)
+                and all(
+                    report[language] <= required_base_loss
+                    for language in validation_streams
+                )
+            )
+        else:
+            accepted = (
                 math.isfinite(after)
                 and math.isfinite(baseline)
                 and baseline - after >= min_improvement
             )
-        )
         regression_report: dict[str, float] = {}
         if candidate_stage == "train_growth" and before_report is not None:
             for language in validation_streams:
@@ -746,7 +763,11 @@ def main() -> None:
             "candidate_validation": report,
             "mean_improvement": baseline - after if math.isfinite(baseline) else None,
             "per_language_regression": regression_report,
-            "min_required_improvement": min_improvement,
+            "min_required_improvement": (
+                min_base_improvement if candidate_stage == "train_base"
+                else min_improvement
+            ),
+            "uniform_byte_loss": math.log(256.0),
             "max_allowed_language_regression": max_language_regression,
             "decision": "accepted" if accepted else "rejected",
             "global_step": global_step,
@@ -892,7 +913,11 @@ def main() -> None:
             stage, branch_id, baseline_validation, round_index, momentum
         )
         if not accepted:
-            raise RuntimeError("Initial HEL Fractal expert failed validation; no generator was published")
+            raise RuntimeError(
+                "Initial HEL Fractal expert did not beat uniform byte prediction "
+                "on every held-out language; no generator was published. "
+                "Continue training or review dataset language balance."
+            )
 
     # Grow a variable number of branches per invocation. Resume with another
     # invocation to continue growth; there is no global architecture-size cap.
