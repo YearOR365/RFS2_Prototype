@@ -71,6 +71,7 @@ Windows:
 - JOB_OBJECT_LIMIT_JOB_MEMORY ограничивает committed memory всех процессов в job, а не физические resident pages. Поэтому physical RAM admission и system commit budget сохраняются раздельно в telemetry.
 - Если Windows не может понизить уже установленный job cap до нового бюджета, следующая порция не стартует; предыдущий RFS2 checkpoint остаётся точкой восстановления.
 - Если текущий private commit координатора нельзя измерить, Job Object может отклонить лимит; такой режим будет явно отмечен и не выдаётся за подтверждённый hard cap.
+- `KILL_ON_JOB_CLOSE` намеренно не включён: координатор сам входит в Job Object, поэтому такой флаг завершил бы его при штатном закрытии handle. Worker lifecycle контролируется `ProcessPoolExecutor`.
 
 RAM policy — предел и admission control, а не намеренное заполнение 75% памяти.
 
