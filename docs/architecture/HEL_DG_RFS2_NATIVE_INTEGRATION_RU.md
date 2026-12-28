@@ -190,7 +190,32 @@ foreach ($Relative in $Files) {
 }
 ~~~
 
-### 7.2 Мигрировать committed DG4 checkpoint
+### 7.2 Чистый запуск HEL graph learning в RFS2 (рекомендуется)
+
+Если старое DG4 состояние признано экспериментальным и переносить его не нужно,
+миграцию SQLite вообще не запускать. Используйте первый пункт
+[HEL_DG_RFS2_PIPELINE.bat](../../HEL_DG_RFS2_PIPELINE.bat):
+- создаётся отдельная новая папка `experiments/hel_dynamic_growth_05/rfs2_native`;
+- `HEL_DG_05_TRAIN_RFS2` запускается **без** `--resume-revision`, поэтому строит пустую HEL graph family;
+- workers создают временные observation shards в RFS2, единственный reducer публикует неизменяемые типизированные RFS2 delta revisions;
+- начальные параметры консервативны: один worker и один документ на batch;
+- ни старый `domain_graph.sqlite3`, ни старый DG4 `latest.rfs2` не открываются.
+
+Для чистого старта нужны только входная очередь `training_queue.jsonl`, её
+`training_queue.meta.json` и исходные корпуса/manifest, на которые ссылается очередь.
+**Не удаляйте их вместе со старым SQLite состоянием.** Не удаляйте всю папку
+`experiments/hel_dynamic_growth_04`, пока очередь не сохранена в другом месте:
+она находится внутри этой папки. Нативное состояние обучения будет создаваться
+отдельно в `experiments/hel_dynamic_growth_05/rfs2_native`.
+
+Пункт 2 батника продолжает только эту новую RFS2 family. Он не импортирует DG4
+и не подхватывает его cursor. Генеративный Fractal checkpoint обучается отдельно
+пунктом 3; обучение генератора автоматически не стартует.
+
+Старый DG4 SQLite import ниже остаётся только необязательным путём сохранения
+совместимого legacy состояния. Для выбранного чистого старта он не нужен.
+
+### 7.3 Мигрировать committed DG4 checkpoint (необязательно)
 
 Для запуска этапов из меню без ручного ввода PowerShell-команд скачайте
 [HEL_DG_RFS2_PIPELINE.bat](../../HEL_DG_RFS2_PIPELINE.bat) в корень рабочей папки
@@ -237,7 +262,7 @@ $InspectArgs = @(
 
 В отчёте должны быть целостность RFS2 контейнера и lineage FamilyGraph, schema HEL, статистика графа и сохранённый training cursor.
 
-### 7.3 Продолжить HEL graph learning на RFS2
+### 7.4 Продолжить HEL graph learning после импорта legacy
 
 ~~~powershell
 $Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
@@ -284,7 +309,7 @@ $ContinueArgs = @(
 
 Успешные batch-логи печатают revision=.... Последняя revision — аргумент --graph-revision в следующем шаге; её можно также не передавать, тогда generation CLI откроет latest leaf.
 
-### 7.4 Обучить генеративный Fractal 0.2 checkpoint
+### 7.5 Обучить генеративный Fractal 0.2 checkpoint
 
 Это отдельный этап. Он не использует SQLite; веса, RNG и metadata сохраняются в RFS2:
 
@@ -303,7 +328,7 @@ $GeneratorTrainArgs = @(
 
 Ожидаемые артефакты: latest.rfs2 и best.rfs2. Профиль задаёт 50,000 steps; это конфигурация, не гарантия времени выполнения или качества. 4 GiB VRAM совместимость этого полного обучения ещё не подтверждена; при CUDA OOM не считать checkpoint созданным.
 
-### 7.5 Генерация с retrieval из HEL-графа
+### 7.6 Генерация с retrieval из HEL-графа
 
 ~~~powershell
 $Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
@@ -323,7 +348,7 @@ $GenerateArgs = @(
 
 При проблемах с CUDA можно явно указать --device cpu. Вывод содержит evidence provenance и revision графа. Использовать именно обученный best.rfs2, а не предполагать, что случайно инициализированная модель уже годится для ответов.
 
-### 7.6 Controlled F2 candidate lifecycle
+### 7.7 Controlled F2 candidate lifecycle
 
 ~~~python
 from hel.rfs2_graph import RFS2GraphRepository
