@@ -490,6 +490,7 @@ class RFS2GraphRepository:
         revision: str | None = None,
         *,
         max_legacy_materialized_bytes: int = 2 * 1024 * 1024 * 1024,
+        legacy_cache_bytes: int = 32 * 1024 * 1024,
     ) -> Any:
         from hel.dynamic_growth_rfs2 import HELDynamicGraphState
 
@@ -510,7 +511,9 @@ class RFS2GraphRepository:
                 # Open a bounded, chunk-cached RFS2 view. Do not turn the
                 # multi-GiB legacy graph into millions of Python dictionaries.
                 state.attach_legacy_view(
-                    RFS2LegacyGraphView(self, item_revision)
+                    RFS2LegacyGraphView(
+                        self, item_revision, cache_bytes=legacy_cache_bytes
+                    )
                 )
                 legacy_progress = metadata.get("legacy_training_progress", {})
                 if isinstance(legacy_progress, dict) and legacy_progress:
