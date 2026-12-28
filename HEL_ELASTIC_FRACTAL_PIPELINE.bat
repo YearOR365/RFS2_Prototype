@@ -112,7 +112,7 @@ goto STEP_DONE
 
 :INFO
 echo.
-echo Initial expert: width=128, rank=32, approximately 74,? trainable parameters.
+echo Initial expert: width=128, rank=32, approximately 74,625 trainable parameters.
 echo Weight storage: F16 RFS2 tensors; execution: F32.
 echo Context: variable byte length from 32 to 1024 during training.
 echo Model growth: new independent experts, accepted only after held-out validation.
