@@ -177,6 +177,17 @@ class _ColumnSpool:
                     "storage": "fixed-width",
                 },
             ))
+            payloads.append(TensorPayload(
+                name=column_prefix + ".valid",
+                dtype="U8",
+                shape=(self.row_count,),
+                blocks=_read_file_blocks(self.valid_path),
+                metadata={
+                    "table": self.table,
+                    "column": self.column.name,
+                    "role": "null-mask",
+                },
+            ))
         else:
             payloads.extend([
                 TensorPayload(
