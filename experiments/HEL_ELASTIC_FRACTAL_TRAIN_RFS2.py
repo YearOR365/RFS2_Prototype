@@ -152,11 +152,12 @@ def context_sizes(stream_length: int, minimum: int, maximum: int) -> list[int]:
 
 
 def sample_batch(stream: torch.Tensor, batch_size: int, context_length: int,
-                 device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+                 device: torch.device,
+                 generator: torch.Generator | None = None) -> tuple[torch.Tensor, torch.Tensor]:
     max_start = int(stream.numel()) - context_length - 1
     if max_start < 0:
         raise ValueError("Chosen context length exceeds the source byte stream")
-    starts = torch.randint(0, max_start + 1, (batch_size,), device="cpu")
+    starts = torch.randint(0, max_start + 1, (batch_size,), device="cpu", generator=generator)
     offsets = torch.arange(context_length + 1, device="cpu")
     windows = stream[starts[:, None] + offsets[None, :]]
     context = windows[:, :-1].to(device=device, dtype=torch.long, non_blocking=True)
@@ -175,6 +176,7 @@ def evaluate(model: HELDynamicFractalModel,
     was_training = model.training
     model.eval()
     report: dict[str, float] = {}
+    validation_rng = torch.Generator(device="cpu").manual_seed(7319)
     for language, stream in streams.items():
         values: list[float] = []
         local_sizes = sizes[language]
@@ -183,7 +185,9 @@ def evaluate(model: HELDynamicFractalModel,
         ]
         for context_length in selected_sizes:
             for _ in range(eval_batches):
-                context, target = sample_batch(stream, batch_size, context_length, device)
+                context, target = sample_batch(
+                    stream, batch_size, context_length, device, generator=validation_rng
+                )
                 logits = model(context, candidate_only=candidate_only)
                 loss = F.cross_entropy(logits.float(), target)
                 values.append(float(loss.detach().cpu()))
@@ -661,10 +665,11 @@ def main() -> None:
             train_config, resources, output_dir, growth_history,
             parent_revision, stage, round_index,
         )
+        resumed_stage = stage
         accepted, _, parent_revision = finish_candidate(
-            stage, current_branch_id, baseline_validation, round_index, momentum
+            resumed_stage, current_branch_id, baseline_validation, round_index, momentum
         )
-        if stage == "train_growth":
+        if resumed_stage == "train_growth":
             growth_attempts_this_run += 1
             if not accepted:
                 failed_growth += 1
