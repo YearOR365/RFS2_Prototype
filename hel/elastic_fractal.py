@@ -253,16 +253,48 @@ class HELDynamicFractalModel(nn.Module):
     def __init__(self) -> None:
         super().__init__()
         self.experts = nn.ModuleList()
+        self.expert_language_scopes: list[str | None] = []
         self.active_count = 0
 
     @property
     def candidate(self) -> FractalExpert | None:
         return self.experts[-1] if len(self.experts) > self.active_count else None
 
-    def add_expert(self, expert: FractalExpert, active: bool) -> None:
+    def add_expert(
+        self,
+        expert: FractalExpert,
+        active: bool,
+        language_scope: str | None = None,
+    ) -> None:
+        if language_scope is not None:
+            if not isinstance(language_scope, str) or not language_scope.strip():
+                raise ValueError("language_scope must be a non-empty language ID or None")
         self.experts.append(expert)
+        self.expert_language_scopes.append(language_scope)
         if active:
             self.active_count += 1
+
+    def expert_indices_for_language(
+        self,
+        language: str | None,
+        *,
+        candidate_only: bool = False,
+    ) -> list[int]:
+        indices = range(len(self.experts))
+        if candidate_only:
+            indices = range(self.active_count, len(self.experts))
+        if language is None:
+            return [
+                index for index in indices
+                if self.expert_language_scopes[index] is None
+            ]
+        return [
+            index for index in indices
+            if (
+                self.expert_language_scopes[index] is None
+                or self.expert_language_scopes[index] == language
+            )
+        ]
 
     def parameter_count(self) -> int:
         return sum(p.numel() for p in self.parameters())
@@ -271,14 +303,29 @@ class HELDynamicFractalModel(nn.Module):
         return sum(p.numel() for expert in list(self.experts)[:self.active_count]
                    for p in expert.parameters())
 
-    def next_byte_logits(self, context: torch.Tensor, candidate_only: bool = False) -> torch.Tensor:
+    def next_byte_logits(
+        self,
+        context: torch.Tensor,
+        candidate_only: bool = False,
+        language: str | None = None,
+    ) -> torch.Tensor:
         if context.ndim != 2 or context.shape[1] < 1:
             raise ValueError("context must have shape [batch, positive sequence length]")
-        if not self.experts:
-            raise RuntimeError("The model has no trained experts")
+        indices = self.expert_indices_for_language(
+            language, candidate_only=False
+        )
+        if candidate_only:
+            indices = self.expert_indices_for_language(
+                language, candidate_only=True
+            )
+        if not indices:
+            raise RuntimeError(
+                f"No active fractal expert is routed for language {language!r}"
+            )
         target_device = context.device
         result = None
-        for index, expert in enumerate(self.experts):
+        for index in indices:
+            expert = self.experts[index]
             expert_device = next(expert.parameters()).device
             local_context = (
                 context if expert_device == target_device
@@ -294,8 +341,15 @@ class HELDynamicFractalModel(nn.Module):
             result = value if result is None else result + value
         return result
 
-    def forward(self, context: torch.Tensor, candidate_only: bool = False) -> torch.Tensor:
-        return self.next_byte_logits(context, candidate_only=candidate_only)
+    def forward(
+        self,
+        context: torch.Tensor,
+        candidate_only: bool = False,
+        language: str | None = None,
+    ) -> torch.Tensor:
+        return self.next_byte_logits(
+            context, candidate_only=candidate_only, language=language
+        )
 
 
 class FractalMomentum:
