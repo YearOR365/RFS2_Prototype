@@ -29,8 +29,8 @@ def main() -> None:
     parser.add_argument("--evidence-limit", type=int, default=8)
     parser.add_argument("--expansion-depth", type=int, default=1)
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
-    parser.add_argument("--max-legacy-mib", type=int, default=2048,
-                        help="Maximum legacy graph bytes materialized into RAM; 0 disables the guard")
+    parser.add_argument("--legacy-cache-mib", type=int, default=32,
+                        help="Bounded decompressed chunk cache for legacy RFS2 graph columns")
     args = parser.parse_args()
 
     executor = HELGenerationExecutor(
@@ -39,7 +39,7 @@ def main() -> None:
         graph_family_id=args.family_id,
         graph_revision=args.graph_revision,
         device=args.device,
-        max_legacy_materialized_bytes=args.max_legacy_mib * 1024 * 1024,
+        legacy_cache_bytes=args.legacy_cache_mib * 1024 * 1024,
     )
     result = executor.generate(
         args.prompt,
