@@ -489,6 +489,18 @@ class ReadOnlySQLiteMigrator:
                     ],
                     "SELECT COUNT(*) FROM context_records WHERE kind='sentence'",
                 ),
+                "surface_sense_index": (
+                    "SELECT surface_domain_id,sense_id,ordinal,support_count,status "
+                    "FROM senses ORDER BY surface_domain_id,ordinal,sense_id",
+                    [
+                        ColumnDescriptor("surface_domain_id", "INTEGER", "numeric", "I64", False, 1),
+                        ColumnDescriptor("sense_id", "INTEGER", "numeric", "I64", False, 2),
+                        ColumnDescriptor("ordinal", "INTEGER", "numeric", "I64", False, 3),
+                        ColumnDescriptor("support_count", "INTEGER", "numeric", "I64", False, 4),
+                        ColumnDescriptor("status", "TEXT", "text", None, False, 5),
+                    ],
+                    "SELECT COUNT(*) FROM senses",
+                ),
             }
             derived_meta: dict[str, Any] = {}
             for index_name, (query, columns, count_sql) in derived_specs.items():
