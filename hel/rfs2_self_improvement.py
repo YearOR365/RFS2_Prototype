@@ -422,16 +422,22 @@ class RFS2AgentCatalog:
         _validate_provenance_sources(provenance)
         if evidence is not None:
             gates = evidence.get("gates")
-            if not isinstance(gates, dict) or any(
-                gate not in gates or gates[gate] is not True
-                for gate in _REQUIRED_GATES
-            ) and status in {"validated", "published", "deprecated"}:
-                raise HELLearningError("Stored published/validated version has incomplete gates")
-            if not isinstance(gates, dict) or any(
-                not isinstance(value, bool) for value in gates.values()
+            if gates is not None:
+                if not isinstance(gates, dict) or any(
+                    not isinstance(value, bool) for value in gates.values()
+                ):
+                    raise HELLearningError("Stored validation gate values must be boolean")
+            elif status in {"validated", "published", "deprecated"}:
+                raise HELLearningError("Stored validated version has no validation gates")
+            if status in {"validated", "published", "deprecated"} and (
+                not isinstance(gates, dict)
+                or any(
+                    gate not in gates or gates[gate] is not True
+                    for gate in _REQUIRED_GATES
+                )
             ):
-                raise HELLearningError("Stored validation gate values must be boolean")
-            if not isinstance(evidence.get("metrics", {}), dict):
+                raise HELLearningError("Stored published/validated version has incomplete gates")
+            if "metrics" in evidence and not isinstance(evidence["metrics"], dict):
                 raise HELLearningError("Stored validation metrics must be an object")
             if "quality_score" in evidence:
                 _score(evidence["quality_score"], "stored validation quality_score")
