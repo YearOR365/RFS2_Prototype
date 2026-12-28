@@ -1714,6 +1714,10 @@ class HELDynamicGraph:
                     "one trainable scalar per sparse typed domain-role-feature relation"
                 ),
                 "epoch": int(epoch),
+                "checkpoint_revision": str(
+                    config.get("checkpoint_revision", f"epoch-{epoch:08d}")
+                ),
+                "training_progress": dict(config.get("training_progress", {})),
                 "dataset_manifest_sha256": dataset_manifest_sha256,
                 "parameter_count": stats["relation_parameters"],
                 "domain_count": stats["domains"],
@@ -1742,27 +1746,35 @@ class HELDynamicGraph:
                 writer.finalize()
 
             archive_sha256 = sha256_file(destination)
+            family_revision = str(
+                config.get("family_revision", f"epoch-{epoch:08d}")
+            )
+            family_parent_revision = config.get(
+                "family_parent_revision",
+                f"epoch-{epoch - 1:08d}" if epoch > 1 else None,
+            )
+            family_archive_name = str(
+                config.get("family_archive_name", destination.name)
+            )
             family = FamilyGraph(
                 family_id="hel.dynamic-growth",
-                revision=f"epoch-{epoch:08d}",
-                parent_revision=(
-                    f"epoch-{epoch - 1:08d}" if epoch > 1 else None
-                ),
+                revision=family_revision,
+                parent_revision=family_parent_revision,
                 metadata={
                     "model": "HEL Fractal Dynamic Growth",
                     "model_schema_version": CHECKPOINT_VERSION,
-                    "archive_path": destination.name,
+                    "archive_path": family_archive_name,
                     "archive_sha256": archive_sha256,
                     "graph_tensor": GRAPH_TENSOR_NAME,
                     "graph_payload_sha256": graph_payload_sha256,
                     "executor_status": "declared_not_yet_registered_in_runtime",
                 },
             )
-            version = f"epoch-{epoch:08d}"
+            version = family_revision
             family.add_data_ref(
                 "hel_dynamic_graph_payload",
                 provider="rfs2.archive",
-                uri=destination.name,
+                uri=family_archive_name,
                 key=GRAPH_TENSOR_NAME,
                 version=version,
                 data_kind="tensor",
@@ -1779,7 +1791,7 @@ class HELDynamicGraph:
             family.add_data_ref(
                 "hel_rfs2_archive",
                 provider="local.artifact",
-                uri=destination.as_posix(),
+                uri=family_archive_name,
                 key="archive",
                 version=version,
                 data_kind="artifact",
