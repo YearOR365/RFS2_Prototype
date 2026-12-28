@@ -254,9 +254,17 @@ class RFS2HelStore:
                 parent_revision=parent_revision,
                 metadata=inherited_metadata,
             )
-            graph.nodes = copy.deepcopy(parent_graph.nodes)
-            graph.edges = copy.deepcopy(parent_graph.edges)
-            graph._rebuild_edge_indexes()
+            # Carry only the current data heads forward. Historical revisions
+            # retain their own graphs in their own archives; copying every old
+            # executor and READS edge here would make each commit grow the
+            # current FamilyGraph and turn edge creation into repeated scans.
+            for logical_name, node_id in tensor_heads.items():
+                parent_node = parent_graph.nodes.get(node_id)
+                if parent_node is None or parent_node.node_type != "tensor_ref":
+                    raise ValueError(
+                        f"Parent FamilyGraph head is invalid: {logical_name!r}"
+                    )
+                graph.nodes[node_id] = copy.deepcopy(parent_node)
 
         supplied_metadata = {} if metadata is None else dict(metadata)
         reserved = {"tensor_heads", "store_schema_version"}
