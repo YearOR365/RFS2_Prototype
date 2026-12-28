@@ -743,7 +743,7 @@ def main() -> None:
     growth_rounds = int(args.growth_rounds if args.growth_rounds is not None
                         else train_config.get("growth_rounds", 3))
     checkpoint_interval = int(
-        args.checkpoint_interval or train_config.get("checkpoint_interval", 500)
+        args.checkpoint_interval or train_config.get("checkpoint_interval", 1000)
     )
     progress_interval = int(train_config.get("progress_interval", 50))
     eval_batches = int(train_config.get("eval_batches", 3))
