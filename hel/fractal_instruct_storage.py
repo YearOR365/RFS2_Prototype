@@ -286,6 +286,7 @@ def commit_model_revision(
     dataset_sha256: str,
     training_config: dict[str, Any],
     growth_history: list[dict[str, Any]],
+    training_progress: dict[str, Any],
     status: str,
     sampler: torch.Generator,
     device: torch.device,
@@ -324,6 +325,7 @@ def commit_model_revision(
         "training_config": training_config,
         "growth_history": growth_history,
         "training_status": status,
+        "training_progress": training_progress,
         "revision_counter": revision_counter,
         "checkpoint_contract": "all durable model and optimizer tensors are inside this immutable RFS2 archive",
     }
