@@ -55,7 +55,7 @@ HEL здесь — не фиксированный Transformer и не прос�
 
 Локальные tensor heads каждой ревизии не копируют все старые refs. Reader ищет логический тензор по revision lineage. Это предотвращает рост текущего FamilyGraph от повторного копирования всей карты тензоров на каждом batch.
 
-Reducer после commit очищает временные Python-словари batch и продолжает работу поверх lazy RFS2GraphView. Reader использует общий bounded decompressed chunk cache (по умолчанию 32 MiB). Legacy-основа и новые delta-сегменты читаются одним интерфейсом. Каждая прочитанная chunk-порция проверяется по SHA-256 и CRC; полная проверка всего архива и tensor lineage вынесена в read-only Inspector, чтобы рабочее открытие графа не сканировало повторно все предыдущие архивы.
+Reducer после commit очищает временные Python-словари batch и продолжает работу поверх lazy RFS2GraphView. Reader использует общий bounded decompressed chunk cache (по умолчанию 32 MiB) и LRU-пул не более чем из 16 открытых архивных Reader; остальные ревизии при обращении переоткрываются через стабильный handle. Legacy-основа и новые delta-сегменты читаются одним интерфейсом. Каждая прочитанная chunk-порция проверяется по SHA-256 и CRC; полная проверка всего архива и tensor lineage вынесена в read-only Inspector, чтобы рабочее открытие графа не сканировало повторно все предыдущие архивы.
 
 Полный typed snapshot содержит тот же набор вторичных индексов, что и delta: domain/surface-to-context, paragraph-to-sentence, sense-candidate, domain identity и source-region. Это сохраняет одинаковый query contract после смены lineage root на snapshot.
 
