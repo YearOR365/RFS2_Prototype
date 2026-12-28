@@ -302,7 +302,12 @@ class FractalMomentum:
     """Small SGD-momentum optimizer whose state is saved as RFS2 tensors."""
 
     def __init__(self, momentum: float = 0.85, weight_decay: float = 0.0001) -> None:
-        if not 0.0 <= momentum < 1.0 or weight_decay < 0:
+        if (
+            not math.isfinite(float(momentum))
+            or not math.isfinite(float(weight_decay))
+            or not 0.0 <= momentum < 1.0
+            or weight_decay < 0
+        ):
             raise ValueError("Invalid momentum optimizer configuration")
         self.momentum = float(momentum)
         self.weight_decay = float(weight_decay)
