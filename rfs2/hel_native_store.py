@@ -465,13 +465,21 @@ class RFS2HelStore:
             raise KeyError(
                 f"Tensor {logical_name!r} is not present in revision {revision!r}"
             ) from exc
+        if str(node.spec["uri"]) != self._archive_name(str(node.spec["version"])):
+            raise ValueError("FamilyGraph tensor URI does not match its owning revision")
         archive_path = self._resolve_archive_uri(str(node.spec["uri"]))
         with RFS2Reader(archive_path) as reader:
             tensor = reader.tensors.get(str(node.spec["key"]))
             if tensor is None:
                 raise ValueError("FamilyGraph points to a missing RFS2 tensor")
             self._verify_tensor_descriptor(node, tensor)
-            yield from reader.iter_tensor_chunks(str(node.spec["key"]))
+            digest = hashlib.sha256()
+            for chunk in reader.iter_tensor_chunks(str(node.spec["key"])):
+                digest.update(chunk)
+                yield chunk
+            expected_sha = node.spec.get("sha256")
+            if expected_sha is not None and digest.hexdigest() != expected_sha:
+                raise ValueError(f"Tensor payload hash mismatch for {logical_name!r}")
 
     @staticmethod
     def _verify_tensor_descriptor(node: GraphNode, tensor: Mapping[str, Any]) -> None:
@@ -493,6 +501,8 @@ class RFS2HelStore:
             raise KeyError(
                 f"Tensor {logical_name!r} is not present in revision {revision!r}"
             ) from exc
+        if str(node.spec["uri"]) != self._archive_name(str(node.spec["version"])):
+            raise ValueError("FamilyGraph tensor URI does not match its owning revision")
         archive_path = self._resolve_archive_uri(str(node.spec["uri"]))
         with RFS2Reader(archive_path) as reader:
             tensor = reader.tensors.get(str(node.spec["key"]))
@@ -512,13 +522,22 @@ class RFS2HelStore:
         with RFS2Reader(path) as reader:
             result = reader.verify_all()
         visible = self.list_tensors(revision)
+        verified_archives = {path.resolve()}
         for item in visible:
+            node = graph.nodes[item["node_id"]]
+            if item["uri"] != self._archive_name(str(node.spec["version"])):
+                raise ValueError(
+                    f"Tensor URI does not match owning revision: {item['name']!r}"
+                )
             source_path = self._resolve_archive_uri(item["uri"])
+            if source_path.resolve() not in verified_archives:
+                with RFS2Reader(source_path) as reader:
+                    reader.verify_all()
+                verified_archives.add(source_path.resolve())
             with RFS2Reader(source_path) as reader:
                 tensor = reader.tensors.get(item["key"])
                 if tensor is None:
                     raise ValueError(f"Missing logical tensor {item['name']!r}")
-                node = graph.nodes[item["node_id"]]
                 self._verify_tensor_descriptor(node, tensor)
         return {
             "ok": True,
