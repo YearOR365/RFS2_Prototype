@@ -103,7 +103,7 @@ experiments/HEL_DG_04_MIGRATE_TO_RFS2.py открывает SQLite только 
 
 ## 6. Генерация
 
-Генерация подключена через hel.generation.HELGenerationExecutor и experiments/HEL_DG_05_GENERATE.py:
+Генерация подключена через hel.generation.HELGenerationExecutor и experiments/HEL_DG_05_GENERATE.py. При обычном исследовательском запуске checkpoint можно передать напрямую; для production-пути executor принимает --agent-id и --agent-version, сверяет активный published status и SHA-256 checkpoint с RFS2 agent registry.
 
 1. HEL Dynamic Graph интерпретирует surface forms/senses запроса.
 2. По typed RFS2 индексу извлекаются evidence sentences и provenance.
@@ -139,6 +139,7 @@ $Files = @(
     "hel/dynamic_growth_rfs2.py",
     "hel/fractal_02_200m.py",
     "hel/generation.py",
+    "hel/rfs2_self_improvement.py",
     "experiments/HEL_DG_04_MIGRATE_TO_RFS2.py",
     "experiments/HEL_DG_05_TRAIN_RFS2.py",
     "experiments/HEL_DG_05_GENERATE.py",
@@ -289,6 +290,71 @@ $GenerateArgs = @(
 
 При проблемах с CUDA можно явно указать --device cpu. Вывод содержит evidence provenance и revision графа. Использовать именно обученный best.rfs2, а не предполагать, что случайно инициализированная модель уже годится для ответов.
 
+### 7.6 Controlled F2 candidate lifecycle
+
+~~~python
+from hel.rfs2_graph import RFS2GraphRepository
+from hel.rfs2_self_improvement import (
+    EvaluationSource,
+    RFS2AgentCatalog,
+    RFS2LearningPipeline,
+    SkillTrainingSpec,
+    TrainingSource,
+)
+
+repository = RFS2GraphRepository(
+    r"experiments/hel_dynamic_growth_04/rfs2_native",
+    "hel.dynamic-growth",
+)
+catalog = RFS2AgentCatalog(repository)
+pipeline = RFS2LearningPipeline(catalog)
+
+# The application explicitly registers trusted callbacks:
+# pipeline.register_trainer("fractal-trainer-v1", trusted_train_callback)
+# pipeline.register_evaluator("fractal-evaluator-v1", independent_eval_callback)
+
+spec = SkillTrainingSpec(
+    skill_id="hel.fractal.generator",
+    version="candidate-0.1",
+    goal="Improve Russian/English/Chinese autoregressive generation",
+    capabilities=("utf8-byte-generation", "retrieval-grounded-response"),
+    trainer_id="fractal-trainer-v1",
+    evaluator_id="fractal-evaluator-v1",
+    executor_id="hel.fractal-02",
+    training_config={"architecture": "HEL-Fractal-0.2"},
+    resource_estimates={"estimated_memory_bytes": 4 * 1024**3},
+    min_quality_score=0.70,
+)
+# train_sources and held_out_sources are tuples of provenance-bearing
+# TrainingSource / EvaluationSource values with disjoint content hashes.
+# candidate = pipeline.create_candidate(
+#     spec, train_sources, evaluation_sources=held_out_sources
+# )
+# Only when candidate.status == "validated":
+#     pipeline.publish_candidate(candidate.agent_id, candidate.version)
+~~~
+
+Артефакт callback обязан быть неизменяемым RFS2 archive, URI имеет вид rfs2://..., а SHA-256 относится к байтам архива. Сам реестр кандидатов и lifecycle events сохраняются в HEL graph lineage. Registry не исполняет код из artifact URI и не выбирает произвольный candidate автоматически.
+
+Для генерации с проверкой реестра:
+
+~~~powershell
+$GenerateArgs = @(
+    "-m", "experiments.HEL_DG_05_GENERATE",
+    "--generator-checkpoint", (Join-Path $Repo "experiments\hel_fractal_02\checkpoints\best.rfs2"),
+    "--graph-dir", (Join-Path $Repo "experiments\hel_dynamic_growth_04\rfs2_native"),
+    "--agent-id", "hel.fractal.generator",
+    "--agent-version", "0.1",
+    "--prompt", "Объясни связь между понятиями из памяти HEL.",
+    "--language", "ru",
+    "--max-new-bytes", "256",
+    "--device", "auto"
+)
+& $Py @GenerateArgs
+~~~
+
+Проверяется, что указанная версия является текущей published-версией и что SHA-256 локального checkpoint совпадает с RFS2 registry. Для восстановления предыдущей версии используется явный `catalog.rollback(agent_id, version)`; старые артефакты не перезаписываются.
+
 ## 8. Статус и что не следует считать готовым
 
 В этой ветке **добавлен код** миграции, typed graph store, lazy Reader, observation workers, reducer, RFS2 revision lineage и retrieval-grounded generation.
@@ -302,6 +368,8 @@ $GenerateArgs = @(
 - качество свободной генерации на русском, английском и китайском;
 - полноценный HEL self-improvement F2 candidate/evaluator/publish/rollback lifecycle.
 
-Граф выполняет evidence-gated promotion senses/composites и обновляет sparse relation weights, но это **ещё не** автономное самоулучшение всей генеративной модели. Следующий отдельный этап F2 должен хранить candidate state, training/evaluation provenance, независимые held-out gates и публикацию/rollback как типизированные RFS2 revisions; автоматической публикации непроверенных мутаций здесь нет.
+В этой ветке появился RFS2-native F2 lifecycle: таблицы agent_versions, agent_active и agent_lifecycle_events сохраняют candidate metadata, artifact URI/SHA-256, provenance, independent evaluation evidence, active pointer, publish/deprecate/reject/rollback transitions. RFS2AgentCatalog и RFS2LearningPipeline требуют доверенных trainer/evaluator callbacks, disjoint training/held-out sources и gates provenance/schema/held-out quality/regression/safety/resource budget. Каждая смена статуса — отдельная immutable RFS2 revision. Публикация и rollback только явные операции.
+
+При этом это ещё не автономное самообучение генератора «из коробки»: в репозитории нет встроенного trainer/evaluator callback, который автоматически создаёт новый качественный Fractal model candidate. Приложение должно явно зарегистрировать доверенные callbacks, которые сохраняют веса отдельным RFS2 archive и проводят независимую оценку. Без таких callbacks candidate не создаётся; непроверенная мутация не становится активной автоматически.
 
 SQLite импортируется только через ReadOnlySQLiteMigrator. Новый trainer, reducer, graph Reader и generator не используют SQLite как постоянное хранилище HEL.
