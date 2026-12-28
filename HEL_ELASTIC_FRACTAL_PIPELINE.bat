@@ -61,7 +61,7 @@ set "STEPS=2500"
 set "GROWTH_STEPS=1000"
 set "ROUNDS=3"
 echo.
-echo Starting from a small 128-wide recursive expert.
+echo Starting from a compact 256-wide recursive expert.
 echo CPU threads: all logical cores by default. Device: auto (CUDA when available).
 echo All weights, optimizer state and architecture revisions are stored in RFS2.
 set /p "STEPS=Initial expert steps [2500]: "
@@ -115,7 +115,7 @@ goto STEP_DONE
 
 :INFO
 echo.
-echo Initial expert: width=128, rank=32, approximately 74,625 trainable parameters.
+echo Initial expert: width=256, rank=64, approximately 165,377 trainable parameters.
 echo Weight storage: F16 RFS2 tensors; execution: F32.
 echo Context: variable byte length from 32 to 1024 during training.
 echo Model growth: new independent experts, accepted only after held-out validation.
