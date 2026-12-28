@@ -222,7 +222,10 @@ def _iter_text_offsets(
         offsets.append(running)
         if len(offsets) >= block_rows:
             yield _pack_numeric(offsets, "U64")
+            # Repeat the cumulative boundary so concatenated offset blocks
+            # still contain exactly row_count + 1 entries.
             offsets.clear()
+            offsets.append(running)
     if offsets:
         yield _pack_numeric(offsets, "U64")
 
