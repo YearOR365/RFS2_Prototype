@@ -336,7 +336,7 @@ def _autocast(device: torch.device, enabled: bool):
 def evaluate(
     model: HELFractalInstructModel,
     dataset: Any,
-    record_ids: list[int],
+    record_ids: list[Any],
     *,
     batch_size: int,
     sequence_bytes: int,
@@ -382,7 +382,8 @@ def evaluate(
         row_loss_sums = row_sums.detach().cpu().tolist()
         row_loss_means = row_means.detach().cpu().tolist()
 
-        for row, record_id in enumerate(ids):
+        for row, record_ref in enumerate(ids):
+            record_id = int(record_ref[0]) if isinstance(record_ref, tuple) else int(record_ref)
             token_count = int(token_counts[row])
             if token_count <= 0:
                 continue
@@ -415,7 +416,8 @@ def evaluate(
     report = {
         "mean_loss": mean_loss,
         "target_tokens": total_target_tokens,
-        "examples": len(scored),
+        "examples": len({record_id for record_id, _ in scored}),
+        "windows": len(scored),
         "strata": {
             name: values[0] / max(1.0, values[1])
             for name, values in sorted(strata.items())
@@ -429,7 +431,7 @@ def train_steps(
     optimizer: torch.optim.Optimizer,
     scaler: torch.cuda.amp.GradScaler,
     dataset: Any,
-    record_pool: list[int],
+    record_pool: list[Any],
     *,
     steps: int,
     global_step: int,
@@ -549,7 +551,7 @@ def train_steps(
                 )
             print(
                 f"{stage_name} step={local_step}/{steps} global={global_step} "
-                f"epoch={epoch} record_cursor={cursor}/{len(record_pool)} "
+                f"epoch={epoch} window_cursor={cursor}/{len(record_pool)} "
                 f"loss={float(loss.detach()):.4f} lr={current_lr:.6g} "
                 f"input_rate={rate:,.0f} B/s elapsed={elapsed:.1f}s{gpu_memory}",
                 flush=True,
@@ -649,6 +651,8 @@ def main() -> None:
     validation_ids = dataset.validation_ids
     if not train_ids or not validation_ids:
         raise ValueError("RFS2 dataset must have non-empty train and validation splits")
+    train_windows = build_target_windows(dataset, train_ids, sequence_bytes)
+    validation_windows = build_target_windows(dataset, validation_ids, sequence_bytes)
 
     model_store = args.model_store_dir
     parent_revision: str | None = None
@@ -726,13 +730,13 @@ def main() -> None:
     base_epochs = int(train_cfg.get("base_epochs", 0))
     if base_epochs < 0:
         raise ValueError("base_epochs cannot be negative")
-    steps_per_epoch = math.ceil(len(train_ids) / batch_size)
+    steps_per_epoch = math.ceil(len(train_windows) / batch_size)
     if args.steps is not None:
         steps = int(args.steps)
         if base_epochs > 0 and steps < steps_per_epoch:
             raise ValueError(
                 f"--steps={steps} is shorter than one full training epoch "
-                f"({steps_per_epoch} steps); increase it to cover all train records."
+                f"({steps_per_epoch} steps); increase it to cover all assistant target windows."
             )
     elif base_epochs > 0:
         steps = steps_per_epoch * base_epochs
@@ -770,6 +774,8 @@ def main() -> None:
                 "gpu_total_bytes": total_bytes,
                 "train_records": len(train_ids),
                 "validation_records": len(validation_ids),
+                "train_target_windows": len(train_windows),
+                "validation_target_windows": len(validation_windows),
                 "steps_per_epoch": steps_per_epoch,
                 "base_epochs": base_epochs,
                 "dataset_tokens": int(dataset.tokens.numel()),
@@ -828,7 +834,7 @@ def main() -> None:
                 "checkpoint_interval": checkpoint_interval,
                 "base_epochs": base_epochs,
                 "steps_per_epoch": steps_per_epoch,
-                "data_order_policy": "seeded-permutation-all-train-records-once-per-epoch-v1",
+                "data_order_policy": "seeded-permutation-all-assistant-target-windows-once-per-epoch-v1",
                 "min_quality_steps": min_quality_steps,
                 "data_order_seed": seed + 1_000_003,
                 "grad_scaler_state": scaler.state_dict(),
@@ -838,7 +844,7 @@ def main() -> None:
                 **progress,
                 "data_epoch": int(base_data_progress["epoch"]),
                 "data_cursor": int(base_data_progress["cursor"]),
-                "data_order_policy": "seeded-permutation-all-train-records-once-per-epoch-v1",
+                "data_order_policy": "seeded-permutation-all-assistant-target-windows-once-per-epoch-v1",
             },
             status=status,
             changed_parameter_names=changed_parameter_names,
@@ -870,7 +876,7 @@ def main() -> None:
         initial_report, _ = evaluate(
             model,
             dataset,
-            validation_ids,
+            validation_windows,
             batch_size=batch_size,
             sequence_bytes=sequence_bytes,
             device=device,
@@ -892,7 +898,10 @@ def main() -> None:
                 "growth_rounds_target": growth_rounds,
                 "data_epoch": 0,
                 "data_cursor": 0,
-                "data_order_policy": "seeded-permutation-all-train-records-once-per-epoch-v1",
+                "data_order_policy": "seeded-permutation-all-assistant-target-windows-once-per-epoch-v1",
+                "data_unit": "assistant-target-window",
+                "window_context_bytes": max(1, sequence_bytes // 3),
+                "window_target_stride_bytes": sequence_bytes - max(1, sequence_bytes // 3),
             },
         )
 
@@ -949,7 +958,7 @@ def main() -> None:
             report, _ = evaluate(
                 model,
                 dataset,
-                validation_ids,
+                validation_windows,
                 batch_size=batch_size,
                 sequence_bytes=sequence_bytes,
                 device=device,
@@ -969,6 +978,9 @@ def main() -> None:
                     "base_mode": base_mode,
                     "growth_rounds_completed": len(growth_history),
                     "growth_rounds_target": growth_rounds,
+                    "data_unit": "assistant-target-window",
+                    "window_context_bytes": max(1, sequence_bytes // 3),
+                    "window_target_stride_bytes": sequence_bytes - max(1, sequence_bytes // 3),
                 },
             )
 
@@ -977,7 +989,7 @@ def main() -> None:
             optimizer,
             scaler,
             dataset,
-            train_ids,
+            train_windows,
             steps=base_target_steps,
             global_step=global_step,
             batch_size=batch_size,
@@ -1003,7 +1015,7 @@ def main() -> None:
     base_report, _base_scores = evaluate(
         model,
         dataset,
-        validation_ids,
+        validation_windows,
         batch_size=batch_size,
         sequence_bytes=sequence_bytes,
         device=device,
@@ -1049,7 +1061,7 @@ def main() -> None:
         baseline_report, _ = evaluate(
             model,
             dataset,
-            validation_ids,
+            validation_windows,
             batch_size=batch_size,
             sequence_bytes=sequence_bytes,
             device=device,
@@ -1189,7 +1201,7 @@ def main() -> None:
         candidate_report, _ = evaluate(
             model,
             dataset,
-            validation_ids,
+            validation_windows,
             batch_size=batch_size,
             sequence_bytes=sequence_bytes,
             device=device,
@@ -1303,7 +1315,7 @@ def main() -> None:
     final_report, _ = evaluate(
         model,
         dataset,
-        validation_ids,
+        validation_windows,
         batch_size=batch_size,
         sequence_bytes=sequence_bytes,
         device=device,
