@@ -368,18 +368,17 @@ def save_checkpoint(
                 raise ValueError("Checkpoint verification found an incorrect training step")
             expected_parameter_count = model.parameter_count()
             actual_parameter_count = sum(
-                int(item["shape"][0]) * (
-                    1 if len(item["shape"]) == 1
-                    else 1
-                )
-                for item in reader.tensors.values()
-                if str(item.get("name", "")).startswith("param.")
-                and len(item.get("shape", [])) == 1
+                math.prod(int(dimension) for dimension in descriptor["shape"])
+                for name, descriptor in reader.tensors.items()
+                if name.startswith("param.")
             )
             if not integrity.get("ok", False):
                 raise ValueError("RFS2 checkpoint failed container integrity verification")
-            if expected_parameter_count <= 0 or actual_parameter_count < 0:
-                raise ValueError("Checkpoint verification found invalid parameter metadata")
+            if actual_parameter_count != expected_parameter_count:
+                raise ValueError(
+                    "Checkpoint parameter tensor sizes do not match the model: "
+                    f"{actual_parameter_count} != {expected_parameter_count}"
+                )
 
         os.replace(temporary_path, path)
     except Exception:
