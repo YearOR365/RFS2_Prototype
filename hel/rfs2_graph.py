@@ -172,7 +172,7 @@ TABLE_SORT_KEYS: dict[str, tuple[str, ...]] = {
     "graph_meta": ("key",),
     "agent_versions": ("agent_id", "version"),
     "agent_active": ("agent_id",),
-    "agent_lifecycle_events": ("event_id",),
+    "agent_lifecycle_events": ("agent_id", "event_id"),
     "domain_context_index": ("domain_id", "context_id"),
     "surface_context_index": ("surface_id", "context_id"),
     "paragraph_sentence_index": ("parent_context_id", "byte_start", "context_domain_id"),
