@@ -1,11 +1,13 @@
 """Retrieval-grounded generation using HEL graph memory + Fractal 0.2."""
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any
 
 from hel.fractal_02_200m import load_fractal_rfs2
 from hel.rfs2_graph import RFS2GraphRepository
+from hel.rfs2_self_improvement import RFS2AgentCatalog
 
 
 class HELGenerationExecutor:
@@ -25,6 +27,8 @@ class HELGenerationExecutor:
         graph_revision: str | None = None,
         device: str = "auto",
         legacy_cache_bytes: int = 32 * 1024 * 1024,
+        registered_agent_id: str | None = None,
+        registered_agent_version: str | None = None,
     ) -> None:
         import torch
 
@@ -36,6 +40,43 @@ class HELGenerationExecutor:
             raise RuntimeError("CUDA was requested but is not available")
 
         self.generator_checkpoint = Path(generator_checkpoint).expanduser().resolve(strict=True)
+        if registered_agent_version is not None and registered_agent_id is None:
+            raise ValueError("registered_agent_id is required with registered_agent_version")
+        self.repository = RFS2GraphRepository(str(graph_root), graph_family_id)
+        self.registered_agent: dict[str, Any] | None = None
+        if registered_agent_id is not None:
+            catalog = RFS2AgentCatalog(self.repository)
+            selected = (
+                catalog.active_version(registered_agent_id)
+                if registered_agent_version is None
+                else catalog.get(registered_agent_id, registered_agent_version)
+            )
+            if selected is None:
+                raise RuntimeError(
+                    f"No published active generator is registered for {registered_agent_id!r}"
+                )
+            if selected.status != "published" or not catalog.is_published(
+                selected.agent_id, selected.version
+            ):
+                raise RuntimeError(
+                    f"Generator {selected.key} is not the active published RFS2 version"
+                )
+            digest = hashlib.sha256()
+            with self.generator_checkpoint.open("rb") as stream:
+                for block in iter(lambda: stream.read(4 * 1024 * 1024), b""):
+                    digest.update(block)
+            if digest.hexdigest() != selected.artifact_sha256:
+                raise RuntimeError(
+                    "Generator checkpoint SHA-256 does not match the published "
+                    f"RFS2 registry artifact {selected.key}"
+                )
+            self.registered_agent = {
+                "agent_id": selected.agent_id,
+                "version": selected.version,
+                "artifact_uri": selected.artifact_uri,
+                "artifact_sha256": selected.artifact_sha256,
+                "quality_score": selected.quality_score,
+            }
         self.model, self.generator_metadata, self.runtime_state = load_fractal_rfs2(
             self.generator_checkpoint,
             device=target,
@@ -51,7 +92,6 @@ class HELGenerationExecutor:
             self.sampling_generator.set_state(cpu_rng.cpu())
         else:
             self.sampling_generator.manual_seed(20261228)
-        self.repository = RFS2GraphRepository(str(graph_root), graph_family_id)
         self.graph_revision = (
             self.repository.store.latest_revision()
             if graph_revision is None
@@ -201,6 +241,7 @@ class HELGenerationExecutor:
                 if isinstance(training_state, dict) else None
             ),
             "device": str(self.device),
+            "registered_agent": self.registered_agent,
             "memory": {
                 "evidence_count": len(evidence),
                 "evidence": [
