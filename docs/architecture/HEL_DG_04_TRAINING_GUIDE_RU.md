@@ -130,12 +130,13 @@ Get-Content "$Repo\experiments\hel_dynamic_growth_04\resources.latest.json"
 
 - cpu_logical_allowed, cpu_utilization, workers, cpu_rate_percent;
 - ram_available_bytes, ram_budget_bytes — физическая RAM для admission workers;
-- commit_total_bytes, commit_available_bytes, commit_budget_bytes — системный commit;
-- job_memory_cap_bytes — лимит Job Object, не выше обоих рассчитанных бюджетов;
+- commit_total_bytes, commit_available_bytes, commit_budget_bytes — системный commit и 75% свободного дополнительного бюджета;
+- process_private_commit_bytes — уже занятый private commit основного Python-процесса;
+- job_memory_cap_bytes — абсолютный Job Object cap: baseline private commit плюс дополнительный commit budget;
 - gpu_available, gpu_name, gpu_free_bytes, gpu_budget_bytes;
 - enforcement.
 
-Значение windows_job_cpu_and_memory_hard_caps означает, что Windows приняла Job Object limits. soft_admission_only означает, что Windows не разрешила установить жёсткий process-tree cap; тогда действуют только worker admission и cache budgets. Это должно быть явно видно, а не считаться успешным hard cap.
+Значение windows_job_cpu_and_memory_hard_caps означает, что Windows приняла CPU и committed-memory Job Object limits. Если enforcement содержит memory_limit_update_failed, новый лимит памяти не принят и следующая порция не продолжится, если прежний commit cap превышает новый бюджет. soft_admission_only означает, что Windows не разрешила назначить процесс в Job Object; тогда остаются CPU worker-count fallback и admission по физической RAM/cache, но жёсткие process-tree caps не подтверждены.
 
 На GPU не следует ожидать постоянные 75% utilization: CUDA используется только для числовых sparse relation updates, а токенизация, контексты и SQLite graph mutation выполняются на CPU.
 
