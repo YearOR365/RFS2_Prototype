@@ -129,6 +129,7 @@ class _LegacyColumn:
         *,
         revision: str,
         table_name: str,
+        tensor_prefix: str,
         descriptor: Mapping[str, Any],
         row_count: int,
     ) -> None:
@@ -136,7 +137,7 @@ class _LegacyColumn:
         self.storage = str(descriptor["storage"])
         self.dtype = descriptor.get("dtype")
         self.row_count = int(row_count)
-        prefix = f"hel/legacy/{table_name}/{self.name}"
+        prefix = f"{tensor_prefix}/{self.name}"
         self.valid = _TensorRange(reader, prefix + ".valid", cache)
         if self.valid.nbytes != self.row_count:
             raise ValueError(f"Legacy null mask length mismatch: {table_name}.{self.name}")
@@ -199,12 +200,15 @@ class _LegacyTable:
         self.name = name
         self.row_count = int(metadata["row_count"])
         self.columns_meta = list(metadata["columns"])
+        tensor_root = "hel/legacy_index" if index else "hel/legacy"
+        tensor_table = f"{tensor_root}/{name}"
         self.columns = {
             str(column["name"]): _LegacyColumn(
                 reader,
                 cache,
                 revision="",
                 table_name=name,
+                tensor_prefix=tensor_table,
                 descriptor=column,
                 row_count=self.row_count,
             )
