@@ -610,7 +610,6 @@ def main() -> None:
                 raise ValueError(f"Resume training split changed for language {language}")
             if saved_hashes.get(language, {}).get("validation") != validation_hashes[language]:
                 raise ValueError(f"Resume validation split changed for language {language}")
-        stage = str(training_state.get("stage", "idle"))
         current_branch_id = training_state.get("current_branch_id")
         step_in_round = int(training_state.get("step_in_round", 0))
         saved_steps_in_round = int(training_state.get("steps_in_round", 0))
