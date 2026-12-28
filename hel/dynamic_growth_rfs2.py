@@ -200,7 +200,10 @@ class HELDynamicGraphState:
         previous_next_candidate = self.next_candidate_id
         view = self.legacy_view
         if isinstance(view, RFS2GraphView):
-            view.advance_to_revision(revision)
+            view.advance_to_revision(
+                revision,
+                delta_rows=self.pending,
+            )
         else:
             if view is not None:
                 view.close()
