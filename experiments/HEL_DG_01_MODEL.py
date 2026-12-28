@@ -1688,6 +1688,7 @@ class HELDynamicGraph:
                 "training_executor_version": str(config.get("rfs2_executor_version", "0.1")),
                 "training_execution_mode": str(config.get("training_execution_mode", "single_process_online_sgd")),
                 "training_workers": int(config.get("workers", 1)),
+                "training_workers_requested": int(config.get("workers_requested", config.get("workers", 1))),
                 "graph_format": GRAPH_FORMAT,
                 "graph_schema_version": GRAPH_SCHEMA_VERSION,
                 "graph_tensor": GRAPH_TENSOR_NAME,
