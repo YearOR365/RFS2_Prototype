@@ -770,6 +770,13 @@ def save_model_revision(output_dir: Path, branch_catalog: list[dict[str, Any]],
             "context_policy": "arbitrary positive byte length; execution budget only",
         },
         "input_alphabet": {"type": "raw_utf8_bytes", "values": 256, "tokenizer": None},
+        "routing": {
+            "policy_id": "deterministic-language-scope-v1",
+            "scope_key": "language_scope",
+            "include_universal": True,
+            "fallback": "universal",
+            "selection": "universal plus all active experts matching requested language",
+        },
         "branch_catalog": catalog,
         "active_branch_ids": active_ids,
         "candidate_branch_ids": candidate_ids,
@@ -797,7 +804,8 @@ def save_model_revision(output_dir: Path, branch_catalog: list[dict[str, Any]],
         "execution_contract": {
             "task": "autoregressive_next_utf8_byte_prediction",
             "context_length": "dynamic; no architecture-level fixed window",
-            "growth": "append independently sized experts after held-out validation",
+            "growth": "append independently sized language-specialist experts after held-out validation",
+            "routing": "universal expert plus active experts matching the requested language",
             "candidate_publication": "candidate is isolated until independent validation passes",
             "resource_policy": "per-execution CPU/RAM/GPU budget; no global model-size ceiling",
         },
@@ -889,6 +897,15 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
         family_graph = FamilyGraph.from_dict(_read_json_tensor(reader, "family_graph"))
     if architecture.get("format") != ARCH_FORMAT or architecture.get("schema_version") != 1:
         raise ValueError("Unsupported HEL Elastic Fractal architecture schema")
+    expected_routing = {
+        "policy_id": "deterministic-language-scope-v1",
+        "scope_key": "language_scope",
+        "include_universal": True,
+        "fallback": "universal",
+        "selection": "universal plus all active experts matching requested language",
+    }
+    if architecture.get("routing") != expected_routing:
+        raise ValueError("HEL Elastic Fractal architecture routing contract is invalid")
     revision_id = metadata.get("revision_id")
     if (
         pointer_data.get("revision_id") != revision_id
@@ -918,11 +935,28 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
         or router_config.get("scope_key") != "language_scope"
         or router_config.get("include_universal") is not True
         or router_config.get("fallback") != "universal"
+        or router_config.get("selection")
+            != "universal plus all active experts matching requested language"
+        or router_spec.get("aggregation_executor_id")
+            != "hel.elastic-fractal.autoregressive-byte"
+        or architecture.get("routing") != {
+            "policy_id": router_spec.get("policy_id"),
+            **router_config,
+        }
     ):
         raise ValueError("RFS2 FamilyGraph language routing contract is invalid")
     expected_active_from_catalog = [
         str(entry["branch_id"]) for entry in catalog if entry.get("status") == "active"
     ]
+    expected_router_top_k = max(
+        1,
+        1 + sum(
+            1 for entry in catalog
+            if entry.get("status") == "active" and entry.get("language_scope") is not None
+        ),
+    )
+    if int(router_spec.get("top_k", -1)) != expected_router_top_k:
+        raise ValueError("RFS2 FamilyGraph router top_k differs from active specialist catalogue")
     executor_config = graph_executor.spec.get("config", {})
     if int(executor_config.get("active_branch_count", -1)) != len(expected_active_from_catalog):
         raise ValueError("RFS2 FamilyGraph executor active branch count mismatch")
@@ -942,6 +976,18 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
         "hel.elastic-fractal.language-router"
     ) not in graph_edges:
         raise ValueError("RFS2 model executor is not connected to its language router")
+    expected_routes = {
+        ("ROUTES_TO", "hel.elastic-fractal.language-router", f"expert.{entry['branch_id']}")
+        for entry in catalog
+        if entry.get("status") == "active"
+    }
+    actual_routes = {
+        edge for edge in graph_edges
+        if edge[0] == "ROUTES_TO"
+        and edge[1] == "hel.elastic-fractal.language-router"
+    }
+    if actual_routes != expected_routes:
+        raise ValueError("RFS2 FamilyGraph routes differ from the active branch catalogue")
     for entry in catalog:
         branch_id = str(entry.get("branch_id", ""))
         status = entry.get("status")
