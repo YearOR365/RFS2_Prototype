@@ -407,6 +407,17 @@ class RFS2LegacyGraphView:
         table = self.tables["context_records"]
         return table.find_exact(("context_domain_id",), (int(context_id),))
 
+    def member(
+        self,
+        context_id: int,
+        position: int,
+        role: str,
+    ) -> dict[str, Any] | None:
+        return self.tables["context_members"].find_exact(
+            ("context_id", "position", "role"),
+            (int(context_id), int(position), str(role)),
+        )
+
     def training_source(self, source_id: str) -> dict[str, Any] | None:
         table = self.tables["training_sources"]
         return table.find_exact(("source_id",), (str(source_id),))
@@ -841,6 +852,22 @@ class RFS2GraphView:
             return row
         return None if self.legacy is None else self.legacy.context(context_id)
 
+    def member(
+        self,
+        context_id: int,
+        position: int,
+        role: str,
+    ) -> dict[str, Any] | None:
+        key = (int(context_id), int(position), str(role))
+        row = self._latest_row(
+            self._segment_tables("members"),
+            ("context_id", "position", "role"),
+            key,
+        )
+        if row is not None:
+            return row
+        return None if self.legacy is None else self.legacy.member(*key)
+
     def context_by_region(
         self,
         source_id: str,
@@ -941,10 +968,13 @@ class RFS2GraphView:
         )
         if row is not None:
             candidate_id = int(row["candidate_id"])
-            for table in self._segment_tables("sense_candidates"):
-                candidate = table.find_exact(("candidate_id",), (candidate_id,))
-                if candidate is not None:
-                    return candidate
+            candidate = self._latest_row(
+                self._segment_tables("sense_candidates"),
+                ("candidate_id",),
+                (candidate_id,),
+            )
+            if candidate is not None:
+                return candidate
         return (
             None if self.legacy is None
             else self.legacy.sense_candidate_by_key(*key)
