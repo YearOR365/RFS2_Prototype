@@ -597,14 +597,13 @@ def build_model_family_graph(
         provenance={"revision_id": revision_id},
     )
     router_id = "hel.elastic-fractal.language-router"
-    active_specialist_scopes = {
-        str(item.get("language_scope"))
-        for item in branch_catalog
+    active_specialist_count = sum(
+        1 for item in branch_catalog
         if item.get("status") == "active" and item.get("language_scope") is not None
-    }
+    )
     graph.add_router_node(
         router_id,
-        top_k=max(1, 1 + len(active_specialist_scopes)),
+        top_k=max(1, 1 + active_specialist_count),
         policy_id="deterministic-language-scope-v1",
         routing={
             "scope_key": "language_scope",
