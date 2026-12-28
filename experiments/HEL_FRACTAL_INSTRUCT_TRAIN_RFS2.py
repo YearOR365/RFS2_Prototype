@@ -817,6 +817,9 @@ def main() -> None:
         flush=True,
     )
 
+    data_order_seed = int(
+        resume_training_config.get("data_order_seed", seed + 1_000_003)
+    )
     base_data_progress = {
         "epoch": int(resume_progress.get("data_epoch", 0)),
         "cursor": int(resume_progress.get("data_cursor", 0)),
@@ -875,7 +878,7 @@ def main() -> None:
                 "data_order_policy": "seeded-permutation-all-assistant-target-windows-once-per-epoch-v1",
                 "min_quality_steps": min_quality_steps,
                 "checkpoint_eval_windows": checkpoint_eval_windows,
-                "data_order_seed": seed + 1_000_003,
+                "data_order_seed": data_order_seed,
                 "grad_scaler_state": scaler.state_dict(),
             },
             growth_history=growth_history,
@@ -964,6 +967,7 @@ def main() -> None:
                 # persist a record cursor. Start two configured full passes from
                 # the checkpoint instead of pretending the old random draws were
                 # a complete epoch.
+                base_mode = "full-data-coverage"
                 base_target_steps = base_start_step + steps
             if base_start_step > base_target_steps:
                 raise ValueError(
@@ -1048,9 +1052,7 @@ def main() -> None:
             on_checkpoint=save_base_checkpoint,
             start_local_step=base_start_step,
             data_progress=base_data_progress,
-            data_order_seed=int(
-                resume_training_config.get("data_order_seed", seed + 1_000_003)
-            ),
+            data_order_seed=data_order_seed,
         )
 
     if (
