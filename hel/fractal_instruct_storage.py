@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import math
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -104,6 +106,57 @@ def _blocks(view: memoryview, chunk_bytes: int = 4 * 1024 * 1024):
         yield view[start : start + chunk_bytes]
 
 
+
+def _read_visible_rfs2_tensors(
+    store: RFS2HelStore,
+    revision: str,
+    logical_names: list[str],
+) -> dict[str, bytes]:
+    """Read sparse FamilyGraph tensor heads, opening each owning archive once."""
+    descriptors = {
+        str(item["name"]): item
+        for item in store.list_tensors(revision)
+    }
+    missing = [name for name in logical_names if name not in descriptors]
+    if missing:
+        raise KeyError(
+            f"RFS2 revision {revision!r} is missing logical tensors: {missing[:8]}"
+        )
+
+    result: dict[str, bytes] = {}
+    readers: dict[str, RFS2Reader] = {}
+    with ExitStack() as stack:
+        for logical_name in logical_names:
+            descriptor = descriptors[logical_name]
+            owner = str(descriptor["owner_revision"])
+            reader = readers.get(owner)
+            if reader is None:
+                reader = stack.enter_context(RFS2Reader(store._archive_path(owner)))
+                readers[owner] = reader
+
+            key = str(descriptor["key"])
+            stored = reader.tensors.get(key)
+            if stored is None:
+                raise ValueError(
+                    f"FamilyGraph tensor {logical_name!r} points to a missing RFS2 key"
+                )
+            if (
+                str(stored.get("dtype", "")).upper()
+                != str(descriptor["dtype"]).upper()
+                or list(stored.get("shape", [])) != list(descriptor["shape"])
+            ):
+                raise ValueError(
+                    f"RFS2 tensor descriptor mismatch for {logical_name!r}"
+                )
+            raw = reader.read_tensor(key)
+            expected_sha = descriptor.get("sha256")
+            if expected_sha and hashlib.sha256(raw).hexdigest() != expected_sha:
+                raise ValueError(
+                    f"RFS2 FamilyGraph SHA-256 mismatch for {logical_name!r}"
+                )
+            result[logical_name] = raw
+    return result
+
 def load_model_from_rfs2(
     store_root: str | Path,
     revision: str,
@@ -128,24 +181,25 @@ def load_model_from_rfs2(
         block_widths=[int(value) for value in config["block_widths"]],
         dropout=float(config["dropout"]),
     )
+    state_names = ["model." + name for name in model.state_dict()]
+    raw_tensors = _read_visible_rfs2_tensors(store, revision, state_names)
     state_dict: dict[str, torch.Tensor] = {}
-    with RFS2Reader(store._archive_path(revision)) as reader:
-        for name, template in model.state_dict().items():
-            tensor_name = "model." + name
-            raw = reader.read_tensor(tensor_name)
-            if template.dtype == torch.float32:
-                value = torch.frombuffer(bytearray(raw), dtype=torch.float32).reshape(template.shape)
-            elif template.dtype == torch.float16:
-                value = torch.frombuffer(bytearray(raw), dtype=torch.float16).reshape(template.shape)
-            elif template.dtype == torch.uint8:
-                value = torch.frombuffer(bytearray(raw), dtype=torch.uint8).reshape(template.shape)
-            else:
-                raise TypeError(f"Unsupported model state dtype {template.dtype} for {name}")
-            state_dict[name] = value.clone()
+    for name, template in model.state_dict().items():
+        raw = raw_tensors["model." + name]
+        if template.dtype == torch.float32:
+            value = torch.frombuffer(bytearray(raw), dtype=torch.float32).reshape(template.shape)
+        elif template.dtype == torch.float16:
+            value = torch.frombuffer(bytearray(raw), dtype=torch.float16).reshape(template.shape)
+        elif template.dtype == torch.uint8:
+            value = torch.frombuffer(bytearray(raw), dtype=torch.uint8).reshape(template.shape)
+        else:
+            raise TypeError(f"Unsupported model state dtype {template.dtype} for {name}")
+        state_dict[name] = value.clone()
     model.load_state_dict(state_dict, strict=True)
     model.to(device)
     model.eval()
     return model, metadata
+
 
 
 def make_checkpoint_payloads(
