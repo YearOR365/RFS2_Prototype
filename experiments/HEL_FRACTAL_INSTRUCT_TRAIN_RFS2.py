@@ -686,6 +686,33 @@ def main() -> None:
     base_completed = False
     base_mode = "initial"
 
+    if not args.resume:
+        initial_report, _ = evaluate(
+            model,
+            dataset,
+            validation_ids,
+            batch_size=batch_size,
+            sequence_bytes=sequence_bytes,
+            device=device,
+            sample_limit=eval_examples,
+            seed=eval_seed,
+            amp=amp_enabled,
+        )
+        save_revision(
+            initial_report,
+            "base-training",
+            optimizer,
+            global_step,
+            {
+                "stage": "base",
+                "stage_step": 0,
+                "stage_target_steps": steps,
+                "base_mode": "initial",
+                "growth_rounds_completed": 0,
+                "growth_rounds_target": growth_rounds,
+            },
+        )
+
     if args.resume:
         if resume_status == "base-training":
             if resume_progress.get("stage") != "base":
