@@ -209,6 +209,10 @@ def write_checkpoint_atomic(
     final_family = checkpoint_path.with_suffix(".family.json")
     pending_path.unlink(missing_ok=True)
     pending_family.unlink(missing_ok=True)
+    pending_snapshot = pending_path.with_suffix(
+        pending_path.suffix + ".snapshot.sqlite3"
+    )
+    pending_snapshot.unlink(missing_ok=True)
 
     config = dict(base_config)
     config["workers"] = int(worker_count)
@@ -217,6 +221,7 @@ def write_checkpoint_atomic(
     config["family_revision"] = revision
     config["family_parent_revision"] = parent_revision
     config["family_archive_name"] = checkpoint_path.name
+    config["family_archive_uri"] = checkpoint_path.as_posix()
     config["training_progress"] = dict(progress)
 
     model.save_rfs2_checkpoint(
@@ -241,6 +246,26 @@ def write_checkpoint_atomic(
         f"{progress['total_documents']} epoch_complete={progress['epoch_complete']}",
         flush=True,
     )
+
+
+def cleanup_committed_workdirs(
+    output_dir: Path,
+    *,
+    current_epoch: int,
+    next_batch_index: int,
+) -> None:
+    """Remove scratch directories whose batches are already in the RFS2 checkpoint."""
+    for work_dir in output_dir.glob("hel_dg03_epoch_*_batch_*.work"):
+        parts = work_dir.stem.split("_")
+        try:
+            saved_epoch = int(parts[3])
+            saved_batch = int(parts[5])
+        except (IndexError, ValueError):
+            continue
+        if saved_epoch < current_epoch or (
+            saved_epoch == current_epoch and saved_batch < next_batch_index
+        ):
+            shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def run_document_batch(
@@ -541,6 +566,11 @@ def main() -> None:
     print(f"output={output_dir}")
 
     checkpoint_revision = parent_revision
+    cleanup_committed_workdirs(
+        output_dir,
+        current_epoch=start_epoch,
+        next_batch_index=next_batch_index,
+    )
     started = time.time()
     with HELDynamicGraph(database_path, **model_args) as model:
         if not args.resume:
