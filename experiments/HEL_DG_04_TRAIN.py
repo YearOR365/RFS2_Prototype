@@ -262,6 +262,9 @@ def run_document_batch(
             f"workers={worker_count} "
             f"ram_free_mib={resource_plan.ram_available_bytes // (1024*1024)} "
             f"ram_budget_mib={resource_plan.ram_budget_bytes // (1024*1024)} "
+            f"commit_free_mib={resource_plan.commit_available_bytes // (1024*1024)} "
+            f"commit_budget_mib={resource_plan.commit_budget_bytes // (1024*1024)} "
+            f"job_memory_cap_mib={resource_plan.job_memory_cap_bytes // (1024*1024)} "
             f"worker_estimate_mib={resource_plan.ram_estimated_per_worker_bytes // (1024*1024)} "
             f"sqlite_cache_mib={resource_plan.sqlite_worker_cache_mib} "
             f"gpu={resource_plan.gpu_name or 'CPU fallback'} "
@@ -358,10 +361,13 @@ def run_document_batch(
         # The outer ResourcePlanner owns the Windows Job Object. The refreshed
         # snapshot is only used to bound GPU/host chunk sizes for this reducer.
         _log(
-            f"resource_refresh_before_reducer ram_budget_mib="
-            f"{resource_plan.ram_budget_bytes // (1024*1024)} "
+            f"resource_refresh_before_reducer cpu_busy={resource_plan.cpu_utilization:.1%} "
+            f"cpu_job_cap={resource_plan.cpu_rate_percent:.2f}% "
+            f"ram_budget_mib={resource_plan.ram_budget_bytes // (1024*1024)} "
+            f"job_memory_cap_mib={resource_plan.job_memory_cap_bytes // (1024*1024)} "
             f"gpu_budget_mib={resource_plan.gpu_budget_bytes // (1024*1024)} "
-            f"gpu={resource_plan.gpu_name or 'CPU fallback'}"
+            f"gpu={resource_plan.gpu_name or 'CPU fallback'} "
+            f"enforcement={resource_plan.enforcement}"
         )
 
         _log(
