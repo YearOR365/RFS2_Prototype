@@ -1,0 +1,46 @@
+{
+  "model": {
+    "architecture": "recursive_variable_domain_semantic_context_graph",
+    "executor": "hel.dynamic_growth.cpu_graph.v3",
+    "fixed_global_width": false,
+    "fixed_layer_count": false,
+    "fixed_vocabulary": false,
+    "fixed_context_window": false,
+    "recursive_composition": "ordered_recursive_domain_graph_with_evidence_gated_birth",
+    "context_scales": "dyadic_1_2_4_8_until_sequence_boundary",
+    "worker_topology": "parallel_document_observation_plus_incremental_canonical_reduction",
+    "canonical_graph": "one_shared_logical_graph",
+    "worker_graphs": "isolated_disposable_copies_of_latest_canonical_revision"
+  },
+  "training": {
+    "learning_rate": 0.08,
+    "l2": 0.015,
+    "min_sense_fit": -0.12,
+    "sense_min_occurrences": 4,
+    "sense_min_documents": 2,
+    "pair_min_occurrences": 3,
+    "pair_min_documents": 2,
+    "negative_samples": 1,
+    "workers": 8,
+    "epochs": 3,
+    "checkpoint_name": "latest.rfs2",
+    "checkpoint_executor": "HELDynamicGraph + HEL DG 0.3 Incremental Multi-Process Executor",
+    "rfs2_executor_id": "hel.dynamic_growth.cpu_graph.v3",
+    "rfs2_executor_version": "0.3",
+    "training_execution_mode": "parallel_document_observation_incremental_canonical_reduction",
+    "relation_weight_policy": "deterministic_round_aggregate_sparse_gradient",
+    "in_epoch_weight_policy": "updated_after_each_document_batch",
+    "growth_commit_policy": "after_each_document_batch",
+    "checkpoint_policy": "atomic_latest_rfs2_after_each_reduced_document_batch",
+    "batch_policy": "one_document_per_worker_then_one_canonical_reduction",
+    "rfs2_executor_capabilities": [
+      "recursive_domain_lookup",
+      "context_resolution",
+      "evidence_retrieval",
+      "parallel_document_observation",
+      "incremental_sparse_relation_learning",
+      "incremental_recursive_growth",
+      "mid_epoch_rfs2_resume"
+    ]
+  }
+}
