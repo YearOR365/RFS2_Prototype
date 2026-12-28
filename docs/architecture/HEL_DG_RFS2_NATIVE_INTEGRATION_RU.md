@@ -121,7 +121,7 @@ Executor предоставляет close/context-manager lifecycle и CLI за�
 
 ## 7. Запуск на локальной машине
 
-Ниже — команды после переноса файлов этой ветки в рабочую копию. Исходные DG4 DB/checkpoint не удаляются и не перезаписываются.
+Ниже — команды после переноса файлов этой ветки в рабочую копию. Исходные DG4 DB/checkpoint не удаляются и не перезаписываются. Старые DG01–DG04 файлы в списке заменяются retirement-stubs: старые SQLite trainers, query и executor больше не имеют исполняемого кода. Download-скрипт предварительно сохраняет каждый существующий файл как `.pre-rfs2-native.bak`; backups не удалять до полной миграции и отдельной проверки.
 
 ### 7.1 Скачать файлы ветки
 
@@ -142,6 +142,14 @@ $Files = @(
     "hel/fractal_02_200m.py",
     "hel/generation.py",
     "hel/rfs2_self_improvement.py",
+    "experiments/HEL_DG_01_MODEL.py",
+    "experiments/HEL_DG_01_QUERY.py",
+    "experiments/HEL_DG_01_TRAIN.py",
+    "experiments/HEL_DG_02_EXECUTOR.py",
+    "experiments/HEL_DG_02_TRAIN.py",
+    "experiments/HEL_DG_03_TRAIN.py",
+    "experiments/HEL_DG_04_RESOURCE_EXECUTOR.py",
+    "experiments/HEL_DG_04_TRAIN.py",
     "experiments/HEL_DG_04_MIGRATE_TO_RFS2.py",
     "experiments/HEL_DG_05_TRAIN_RFS2.py",
     "experiments/HEL_DG_05_GENERATE.py",
