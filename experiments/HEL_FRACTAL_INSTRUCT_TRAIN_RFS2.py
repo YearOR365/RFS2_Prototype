@@ -577,6 +577,7 @@ def main() -> None:
         active_optimizer: torch.optim.Optimizer | None,
         checkpoint_step: int,
         progress: dict[str, Any],
+        changed_parameter_names: set[str] | None = None,
     ) -> None:
         nonlocal parent_revision, best_revision, best_validation_loss, last_saved_step, last_saved_status
         current_loss = float(report["mean_loss"])
@@ -608,6 +609,7 @@ def main() -> None:
             growth_history=growth_history,
             training_progress=progress,
             status=status,
+            changed_parameter_names=changed_parameter_names,
             sampler=sampler,
             device=device,
         )
@@ -741,6 +743,9 @@ def main() -> None:
                 "growth_rounds_completed": len(growth_history),
                 "growth_rounds_target": growth_rounds,
             },
+            changed_parameter_names=(
+                set() if last_saved_step == global_step else None
+            ),
         )
 
     if float(base_report["mean_loss"]) >= UNIFORM_BYTE_LOSS - 0.02:
@@ -899,6 +904,11 @@ def main() -> None:
                 f"active_blocks={len(model.blocks)} parameters={model.parameter_count():,}",
                 flush=True,
             )
+            changed_ids = {id(parameter) for parameter in candidate_parameters}
+            changed_names = {
+                name for name, parameter in model.named_parameters()
+                if id(parameter) in changed_ids
+            }
             save_revision(
                 candidate_report,
                 "growth-accepted",
@@ -911,6 +921,7 @@ def main() -> None:
                     "growth_rounds_completed": len(growth_history),
                     "growth_rounds_target": growth_rounds,
                 },
+                changed_parameter_names=changed_names,
             )
         else:
             growth_history.append(growth_record)
@@ -940,6 +951,7 @@ def main() -> None:
                     "growth_rounds_completed": len(growth_history),
                     "growth_rounds_target": growth_rounds,
                 },
+                changed_parameter_names=set(),
             )
 
     final_report, _ = evaluate(
@@ -969,6 +981,7 @@ def main() -> None:
                 "growth_rounds_completed": len(growth_history),
                 "growth_rounds_target": growth_rounds,
             },
+            changed_parameter_names=set(),
         )
 
     print(
