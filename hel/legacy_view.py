@@ -856,6 +856,16 @@ class RFS2GraphView:
         self.cache = _ChunkCache(cache_bytes)
         self.reader_pool = _ReaderPool(maximum_open=16)
         self.table_cache = _TableDescriptorCache(maximum_entries=64)
+        self._domain_support_cache: OrderedDict[int, int] = OrderedDict()
+        self._domain_support_cache_limit = 8192
+        self._pair_support_cache: OrderedDict[tuple[int, int], int] = OrderedDict()
+        self._pair_support_cache_limit = 8192
+        self._pair_source_count_cache: OrderedDict[tuple[int, int], int] = OrderedDict()
+        self._pair_source_count_cache_limit = 8192
+        self._pair_source_presence_cache: OrderedDict[tuple[tuple[int, int], str], bool] = OrderedDict()
+        self._pair_source_presence_cache_limit = 32768
+        self._pair_observation_cache: OrderedDict[tuple[int, int, str, int], bool] = OrderedDict()
+        self._pair_observation_cache_limit = 65536
         self.legacy: RFS2LegacyGraphView | None = None
         self.segments: list[_RFS2DeltaSegment] = []
         self._closed = False
@@ -994,6 +1004,39 @@ class RFS2GraphView:
                 self.max_candidate_id,
                 int(candidates.value("candidate_id", candidates.row_count - 1)),
             )
+        support_deltas = segment.tables.get("domain_support_deltas")
+        if support_deltas is not None:
+            for delta in support_deltas.iter_prefix((), ()):
+                domain_id = int(delta["domain_id"])
+                cached_support = self._domain_support_cache.get(domain_id)
+                if cached_support is not None:
+                    self._domain_support_cache[domain_id] = (
+                        int(cached_support) + int(delta["increment"])
+                    )
+        pair_observations = segment.tables.get("pair_observations")
+        if pair_observations is not None:
+            for row in pair_observations.iter_prefix((), ()):
+                pair = (
+                    int(row["left_domain_id"]),
+                    int(row["right_domain_id"]),
+                )
+                cached_support = self._pair_support_cache.get(pair)
+                if cached_support is not None:
+                    self._pair_support_cache[pair] = int(cached_support) + 1
+                self._pair_source_count_cache.pop(pair, None)
+                source_id = str(row["source_id"])
+                self._lru_put(
+                    self._pair_source_presence_cache,
+                    (pair, source_id),
+                    True,
+                    self._pair_source_presence_cache_limit,
+                )
+                self._lru_put(
+                    self._pair_observation_cache,
+                    (pair[0], pair[1], source_id, int(row["byte_start"])),
+                    True,
+                    self._pair_observation_cache_limit,
+                )
 
     def _segment_tables(self, table_name: str):
         # Segments are stored oldest-to-newest. Merge callers can let newer
@@ -1034,13 +1077,19 @@ class RFS2GraphView:
         if row is None:
             return None
 
-        # Support counts are additive delta tensors and must be folded into
-        # the immutable base row on every lazy read. Domain identity rows
-        # remain last-write-wins; support is never rewritten in-place.
-        support_count = int(row["support_count"])
-        for table in self._segment_tables("domain_support_deltas"):
-            for delta in table.iter_prefix(("domain_id",), (domain_id,)):
-                support_count += int(delta["increment"])
+        # Support is an additive RFS2 delta. Cache only the resolved aggregate;
+        # new immutable revisions increment already-cached domain IDs below.
+        cached_support = self._domain_support_cache.pop(domain_id, None)
+        if cached_support is None:
+            support_count = int(row["support_count"])
+            for table in self._segment_tables("domain_support_deltas"):
+                for delta in table.iter_prefix(("domain_id",), (domain_id,)):
+                    support_count += int(delta["increment"])
+        else:
+            support_count = int(cached_support)
+        self._domain_support_cache[domain_id] = support_count
+        if len(self._domain_support_cache) > self._domain_support_cache_limit:
+            self._domain_support_cache.popitem(last=False)
         if support_count == int(row["support_count"]):
             return row
         result = dict(row)
@@ -1290,15 +1339,42 @@ class RFS2GraphView:
                 ("left_domain_id", "right_domain_id"), pair
             )
 
+    @staticmethod
+    def _lru_put(
+        cache: OrderedDict[Any, Any],
+        key: Any,
+        value: Any,
+        maximum_entries: int,
+    ) -> None:
+        cache.pop(key, None)
+        cache[key] = value
+        while len(cache) > maximum_entries:
+            cache.popitem(last=False)
+
     def pair_support_for_pair(self, left_domain_id: int, right_domain_id: int) -> int:
         pair = (int(left_domain_id), int(right_domain_id))
+        cached = self._pair_support_cache.pop(pair, None)
+        if cached is not None:
+            self._pair_support_cache[pair] = cached
+            return int(cached)
         base = None if self.legacy is None else self.legacy.pair_candidate(*pair)
-        return (0 if base is None else int(base["support_count"])) + sum(
+        result = (0 if base is None else int(base["support_count"])) + sum(
             1 for _ in self._new_pair_rows(*pair)
         )
+        self._lru_put(
+            self._pair_support_cache,
+            pair,
+            result,
+            self._pair_support_cache_limit,
+        )
+        return result
 
     def pair_source_count_for_pair(self, left_domain_id: int, right_domain_id: int) -> int:
         pair = (int(left_domain_id), int(right_domain_id))
+        cached = self._pair_source_count_cache.pop(pair, None)
+        if cached is not None:
+            self._pair_source_count_cache[pair] = cached
+            return int(cached)
         base = None if self.legacy is None else self.legacy.pair_candidate(*pair)
         base_count = (
             0 if base is None
@@ -1314,7 +1390,14 @@ class RFS2GraphView:
             for row in self._new_pair_rows(*pair)
             if str(row["source_id"]) not in base_sources
         }
-        return base_count + len(new_sources)
+        result = base_count + len(new_sources)
+        self._lru_put(
+            self._pair_source_count_cache,
+            pair,
+            result,
+            self._pair_source_count_cache_limit,
+        )
+        return result
 
     def pair_has_source_for_pair(
         self,
@@ -1323,16 +1406,30 @@ class RFS2GraphView:
         source_id: str,
     ) -> bool:
         pair = (int(left_domain_id), int(right_domain_id))
+        key = (pair, str(source_id))
+        if key in self._pair_source_presence_cache:
+            cached = self._pair_source_presence_cache.pop(key)
+            self._pair_source_presence_cache[key] = cached
+            return bool(cached)
+        found = False
         if self.legacy is not None:
             base = self.legacy.pair_candidate(*pair)
             if base is not None and self.legacy.pair_has_source(
                 int(base["candidate_id"]), source_id
             ):
-                return True
-        return any(
-            str(row["source_id"]) == str(source_id)
-            for row in self._new_pair_rows(*pair)
+                found = True
+        if not found:
+            found = any(
+                str(row["source_id"]) == str(source_id)
+                for row in self._new_pair_rows(*pair)
+            )
+        self._lru_put(
+            self._pair_source_presence_cache,
+            key,
+            found,
+            self._pair_source_presence_cache_limit,
         )
+        return found
 
     def pair_observation_exists_for_pair(
         self,
@@ -1342,17 +1439,31 @@ class RFS2GraphView:
         byte_start: int,
     ) -> bool:
         pair = (int(left_domain_id), int(right_domain_id))
+        key = (pair[0], pair[1], str(source_id), int(byte_start))
+        if key in self._pair_observation_cache:
+            cached = self._pair_observation_cache.pop(key)
+            self._pair_observation_cache[key] = cached
+            return bool(cached)
+        found = False
         if self.legacy is not None:
             base = self.legacy.pair_candidate(*pair)
             if base is not None and self.legacy.pair_observation_exists(
                 int(base["candidate_id"]), source_id, byte_start
             ):
-                return True
-        return any(
-            str(row["source_id"]) == str(source_id)
-            and int(row["byte_start"]) == int(byte_start)
-            for row in self._new_pair_rows(*pair)
+                found = True
+        if not found:
+            found = any(
+                str(row["source_id"]) == str(source_id)
+                and int(row["byte_start"]) == int(byte_start)
+                for row in self._new_pair_rows(*pair)
+            )
+        self._lru_put(
+            self._pair_observation_cache,
+            key,
+            found,
+            self._pair_observation_cache_limit,
         )
+        return found
 
     def feature_weight(
         self,
@@ -1644,6 +1755,11 @@ class RFS2GraphView:
             self.legacy.close()
         self.cache.clear()
         self.table_cache.clear()
+        self._domain_support_cache.clear()
+        self._pair_support_cache.clear()
+        self._pair_source_count_cache.clear()
+        self._pair_source_presence_cache.clear()
+        self._pair_observation_cache.clear()
         self.reader_pool.close()
         self._closed = True
 
