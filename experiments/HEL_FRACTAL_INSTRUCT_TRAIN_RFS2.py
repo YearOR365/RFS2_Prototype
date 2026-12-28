@@ -685,6 +685,7 @@ def main() -> None:
                 "for a different corpus or prepared revision."
             )
         global_step = int(previous.get("global_step", 0))
+        resume_training_config = dict(previous.get("training_config", {}))
         best_revision = previous.get("best_revision")
         best_validation_loss = float(previous.get("best_validation_loss", float("inf")))
         # Legacy scores were based on random crops/small samples and are not
@@ -695,7 +696,6 @@ def main() -> None:
         growth_history = list(previous.get("growth_history", []))
         resume_status = str(previous.get("training_status", ""))
         resume_progress = dict(previous.get("training_progress", {}))
-        resume_training_config = dict(previous.get("training_config", {}))
         if "data_epoch" in resume_progress and "data_cursor" in resume_progress:
             saved_sequence_bytes = int(resume_training_config.get("sequence_bytes", sequence_bytes))
             saved_batch_size = int(resume_training_config.get("batch_size", batch_size))
@@ -834,6 +834,7 @@ def main() -> None:
         current_loss = float(report["mean_loss"])
         improved = (
             bool(report.get("full_split", False))
+            and int(checkpoint_step) >= min_quality_steps
             and current_loss < best_validation_loss
         )
         proposed_best = "__CURRENT__" if improved else best_revision
