@@ -512,7 +512,7 @@ class RFS2HelStore:
                 yield logical_name, node, owner_revision
 
     def iter_tensors(self, revision: str) -> Iterator[dict[str, Any]]:
-        """Stream visible logical tensor descriptors in stable name order."""
+        """Stream visible descriptors in newest-to-oldest lineage order."""
         for logical_name, node, owner_revision in self._iter_tensor_refs(revision):
             yield {
                 "name": logical_name,
@@ -530,8 +530,11 @@ class RFS2HelStore:
             }
 
     def list_tensors(self, revision: str) -> list[dict[str, Any]]:
-        """Materialize descriptors only when a caller explicitly requests a list."""
-        return list(self.iter_tensors(revision))
+        """Return a name-sorted list for explicit catalog/inspection consumers."""
+        return sorted(
+            self.iter_tensors(revision),
+            key=lambda item: str(item["name"]),
+        )
 
 
     def iter_tensor_chunks(
