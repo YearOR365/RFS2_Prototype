@@ -279,7 +279,14 @@ class FractalCausalBlock(nn.Module):
         )
         events = self._add_position(events, times, levels)
         query, key, value = self._project_qkv(events)
-        allowed = times.unsqueeze(0) <= times.unsqueeze(1)
+        # Event order is stable by right-edge position, with the raw token
+        # before all same-position summaries. A triangular mask prevents a
+        # token from seeing summaries that are formed from that very token.
+        allowed = torch.ones(
+            (events.shape[1], events.shape[1]),
+            dtype=torch.bool,
+            device=events.device,
+        ).tril_()
         attended = F.scaled_dot_product_attention(
             query,
             key,
