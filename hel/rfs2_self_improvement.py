@@ -104,6 +104,72 @@ def _score(value: Any, name: str) -> float:
     return result
 
 
+def _validate_resource_map(value: Mapping[str, Any], name: str) -> dict[str, Any]:
+    result = dict(value)
+    _jsonable(result, name)
+    for key in ("estimated_memory_bytes", "resident_memory_bytes"):
+        if key in result:
+            item = result[key]
+            if isinstance(item, bool) or not isinstance(item, int) or item < 0:
+                raise HELLearningError(f"{name}.{key} must be a non-negative integer")
+    for key in ("estimated_latency_ms", "cost_units"):
+        if key in result:
+            item = result[key]
+            if isinstance(item, bool) or not isinstance(item, (int, float)):
+                raise HELLearningError(f"{name}.{key} must be numeric")
+            if not math.isfinite(float(item)) or float(item) < 0:
+                raise HELLearningError(f"{name}.{key} must be finite and non-negative")
+    if "reliability_score" in result:
+        result["reliability_score"] = _score(result["reliability_score"], f"{name}.reliability_score")
+    return result
+
+
+def _validate_provenance_sources(provenance: Mapping[str, Any]) -> None:
+    training = provenance.get("training_sources")
+    held_out = provenance.get("held_out_evaluation_sources")
+    if not isinstance(training, list) or not training:
+        raise HELLearningError("Candidate provenance requires training_sources")
+    if not isinstance(held_out, list) or not held_out:
+        raise HELLearningError("Candidate provenance requires held_out_evaluation_sources")
+
+    def collect(items: list[Any], label: str, required_purposes: set[str]):
+        ids: set[str] = set()
+        hashes: set[str] = set()
+        for index, raw in enumerate(items):
+            if not isinstance(raw, Mapping):
+                raise HELLearningError(f"{label}[{index}] must be an object")
+            source_id = _text(raw.get("source_id"), f"{label}[{index}].source_id", 256)
+            _text(raw.get("uri"), f"{label}[{index}].uri", 4096)
+            _text(raw.get("license_id"), f"{label}[{index}].license_id", 256)
+            _text(raw.get("attribution"), f"{label}[{index}].attribution", 2048)
+            digest = _sha256(raw.get("sha256"), f"{label}[{index}].sha256")
+            purposes = raw.get("permitted_purposes")
+            if not isinstance(purposes, list) or not required_purposes.intersection(purposes):
+                raise HELLearningError(
+                    f"{label}[{index}] is not licensed for the required purpose"
+                )
+            source_provenance = raw.get("provenance")
+            if not isinstance(source_provenance, Mapping) or not source_provenance:
+                raise HELLearningError(f"{label}[{index}] lacks source provenance")
+            _jsonable(dict(source_provenance), f"{label}[{index}].provenance")
+            if source_id in ids or digest in hashes:
+                raise HELLearningError(f"{label} contains duplicate source IDs or content hashes")
+            ids.add(source_id)
+            hashes.add(digest)
+        return ids, hashes
+
+    training_ids, training_hashes = collect(
+        training, "training_sources", {"training", "fine_tuning"}
+    )
+    evaluation_ids, evaluation_hashes = collect(
+        held_out, "held_out_evaluation_sources", {"evaluation", "validation"}
+    )
+    if training_ids.intersection(evaluation_ids) or training_hashes.intersection(evaluation_hashes):
+        raise HELLearningError("Training and held-out evaluation sources must be disjoint")
+    _text(provenance.get("trainer_id"), "provenance.trainer_id", 256)
+    _text(provenance.get("evaluator_id"), "provenance.evaluator_id", 256)
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -218,7 +284,7 @@ class SkillTrainingSpec:
             raise HELLearningError("Capability labels must be unique")
         _score(self.min_quality_score, "min_quality_score")
         _jsonable(dict(self.training_config), "training_config")
-        _jsonable(dict(self.resource_estimates), "resource_estimates")
+        _validate_resource_map(self.resource_estimates, "resource_estimates")
         if self.parent_agent_id is not None:
             _identifier(self.parent_agent_id, "parent_agent_id")
             if self.parent_agent_version is None:
@@ -241,7 +307,7 @@ class TrainingArtifact:
             )
         _sha256(self.artifact_sha256, "artifact SHA-256")
         _jsonable(dict(self.training_report), "training_report")
-        _jsonable(dict(self.resources), "artifact.resources")
+        _validate_resource_map(self.resources, "artifact.resources")
 
 
 @dataclass(frozen=True)
@@ -493,11 +559,11 @@ class RFS2AgentCatalog:
         if not clean_capabilities:
             raise HELLearningError("At least one capability is required")
         clean_provenance = dict(provenance)
-        clean_resources = dict(resources or {})
+        clean_resources = _validate_resource_map(resources or {}, "candidate resources")
         if not clean_provenance:
             raise HELLearningError("Candidate provenance must not be empty")
         _jsonable(clean_provenance, "candidate provenance")
-        _jsonable(clean_resources, "candidate resources")
+        _validate_provenance_sources(clean_provenance)
         quality_score = _score(quality_score, "quality_score")
 
         with self._lock:
@@ -575,6 +641,9 @@ class RFS2AgentCatalog:
                 raise HELLearningError(
                     f"Validation applies only to candidates; current status={candidate.status}"
                 )
+            _validate_provenance_sources(candidate.provenance)
+            if evaluator != str(candidate.provenance.get("evaluator_id")):
+                raise HELLearningError("Validation evaluator does not match candidate provenance")
             minimum = candidate.provenance.get("min_quality_score", 0.0)
             minimum = _score(minimum, "provenance.min_quality_score")
             final_gates = dict(gates)
