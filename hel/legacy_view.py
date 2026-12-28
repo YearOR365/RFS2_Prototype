@@ -866,6 +866,14 @@ class RFS2GraphView:
         self._pair_source_presence_cache_limit = 32768
         self._pair_observation_cache: OrderedDict[tuple[int, int, str, int], bool] = OrderedDict()
         self._pair_observation_cache_limit = 65536
+        self._feature_weight_cache: OrderedDict[
+            tuple[int, str, int], dict[str, Any] | None
+        ] = OrderedDict()
+        self._feature_weight_cache_limit = 65536
+        self._edge_cache: OrderedDict[
+            tuple[int, int, str, str, int], dict[str, Any] | None
+        ] = OrderedDict()
+        self._edge_cache_limit = 32768
         self.legacy: RFS2LegacyGraphView | None = None
         self.segments: list[_RFS2DeltaSegment] = []
         self._closed = False
@@ -1036,6 +1044,76 @@ class RFS2GraphView:
                     (pair[0], pair[1], source_id, int(row["byte_start"])),
                     True,
                     self._pair_observation_cache_limit,
+                )
+        feature_rows = segment.tables.get("feature_weights")
+        if feature_rows is not None:
+            for row in feature_rows.iter_prefix((), ()):
+                key = (
+                    int(row["domain_id"]),
+                    str(row["role"]),
+                    int(row["feature_domain_id"]),
+                )
+                if key in self._feature_weight_cache:
+                    self._lru_put(
+                        self._feature_weight_cache,
+                        key,
+                        dict(row),
+                        self._feature_weight_cache_limit,
+                    )
+
+        edge_snapshots = segment.tables.get("edges")
+        if edge_snapshots is not None:
+            for row in edge_snapshots.iter_prefix((), ()):
+                key = (
+                    int(row["source_domain_id"]),
+                    int(row["target_domain_id"]),
+                    str(row["edge_type"]),
+                    str(row["role"]),
+                    int(row["ordinal"]),
+                )
+                if key in self._edge_cache:
+                    self._lru_put(
+                        self._edge_cache,
+                        key,
+                        dict(row),
+                        self._edge_cache_limit,
+                    )
+
+        edge_deltas = segment.tables.get("edge_deltas")
+        if edge_deltas is not None:
+            for delta in edge_deltas.iter_prefix((), ()):
+                key = (
+                    int(delta["source_domain_id"]),
+                    int(delta["target_domain_id"]),
+                    str(delta["edge_type"]),
+                    str(delta["role"]),
+                    int(delta["ordinal"]),
+                )
+                if key not in self._edge_cache:
+                    continue
+                cached_edge = self._edge_cache.pop(key)
+                if cached_edge is None:
+                    cached_edge = {
+                        "source_domain_id": key[0],
+                        "target_domain_id": key[1],
+                        "edge_type": key[2],
+                        "role": key[3],
+                        "ordinal": key[4],
+                        "count": 0.0,
+                        "weight": 0.0,
+                    }
+                cached_edge = dict(cached_edge)
+                cached_edge["count"] = (
+                    float(cached_edge["count"]) + float(delta["count_delta"])
+                )
+                cached_edge["weight"] = (
+                    float(cached_edge["weight"]) + float(delta["weight_delta"])
+                )
+                self._lru_put(
+                    self._edge_cache,
+                    key,
+                    cached_edge,
+                    self._edge_cache_limit,
                 )
 
     def _segment_tables(self, table_name: str):
@@ -1472,14 +1550,25 @@ class RFS2GraphView:
         feature_domain_id: int,
     ) -> dict[str, Any] | None:
         key = (int(domain_id), str(role), int(feature_domain_id))
+        if key in self._feature_weight_cache:
+            cached = self._feature_weight_cache.pop(key)
+            self._feature_weight_cache[key] = cached
+            return None if cached is None else dict(cached)
         row = self._latest_row(
             self._segment_tables_reverse("feature_weights"),
             ("domain_id", "role", "feature_domain_id"),
             key,
         )
-        if row is not None:
-            return row
-        return None if self.legacy is None else self.legacy.feature_weight(*key)
+        if row is None and self.legacy is not None:
+            row = self.legacy.feature_weight(*key)
+        cached_row = None if row is None else dict(row)
+        self._lru_put(
+            self._feature_weight_cache,
+            key,
+            cached_row,
+            self._feature_weight_cache_limit,
+        )
+        return None if cached_row is None else dict(cached_row)
 
     def features_for_domain(self, domain_id: int) -> list[dict[str, Any]]:
         rows: dict[tuple[int, str, int], dict[str, Any]] = {}
@@ -1511,6 +1600,11 @@ class RFS2GraphView:
             int(source_domain_id), int(target_domain_id), str(edge_type),
             str(role), int(ordinal),
         )
+        if key in self._edge_cache:
+            cached = self._edge_cache.pop(key)
+            self._edge_cache[key] = cached
+            return None if cached is None else dict(cached)
+
         result = None if self.legacy is None else self.legacy.edge(*key)
         for table in self._segment_tables("edges"):
             snapshot_edge = table.find_exact(
@@ -1538,9 +1632,7 @@ class RFS2GraphView:
             found = True
             total_count += float(row["count_delta"])
             total_weight += float(row["weight_delta"])
-        if not found:
-            return None
-        return {
+        resolved = None if not found else {
             "source_domain_id": key[0],
             "target_domain_id": key[1],
             "edge_type": key[2],
@@ -1549,6 +1641,15 @@ class RFS2GraphView:
             "count": total_count,
             "weight": total_weight,
         }
+        cached = None if resolved is None else dict(resolved)
+        self._lru_put(
+            self._edge_cache,
+            key,
+            cached,
+            self._edge_cache_limit,
+        )
+        return None if cached is None else dict(cached)
+
 
     def edges_from(self, source_domain_id: int) -> list[dict[str, Any]]:
         key_id = int(source_domain_id)
@@ -1760,6 +1861,8 @@ class RFS2GraphView:
         self._pair_source_count_cache.clear()
         self._pair_source_presence_cache.clear()
         self._pair_observation_cache.clear()
+        self._feature_weight_cache.clear()
+        self._edge_cache.clear()
         self.reader_pool.close()
         self._closed = True
 
