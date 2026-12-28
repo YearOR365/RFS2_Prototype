@@ -847,7 +847,7 @@ def choose_expert_device(preferred: torch.device, width: int, rank: int,
     except Exception:
         return torch.device("cpu")
     parameter_bytes = expert_parameter_count(width, rank) * 4
-    multiplier = 24 if training_candidate else 8
+    multiplier = 128 if training_candidate else 8
     reserve_bytes = 768 * 1024 * 1024
     estimated_bytes = parameter_bytes * multiplier
     if free_bytes >= reserve_bytes + estimated_bytes:
