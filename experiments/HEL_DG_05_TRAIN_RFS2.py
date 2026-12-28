@@ -214,36 +214,41 @@ def main() -> None:
                     "the migrated DG4 checkpoint."
                 )
         saved_epoch = int(saved_progress.get("epoch", state.active_epoch or 0))
-        if bool(saved_progress.get("epoch_complete", False)):
-            start_epoch = saved_epoch + 1
-            next_document_index = 0
-            next_batch_index = 1
-        else:
-            start_epoch = max(1, saved_epoch)
-            next_document_index = int(saved_progress.get("next_document_index", 0))
-            next_batch_index = int(saved_progress.get("next_batch_index", 1))
-        if not 0 <= next_document_index <= total_documents:
+        saved_epoch_complete = bool(saved_progress.get("epoch_complete", False))
+        saved_next_document_index = int(
+            saved_progress.get("next_document_index", 0)
+        )
+        saved_next_batch_index = int(saved_progress.get("next_batch_index", 1))
+        if not 0 <= saved_next_document_index <= total_documents:
             raise ValueError("Saved queue cursor is outside this document queue")
-        if next_batch_index < 1:
+        if saved_next_batch_index < 1:
             raise ValueError("Saved next_batch_index must be positive")
         if saved_progress:
-            saved_epoch_complete = bool(saved_progress.get("epoch_complete", False))
-            if saved_epoch_complete and next_document_index != total_documents:
+            if saved_epoch_complete and saved_next_document_index != total_documents:
                 raise ValueError(
                     "Saved epoch_complete cursor does not point to the end of the queue."
                 )
-            if not saved_epoch_complete and next_document_index == total_documents:
+            if not saved_epoch_complete and saved_next_document_index == total_documents:
                 raise ValueError(
                     "Saved cursor reached queue end but epoch_complete is false."
                 )
             completed_documents = saved_progress.get("completed_documents")
             if (
                 completed_documents is not None
-                and int(completed_documents) != next_document_index
+                and int(completed_documents) != saved_next_document_index
             ):
                 raise ValueError(
                     "Saved completed_documents does not match next_document_index."
                 )
+
+        if saved_epoch_complete:
+            start_epoch = saved_epoch + 1
+            next_document_index = 0
+            next_batch_index = 1
+        else:
+            start_epoch = max(1, saved_epoch)
+            next_document_index = saved_next_document_index
+            next_batch_index = saved_next_batch_index
     else:
         try:
             latest = repository.store.latest_revision()
