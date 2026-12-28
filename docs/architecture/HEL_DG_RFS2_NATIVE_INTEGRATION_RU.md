@@ -138,6 +138,7 @@ $Files = @(
     "experiments/HEL_DG_04_MIGRATE_TO_RFS2.py",
     "experiments/HEL_DG_05_TRAIN_RFS2.py",
     "experiments/HEL_DG_05_GENERATE.py",
+    "experiments/HEL_DG_05_INSPECT_RFS2.py",
     "experiments/HEL_FRACTAL_02_200M_TRAIN_RFS2.py",
     "experiments/HEL_FRACTAL_02_200M_GENERATE.py",
     "experiments/HEL_FRACTAL_02_200M_GTX1650.json"
@@ -183,6 +184,20 @@ $MigrationArgs = @(
 ~~~
 
 Мигратор читает SQLite/checkpoint, но не удаляет и не изменяет их. Для базы порядка 8 GiB нужны значительные свободные место и время на чтение, индексы и RFS2 запись; точный объём результата зависит от данных и кодирования.
+
+Перед обучением можно отдельно проверить импортированную ревизию read-only инспектором:
+
+~~~powershell
+$InspectArgs = @(
+    "-m", "experiments.HEL_DG_05_INSPECT_RFS2",
+    "--store-dir", $Store,
+    "--revision", "dg04-import-2026-12-28",
+    "--cache-mib", "32"
+)
+& $Py @InspectArgs
+~~~
+
+В отчёте должны быть целостность RFS2 контейнера и lineage FamilyGraph, schema HEL, статистика графа и сохранённый training cursor.
 
 ### 7.3 Продолжить HEL graph learning на RFS2
 
