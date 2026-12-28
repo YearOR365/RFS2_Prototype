@@ -228,12 +228,20 @@ def build_observation_shard(
     if source_sha256 != actual_sha256:
         raise ValueError(f"Source SHA-256 mismatch for {source_id!r}")
 
+    # Build absolute UTF-8 byte offsets once. Re-encoding every prefix for
+    # every token makes observation O(n^2) on long documents.
+    char_to_byte = [0]
+    byte_cursor = 0
+    for char in text:
+        byte_cursor += len(char.encode("utf-8"))
+        char_to_byte.append(byte_cursor)
+
     paragraphs: list[dict[str, int]] = []
     sentences: list[dict[str, Any]] = []
     tokens: list[dict[str, Any]] = []
     for paragraph_text, paragraph_char_start, paragraph_char_end in iter_paragraph_spans(text):
-        paragraph_byte_start = len(text[:paragraph_char_start].encode("utf-8"))
-        paragraph_byte_end = paragraph_byte_start + len(paragraph_text.encode("utf-8"))
+        paragraph_byte_start = char_to_byte[paragraph_char_start]
+        paragraph_byte_end = char_to_byte[paragraph_char_end]
         paragraph_index = len(paragraphs)
         paragraphs.append({
             "char_start": paragraph_char_start,
@@ -244,8 +252,8 @@ def build_observation_shard(
         for sentence_text, local_start, local_end in iter_sentence_spans(paragraph_text):
             sentence_char_start = paragraph_char_start + local_start
             sentence_char_end = paragraph_char_start + local_end
-            sentence_byte_start = len(text[:sentence_char_start].encode("utf-8"))
-            sentence_byte_end = sentence_byte_start + len(sentence_text.encode("utf-8"))
+            sentence_byte_start = char_to_byte[sentence_char_start]
+            sentence_byte_end = char_to_byte[sentence_char_end]
             sentence_index = len(sentences)
             sentences.append({
                 "paragraph_index": paragraph_index,
@@ -258,12 +266,8 @@ def build_observation_shard(
             for token in tokenize_surface(sentence_text):
                 token_char_start = sentence_char_start + int(token["char_start"])
                 token_char_end = sentence_char_start + int(token["char_end"])
-                token_byte_start = sentence_byte_start + len(
-                    sentence_text[:int(token["char_start"])].encode("utf-8")
-                )
-                token_byte_end = token_byte_start + len(
-                    str(token["form"]).encode("utf-8")
-                )
+                token_byte_start = char_to_byte[token_char_start]
+                token_byte_end = char_to_byte[token_char_end]
                 tokens.append({
                     "sentence_index": sentence_index,
                     "char_start": token_char_start,
