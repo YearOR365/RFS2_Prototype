@@ -501,6 +501,34 @@ class ReadOnlySQLiteMigrator:
                     ],
                     "SELECT COUNT(*) FROM senses",
                 ),
+                "sense_candidate_index": (
+                    "SELECT surface_domain_id,left_domain_id,right_domain_id,"
+                    "context_signature,candidate_id,support_count,status,promoted_sense_id "
+                    "FROM sense_candidates ORDER BY surface_domain_id,left_domain_id,"
+                    "right_domain_id,context_signature,candidate_id",
+                    [
+                        ColumnDescriptor("surface_domain_id", "INTEGER", "numeric", "I64", False, 1),
+                        ColumnDescriptor("left_domain_id", "INTEGER", "numeric", "I64", False, 2),
+                        ColumnDescriptor("right_domain_id", "INTEGER", "numeric", "I64", False, 3),
+                        ColumnDescriptor("context_signature", "TEXT", "text", None, False, 4),
+                        ColumnDescriptor("candidate_id", "INTEGER", "numeric", "I64", False, 5),
+                        ColumnDescriptor("support_count", "INTEGER", "numeric", "I64", False, 6),
+                        ColumnDescriptor("status", "TEXT", "text", None, False, 7),
+                        ColumnDescriptor("promoted_sense_id", "INTEGER", "numeric", "I64", True, 8),
+                    ],
+                    "SELECT COUNT(*) FROM sense_candidates",
+                ),
+                "pair_candidate_index": (
+                    "SELECT left_domain_id,right_domain_id,candidate_id,support_count "
+                    "FROM pair_candidates ORDER BY left_domain_id,right_domain_id,candidate_id",
+                    [
+                        ColumnDescriptor("left_domain_id", "INTEGER", "numeric", "I64", False, 1),
+                        ColumnDescriptor("right_domain_id", "INTEGER", "numeric", "I64", False, 2),
+                        ColumnDescriptor("candidate_id", "INTEGER", "numeric", "I64", False, 3),
+                        ColumnDescriptor("support_count", "INTEGER", "numeric", "I64", False, 4),
+                    ],
+                    "SELECT COUNT(*) FROM pair_candidates",
+                ),
             }
             derived_meta: dict[str, Any] = {}
             for index_name, (query, columns, count_sql) in derived_specs.items():
