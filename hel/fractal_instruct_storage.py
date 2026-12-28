@@ -289,32 +289,53 @@ def restore_optimizer_state(
     global_step: int,
 ) -> int:
     store = RFS2HelStore(store_root, MODEL_FAMILY_ID)
-    with RFS2Reader(store._archive_path(revision)) as reader:
-        names = {name for name in reader.tensors}
-        restored = 0
-        for name, parameter in model.named_parameters():
-            avg_name = "optimizer.exp_avg." + name
-            square_name = "optimizer.exp_avg_sq." + name
+    descriptors = {
+        str(item["name"])
+        for item in store.list_tensors(revision)
+    }
+    names_to_read: list[str] = []
+    parameter_names = list(model.named_parameters())
+    for name, _parameter in parameter_names:
+        avg_name = "optimizer.exp_avg." + name
+        square_name = "optimizer.exp_avg_sq." + name
+        if avg_name in descriptors and square_name in descriptors:
+            names_to_read.extend((avg_name, square_name))
             step_name = "optimizer.step." + name
-            if avg_name not in names or square_name not in names:
-                continue
-            avg_raw = reader.read_tensor(avg_name)
-            square_raw = reader.read_tensor(square_name)
-            avg = torch.frombuffer(bytearray(avg_raw), dtype=torch.float32).reshape(parameter.shape).to(parameter.device)
-            square = torch.frombuffer(bytearray(square_raw), dtype=torch.float32).reshape(parameter.shape).to(parameter.device)
-            if step_name in names:
-                step_value = float(torch.frombuffer(
-                    bytearray(reader.read_tensor(step_name)), dtype=torch.float32
-                )[0])
-            else:
-                step_value = float(global_step)
-            optimizer.state[parameter] = {
-                "step": torch.tensor(step_value, dtype=torch.float32),
-                "exp_avg": avg.clone(),
-                "exp_avg_sq": square.clone(),
-            }
-            restored += 1
+            if step_name in descriptors:
+                names_to_read.append(step_name)
+
+    if not names_to_read:
+        return 0
+    raw_tensors = _read_visible_rfs2_tensors(store, revision, names_to_read)
+    restored = 0
+    for name, parameter in parameter_names:
+        avg_name = "optimizer.exp_avg." + name
+        square_name = "optimizer.exp_avg_sq." + name
+        if avg_name not in raw_tensors or square_name not in raw_tensors:
+            continue
+        avg = torch.frombuffer(
+            bytearray(raw_tensors[avg_name]), dtype=torch.float32
+        ).reshape(parameter.shape).to(parameter.device)
+        square = torch.frombuffer(
+            bytearray(raw_tensors[square_name]), dtype=torch.float32
+        ).reshape(parameter.shape).to(parameter.device)
+        step_name = "optimizer.step." + name
+        if step_name in raw_tensors:
+            step_value = float(
+                torch.frombuffer(
+                    bytearray(raw_tensors[step_name]), dtype=torch.float32
+                )[0]
+            )
+        else:
+            step_value = float(global_step)
+        optimizer.state[parameter] = {
+            "step": torch.tensor(step_value, dtype=torch.float32),
+            "exp_avg": avg.clone(),
+            "exp_avg_sq": square.clone(),
+        }
+        restored += 1
     return restored
+
 
 
 def restore_rng_state(
@@ -324,20 +345,36 @@ def restore_rng_state(
     sampler: torch.Generator,
 ) -> None:
     store = RFS2HelStore(store_root, MODEL_FAMILY_ID)
-    with RFS2Reader(store._archive_path(revision)) as reader:
-        if "state.rng.cpu" in reader.tensors:
-            torch.set_rng_state(
-                torch.frombuffer(bytearray(reader.read_tensor("state.rng.cpu")), dtype=torch.uint8).clone()
-            )
-        if "state.rng.sampler" in reader.tensors:
-            sampler.set_state(
-                torch.frombuffer(bytearray(reader.read_tensor("state.rng.sampler")), dtype=torch.uint8).clone()
-            )
-        if device.type == "cuda" and "state.rng.cuda.0" in reader.tensors:
-            torch.cuda.set_rng_state(
-                torch.frombuffer(bytearray(reader.read_tensor("state.rng.cuda.0")), dtype=torch.uint8).clone(),
-                device=device,
-            )
+    available = {str(item["name"]) for item in store.list_tensors(revision)}
+    names = [
+        name for name in (
+            "state.rng.cpu",
+            "state.rng.sampler",
+            "state.rng.cuda.0",
+        )
+        if name in available
+    ]
+    raw_tensors = _read_visible_rfs2_tensors(store, revision, names) if names else {}
+    if "state.rng.cpu" in raw_tensors:
+        torch.set_rng_state(
+            torch.frombuffer(
+                bytearray(raw_tensors["state.rng.cpu"]), dtype=torch.uint8
+            ).clone()
+        )
+    if "state.rng.sampler" in raw_tensors:
+        sampler.set_state(
+            torch.frombuffer(
+                bytearray(raw_tensors["state.rng.sampler"]), dtype=torch.uint8
+            ).clone()
+        )
+    if device.type == "cuda" and "state.rng.cuda.0" in raw_tensors:
+        torch.cuda.set_rng_state(
+            torch.frombuffer(
+                bytearray(raw_tensors["state.rng.cuda.0"]), dtype=torch.uint8
+            ).clone(),
+            device=device,
+        )
+
 
 
 def commit_model_revision(
