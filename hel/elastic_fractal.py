@@ -107,6 +107,61 @@ class FractalExpert(nn.Module):
         return self.readout(self.encode(byte_ids)) * self.mix_gain
 
 
+class FractalExpertStreamState:
+    """Incremental fractal context tree for autoregressive generation.
+
+    The stack stores complete power-of-two subtrees. Appending one byte performs
+    only the carries of a binary counter (O(log N) merges). The final root is
+    folded from the smallest suffix subtree toward the largest prefix subtree,
+    matching the recursive odd-leaf carry rule used by FractalExpert.encode.
+    """
+
+    def __init__(self, expert: FractalExpert, context: bytes | bytearray) -> None:
+        if not context:
+            raise ValueError("A fractal stream state requires at least one context byte")
+        self.expert = expert
+        self.stack: dict[int, torch.Tensor] = {}
+        self.length = 0
+        device = next(expert.parameters()).device
+        offset = 0
+        count = len(context)
+        for level in range(count.bit_length() - 1, -1, -1):
+            block_size = 1 << level
+            if count & block_size:
+                block = context[offset:offset + block_size]
+                byte_ids = torch.tensor(
+                    list(block), dtype=torch.long, device=device
+                ).unsqueeze(0)
+                self.stack[level] = expert.encode(byte_ids)[0]
+                offset += block_size
+        if offset != count:
+            raise RuntimeError("Fractal stream initialization did not consume its context")
+        self.length = count
+
+    def append(self, byte_value: int) -> None:
+        if isinstance(byte_value, bool) or not isinstance(byte_value, int) or not 0 <= byte_value <= 255:
+            raise ValueError("A stream update must be one byte in [0, 255]")
+        device = next(self.expert.parameters()).device
+        byte_ids = torch.tensor([byte_value], dtype=torch.long, device=device)
+        node = self.expert.embedding(byte_ids)[0]
+        level = 0
+        while level in self.stack:
+            left = self.stack.pop(level)
+            node = self.expert.compose(left, node, level)
+            level += 1
+        self.stack[level] = node
+        self.length += 1
+
+    def logits(self) -> torch.Tensor:
+        if not self.stack:
+            raise RuntimeError("Fractal stream state is empty")
+        levels = sorted(self.stack)
+        root = self.stack[levels[0]]
+        for level in levels[1:]:
+            root = self.expert.compose(self.stack[level], root, level)
+        return self.expert.readout(root) * self.expert.mix_gain
+
+
 class HELDynamicFractalModel(nn.Module):
     """Additive ensemble of active fractal experts plus at most one candidate."""
 
@@ -556,6 +611,7 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
 
 __all__ = [
     "FractalExpert",
+    "FractalExpertStreamState",
     "FractalMomentum",
     "HELDynamicFractalModel",
     "expert_parameter_count",
