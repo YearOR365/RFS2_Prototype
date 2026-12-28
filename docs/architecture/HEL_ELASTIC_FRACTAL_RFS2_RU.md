@@ -18,7 +18,7 @@ The model is autoregressive: given a variable-length UTF-8 byte context, it pred
 - Initial raw storage: about 330,754 bytes of F16 weights (about 323 KiB), before RFS2 headers/compression. Runtime tensors are F32 (about 646 KiB for the initial expert).
 - Each accepted growth branch is an independent expert with its own width/rank. The default width proposal gradually increases with the number of accepted branches; there is no global parameter ceiling.
 - A candidate is trained while previously published branches are frozen. Candidate loss is measured on the held-out split. A growth branch is accepted only if the validation mean improves by at least the configured threshold and no language exceeds the allowed regression. Otherwise it is rejected and excluded from generation.
-- The first base expert is accepted only when its held-out loss is finite. A growth proposal is never published solely because it finished training.
+- The first base expert must beat uniform byte prediction (ln(256) loss) by at least 0.01 nats/byte on every held-out language before it is published. A growth proposal is never published solely because it finished training.
 - Growth attempts per process invocation are a resource/time budget, not an architecture limit. Run resume again to continue proposing branches. Consecutive failed proposals stop the current invocation; a later resume can try again.
 - The current self-improvement mechanism means *evidence-gated structural growth of neural experts*. It does not rewrite Python code, invent arbitrary new operators, or guarantee that every proposed branch improves quality.
 
@@ -36,7 +36,7 @@ The trainer memory-maps the prepared byte streams from disk and samples only sma
 
 Weights are computed in F32 and stored in RFS2 as F16 tensors with Deflate compression. The active experts do not retain optimizer moments. Only an in-progress candidate stores its small SGD-momentum state, which is also persisted as F16 in RFS2. The trainer records Python and PyTorch RNG state in the RFS2 revision so a resumed candidate continues from its persisted training position.
 
-The auto resource policy is a conservative default, not a benchmark-derived optimum for every CPU, memory configuration, or GTX 1650 variant. The loader checks estimated resident expert memory against a per-run fraction of currently available host RAM and refuses to overcommit; this is not a global parameter cap. Batch size, threads, context range and training steps can be overridden.
+CUDA minibatches are pinned before transfer when CUDA is active. The auto resource policy is a conservative default, not a benchmark-derived optimum for every CPU, memory configuration, or GTX 1650 variant. The loader checks estimated resident expert memory against a per-run fraction of currently available host RAM and refuses to overcommit; this is not a global parameter cap. Batch size, threads, context range and training steps can be overridden.
 
 ## Durable storage contract
 
