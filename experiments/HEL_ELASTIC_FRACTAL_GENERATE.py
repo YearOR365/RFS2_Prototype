@@ -126,11 +126,11 @@ def main() -> None:
                 evidence_lines.append(f"- {sentence}")
         if evidence_lines:
             augmented = (
-                "Контекст памяти HEL (проверяемые фрагменты):\\n"
-                + "\\n".join(evidence_lines)
-                + "\\n\\nЗапрос:\\n"
+                "Контекст памяти HEL (проверяемые фрагменты):\n"
+                + "\n".join(evidence_lines)
+                + "\n\nЗапрос:\n"
                 + prompt_text
-                + "\\nОтвет:"
+                + "\nОтвет:"
             )
             raw_prompt = augmented.encode("utf-8")
         memory_report = {
