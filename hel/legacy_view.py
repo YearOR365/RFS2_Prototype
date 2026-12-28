@@ -317,6 +317,7 @@ class RFS2LegacyGraphView:
         "surface_sense_index",
         "sense_candidate_index",
         "pair_candidate_index",
+        "context_source_index",
     )
 
     def __init__(
@@ -1272,36 +1273,52 @@ class RFS2GraphView:
         max_total: int = 32768,
     ) -> dict[int, set[int]]:
         result: dict[int, set[int]] = {}
+        requested = sorted(set(int(value) for value in domain_ids))
+        per_domain_count: dict[int, int] = {}
         total = 0
+
         if self.legacy is not None:
-            result.update(self.legacy.context_member_hits(
-                domain_ids,
+            base = self.legacy.context_member_hits(
+                requested,
                 max_per_domain=max_per_domain,
                 max_total=max_total,
-            ))
-            total = sum(len(values) for values in result.values())
+            )
+            result.update(base)
+            for hits in base.values():
+                for domain_id in hits:
+                    per_domain_count[domain_id] = (
+                        per_domain_count.get(domain_id, 0) + 1
+                    )
+                    total += 1
+
         index_specs = (
             ("domain_context_index", "domain_id"),
             ("surface_context_index", "surface_id"),
         )
-        for domain_id in sorted(set(int(value) for value in domain_ids)):
+        for domain_id in requested:
+            remaining_domain = max_per_domain - per_domain_count.get(domain_id, 0)
+            if remaining_domain <= 0:
+                continue
             for table_name, key_field in index_specs:
-                remaining = max_total - total
-                if remaining <= 0:
+                if total >= max_total or remaining_domain <= 0:
                     return result
                 for table in self._segment_tables(table_name):
-                    already = len(result)
+                    remaining_total = max_total - total
+                    take = min(remaining_domain, remaining_total)
+                    if take <= 0:
+                        return result
                     for row in table.iter_prefix(
-                        (key_field,), (domain_id,),
-                        limit=min(max_per_domain, remaining),
+                        (key_field,), (domain_id,), limit=take
                     ):
                         context_id = int(row["context_id"])
                         result.setdefault(context_id, set()).add(domain_id)
                         total += 1
-                        remaining -= 1
-                        if remaining <= 0:
-                            return result
+                        remaining_domain -= 1
+                        if total >= max_total or remaining_domain <= 0:
+                            break
+                per_domain_count[domain_id] = max_per_domain - remaining_domain
         return result
+
 
     def paragraph_sentences(
         self,
@@ -1325,6 +1342,10 @@ class RFS2GraphView:
 
     def statistics(self) -> dict[str, int]:
         stats = dict(self._base_statistics)
+        stats["pair_observations"] = (
+            0 if self.legacy is None
+            else int(self.legacy.tables["pair_observations"].row_count)
+        )
         stats["domains"] = (
             int(stats["domains"])
             + max(0, self.max_domain_id - self._base_max_domain_id)
