@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This branch introduces a new generative executor rather than trying to resize the fixed HEL Fractal 0.2 (200M) network. The new model is an additive collection of independently parameterized recursive experts. It starts with one small expert and may append another expert after training and an independent held-out validation gate.
+This branch introduces a new generative executor rather than trying to resize the fixed HEL Fractal 0.2 (200M) network. The new model is an additive collection of independently parameterized recursive experts. It starts with one compact universal expert and may append language-specialist experts after training and an independent held-out validation gate.
 
 The model is autoregressive: given a variable-length UTF-8 byte context, it predicts the next byte in the 256-value byte alphabet. Generation constrains byte sampling to valid UTF-8. It does not use a fixed BPE vocabulary. The alphabet is fixed because it represents raw bytes, while the length of an input sequence is not fixed by the architecture.
 
@@ -50,7 +50,7 @@ All persistent model state is RFS2:
 
 The loader validates that the architecture catalogue, typed FamilyGraph, branch artifact hashes and active executor edges agree. This path does not open SQLite, does not call torch.save, and does not use Python pickle. The dataset files and the JSON training profile are inputs/configuration, not an alternate persistent model store. The old DG4 SQLite checkpoint is not migrated or accessed by this trainer.
 
-The RFS2 archives are immutable. Candidate snapshots and prior revisions are retained for audit/resume; therefore disk usage grows with the number of checkpoints and training rounds. The model weights themselves grow with accepted experts rather than with the source corpus byte count. There is no automatic garbage collection or revision compactor in this first implementation.
+The RFS2 archives are immutable. The trainer compacts only its dedicated model output directory after each committed revision: it retains `latest.rfs2`, `best.rfs2`, the eight newest numbered model revisions and every branch artifact referenced by those revisions. Rejected branch artifacts become unreferenced in the current revision; they are pruned only after no retained revision refers to them. Older parent-revision files may therefore fall outside the bounded history, while the latest revision retains the complete growth/validation event summary. The compactor never touches dataset inputs, DG05 stores, old DG4 state, or files outside this new model directory. Model weights grow with accepted experts rather than with source-corpus byte count.
 
 ## Dataset contract
 
