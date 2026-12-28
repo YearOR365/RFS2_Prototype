@@ -653,6 +653,32 @@ class ResourcePlanner:
         else:
             self.job.update_limits(cpu_rate_percent, job_memory_cap)
         plan.enforcement = self.job.status
+        if documents and self.job._handle is None:
+            # Without a Windows process-tree hard cap, fall back to a
+            # conservative whole-core count. Never round the soft fallback
+            # above 75% of estimated idle logical CPUs.
+            soft_cpu_workers = int(
+                math.floor(available_equivalents * self.cpu_fraction)
+            )
+            if soft_cpu_workers < 1:
+                raise RuntimeError(
+                    "Windows Job Object CPU hard cap is unavailable and less than "
+                    "one logical CPU fits the 75% idle budget; refusing an "
+                    "unbounded worker process."
+                )
+            if plan.workers > soft_cpu_workers:
+                plan.workers = soft_cpu_workers
+                plan.cpu_budget_equivalents = float(soft_cpu_workers)
+                plan.warnings += (
+                    "Windows Job Object hard cap unavailable; worker count "
+                    "reduced to floor(75% of currently idle logical CPUs).",
+                )
+        if documents and self.job._handle is not None:
+            if self.job.memory_limit_bytes < job_memory_cap:
+                plan.warnings += (
+                    "Windows Job Object committed-memory cap was not confirmed; "
+                    "physical-RAM worker admission remains active.",
+                )
         return plan
 
     def refresh_memory(self, plan: ResourcePlan) -> ResourcePlan:
