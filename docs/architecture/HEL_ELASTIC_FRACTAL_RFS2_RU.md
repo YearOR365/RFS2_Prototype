@@ -16,11 +16,12 @@ The model is autoregressive: given a variable-length UTF-8 byte context, it pred
   N(w,r) = 512w + 2wr + 5w + 257
 
 - Initial raw storage: about 330,754 bytes of F16 weights (about 323 KiB), before RFS2 headers/compression. Runtime tensors are F32 (about 646 KiB for the initial expert).
-- Each accepted growth branch is an independent expert with its own width/rank. The default width proposal gradually increases with the number of accepted branches; there is no global parameter ceiling.
-- A candidate is trained while previously published branches are frozen. Candidate loss is measured on the held-out split. A growth branch is accepted only if the validation mean improves by at least the configured threshold and no language exceeds the allowed regression. Otherwise it is rejected and excluded from generation.
+- Each accepted growth branch is an independent expert with its own width/rank and a persisted `language_scope`. The first expert is universal; new candidates specialize in the language with the highest current held-out loss. The default width proposal gradually increases with the number of accepted branches; there is no global parameter ceiling.
+- A candidate is trained only on its selected language while previously published branches are frozen. Candidate quality is measured on held-out data for every language. A growth branch is accepted only if the overall validation mean improves by at least the configured threshold and no language exceeds the allowed regression. Otherwise it is rejected and excluded from generation.
+- The executor's deterministic language router selects the universal expert plus all active experts whose `language_scope` matches the requested language. Other language-specialist branches are not encoded or evaluated for that request. The scope and routing edges are persisted and cross-checked in the typed RFS2 FamilyGraph.
 - The first base expert must beat uniform byte prediction (ln(256) loss) by at least 0.01 nats/byte on every held-out language before it is published. A growth proposal is never published solely because it finished training.
 - Growth attempts per process invocation are a resource/time budget, not an architecture limit. Run resume again to continue proposing branches. Consecutive failed proposals stop the current invocation; a later resume can try again.
-- The current self-improvement mechanism means *evidence-gated structural growth of neural experts*. It does not rewrite Python code, invent arbitrary new operators, or guarantee that every proposed branch improves quality.
+- The current self-improvement mechanism means *evidence-gated structural growth of language-specialized neural experts*. It does not rewrite Python code, invent arbitrary new operators, or guarantee that every proposed branch improves quality. The router reduces inference cost by excluding specialists for other languages, but inference still scales with the number of specialists accepted for the requested language. A learned semantic/domain router and top-k pruning within one language are not implemented yet.
 
 ## Recursive context and decoding
 
@@ -67,7 +68,7 @@ The new generator can optionally retrieve evidence from the existing DG05 RFS2 s
 
 The generator can also run without a graph and produce text from the trained byte model alone. The DG05 graph trainer and this generator remain separate training jobs in this first integration.
 
-The Python API is available as `hel.generation.HELElasticGenerationExecutor`; the older `HELGenerationExecutor` remains bound to Fractal 0.2 and is not silently replaced. Example:
+The Python API is available as `hel.generation.HELElasticGenerationExecutor`; the older `HELGenerationExecutor` remains bound to Fractal 0.2 and is not silently replaced. Pass the language used by the corpus (for example `ru`, `en` or `zh`) so the router selects the matching specialist branches. Example:
 
 ```python
 from hel.generation import HELElasticGenerationExecutor
