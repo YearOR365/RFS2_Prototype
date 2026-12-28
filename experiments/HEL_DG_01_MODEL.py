@@ -654,7 +654,7 @@ class HELDynamicGraph:
             "AND c.right_domain_id=p.right_domain_id "
             "WHERE c.composite_domain_id IS NULL "
             "AND p.support_count>=? "
-            "ORDER BY p.support_count DESC",
+            "ORDER BY p.support_count DESC,p.left_domain_id ASC,p.right_domain_id ASC",
             (self.pair_min_occurrences,),
         ).fetchall()
 
