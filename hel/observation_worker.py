@@ -91,7 +91,7 @@ def tokenize_surface(text: str) -> list[dict[str, Any]]:
 
 def iter_paragraph_spans(text: str) -> Iterator[tuple[str, int, int]]:
     cursor = 0
-    for match in re.finditer(r"\n[ \t]*\n+", text):
+    for match in re.finditer(r"\r?\n[ \t\r]*\r?\n+", text):
         raw = text[cursor:match.start()]
         left = len(raw) - len(raw.lstrip())
         right = len(raw.rstrip())
