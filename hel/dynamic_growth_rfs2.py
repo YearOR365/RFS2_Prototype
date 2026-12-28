@@ -665,7 +665,8 @@ class HELDynamicGraphState:
 
         candidate = self.sense_candidates[candidate_id]
         if candidate["status"] == "promoted":
-            sense_id = int(candidate["promoted_sense_id"])
+            raw_sense = candidate.get("promoted_sense_id")
+            sense_id = -1 if raw_sense is None else int(raw_sense)
             return None if sense_id < 0 else sense_id
 
         occurrence_key = (candidate_id, source_id, int(byte_start))
@@ -1159,19 +1160,19 @@ class HELDynamicGraphState:
         domain_ids_all: set[int] = set()
         token_total = 0
         known_total = 0
-        bos_id = self._get_boundary(language, "BOS", self.active_epoch) if (
-            self._domain_row(
-                self.domain_lookup.get(self._domain_key("boundary", "BOS", language), -1)
-            ) is not None
-        ) else -1
-        eos_id = self._get_boundary(language, "EOS", self.active_epoch) if (
-            self._domain_row(
-                self.domain_lookup.get(self._domain_key("boundary", "EOS", language), -1)
-            ) is not None
-        ) else -1
+        bos_id = self.domain_lookup.get(
+            self._domain_key("boundary", "BOS", language), -1
+        )
+        eos_id = self.domain_lookup.get(
+            self._domain_key("boundary", "EOS", language), -1
+        )
         if self.legacy_view is not None:
-            bos_id = self.legacy_view.boundary_domain(language, "BOS") or bos_id
-            eos_id = self.legacy_view.boundary_domain(language, "EOS") or eos_id
+            if bos_id < 0:
+                base_bos = self.legacy_view.boundary_domain(language, "BOS")
+                bos_id = -1 if base_bos is None else int(base_bos)
+            if eos_id < 0:
+                base_eos = self.legacy_view.boundary_domain(language, "EOS")
+                eos_id = -1 if base_eos is None else int(base_eos)
 
         for sentence in _sentence_texts(text):
             tokens = tokenize_surface(sentence)
@@ -1563,7 +1564,11 @@ class HELDynamicGraphState:
             )] = candidate_id
         self.sense_candidate_sources = {}
         for candidate_id in self.sense_candidates:
-            self.sense_candidate_sources[candidate_id] = set()
+            base_sources = (
+                set() if self.legacy_view is None
+                else self.legacy_view.sense_candidate_sources(candidate_id)
+            )
+            self.sense_candidate_sources[candidate_id] = base_sources
         for occurrence in self.sense_occurrences.values():
             self.sense_candidate_sources.setdefault(
                 int(occurrence["candidate_id"]), set()
