@@ -658,6 +658,20 @@ class ResourcePlanner:
                 "Windows failed to refresh the process-tree CPU cap; "
                 "refusing to start another worker batch."
             )
+        if self.job._handle is not None:
+            if (
+                job_memory_cap > 0
+                and self.job.memory_limit_bytes > job_memory_cap
+            ):
+                raise RuntimeError(
+                    "Windows could not lower the existing Job Object committed-memory "
+                    "cap to the current 75% budget; refusing to begin another batch."
+                )
+            if self.job.memory_limit_bytes == 0:
+                plan.warnings += (
+                    "Windows Job Object committed-memory cap is not active; "
+                    "worker admission uses physical RAM estimates only.",
+                )
         if documents and self.job._handle is None:
             # Without a Windows process-tree hard cap, fall back to a
             # conservative whole-core count. Never round the soft fallback
@@ -731,6 +745,20 @@ class ResourcePlanner:
                 "Windows failed to refresh the process-tree CPU cap before reducer; "
                 "the current batch will remain uncommitted and can be replayed."
             )
+        if self.job._handle is not None:
+            if (
+                plan.job_memory_cap_bytes > 0
+                and self.job.memory_limit_bytes > plan.job_memory_cap_bytes
+            ):
+                raise RuntimeError(
+                    "Windows could not lower the Job Object committed-memory cap "
+                    "before reducer; the current batch remains uncommitted."
+                )
+            if self.job.memory_limit_bytes == 0:
+                plan.warnings += (
+                    "Windows Job Object committed-memory cap is not active; "
+                    "physical RAM worker admission remains the fallback.",
+                )
 
         gpu_ok, gpu_index, gpu_name, gpu_total, gpu_free, gpu_warning = gpu_memory()
         gpu_budget = int(gpu_free * self.gpu_fraction) if gpu_ok else 0
