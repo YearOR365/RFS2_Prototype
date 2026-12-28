@@ -1652,23 +1652,19 @@ class HELDynamicGraphState:
 
         members = result.get("members", [])
         result["domain_context_index"] = [
-            {
-                "domain_id": int(row["domain_id"]),
-                "context_id": int(row["context_id"]),
-                "position": int(row["position"]),
-                "role": str(row["role"]),
-            }
-            for row in members
+            {"domain_id": domain_id, "context_id": context_id}
+            for domain_id, context_id in sorted({
+                (int(row["domain_id"]), int(row["context_id"]))
+                for row in members
+            })
         ]
         result["surface_context_index"] = [
-            {
-                "surface_id": int(row["surface_id"]),
-                "context_id": int(row["context_id"]),
-                "position": int(row["position"]),
-                "role": str(row["role"]),
-            }
-            for row in members
-            if int(row["surface_id"]) >= 0
+            {"surface_id": surface_id, "context_id": context_id}
+            for surface_id, context_id in sorted({
+                (int(row["surface_id"]), int(row["context_id"]))
+                for row in members
+                if int(row["surface_id"]) >= 0
+            })
         ]
 
         result["sense_candidate_index"] = [
