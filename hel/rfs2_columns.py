@@ -327,13 +327,6 @@ class ReadOnlySQLiteMigrator:
         snapshot = self._open_read_only(destination)
         try:
             snapshot.execute("BEGIN")
-            integrity_rows = snapshot.execute("PRAGMA integrity_check").fetchall()
-            integrity = [str(row[0]) for row in integrity_rows]
-            if integrity != ["ok"]:
-                raise ValueError(
-                    "Embedded DG4 graph failed SQLite integrity_check: "
-                    + "; ".join(integrity[:8])
-                )
             graph_format = snapshot.execute(
                 "SELECT value FROM meta WHERE key='graph_format'"
             ).fetchone()
@@ -652,12 +645,16 @@ class ReadOnlySQLiteMigrator:
             # One read transaction pins all table/index scans to the same
             # SQLite snapshot. No source database or checkpoint is modified.
             connection.execute("BEGIN")
-            integrity_rows = connection.execute("PRAGMA integrity_check").fetchall()
-            integrity = [str(row[0]) for row in integrity_rows]
-            if integrity != ["ok"]:
-                raise ValueError(
-                    "Legacy SQLite integrity_check failed: " + "; ".join(integrity[:8])
-                )
+            if checkpoint_file is None:
+                integrity_rows = connection.execute("PRAGMA integrity_check").fetchall()
+                integrity = [str(row[0]) for row in integrity_rows]
+                if integrity != ["ok"]:
+                    raise ValueError(
+                        "Legacy SQLite integrity_check failed: "
+                        + "; ".join(integrity[:8])
+                    )
+            # With a checkpoint, _assert_logical_database_match has already
+            # integrity-checked both SQLite files in full before this export.
 
             available = {
                 str(row[0])
