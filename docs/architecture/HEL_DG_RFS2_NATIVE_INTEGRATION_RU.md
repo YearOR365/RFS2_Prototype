@@ -229,7 +229,26 @@ $TrainArgs = @(
 
 Начальная точка resume берётся из checkpoint metadata: queue hash, dataset-manifest hash, epoch и next-document cursor. Количество workers здесь означает количество независимых document observers; каждый worker создаёт только RFS2 observation shard. Начальная настройка 2 workers консервативна; реальный лимит следует подбирать по измеренному RSS, а не по размеру файлов seed DB.
 
-Успешные batch-логи печатают revision=.... Последняя revision — аргумент --graph-revision в следующем шаге; её можно также не передавать, тогда CLI откроет latest leaf.
+При следующем отдельном запуске trainer можно продолжить от единственной текущей leaf-ревизии без ручного копирования её имени:
+
+~~~powershell
+$ContinueArgs = @(
+    "-m", "experiments.HEL_DG_05_TRAIN_RFS2",
+    "--queue", $Queue,
+    "--queue-meta", $QueueMeta,
+    "--output-dir", $Store,
+    "--resume-revision", "latest",
+    "--epochs", "5",
+    "--batch-documents", "2",
+    "--workers", "2",
+    "--legacy-cache-mib", "32"
+)
+& $Py @ContinueArgs
+~~~
+
+Значение latest принимается только когда в RFS2 Family ровно одна leaf-ревизия. Если есть расходящиеся candidate heads, Reader откажется выбирать автоматически.
+
+Успешные batch-логи печатают revision=.... Последняя revision — аргумент --graph-revision в следующем шаге; её можно также не передавать, тогда generation CLI откроет latest leaf.
 
 ### 7.4 Обучить генеративный Fractal 0.2 checkpoint
 
