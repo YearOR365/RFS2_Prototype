@@ -110,9 +110,21 @@ def ensure_document_queue(
             )
         return queue_path, metadata
 
-    if queue_path.exists() or meta_path.exists():
-        raise FileExistsError(
-            "An incomplete training queue exists. Preserve it and use a new output directory."
+    if queue_path.exists() and not meta_path.exists():
+        orphan = output_dir / "training_queue.unverified.jsonl"
+        suffix = 1
+        while orphan.exists():
+            orphan = output_dir / f"training_queue.unverified.{suffix}.jsonl"
+            suffix += 1
+        os.replace(queue_path, orphan)
+        print(
+            f"queue_orphan_preserved path={orphan}; rebuilding from verified dataset",
+            flush=True,
+        )
+    elif meta_path.exists() and not queue_path.exists():
+        raise FileNotFoundError(
+            "Training queue metadata exists but queue data is missing. "
+            "Preserve the output directory and use a new output directory."
         )
 
     temporary = queue_path.with_suffix(queue_path.suffix + ".tmp")
