@@ -1,0 +1,35 @@
+{
+  "model": {
+    "width": 320,
+    "heads": 5,
+    "ff_mult": 3,
+    "base_layers": 4,
+    "base_rank": 80,
+    "growth_rank_increment": 16,
+    "dropout": 0.05
+  },
+  "training": {
+    "device": "auto",
+    "cpu_threads": 0,
+    "batch_size": 0,
+    "sequence_bytes": 256,
+    "base_steps": 8000,
+    "growth_steps": 1200,
+    "growth_rounds": 2,
+    "checkpoint_interval": 2000,
+    "eval_examples": 96,
+    "hard_example_sample": 256,
+    "hard_example_fraction": 0.35,
+    "learning_rate": 0.0003,
+    "growth_learning_rate": 0.00015,
+    "weight_decay": 0.01,
+    "warmup_steps": 300,
+    "max_grad_norm": 1.0,
+    "min_growth_improvement": 0.003,
+    "max_stratum_regression": 0.04,
+    "log_every": 100,
+    "amp": true,
+    "seed": 20261228,
+    "eval_seed": 43117
+  }
+}
