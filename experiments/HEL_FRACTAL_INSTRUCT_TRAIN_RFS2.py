@@ -111,6 +111,22 @@ def choose_batch_size(
     return max(1, min(2, int(ram // (3 * 1024**3))))
 
 
+def make_adamw(
+    parameters: Any,
+    *,
+    learning_rate: float,
+    weight_decay: float,
+    device: torch.device,
+) -> torch.optim.AdamW:
+    """Use foreach AdamW to reduce per-parameter CUDA/CPU launch overhead."""
+    kwargs = {"lr": float(learning_rate), "weight_decay": float(weight_decay)}
+    try:
+        return torch.optim.AdamW(parameters, foreach=True, **kwargs)
+    except (TypeError, RuntimeError):
+        # Older PyTorch builds may not expose foreach for this backend.
+        return torch.optim.AdamW(parameters, **kwargs)
+
+
 def growth_candidate_parameter_count(
     *,
     input_width: int,
@@ -362,6 +378,8 @@ def train_steps(
     checkpoint_interval: int = 0,
     on_checkpoint: Any = None,
     start_local_step: int = 0,
+    data_progress: dict[str, int] | None = None,
+    data_order_seed: int = 20261228,
 ) -> int:
     start_local_step = max(0, int(start_local_step))
     if steps <= start_local_step:
@@ -375,11 +393,44 @@ def train_steps(
     if not active_parameters:
         raise RuntimeError("No trainable parameters are enabled")
 
+    # Each epoch is a deterministic permutation of the entire supplied record
+    # pool. The cursor is checkpointed alongside the sampler RNG, so resume
+    # never silently skips records or restarts an already completed epoch.
+    progress = data_progress if data_progress is not None else {}
+    epoch = max(0, int(progress.get("epoch", 0)))
+    cursor = int(progress.get("cursor", 0))
+    if cursor < 0 or cursor >= len(record_pool):
+        if cursor == len(record_pool):
+            epoch += 1
+            cursor = 0
+        else:
+            raise ValueError("Saved full-dataset sampler cursor is out of range")
+    order: torch.Tensor | None = None
+
+    def epoch_order(epoch_index: int) -> torch.Tensor:
+        order_rng = torch.Generator(device="cpu")
+        epoch_seed = (int(data_order_seed) + int(epoch_index) * 1_000_003) % (2**63 - 1)
+        order_rng.manual_seed(epoch_seed)
+        return torch.randperm(len(record_pool), generator=order_rng)
+
     for local_step in range(start_local_step + 1, steps + 1):
-        chosen_positions = torch.randint(
-            0, len(record_pool), (batch_size,), generator=sampler
-        ).tolist()
-        record_ids = [record_pool[index] for index in chosen_positions]
+        if order is None:
+            order = epoch_order(epoch)
+        take_end = min(len(record_pool), cursor + batch_size)
+        record_ids = [
+            record_pool[index]
+            for index in order[cursor:take_end].tolist()
+        ]
+        if not record_ids:
+            raise RuntimeError("Full-dataset sampler produced an empty batch")
+        cursor = take_end
+        if cursor == len(record_pool):
+            epoch += 1
+            cursor = 0
+            order = None
+        progress["epoch"] = epoch
+        progress["cursor"] = cursor
+
         inputs, targets = make_batch(
             dataset, record_ids, sequence_bytes, sampler, device
         )
@@ -405,7 +456,7 @@ def train_steps(
         scaler.update()
 
         global_step += 1
-        target_bytes_seen += batch_size * sequence_bytes
+        target_bytes_seen += len(record_ids) * sequence_bytes
 
         if (
             checkpoint_interval > 0
@@ -429,6 +480,7 @@ def train_steps(
                 )
             print(
                 f"{stage_name} step={local_step}/{steps} global={global_step} "
+                f"epoch={epoch} record_cursor={cursor}/{len(record_pool)} "
                 f"loss={float(loss.detach()):.4f} lr={current_lr:.6g} "
                 f"input_rate={rate:,.0f} B/s elapsed={elapsed:.1f}s{gpu_memory}",
                 flush=True,
@@ -560,10 +612,11 @@ def main() -> None:
         resume_status = str(previous.get("training_status", ""))
         resume_progress = dict(previous.get("training_progress", {}))
         resume_training_config = dict(previous.get("training_config", {}))
-        optimizer = torch.optim.AdamW(
+        optimizer = make_adamw(
             model.parameters(),
-            lr=float(train_cfg.get("learning_rate", 0.0003)),
+            learning_rate=float(train_cfg.get("learning_rate", 0.0003)),
             weight_decay=float(train_cfg.get("weight_decay", 0.01)),
+            device=device,
         )
         restored_optimizer_tensors = restore_optimizer_state(
             model_store, parent_revision, model, optimizer, global_step
@@ -589,10 +642,11 @@ def main() -> None:
             dropout=float(model_cfg.get("dropout", 0.05)),
         ).to(device)
         global_step = 0
-        optimizer = torch.optim.AdamW(
+        optimizer = make_adamw(
             model.parameters(),
-            lr=float(train_cfg.get("learning_rate", 0.0003)),
+            learning_rate=float(train_cfg.get("learning_rate", 0.0003)),
             weight_decay=float(train_cfg.get("weight_decay", 0.01)),
+            device=device,
         )
 
     scaler = torch.cuda.amp.GradScaler(enabled=amp)
@@ -600,11 +654,28 @@ def main() -> None:
         saved_scaler_state = resume_training_config.get("grad_scaler_state")
         if isinstance(saved_scaler_state, dict) and saved_scaler_state:
             scaler.load_state_dict(saved_scaler_state)
-    steps = int(args.steps or train_cfg.get("base_steps", 8000))
+    base_epochs = int(train_cfg.get("base_epochs", 0))
+    if base_epochs < 0:
+        raise ValueError("base_epochs cannot be negative")
+    steps_per_epoch = math.ceil(len(train_ids) / batch_size)
+    if args.steps is not None:
+        steps = int(args.steps)
+        if base_epochs > 0 and steps < steps_per_epoch:
+            raise ValueError(
+                f"--steps={steps} is shorter than one full training epoch "
+                f"({steps_per_epoch} steps); increase it to cover all train records."
+            )
+    elif base_epochs > 0:
+        steps = steps_per_epoch * base_epochs
+    else:
+        steps = int(train_cfg.get("base_steps", 8000))
     growth_rounds = int(args.growth_rounds if args.growth_rounds is not None else train_cfg.get("growth_rounds", 2))
     growth_steps = int(args.growth_steps or train_cfg.get("growth_steps", 1200))
     checkpoint_interval = int(train_cfg.get("checkpoint_interval", 4000))
     eval_examples = int(train_cfg.get("eval_examples", 128))
+    min_quality_steps = int(train_cfg.get("min_quality_steps", 4000))
+    if min_quality_steps < 1:
+        raise ValueError("min_quality_steps must be positive")
     log_every = int(train_cfg.get("log_every", 100))
     base_lr = float(train_cfg.get("learning_rate", 0.0003))
     growth_lr = float(train_cfg.get("growth_learning_rate", base_lr * 0.5))
@@ -630,6 +701,8 @@ def main() -> None:
                 "gpu_total_bytes": total_bytes,
                 "train_records": len(train_ids),
                 "validation_records": len(validation_ids),
+                "steps_per_epoch": steps_per_epoch,
+                "base_epochs": base_epochs,
                 "dataset_tokens": int(dataset.tokens.numel()),
                 "dataset_revision": data_revision,
                 "dataset_sha256": dataset.metadata.get("source_sha256"),
@@ -644,6 +717,10 @@ def main() -> None:
         flush=True,
     )
 
+    base_data_progress = {
+        "epoch": int(resume_progress.get("data_epoch", 0)),
+        "cursor": int(resume_progress.get("data_cursor", 0)),
+    }
     last_saved_step = -1
     last_saved_status = resume_status
 
@@ -680,10 +757,19 @@ def main() -> None:
                 "optimizer": "AdamW",
                 "learning_rate": base_lr,
                 "checkpoint_interval": checkpoint_interval,
+                "base_epochs": base_epochs,
+                "steps_per_epoch": steps_per_epoch,
+                "data_order_policy": "seeded-permutation-all-train-records-once-per-epoch-v1",
+                "min_quality_steps": min_quality_steps,
                 "grad_scaler_state": scaler.state_dict(),
             },
             growth_history=growth_history,
-            training_progress=progress,
+            training_progress={
+                **progress,
+                "data_epoch": int(base_data_progress["epoch"]),
+                "data_cursor": int(base_data_progress["cursor"]),
+                "data_order_policy": "seeded-permutation-all-train-records-once-per-epoch-v1",
+            },
             status=status,
             changed_parameter_names=changed_parameter_names,
             sampler=sampler,
@@ -734,6 +820,9 @@ def main() -> None:
                 "base_mode": "initial",
                 "growth_rounds_completed": 0,
                 "growth_rounds_target": growth_rounds,
+                "data_epoch": 0,
+                "data_cursor": 0,
+                "data_order_policy": "seeded-permutation-all-train-records-once-per-epoch-v1",
             },
         )
 
@@ -744,7 +833,19 @@ def main() -> None:
             base_start_step = int(resume_progress.get("stage_step", 0))
             base_mode = str(resume_progress.get("base_mode", "initial"))
             saved_target = int(resume_progress.get("stage_target_steps", steps))
-            base_target_steps = int(args.steps or saved_target)
+            has_data_cursor = (
+                "data_epoch" in resume_progress and "data_cursor" in resume_progress
+            )
+            if args.steps is not None:
+                base_target_steps = int(args.steps)
+            elif has_data_cursor:
+                base_target_steps = saved_target
+            else:
+                # Legacy checkpoints used sampling with replacement and did not
+                # persist a record cursor. Start two configured full passes from
+                # the checkpoint instead of pretending the old random draws were
+                # a complete epoch.
+                base_target_steps = base_start_step + steps
             if base_start_step > base_target_steps:
                 raise ValueError(
                     "The requested base step target is behind the saved RFS2 cursor; "
@@ -813,6 +914,8 @@ def main() -> None:
             checkpoint_interval=checkpoint_interval,
             on_checkpoint=save_base_checkpoint,
             start_local_step=base_start_step,
+            data_progress=base_data_progress,
+            data_order_seed=seed + 1_000_003,
         )
 
     base_report, _base_scores = evaluate(
