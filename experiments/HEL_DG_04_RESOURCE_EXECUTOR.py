@@ -666,6 +666,7 @@ class ResourcePlanner:
         plan.ram_available_bytes = ram_available
         plan.ram_budget_bytes = int(ram_available * self.memory_fraction)
         commit_total, commit_available = committed_memory()
+        plan.commit_total_bytes = commit_total
         plan.commit_available_bytes = commit_available
         plan.commit_budget_bytes = int(commit_available * self.memory_fraction)
         plan.job_memory_cap_bytes = min(
