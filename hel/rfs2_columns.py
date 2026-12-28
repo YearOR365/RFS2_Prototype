@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping
 from urllib.parse import quote
 
+from hel.rfs2_graph import RFS2GraphRepository
 from rfs2.hel_native_store import RFS2HelStore, TensorPayload
 from rfs2.reader import RFS2Reader
 
@@ -626,16 +627,14 @@ class ReadOnlySQLiteMigrator:
                     "A non-empty SQLite WAL appeared during migration; refusing commit."
                 )
 
-            result = store.commit(
+            result = RFS2GraphRepository(
+                str(store_root), family_id
+            ).commit_legacy_import(
                 revision,
                 payloads,
                 parent_revision=parent_revision,
-                inherit_existing=False,
-                executor_id="hel.dynamic-growth.legacy-migration",
                 metadata={
-                    "hel_graph_format": "HEL-DYNAMIC-GRAPH-COLUMNAR",
-                    "hel_graph_schema_version": MIGRATION_SCHEMA_VERSION,
-                    "hel_graph_revision_type": "legacy_import",
+                    "hel_graph_migration_schema_version": MIGRATION_SCHEMA_VERSION,
                     "hel_graph_row_counts": {
                         table: int(info["row_count"]) for table, info in tables_meta.items()
                     },
