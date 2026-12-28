@@ -298,6 +298,8 @@ class RFS2LegacyGraphView:
         "surface_context_index",
         "paragraph_sentence_index",
         "surface_sense_index",
+        "sense_candidate_index",
+        "pair_candidate_index",
     )
 
     def __init__(
@@ -422,6 +424,76 @@ class RFS2LegacyGraphView:
             ("surface_domain_id",),
             (int(surface_id),),
         ))
+
+    def sense_candidate_by_key(
+        self,
+        surface_id: int,
+        left_id: int,
+        right_id: int,
+        context_signature: str,
+    ) -> dict[str, Any] | None:
+        return self.indexes["sense_candidate_index"].find_exact(
+            (
+                "surface_domain_id", "left_domain_id", "right_domain_id",
+                "context_signature",
+            ),
+            (int(surface_id), int(left_id), int(right_id), str(context_signature)),
+        )
+
+    def sense_candidate_sources(self, candidate_id: int) -> set[str]:
+        rows = self.tables["sense_candidate_sources"].iter_prefix(
+            ("candidate_id",), (int(candidate_id),)
+        )
+        return {str(row["source_id"]) for row in rows}
+
+    def sense_occurrence(
+        self,
+        candidate_id: int,
+        source_id: str,
+        byte_start: int,
+    ) -> dict[str, Any] | None:
+        return self.tables["sense_candidate_occurrences"].find_exact(
+            ("candidate_id", "source_id", "byte_start"),
+            (int(candidate_id), str(source_id), int(byte_start)),
+        )
+
+    def sense_occurrences(self, candidate_id: int) -> list[dict[str, Any]]:
+        return list(self.tables["sense_candidate_occurrences"].iter_prefix(
+            ("candidate_id",), (int(candidate_id),)
+        ))
+
+    def pair_candidate(
+        self,
+        left_domain_id: int,
+        right_domain_id: int,
+    ) -> dict[str, Any] | None:
+        return self.indexes["pair_candidate_index"].find_exact(
+            ("left_domain_id", "right_domain_id"),
+            (int(left_domain_id), int(right_domain_id)),
+        )
+
+    def pair_has_source(self, candidate_id: int, source_id: str) -> bool:
+        return self.tables["candidate_sources"].find_exact(
+            ("candidate_id", "source_id"),
+            (int(candidate_id), str(source_id)),
+        ) is not None
+
+    def pair_source_count(self, candidate_id: int) -> int:
+        begin, end = self.tables["candidate_sources"].range_for_prefix(
+            ("candidate_id",), (int(candidate_id),)
+        )
+        return end - begin
+
+    def pair_observation_exists(
+        self,
+        candidate_id: int,
+        source_id: str,
+        byte_start: int,
+    ) -> bool:
+        return self.tables["pair_observations"].find_exact(
+            ("candidate_id", "source_id", "byte_start"),
+            (int(candidate_id), str(source_id), int(byte_start)),
+        ) is not None
 
     def feature_weight(
         self,
