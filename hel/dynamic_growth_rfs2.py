@@ -1605,6 +1605,17 @@ class HELDynamicGraphState:
             if int(row["surface_id"]) >= 0
         ]
 
+        result["sense_candidate_index"] = [
+            {
+                "surface_domain_id": int(row["surface_domain_id"]),
+                "left_domain_id": int(row["left_domain_id"]),
+                "right_domain_id": int(row["right_domain_id"]),
+                "context_signature": str(row["context_signature"]),
+                "candidate_id": int(row["candidate_id"]),
+            }
+            for row in result.get("sense_candidates", [])
+        ]
+
         contexts = result.get("contexts", [])
         result["paragraph_sentence_index"] = [
             {
