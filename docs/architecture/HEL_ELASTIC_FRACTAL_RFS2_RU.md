@@ -4,7 +4,7 @@
 
 This branch introduces a new generative executor rather than trying to resize the fixed HEL Fractal 0.2 (200M) network. The new model is an additive collection of independently parameterized recursive experts. It starts with one small expert and may append another expert after training and an independent held-out validation gate.
 
-The model is autoregressive: given a variable-length UTF-8 byte context, it predicts the next byte in the 256-value byte alphabet. It does not use a fixed BPE vocabulary. The alphabet is fixed because it represents raw bytes, while the length of an input sequence is not fixed by the architecture.
+The model is autoregressive: given a variable-length UTF-8 byte context, it predicts the next byte in the 256-value byte alphabet. Generation constrains byte sampling to valid UTF-8. It does not use a fixed BPE vocabulary. The alphabet is fixed because it represents raw bytes, while the length of an input sequence is not fixed by the architecture.
 
 "Fractal" here means a finite recursive binary composition rule. Within each expert, one shared low-rank four-relation operator is applied at every node and recursive scale. The relations are ordered left, ordered right, pair interaction, and sum/carry. An unpaired rightmost node is carried to the next level. Experts can have different widths and ranks.
 
@@ -59,7 +59,7 @@ experiments/hel_fractal_01/data
 
 It must contain metadata.json with format HEL-FRACTAL-BYTE-DATA-v1. Each language entry must have train and validation records containing a relative file path, byte count and SHA-256. The trainer verifies each referenced stream and refuses to resume if the dataset metadata or split hashes have changed. Training and validation streams with identical content hashes are rejected.
 
-Sampling is stochastic with replacement. Each update predicts a contiguous teacher-forced sequence of up to 8 next bytes, using the incremental fractal context tree between predictions; the model is therefore trained on more than one target byte per optimizer update. The defaults are base_steps=4,000 and growth_steps=1,500; these are optimizer update counts, not literal epochs or a promise to traverse every byte exactly once. For more corpus exposure, increase these values or continue with resume. The model-size estimate is independent of dataset byte count: a 24 MB source corpus does not force a 24 MB, 200 MB, or multi-gigabyte parameter file.
+Sampling is stochastic with replacement. Each update predicts a contiguous teacher-forced sequence of up to 8 next bytes, using the incremental fractal context tree between predictions; the model is therefore trained on more than one target byte per optimizer update. The default held-out gate evaluates 12 batches at three representative context lengths per language (up to 1,152 target bytes/language per report). The defaults are base_steps=4,000 and growth_steps=1,500; these are optimizer update counts, not literal epochs or a promise to traverse every byte exactly once. For more corpus exposure, increase these values or continue with resume. The model-size estimate is independent of dataset byte count: a 24 MB source corpus does not force a 24 MB, 200 MB, or multi-gigabyte parameter file.
 
 ## HEL and DG05 memory integration
 
