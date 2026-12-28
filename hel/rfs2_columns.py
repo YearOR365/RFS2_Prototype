@@ -424,13 +424,24 @@ class ReadOnlySQLiteMigrator:
                     "SELECT name FROM sqlite_master WHERE type='table'"
                 ).fetchall()
             }
-            missing_source = sorted(set(self.LEGACY_TABLES) - source_tables)
-            missing_embedded = sorted(set(self.LEGACY_TABLES) - embedded_tables)
-            if missing_source or missing_embedded:
+            required_tables = set(self.LEGACY_TABLES)
+            missing_source = sorted(required_tables - source_tables)
+            missing_embedded = sorted(required_tables - embedded_tables)
+            extra_source = sorted(
+                name for name in source_tables
+                if not name.startswith("sqlite_") and name not in required_tables
+            )
+            extra_embedded = sorted(
+                name for name in embedded_tables
+                if not name.startswith("sqlite_") and name not in required_tables
+            )
+            if missing_source or missing_embedded or extra_source or extra_embedded:
                 raise ValueError(
-                    "DG4 checkpoint/source schema is incomplete; "
+                    "DG4 checkpoint/source schema is not the supported DG4 table set; "
                     f"missing in source={missing_source}, "
-                    f"missing in checkpoint={missing_embedded}"
+                    f"missing in checkpoint={missing_embedded}, "
+                    f"extra in source={extra_source}, "
+                    f"extra in checkpoint={extra_embedded}"
                 )
 
             for table in self.LEGACY_TABLES:
