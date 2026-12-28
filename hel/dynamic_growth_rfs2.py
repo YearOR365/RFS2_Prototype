@@ -1658,6 +1658,60 @@ class HELDynamicGraphState:
             "feature_weights": [dict(row) for _, row in sorted(self.feature_weights.items())],
             "training_sources": [dict(row) for _, row in sorted(self.training_sources.items())],
             "graph_meta": [{"key": key, "value": value} for key, value in sorted(meta.items())],
+            "domain_context_index": [
+                {"domain_id": domain_id, "context_id": context_id}
+                for domain_id, context_id in sorted({
+                    (int(row["domain_id"]), int(row["context_id"]))
+                    for row in self.members.values()
+                })
+            ],
+            "surface_context_index": [
+                {"surface_id": surface_id, "context_id": context_id}
+                for surface_id, context_id in sorted({
+                    (int(row["surface_id"]), int(row["context_id"]))
+                    for row in self.members.values()
+                    if int(row["surface_id"]) >= 0
+                })
+            ],
+            "paragraph_sentence_index": [
+                {
+                    "parent_context_id": int(row["parent_context_id"]),
+                    "byte_start": int(row["byte_start"]),
+                    "context_domain_id": int(row["context_domain_id"]),
+                }
+                for row in self.contexts.values()
+                if row["kind"] == "sentence" and int(row["parent_context_id"]) >= 0
+            ],
+            "sense_candidate_index": [
+                {
+                    "surface_domain_id": int(row["surface_domain_id"]),
+                    "left_domain_id": int(row["left_domain_id"]),
+                    "right_domain_id": int(row["right_domain_id"]),
+                    "context_signature": str(row["context_signature"]),
+                    "candidate_id": int(row["candidate_id"]),
+                }
+                for row in self.sense_candidates.values()
+            ],
+            "domain_identity_index": [
+                {
+                    "kind": str(row["kind"]),
+                    "label": str(row["label"]),
+                    "language": str(row.get("language") or ""),
+                    "domain_id": int(row["domain_id"]),
+                }
+                for row in self.domains.values()
+            ],
+            "context_source_index": [
+                {
+                    "source_id": str(row["source_id"]),
+                    "source_sha256": str(row["source_sha256"]),
+                    "kind": str(row["kind"]),
+                    "byte_start": int(row["byte_start"]),
+                    "byte_end": int(row["byte_end"]),
+                    "context_domain_id": int(row["context_domain_id"]),
+                }
+                for row in self.contexts.values()
+            ],
         }
 
     def export_delta_tables(self) -> dict[str, list[dict[str, Any]]]:
