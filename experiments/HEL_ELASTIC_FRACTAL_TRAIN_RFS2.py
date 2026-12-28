@@ -702,6 +702,18 @@ def main() -> None:
         or min_base_improvement >= math.log(256)
     ):
         raise ValueError("min_base_improvement_vs_uniform must be finite and in [0, ln(256))")
+    if (
+        not math.isfinite(min_improvement)
+        or min_improvement < 0
+        or not math.isfinite(max_language_regression)
+        or max_language_regression < 0
+        or not math.isfinite(base_lr)
+        or base_lr <= 0
+        or not math.isfinite(max_grad_norm)
+        or max_grad_norm <= 0
+        or max_failed_growth < 0
+    ):
+        raise ValueError("Growth thresholds, learning rate, gradient norm and failure count are invalid")
 
     growth_attempts_this_run = 0
     failed_growth = 0
