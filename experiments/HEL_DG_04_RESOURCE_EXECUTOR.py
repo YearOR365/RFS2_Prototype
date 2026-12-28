@@ -447,14 +447,13 @@ class WindowsResourceJob:
 
             memory_cap_applied = int(memory_budget_bytes) >= 64 * MiB
             memory_info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
-            memory_info.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
             if memory_cap_applied:
-                memory_info.BasicLimitInformation.LimitFlags |= 0x200  # JOB_MEMORY
+                memory_info.BasicLimitInformation.LimitFlags = 0x200  # JOB_MEMORY
                 memory_info.JobMemoryLimit = int(memory_budget_bytes)
-            if not kernel32.SetInformationJobObject(
-                handle, 9, ctypes.byref(memory_info), ctypes.sizeof(memory_info)
-            ):
-                raise OSError(ctypes.get_last_error(), "Set job memory/close limits failed")
+                if not kernel32.SetInformationJobObject(
+                    handle, 9, ctypes.byref(memory_info), ctypes.sizeof(memory_info)
+                ):
+                    raise OSError(ctypes.get_last_error(), "Set memory job limit failed")
 
             if not kernel32.AssignProcessToJobObject(handle, kernel32.GetCurrentProcess()):
                 raise OSError(
@@ -512,7 +511,7 @@ class WindowsResourceJob:
                     "Refusing to set a Windows job memory limit above the current 75% budget."
                 )
             memory_info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
-            memory_info.BasicLimitInformation.LimitFlags = 0x200 | 0x2000  # JOB_MEMORY | KILL_ON_JOB_CLOSE
+            memory_info.BasicLimitInformation.LimitFlags = 0x200  # JOB_MEMORY
             memory_info.JobMemoryLimit = int(memory_budget_bytes)
             if not kernel32.SetInformationJobObject(
                 ctypes.c_void_p(self._handle), 9,
