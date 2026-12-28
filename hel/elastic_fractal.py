@@ -329,7 +329,7 @@ class HELDynamicFractalModel(nn.Module):
             expert_device = next(expert.parameters()).device
             local_context = (
                 context if expert_device == target_device
-                else context.to(device=expert_device, non_blocking=True)
+                else context.to(device=expert_device, non_blocking=False)
             )
             if candidate_only and index < self.active_count:
                 with torch.no_grad():
