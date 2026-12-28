@@ -34,6 +34,29 @@ _PENDING_ADDITIVE_KEYS = {
         "source_domain_id", "target_domain_id", "edge_type", "role", "ordinal"
     ),
 }
+def _unique_pair_index_rows(
+    rows: Iterable[Mapping[str, Any]],
+    first_field: str,
+    second_field: str,
+) -> list[dict[str, int]]:
+    pairs = sorted(
+        (int(row[first_field]), int(row[second_field]))
+        for row in rows
+    )
+    result: list[dict[str, int]] = []
+    previous: tuple[int, int] | None = None
+    for first_value, second_value in pairs:
+        pair = (first_value, second_value)
+        if pair == previous:
+            continue
+        result.append({
+            first_field: first_value,
+            second_field: second_value,
+        })
+        previous = pair
+    return result
+
+
 _PENDING_ENTITY_KEYS = {
     "domains": ("domain_id",),
     "surface_index": ("language", "normalized"),
@@ -1665,21 +1688,17 @@ class HELDynamicGraphState:
             "feature_weights": [dict(row) for _, row in sorted(self.feature_weights.items())],
             "training_sources": [dict(row) for _, row in sorted(self.training_sources.items())],
             "graph_meta": [{"key": key, "value": value} for key, value in sorted(meta.items())],
-            "domain_context_index": [
-                {"domain_id": domain_id, "context_id": context_id}
-                for domain_id, context_id in sorted({
-                    (int(row["domain_id"]), int(row["context_id"]))
-                    for row in self.members.values()
-                })
-            ],
-            "surface_context_index": [
-                {"surface_id": surface_id, "context_id": context_id}
-                for surface_id, context_id in sorted({
-                    (int(row["surface_id"]), int(row["context_id"]))
-                    for row in self.members.values()
+            "domain_context_index": _unique_pair_index_rows(
+                self.members.values(), "domain_id", "context_id"
+            ),
+            "surface_context_index": _unique_pair_index_rows(
+                (
+                    row for row in self.members.values()
                     if int(row["surface_id"]) >= 0
-                })
-            ],
+                ),
+                "surface_id",
+                "context_id",
+            ),
             "paragraph_sentence_index": [
                 {
                     "parent_context_id": int(row["parent_context_id"]),
@@ -1725,21 +1744,17 @@ class HELDynamicGraphState:
         result = {key: value for key, value in self.pending.items() if value}
 
         members = result.get("members", [])
-        result["domain_context_index"] = [
-            {"domain_id": domain_id, "context_id": context_id}
-            for domain_id, context_id in sorted({
-                (int(row["domain_id"]), int(row["context_id"]))
-                for row in members
-            })
-        ]
-        result["surface_context_index"] = [
-            {"surface_id": surface_id, "context_id": context_id}
-            for surface_id, context_id in sorted({
-                (int(row["surface_id"]), int(row["context_id"]))
-                for row in members
+        result["domain_context_index"] = _unique_pair_index_rows(
+            members, "domain_id", "context_id"
+        )
+        result["surface_context_index"] = _unique_pair_index_rows(
+            (
+                row for row in members
                 if int(row["surface_id"]) >= 0
-            })
-        ]
+            ),
+            "surface_id",
+            "context_id",
+        )
 
         result["sense_candidate_index"] = [
             {
