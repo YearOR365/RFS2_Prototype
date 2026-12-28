@@ -211,6 +211,7 @@ class RFS2HelStore:
         metadata: Mapping[str, Any] | None = None,
         executor_id: str = "hel.rfs2.native-store",
         inherit_existing: bool = True,
+        inherit_tensor_heads: bool = False,
     ) -> dict[str, Any]:
         """Commit changed tensors as a new immutable RFS2 revision.
 
@@ -250,7 +251,7 @@ class RFS2HelStore:
             inherited_heads = inherited_metadata.get("tensor_heads")
             if not isinstance(inherited_heads, dict):
                 raise ValueError("Parent FamilyGraph has no valid tensor_heads index")
-            tensor_heads = dict(inherited_heads) if inherit_existing else {}
+            tensor_heads = dict(inherited_heads) if inherit_tensor_heads else {}
             graph = FamilyGraph(
                 family_id=self.family_id,
                 revision=revision,
@@ -259,7 +260,7 @@ class RFS2HelStore:
             )
             # Normal revisions inherit current tensor heads. A compaction
             # revision retains lineage but starts a fresh logical head index.
-            if inherit_existing:
+            if inherit_tensor_heads:
                 for logical_name, node_id in tensor_heads.items():
                     parent_node = parent_graph.nodes.get(node_id)
                     if parent_node is None or parent_node.node_type != "tensor_ref":
@@ -269,7 +270,9 @@ class RFS2HelStore:
                     graph.nodes[node_id] = copy.deepcopy(parent_node)
 
         supplied_metadata = {} if metadata is None else dict(metadata)
-        reserved = {"tensor_heads", "store_schema_version", "inherit_existing"}
+        reserved = {
+            "tensor_heads", "store_schema_version", "inherit_existing",
+        }
         if reserved.intersection(supplied_metadata):
             raise ValueError(
                 "metadata cannot override reserved FamilyGraph keys: "
@@ -452,25 +455,65 @@ class RFS2HelStore:
             pending_path.unlink(missing_ok=True)
             raise
 
+    def _resolve_tensor_head(
+        self,
+        logical_name: str,
+        revision: str,
+    ) -> tuple[FamilyGraph, GraphNode, str]:
+        """Resolve a logical tensor through sparse per-revision FamilyGraphs."""
+        current: str | None = revision
+        visited: set[str] = set()
+        while current is not None:
+            if current in visited:
+                raise ValueError(f"Cycle detected while resolving tensor {logical_name!r}")
+            visited.add(current)
+            graph = self.load_family_graph(current)
+            heads = graph.metadata.get("tensor_heads")
+            if not isinstance(heads, dict):
+                raise ValueError(f"Revision {current!r} has no tensor-head map")
+            node_id = heads.get(logical_name)
+            if node_id is not None:
+                node = graph.nodes.get(str(node_id))
+                if node is None or node.node_type != "tensor_ref":
+                    raise ValueError(
+                        f"Revision {current!r} has an invalid tensor head for {logical_name!r}"
+                    )
+                return graph, node, current
+            if not bool(graph.metadata.get("inherit_existing", True)):
+                break
+            current = graph.parent_revision
+        raise KeyError(
+            f"Tensor {logical_name!r} is not present in revision lineage {revision!r}"
+        )
+
     def list_tensors(self, revision: str) -> list[dict[str, Any]]:
-        """List the logical tensor heads visible from one revision."""
-        graph = self.load_family_graph(revision)
-        heads = graph.metadata["tensor_heads"]
+        """List the visible logical tensor set by replaying sparse revision heads."""
+        visible: dict[str, tuple[FamilyGraph, GraphNode, str]] = {}
+        for owner_revision in self.revision_chain(revision):
+            graph = self.load_family_graph(owner_revision)
+            heads = graph.metadata.get("tensor_heads")
+            if not isinstance(heads, dict):
+                raise ValueError(f"Revision {owner_revision!r} has no tensor-head map")
+            for logical_name, node_id in heads.items():
+                node = graph.nodes.get(str(node_id))
+                if node is None or node.node_type != "tensor_ref":
+                    raise ValueError(
+                        f"Revision {owner_revision!r} has an invalid tensor head"
+                    )
+                visible[str(logical_name)] = (graph, node, owner_revision)
+
         result: list[dict[str, Any]] = []
-        for logical_name in sorted(heads):
-            node = graph.nodes[heads[logical_name]]
-            result.append(
-                {
-                    "name": logical_name,
-                    "node_id": node.node_id,
-                    "uri": node.spec["uri"],
-                    "key": node.spec["key"],
-                    "version": node.spec["version"],
-                    "dtype": node.spec["dtype"],
-                    "shape": list(node.spec["shape"]),
-                    "sha256": node.spec.get("sha256"),
-                }
-            )
+        for logical_name, (graph, node, owner_revision) in sorted(visible.items()):
+            result.append({
+                "name": logical_name,
+                "node_id": node.node_id,
+                "owner_revision": owner_revision,
+                "uri": str(node.spec["uri"]),
+                "key": str(node.spec["key"]),
+                "dtype": str(node.spec["dtype"]),
+                "shape": list(node.spec["shape"]),
+                "sha256": node.spec.get("sha256"),
+            })
         return result
 
     def iter_tensor_chunks(
@@ -480,14 +523,9 @@ class RFS2HelStore:
         revision: str,
     ) -> Iterator[bytes]:
         """Stream a logical tensor from the immutable archive owning its head."""
-        graph = self.load_family_graph(revision)
-        try:
-            node_id = graph.metadata["tensor_heads"][logical_name]
-            node: GraphNode = graph.nodes[node_id]
-        except KeyError as exc:
-            raise KeyError(
-                f"Tensor {logical_name!r} is not present in revision {revision!r}"
-            ) from exc
+        graph, node, _owner_revision = self._resolve_tensor_head(
+            logical_name, revision
+        )
         if str(node.spec["uri"]) != self._archive_name(str(node.spec["version"])):
             raise ValueError("FamilyGraph tensor URI does not match its owning revision")
         archive_path = self._resolve_archive_uri(str(node.spec["uri"]))
@@ -516,14 +554,9 @@ class RFS2HelStore:
 
     def read_tensor(self, logical_name: str, *, revision: str) -> bytes:
         """Read a complete logical tensor; use iter_tensor_chunks for large tensors."""
-        graph = self.load_family_graph(revision)
-        try:
-            node_id = graph.metadata["tensor_heads"][logical_name]
-            node: GraphNode = graph.nodes[node_id]
-        except KeyError as exc:
-            raise KeyError(
-                f"Tensor {logical_name!r} is not present in revision {revision!r}"
-            ) from exc
+        graph, node, _owner_revision = self._resolve_tensor_head(
+            logical_name, revision
+        )
         if str(node.spec["uri"]) != self._archive_name(str(node.spec["version"])):
             raise ValueError("FamilyGraph tensor URI does not match its owning revision")
         archive_path = self._resolve_archive_uri(str(node.spec["uri"]))
@@ -547,7 +580,8 @@ class RFS2HelStore:
         visible = self.list_tensors(revision)
         verified_archives = {path.resolve()}
         for item in visible:
-            node = graph.nodes[item["node_id"]]
+            owner_graph = self.load_family_graph(str(item["owner_revision"]))
+            node = owner_graph.nodes[item["node_id"]]
             if item["uri"] != self._archive_name(str(node.spec["version"])):
                 raise ValueError(
                     f"Tensor URI does not match owning revision: {item['name']!r}"
