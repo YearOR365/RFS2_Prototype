@@ -861,6 +861,16 @@ class _RFS2DeltaSegment:
             str(name): int(descriptor["row_count"])
             for name, descriptor in metadata["tables"].items()
         }
+        self.table_bounds = {
+            str(name): (
+                tuple(descriptor.get("sort_fields", ())),
+                tuple(descriptor.get("sort_min", ())),
+                tuple(descriptor.get("sort_max", ())),
+            )
+            for name, descriptor in metadata["tables"].items()
+            if descriptor.get("sort_min") is not None
+            and descriptor.get("sort_max") is not None
+        }
         self.tables = _LazyTableMap(
             self.reader,
             cache,
@@ -1154,17 +1164,60 @@ class RFS2GraphView:
                 self._edge_cache_limit,
             )
 
-    def _segment_tables(self, table_name: str):
-        # Segments are stored oldest-to-newest. Merge callers can let newer
-        # records overwrite old ones; exact lookups reverse this sequence.
+    @staticmethod
+    def _segment_may_contain(
+        segment: _RFS2DeltaSegment,
+        table_name: str,
+        columns: Sequence[str] | None,
+        key: Sequence[Any] | None,
+    ) -> bool:
+        if columns is None or key is None:
+            return True
+        bounds = segment.table_bounds.get(str(table_name))
+        if bounds is None:
+            return True
+        sort_fields, minimum, maximum = bounds
+        query_columns = tuple(str(field) for field in columns)
+        query_key = tuple(key)
+        if (
+            not query_columns
+            or len(query_columns) != len(query_key)
+            or query_columns != sort_fields[:len(query_columns)]
+        ):
+            return True
+        lower = minimum[:len(query_key)]
+        upper = maximum[:len(query_key)]
+        try:
+            return lower <= query_key <= upper
+        except TypeError:
+            # Unknown or mixed legacy values are never used to prune a segment.
+            return True
+
+    def _segment_tables(
+        self,
+        table_name: str,
+        columns: Sequence[str] | None = None,
+        key: Sequence[Any] | None = None,
+    ):
+        # Segments are stored oldest-to-newest. Range metadata lets lookups
+        # skip immutable revisions that cannot contain the requested key.
         for segment in self.segments:
+            if not self._segment_may_contain(segment, table_name, columns, key):
+                continue
             table = segment.tables.get(table_name)
             if table is not None:
                 yield table
 
-    def _segment_tables_reverse(self, table_name: str):
-        # Exact lookups visit the newest immutable revision first.
+    def _segment_tables_reverse(
+        self,
+        table_name: str,
+        columns: Sequence[str] | None = None,
+        key: Sequence[Any] | None = None,
+    ):
+        # Exact lookups visit newest revisions first and prune by sorted ranges.
         for segment in reversed(self.segments):
+            if not self._segment_may_contain(segment, table_name, columns, key):
+                continue
             table = segment.tables.get(table_name)
             if table is not None:
                 yield table
