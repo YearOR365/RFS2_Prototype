@@ -277,8 +277,8 @@ class HELDynamicFractalModel(nn.Module):
     def discard_candidate(self) -> None:
         if self.candidate is None:
             raise RuntimeError("There is no isolated candidate branch to discard")
-        self.experts.pop()
-        self.expert_language_scopes.pop()
+        del self.experts[-1]
+        del self.expert_language_scopes[-1]
 
     def expert_indices_for_language(
         self,
