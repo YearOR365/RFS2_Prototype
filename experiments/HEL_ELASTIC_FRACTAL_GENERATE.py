@@ -210,6 +210,7 @@ def main() -> None:
     utf8_remaining = 0
     utf8_minimum = 0x80
     utf8_maximum = 0xBF
+    utf8_pending_start: int | None = None
     with torch.inference_mode():
         initial_context = (
             bytes(output[-args.context_budget_bytes:])
@@ -253,6 +254,7 @@ def main() -> None:
                 ).item())
             output.append(next_byte)
             generated.append(next_byte)
+            previous_remaining = utf8_remaining
             (
                 utf8_remaining,
                 utf8_minimum,
@@ -260,6 +262,10 @@ def main() -> None:
             ) = advance_utf8_state(
                 next_byte, utf8_remaining, utf8_minimum, utf8_maximum
             )
+            if previous_remaining == 0 and utf8_remaining > 0:
+                utf8_pending_start = len(generated) - 1
+            elif utf8_remaining == 0:
+                utf8_pending_start = None
 
             if args.context_budget_bytes and len(output) > args.context_budget_bytes:
                 # A rolling window changes the left boundary. Rebuild only in
@@ -273,7 +279,10 @@ def main() -> None:
                 for state in stream_states:
                     state.append(next_byte)
 
-    text = bytes(generated).decode("utf-8", errors="replace")
+    if utf8_pending_start is not None:
+        del generated[utf8_pending_start:]
+        del output[len(raw_prompt) + utf8_pending_start:]
+    text = bytes(generated).decode("utf-8", errors="strict")
     if args.save_text is not None:
         args.save_text.parent.mkdir(parents=True, exist_ok=True)
         args.save_text.write_text(text, encoding="utf-8")
