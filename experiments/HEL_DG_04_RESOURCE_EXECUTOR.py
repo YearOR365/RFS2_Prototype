@@ -45,6 +45,7 @@ class ResourcePlan:
     commit_total_bytes: int
     commit_available_bytes: int
     commit_budget_bytes: int
+    process_private_commit_bytes: int
     job_memory_cap_bytes: int
     ram_estimated_per_worker_bytes: int
     sqlite_worker_cache_mib: int
@@ -275,6 +276,50 @@ def committed_memory() -> tuple[int, int]:
 
     total, available = physical_memory()
     return total, available
+
+
+class _PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+    _fields_ = [
+        ("cb", ctypes.c_uint32),
+        ("PageFaultCount", ctypes.c_uint32),
+        ("PeakWorkingSetSize", ctypes.c_size_t),
+        ("WorkingSetSize", ctypes.c_size_t),
+        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+        ("PagefileUsage", ctypes.c_size_t),
+        ("PeakPagefileUsage", ctypes.c_size_t),
+        ("PrivateUsage", ctypes.c_size_t),
+    ]
+
+
+def current_process_private_commit() -> int:
+    """Return the trainer process's existing private commit for Job Object baseline."""
+    if os.name != "nt":
+        return 0
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        psapi.GetProcessMemoryInfo.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(_PROCESS_MEMORY_COUNTERS_EX),
+            ctypes.c_uint32,
+        ]
+        psapi.GetProcessMemoryInfo.restype = ctypes.c_int
+        counters = _PROCESS_MEMORY_COUNTERS_EX()
+        counters.cb = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS_EX)
+        ok = psapi.GetProcessMemoryInfo(
+            kernel32.GetCurrentProcess(),
+            ctypes.byref(counters),
+            counters.cb,
+        )
+        if ok:
+            return int(counters.PrivateUsage)
+    except Exception:
+        return 0
+    return 0
 
 
 def gpu_memory() -> tuple[bool, int | None, str, int, int, str | None]:
@@ -540,11 +585,15 @@ class ResourcePlanner:
         ram_budget = int(ram_available * self.memory_fraction)
         commit_total, commit_available = committed_memory()
         commit_budget = int(commit_available * self.memory_fraction)
-        job_memory_cap = min(ram_budget, commit_budget)
-        if os.name == "nt" and documents and job_memory_cap < 64 * MiB:
+        process_private_commit = current_process_private_commit()
+        # JobMemoryLimit is an absolute job-wide commit ceiling, so include
+        # the Python coordinator's already-committed private memory plus the
+        # additional free-commit budget admitted for this training job.
+        job_memory_cap = process_private_commit + commit_budget
+        if os.name == "nt" and documents and commit_budget < 64 * MiB:
             raise MemoryError(
-                "Less than 64 MiB of the 75% physical/commit budget is available; "
-                "refusing to start a Windows Job Object with a larger memory cap."
+                "Less than 64 MiB of the 75% free-commit budget is available; "
+                "refusing to start another Windows worker batch."
             )
         try:
             base_bytes = Path(base_database).stat().st_size
@@ -632,6 +681,7 @@ class ResourcePlanner:
             commit_total_bytes=commit_total,
             commit_available_bytes=commit_available,
             commit_budget_bytes=commit_budget,
+            process_private_commit_bytes=process_private_commit,
             job_memory_cap_bytes=job_memory_cap,
             ram_estimated_per_worker_bytes=per_worker,
             sqlite_worker_cache_mib=cache_per_worker,
@@ -739,12 +789,13 @@ class ResourcePlanner:
         plan.commit_total_bytes = commit_total
         plan.commit_available_bytes = commit_available
         plan.commit_budget_bytes = int(commit_available * self.memory_fraction)
-        plan.job_memory_cap_bytes = min(
-            plan.ram_budget_bytes, plan.commit_budget_bytes
+        plan.process_private_commit_bytes = current_process_private_commit()
+        plan.job_memory_cap_bytes = (
+            plan.process_private_commit_bytes + plan.commit_budget_bytes
         )
-        if os.name == "nt" and plan.job_memory_cap_bytes < 64 * MiB:
+        if os.name == "nt" and plan.commit_budget_bytes < 64 * MiB:
             raise MemoryError(
-                "Less than 64 MiB of the current 75% physical/commit budget is available."
+                "Less than 64 MiB of the current 75% free-commit budget is available."
             )
         self.job.update_limits(plan.cpu_rate_percent, plan.job_memory_cap_bytes)
         plan.enforcement = self.job.status
