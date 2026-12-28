@@ -955,6 +955,11 @@ def main() -> None:
             growth_attempts_this_run += 1
             if not accepted:
                 failed_growth += 1
+        elif resumed_stage == "train_base" and not accepted:
+            raise RuntimeError(
+                "Resumed initial expert failed the held-out quality gate; "
+                "no generator was published. Adjust the training schedule or data, then resume."
+            )
 
     # Train the first generator from scratch when no published expert exists.
     if model.active_count == 0:
