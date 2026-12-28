@@ -114,6 +114,55 @@ class HELDynamicGraphState:
         self.next_candidate_id = 1
         self.active_epoch = 0
         self.pending: dict[str, list[dict[str, Any]]] = {}
+        self.legacy_view: Any | None = None
+
+    def attach_legacy_view(self, view: Any) -> None:
+        """Attach an immutable RFS2 legacy base without materializing its rows."""
+        if self.legacy_view is not None:
+            self.legacy_view.close()
+        self.legacy_view = view
+        self.next_domain_id = max(self.next_domain_id, int(view.max_domain_id) + 1)
+        self.next_candidate_id = max(
+            self.next_candidate_id, int(view.max_candidate_id) + 1
+        )
+        self.active_epoch = max(
+            self.active_epoch, int(view.progress.get("epoch", 0) or 0)
+        )
+
+    def close(self) -> None:
+        if self.legacy_view is not None:
+            self.legacy_view.close()
+            self.legacy_view = None
+
+    def _domain_row(self, domain_id: int) -> dict[str, Any] | None:
+        row = self.domains.get(int(domain_id))
+        if row is not None:
+            return row
+        if self.legacy_view is not None:
+            return self.legacy_view.domain(int(domain_id))
+        return None
+
+    def _surface_domain(self, language: str, normalized: str) -> int | None:
+        domain_id = self.surface_index.get((language, normalized))
+        if domain_id is not None:
+            return int(domain_id)
+        if self.legacy_view is not None:
+            return self.legacy_view.surface_domain(language, normalized)
+        return None
+
+    def _senses_for_surface(self, surface_id: int) -> list[dict[str, Any]]:
+        senses: dict[int, dict[str, Any]] = {}
+        if self.legacy_view is not None:
+            for row in self.legacy_view.senses_for_surface(surface_id):
+                senses[int(row["sense_id"])] = dict(row)
+        for sense_id in self.senses_by_surface.get(int(surface_id), []):
+            row = self.senses.get(sense_id)
+            if row is not None:
+                senses[int(sense_id)] = row
+        return sorted(
+            senses.values(),
+            key=lambda row: (int(row["ordinal"]), int(row["sense_id"])),
+        )
 
     def _emit(self, table: str, row: Mapping[str, Any]) -> None:
         self.pending.setdefault(table, []).append(dict(row))
@@ -154,7 +203,16 @@ class HELDynamicGraphState:
             return
         domain = self.domains.get(domain_id)
         if domain is None:
-            raise KeyError(f"Unknown HEL domain {domain_id}")
+            if self.legacy_view is None:
+                raise KeyError(f"Unknown HEL domain {domain_id}")
+            domain = self.legacy_view.domain(domain_id)
+            if domain is None:
+                raise KeyError(f"Unknown HEL domain {domain_id}")
+            domain = dict(domain)
+            self.domains[domain_id] = domain
+            domain["support_count"] = int(domain["support_count"]) + amount
+            self._emit("domains", domain)
+            return
         domain["support_count"] = int(domain["support_count"]) + amount
         self._emit("domain_support_deltas", {
             "domain_id": domain_id,
@@ -166,6 +224,10 @@ class HELDynamicGraphState:
         existing = self.surface_index.get(key)
         if existing is not None:
             return existing
+        if self.legacy_view is not None:
+            existing = self.legacy_view.surface_domain(language, normalized)
+            if existing is not None:
+                return int(existing)
         domain_id = self._new_domain(
             "surface",
             normalized,
@@ -186,6 +248,10 @@ class HELDynamicGraphState:
         existing = self.domain_lookup.get(key)
         if existing is not None:
             return existing
+        if self.legacy_view is not None:
+            existing = self.legacy_view.boundary_domain(language, role)
+            if existing is not None:
+                return int(existing)
         return self._new_domain("boundary", role, language, epoch=epoch)
 
     def _create_context(
@@ -274,6 +340,12 @@ class HELDynamicGraphState:
             str(role), int(ordinal),
         )
         row = self.edges.get(key)
+        if row is None and self.legacy_view is not None:
+            base_edge = self.legacy_view.edge(*key)
+            if base_edge is not None:
+                row = dict(base_edge)
+                self.edges[key] = row
+                self.edges_by_source.setdefault(key[0], set()).add(key)
         if row is None:
             row = {
                 "source_domain_id": key[0],
@@ -306,13 +378,27 @@ class HELDynamicGraphState:
         exp_value = math.exp(max(value, -40.0))
         return exp_value / (1.0 + exp_value)
 
+    def _feature_weight_row(
+        self,
+        domain_id: int,
+        role: str,
+        feature_id: int,
+    ) -> dict[str, Any] | None:
+        key = (int(domain_id), str(role), int(feature_id))
+        row = self.feature_weights.get(key)
+        if row is not None:
+            return row
+        if self.legacy_view is not None:
+            return self.legacy_view.feature_weight(*key)
+        return None
+
     def _feature_weight(
         self,
         domain_id: int,
         role: str,
         feature_id: int,
     ) -> float | None:
-        row = self.feature_weights.get((domain_id, role, feature_id))
+        row = self._feature_weight_row(domain_id, role, feature_id)
         return None if row is None else float(row["weight"])
 
     def _sense_fit(
@@ -391,7 +477,7 @@ class HELDynamicGraphState:
         rate_scale: float = 1.0,
     ) -> None:
         key = (domain_id, role, feature_id)
-        old = self.feature_weights.get(key)
+        old = self._feature_weight_row(domain_id, role, feature_id)
         weight = 0.0 if old is None else float(old["weight"])
         positive = 0 if old is None else int(old["positive_count"])
         negative = 0 if old is None else int(old["negative_count"])
@@ -462,10 +548,12 @@ class HELDynamicGraphState:
         if candidate is None:
             raise KeyError(f"Unknown sense candidate {candidate_id}")
         surface_id = int(candidate["surface_domain_id"])
-        surface = self.domains[surface_id]
-        existing = self.senses_by_surface.get(surface_id, [])
+        surface = self._domain_row(surface_id)
+        if surface is None:
+            raise KeyError(f"Missing surface domain {surface_id}")
+        existing = self._senses_for_surface(surface_id)
         ordinal = 1 + max(
-            (int(self.senses[item]["ordinal"]) for item in existing),
+            (int(row["ordinal"]) for row in existing),
             default=0,
         )
         sense_id = self._new_domain(
@@ -495,12 +583,23 @@ class HELDynamicGraphState:
             if feature_id >= 0:
                 self._put_feature(sense_id, role, feature_id, 0.25, 1, 0)
 
-        for occurrence in list(self.sense_occurrences.values()):
-            if int(occurrence["candidate_id"]) != candidate_id:
-                continue
+        occurrences = [
+            row for row in self.sense_occurrences.values()
+            if int(row["candidate_id"]) == candidate_id
+        ]
+        if self.legacy_view is not None:
+            occurrences.extend(
+                self.legacy_view.sense_occurrences(candidate_id)
+            )
+        for occurrence in occurrences:
             context_id = int(occurrence["context_id"])
             position = int(occurrence["position"])
             existing_member = self.members.get((context_id, position, "base_unit"))
+            if existing_member is None and self.legacy_view is not None:
+                existing_member = self.legacy_view.tables["context_members"].find_exact(
+                    ("context_id", "position", "role"),
+                    (context_id, position, "base_unit"),
+                )
             if existing_member is not None:
                 self._add_member(
                     context_id,
@@ -536,6 +635,15 @@ class HELDynamicGraphState:
         )
         key = (surface_id, left_id, right_id, signature)
         candidate_id = self.sense_candidate_index.get(key)
+        if candidate_id is None and self.legacy_view is not None:
+            base_candidate = self.legacy_view.sense_candidate_by_key(*key)
+            if base_candidate is not None:
+                candidate_id = int(base_candidate["candidate_id"])
+                self.sense_candidates[candidate_id] = dict(base_candidate)
+                self.sense_candidate_index[key] = candidate_id
+                self.sense_candidate_sources[candidate_id] = (
+                    self.legacy_view.sense_candidate_sources(candidate_id)
+                )
         if candidate_id is None:
             candidate_id = self.next_candidate_id
             self.next_candidate_id += 1
@@ -560,7 +668,11 @@ class HELDynamicGraphState:
             return None if sense_id < 0 else sense_id
 
         occurrence_key = (candidate_id, source_id, int(byte_start))
-        if occurrence_key not in self.sense_occurrences:
+        base_occurrence_exists = (
+            self.legacy_view is not None
+            and self.legacy_view.sense_occurrence(*occurrence_key) is not None
+        )
+        if occurrence_key not in self.sense_occurrences and not base_occurrence_exists:
             occurrence = {
                 "candidate_id": candidate_id,
                 "source_id": source_id,
@@ -595,9 +707,9 @@ class HELDynamicGraphState:
         epoch: int,
     ) -> tuple[int, int, float]:
         senses = [
-            sense_id
-            for sense_id in self.senses_by_surface.get(surface_id, [])
-            if self.senses[sense_id]["status"] == "active"
+            int(row["sense_id"])
+            for row in self._senses_for_surface(surface_id)
+            if row["status"] == "active"
         ]
         if not senses:
             promoted = self._record_sense_candidate(
