@@ -95,7 +95,9 @@ def main() -> None:
         )
     )
     parser.add_argument("--queue", type=Path, required=True,
-                        help="Train-only JSONL document queue: source_id/language/text/source_sha256")
+                        help="Verified HEL DG03/DG04 training_queue.jsonl")
+    parser.add_argument("--queue-meta", type=Path,
+                        help="Optional training_queue.meta.json from DG03/DG04")
     parser.add_argument("--output-dir", type=Path, required=True,
                         help="Directory holding immutable HEL .rfs2 revision archives")
     parser.add_argument("--family-id", type=str, default="hel.dynamic-growth")
@@ -136,6 +138,25 @@ def main() -> None:
     if total_documents <= 0:
         raise ValueError("The training queue is empty")
 
+    queue_meta_path = (
+        args.queue_meta.expanduser().resolve(strict=True)
+        if args.queue_meta is not None
+        else queue_path.with_name("training_queue.meta.json")
+    )
+    queue_metadata: dict[str, Any] = {}
+    if queue_meta_path.is_file():
+        queue_metadata = json.loads(queue_meta_path.read_text(encoding="utf-8"))
+        if queue_metadata.get("queue_sha256") != queue_sha256:
+            raise ValueError(
+                "The document queue SHA-256 does not match training_queue.meta.json"
+            )
+        if int(queue_metadata.get("document_count", -1)) != total_documents:
+            raise ValueError(
+                "The queue document count does not match training_queue.meta.json"
+            )
+        if queue_metadata.get("format") != "HEL_DG03_DOCUMENT_QUEUE":
+            raise ValueError("Unsupported training queue metadata format")
+
     repository = RFS2GraphRepository(str(output_dir), args.family_id)
     if args.resume_revision:
         state = repository.load_state(
@@ -150,6 +171,19 @@ def main() -> None:
                 "Resume queue SHA-256 differs from the RFS2 checkpoint. "
                 "Refusing to apply the next document cursor to another queue."
             )
+        saved_manifest_sha = saved_progress.get("dataset_manifest_sha256")
+        queue_manifest_sha = queue_metadata.get("dataset_manifest_sha256")
+        if saved_manifest_sha:
+            if not queue_manifest_sha:
+                raise ValueError(
+                    "The migrated checkpoint records a dataset manifest SHA-256, "
+                    "but the queue metadata file is missing. Supply --queue-meta."
+                )
+            if saved_manifest_sha != queue_manifest_sha:
+                raise ValueError(
+                    "Training queue belongs to a different dataset manifest than "
+                    "the migrated DG4 checkpoint."
+                )
         saved_epoch = int(saved_progress.get("epoch", state.active_epoch or 0))
         if bool(saved_progress.get("epoch_complete", False)):
             start_epoch = saved_epoch + 1
@@ -275,6 +309,12 @@ def main() -> None:
                     "next_batch_index": next_batch_index + 1,
                     "total_documents": total_documents,
                     "queue_sha256": queue_sha256,
+                    "dataset_manifest_sha256": (
+                        queue_metadata.get("dataset_manifest_sha256")
+                        or saved_progress.get("dataset_manifest_sha256")
+                        if args.resume_revision else
+                        queue_metadata.get("dataset_manifest_sha256")
+                    ),
                     "last_batch_documents": totals["documents"],
                     "last_batch_sentences": totals["sentences"],
                     "last_batch_surface_occurrences": totals["surface_occurrences"],
@@ -338,6 +378,10 @@ def main() -> None:
                 "next_batch_index": next_batch_index,
                 "total_documents": total_documents,
                 "queue_sha256": queue_sha256,
+                "dataset_manifest_sha256": (
+                    queue_metadata.get("dataset_manifest_sha256")
+                    or state.progress.get("dataset_manifest_sha256")
+                ),
             }
             result = state.commit_delta(
                 repository,
