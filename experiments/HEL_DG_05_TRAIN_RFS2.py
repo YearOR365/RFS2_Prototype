@@ -101,7 +101,11 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, required=True,
                         help="Directory holding immutable HEL .rfs2 revision archives")
     parser.add_argument("--family-id", type=str, default="hel.dynamic-growth")
-    parser.add_argument("--resume-revision", type=str)
+    parser.add_argument(
+        "--resume-revision",
+        type=str,
+        help="RFS2 graph revision to continue; use 'latest' for the sole current leaf",
+    )
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--batch-documents", type=int, default=4)
     parser.add_argument("--workers", type=int, default=1)
