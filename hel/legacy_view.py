@@ -248,7 +248,7 @@ class _LegacyColumn:
 class _LegacyTable:
     def __init__(
         self,
-        reader: RFS2Reader,
+        reader: _ReaderHandle,
         cache: _ChunkCache,
         *,
         name: str,
