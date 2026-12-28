@@ -30,6 +30,35 @@ GiB = 1024 * MiB
 MAX_WORKERS = 64
 
 
+def terminate_process_pool(
+    executor: ProcessPoolExecutor,
+    *,
+    timeout_seconds: float = 10.0,
+) -> None:
+    """Stop remaining workers promptly on interruption or worker failure.
+
+    Python 3.11 has no public terminate_workers() API. Capture the executor's
+    owned process handles before shutdown and terminate only those children.
+    The canonical SQLite graph is owned by the parent and is not touched here.
+    """
+    processes = list((getattr(executor, "_processes", None) or {}).values())
+    for process in processes:
+        try:
+            if process.is_alive():
+                process.terminate()
+        except (OSError, ValueError):
+            pass
+    for process in processes:
+        try:
+            process.join(timeout=max(0.1, float(timeout_seconds)))
+            if process.is_alive() and hasattr(process, "kill"):
+                process.kill()
+                process.join(timeout=2.0)
+        except (OSError, ValueError):
+            pass
+    executor.shutdown(wait=True, cancel_futures=True)
+
+
 @dataclass
 class ResourcePlan:
     cpu_logical_allowed: int
@@ -1341,10 +1370,11 @@ def seed_worker_pool(
     log: Callable[[str], None],
 ) -> None:
     futures = {}
-    with ProcessPoolExecutor(
+    executor = ProcessPoolExecutor(
         max_workers=min(workers, len(worker_databases)),
         mp_context=get_context("spawn"),
-    ) as executor:
+    )
+    try:
         for index, worker_database in enumerate(worker_databases):
             future = executor.submit(
                 _seed_worker_entry,
@@ -1362,3 +1392,8 @@ def seed_worker_pool(
                 f"worker_seed_ready id={index} bytes={int(size)} "
                 f"elapsed={float(elapsed):.2f}s shared_feature_weights=True"
             )
+    except BaseException:
+        terminate_process_pool(executor)
+        raise
+    else:
+        executor.shutdown(wait=True)
