@@ -96,7 +96,7 @@ def choose_batch_size(requested: int, device: torch.device, sequence_bytes: int)
             384 * 1024 * 1024,
             int((2 * sequence_bytes) ** 2 * 5 * 4 * 3),
         )
-        return max(1, min(4, budget // per_example))
+        return max(1, min(2, budget // per_example))
     ram = available_ram_bytes()
     if ram <= 0:
         return 1
@@ -133,7 +133,7 @@ def make_batch(
         # Half the windows include as much instruction prefix as possible;
         # the other half also cover later portions of long answers.
         if int(torch.randint(0, 2, (1,), generator=generator)) == 0:
-            prompt_high = min(high, answer_start)
+            prompt_high = min(high, answer_start - 1)
             if prompt_high >= low:
                 high = prompt_high
         start = int(torch.randint(low, high + 1, (1,), generator=generator))
