@@ -84,18 +84,26 @@ def choose_device(requested: str) -> torch.device:
     return torch.device("cpu")
 
 
-def choose_batch_size(requested: int, device: torch.device, sequence_bytes: int) -> int:
+def choose_batch_size(
+    requested: int,
+    device: torch.device,
+    sequence_bytes: int,
+    *,
+    heads: int,
+    estimated_layers: int,
+) -> int:
     if requested > 0:
         return requested
     if device.type == "cuda":
         free_bytes, _total_bytes = torch.cuda.mem_get_info(device)
-        # Conservative admission on 4-GB cards: the model attends over the
-        # input bytes plus the recursive fractal summary events.
-        budget = max(1, int(free_bytes * 0.48))
-        per_example = max(
-            384 * 1024 * 1024,
-            int((2 * sequence_bytes) ** 2 * 5 * 4 * 3),
+        budget = max(1, int(free_bytes * 0.40))
+        events = 2 * sequence_bytes
+        # The attention query dimension is chunked to 128; memory estimate
+        # therefore scales linearly with context for the attention workspace.
+        attention_workspace = (
+            128 * events * heads * 4 * max(1, estimated_layers) * 3
         )
+        per_example = max(384 * 1024 * 1024, int(attention_workspace))
         return max(1, min(2, budget // per_example))
     ram = available_ram_bytes()
     if ram <= 0:
@@ -403,10 +411,17 @@ def main() -> None:
     device = choose_device(args.device)
     amp = device.type == "cuda" and bool(train_cfg.get("amp", True)) and not args.no_amp
     sequence_bytes = int(args.sequence_bytes or train_cfg.get("sequence_bytes", 256))
+    estimated_layers = int(model_cfg.get("base_layers", 4)) + int(
+        args.growth_rounds
+        if args.growth_rounds is not None
+        else train_cfg.get("growth_rounds", 2)
+    )
     batch_size = choose_batch_size(
         args.batch_size or int(train_cfg.get("batch_size", 0)),
         device,
         sequence_bytes,
+        heads=int(model_cfg.get("heads", 6)),
+        estimated_layers=estimated_layers,
     )
     if sequence_bytes < 32:
         raise ValueError("sequence length must be at least 32 bytes")
