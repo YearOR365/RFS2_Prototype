@@ -20,6 +20,7 @@ from hel.elastic_fractal import (
     HELDynamicFractalModel,
     available_host_memory_bytes,
     choose_expert_device,
+    compact_rfs2_history,
     expert_parameter_count,
     load_elastic_rfs2,
     save_model_revision,
@@ -507,14 +508,6 @@ def train_candidate(model: HELDynamicFractalModel,
                 candidate_id, momentum, momentum_config, update_best=False,
             )
             last_revision = revision_id
-            # Match the exact F16 RFS2 snapshot in the live process, so a
-            # resumed run starts from the same weights and momentum values.
-            with torch.no_grad():
-                for parameter in candidate.parameters():
-                    parameter.copy_(parameter.to(dtype=torch.float16).to(dtype=torch.float32))
-                for velocity in momentum.velocity.values():
-                    velocity.copy_(velocity.to(dtype=torch.float16).to(dtype=torch.float32))
-
         if (local_step + 1) % progress_interval == 0 or local_step == start_step:
             elapsed = max(0.001, time.time() - started)
             round_bytes = bytes_seen - round_start_bytes
@@ -551,6 +544,8 @@ def main() -> None:
     parser.add_argument("--growth-rounds", type=int, default=None,
                         help="Per-invocation budget; resume can grow the architecture further")
     parser.add_argument("--checkpoint-interval", type=int, default=None)
+    parser.add_argument("--compact-history", action="store_true",
+                        help="Explicitly prune old model-owned RFS2 revisions after training")
     parser.add_argument("--resume", action="store_true",
                         help="Resume from output-dir/latest.rfs2")
     args = parser.parse_args()
@@ -1113,6 +1108,11 @@ def main() -> None:
     )
     print(f"latest_rfs2={latest_path}", flush=True)
     print(f"best_rfs2={output_dir / 'best.rfs2'}", flush=True)
+    if args.compact_history:
+        compact_report = compact_rfs2_history(output_dir)
+        print(f"history_compaction={json.dumps(compact_report, ensure_ascii=False)}", flush=True)
+    else:
+        print("history_compaction=skipped; previous immutable RFS2 files were retained", flush=True)
 
 
 if __name__ == "__main__":
