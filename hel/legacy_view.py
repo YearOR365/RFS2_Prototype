@@ -1224,6 +1224,16 @@ class RFS2GraphView:
             str(role), int(ordinal),
         )
         result = None if self.legacy is None else self.legacy.edge(*key)
+        for table in self._segment_tables("edges"):
+            snapshot_edge = table.find_exact(
+                (
+                    "source_domain_id", "target_domain_id", "edge_type",
+                    "role", "ordinal",
+                ),
+                key,
+            )
+            if snapshot_edge is not None:
+                result = snapshot_edge
         total_count = 0.0 if result is None else float(result["count"])
         total_weight = 0.0 if result is None else float(result["weight"])
         found = result is not None
@@ -1257,6 +1267,13 @@ class RFS2GraphView:
         edges: dict[tuple[int, int, str, str, int], dict[str, Any]] = {}
         if self.legacy is not None:
             for row in self.legacy.edges_from(key_id):
+                key = (
+                    int(row["source_domain_id"]), int(row["target_domain_id"]),
+                    str(row["edge_type"]), str(row["role"]), int(row["ordinal"]),
+                )
+                edges[key] = dict(row)
+        for table in self._segment_tables("edges"):
+            for row in table.iter_prefix(("source_domain_id",), (key_id,)):
                 key = (
                     int(row["source_domain_id"]), int(row["target_domain_id"]),
                     str(row["edge_type"]), str(row["role"]), int(row["ordinal"]),
@@ -1378,6 +1395,8 @@ class RFS2GraphView:
             table.row_count for table in self._segment_tables("contexts")
         )
         stats["semantic_edges"] += sum(
+            table.row_count for table in self._segment_tables("edges")
+        ) + sum(
             table.row_count for table in self._segment_tables("edge_deltas")
         )
         stats["relation_parameters"] += sum(
