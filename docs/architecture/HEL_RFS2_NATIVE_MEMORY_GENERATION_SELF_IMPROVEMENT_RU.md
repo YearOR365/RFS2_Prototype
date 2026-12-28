@@ -1,6 +1,6 @@
 # HEL — RFS2-native динамическая память, генерация и самоулучшение
 
-**Статус:** архитектурное решение и план миграции из HEL DG 0.4. Это не заявление о завершённой реализации. DG 0.4 и её checkpoint сохраняются как legacy migration source до подтверждённой миграции.
+**Статус:** архитектурное решение и первая реализация RFS2-native storage substrate. Модуль `rfs2/hel_native_store.py` добавляет immutable tensor revisions и встроенный FamilyGraph. Semantic graph schema, DG4 migration, native trainer, generative Executor и self-improvement runtime ещё не переведены; это не заявление о завершённой реализации. DG4 checkpoint и SQLite source сохраняются как legacy migration source до подтверждённой миграции.
 
 ## 1. Обязательное архитектурное решение
 
@@ -288,12 +288,16 @@ hel/experimental_core_starter__rfs2_adapter.py прямо обозначен к�
 
 **Gate:** точная последняя committed revision и полный source provenance известны.
 
-### N1 — bounded DG4 hot-path patch
-- bounded composite lookup cache вместо полного graph-sized dict;
-- static source review;
-- никаких неподтверждённых performance claims.
+### N1 — initial RFS2-native storage substrate
+- добавлен `rfs2/hel_native_store.py`: `RFS2HelStore` и потоковый `TensorPayload`;
+- каждая запись создаёт immutable revision archive; существующая revision не перезаписывается;
+- FamilyGraph envelope хранится внутри RFS2 как отдельный U8 tensor, без JSON sidecar и внешнего HEAD-файла;
+- cumulative `tensor_heads` разрешает неизменённые тензоры напрямую из родительских архивов, без копирования payload;
+- integrity проверяется до публикации revision; ссылки проверяют URI, dtype, shape и SHA-256;
+- старый DG4 CLI entrypoint остановлен, чтобы случайно не запустить новую SQLite-canonical тренировку;
+- это storage primitive, а не готовая HEL graph schema, migration или training runtime.
 
-**Gate:** code reviewed; локальные measurements отдельно подтверждают скорость и private-memory effect.
+**Gate:** локальная проверка round-trip/целостности и нагрузочная оценка должны быть выполнены отдельно; до этого runtime acceptance не заявляется.
 
 ### N2 — RFS2 HEL graph schema + reader
 - versioned typed payload schema;
