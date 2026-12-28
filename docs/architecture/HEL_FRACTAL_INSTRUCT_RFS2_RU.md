@@ -131,6 +131,14 @@ Generate:
     & $Python -u -m experiments.HEL_FRACTAL_INSTRUCT_GENERATE_RFS2 --revision best --prompt 'Объясни, что такое рекурсивная фрактальная структура и как она помогает модели учиться.' --max-new-bytes 700 --device auto
     if ($LASTEXITCODE -ne 0) { throw 'HEL generation failed; see the error above.' }
 
+Optionally augment the prompt from the existing DG05 RFS2 semantic-memory family. Set the path to the directory that already contains that family's .rfs2 revisions:
+
+    $GraphStore = '.\experiments\<твой-каталог-DG05-RFS2>'
+    & $Python -u -m experiments.HEL_FRACTAL_INSTRUCT_GENERATE_RFS2 --revision best --prompt 'Что известно о ...?' --graph-dir $GraphStore --graph-family-id 'hel.dynamic-growth' --language ru --evidence-limit 8 --expansion-depth 1
+    if ($LASTEXITCODE -ne 0) { throw 'HEL generation with DG05 memory failed; see the error above.' }
+
+DG05 is opened read-only by the generator. Retrieved sentence fragments are passed as context and their source IDs, hashes and byte ranges are included in the generation report. The neural checkpoint remains in the separate HEL model RFS2 family.
+
 To use a longer training window, add --sequence-bytes 512 or another value to the training command. The per-run resource admission may reject growth if the candidate does not fit the free-memory budget.
 
 ## 7. Known limitations / what is not claimed
