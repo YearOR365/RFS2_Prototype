@@ -18,7 +18,7 @@ from typing import Any, Iterable, Iterator, Mapping
 from urllib.parse import quote
 
 from hel.rfs2_graph import RFS2GraphRepository
-from rfs2.hel_native_store import RFS2HelStore, TensorPayload
+from rfs2.hel_native_store import TensorPayload
 from rfs2.reader import RFS2Reader
 
 
@@ -399,7 +399,6 @@ class ReadOnlySQLiteMigrator:
                 "Stop all writers and create a clean, consistent database snapshot "
                 "before migration; the WAL is never modified by this migrator."
             )
-        store = RFS2HelStore(store_root, family_id)
         source_size = self.source_path.stat().st_size
         source_sha256 = _sha256_file(self.source_path)
         checkpoint_metadata: dict[str, Any] = {}
