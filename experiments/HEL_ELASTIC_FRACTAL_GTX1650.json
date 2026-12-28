@@ -16,7 +16,7 @@
     "growth_rounds": 3,
     "checkpoint_interval": 500,
     "progress_interval": 50,
-    "eval_batches": 3,
+    "eval_batches": 12,
     "eval_batch_size": 4,
     "learning_rate": 0.035,
     "momentum": 0.85,
