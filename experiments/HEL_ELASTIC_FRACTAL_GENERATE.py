@@ -8,7 +8,7 @@ from typing import Any
 
 import torch
 
-from hel.elastic_fractal import load_elastic_rfs2
+from hel.elastic_fractal import FractalExpertStreamState, load_elastic_rfs2
 
 
 def select_device(value: str) -> torch.device:
@@ -153,17 +153,28 @@ def main() -> None:
     output = bytearray(raw_prompt)
     generated = bytearray()
     with torch.inference_mode():
+        initial_context = (
+            bytes(output[-args.context_budget_bytes:])
+            if args.context_budget_bytes
+            else bytes(output)
+        )
+        if not initial_context:
+            initial_context = b"\n"
+        stream_states = [
+            FractalExpertStreamState(expert, initial_context)
+            for expert in model.experts
+        ]
+
         for _ in range(args.max_new_bytes):
-            if args.context_budget_bytes:
-                context_bytes = bytes(output[-args.context_budget_bytes:])
-            else:
-                context_bytes = bytes(output)
-            if not context_bytes:
-                context_bytes = b"\n"
-            context = torch.tensor(
-                list(context_bytes), dtype=torch.long, device=device
-            ).unsqueeze(0)
-            logits = model.next_byte_logits(context)[0].float()
+            logits = None
+            for state in stream_states:
+                contribution = state.logits()
+                if contribution.device != device:
+                    contribution = contribution.to(device=device, non_blocking=True)
+                logits = contribution if logits is None else logits + contribution
+            if logits is None:
+                raise RuntimeError("No active fractal expert is available for generation")
+            logits = logits.float()
 
             if args.greedy:
                 next_byte = int(torch.argmax(logits).item())
@@ -180,6 +191,18 @@ def main() -> None:
                 ).item())
             output.append(next_byte)
             generated.append(next_byte)
+
+            if args.context_budget_bytes and len(output) > args.context_budget_bytes:
+                # A rolling window changes the left boundary. Rebuild only in
+                # this explicit bounded-context mode; otherwise append is O(log N).
+                rolling_context = bytes(output[-args.context_budget_bytes:])
+                stream_states = [
+                    FractalExpertStreamState(expert, rolling_context)
+                    for expert in model.experts
+                ]
+            else:
+                for state in stream_states:
+                    state.append(next_byte)
 
     text = bytes(generated).decode("utf-8", errors="replace")
     if args.save_text is not None:
