@@ -387,9 +387,17 @@ class ReadOnlySQLiteMigrator:
         parent_revision: str | None = None,
         chunk_rows: int = 4096,
         checkpoint_path: str | os.PathLike[str] | None = None,
+        temp_dir: str | os.PathLike[str] | None = None,
     ) -> dict[str, Any]:
         if chunk_rows <= 0:
             raise ValueError("chunk_rows must be positive")
+        wal_path = Path(str(self.source_path) + "-wal")
+        if wal_path.exists() and wal_path.stat().st_size > 0:
+            raise ValueError(
+                f"Legacy SQLite has a non-empty WAL file: {wal_path}. "
+                "Stop all writers and create a clean, consistent database snapshot "
+                "before migration; the WAL is never modified by this migrator."
+            )
         store = RFS2HelStore(store_root, family_id)
         source_size = self.source_path.stat().st_size
         source_sha256 = _sha256_file(self.source_path)
@@ -413,12 +421,21 @@ class ReadOnlySQLiteMigrator:
                 raise ValueError(
                     "SQLite source SHA-256 does not match the checkpoint graph payload"
                 )
-        spool_root = Path(tempfile.mkdtemp(prefix="hel-rfs2-dg4-migration-"))
+        temp_root = None if temp_dir is None else Path(temp_dir).expanduser().resolve(strict=True)
+        if temp_root is not None and not temp_root.is_dir():
+            raise NotADirectoryError(temp_root)
+        spool_root = Path(tempfile.mkdtemp(
+            prefix="hel-rfs2-dg4-migration-",
+            dir=None if temp_root is None else str(temp_root),
+        ))
         payloads: list[TensorPayload] = []
         tables_meta: dict[str, Any] = {}
         all_spools: list[_ColumnSpool] = []
         connection = self._open_read_only()
         try:
+            # One read transaction pins all table/index scans to the same
+            # SQLite snapshot. The source DB and its sidecars remain read-only.
+            connection.execute("BEGIN")
             integrity_rows = connection.execute("PRAGMA integrity_check").fetchall()
             integrity = [str(row[0]) for row in integrity_rows]
             if integrity != ["ok"]:
@@ -582,6 +599,18 @@ class ReadOnlySQLiteMigrator:
                     "WHERE kind='boundary' ORDER BY language,label"
                 ).fetchall()
             ]
+
+            current_size = self.source_path.stat().st_size
+            current_sha256 = _sha256_file(self.source_path)
+            if current_size != source_size or current_sha256 != source_sha256:
+                raise ValueError(
+                    "Legacy SQLite changed during migration; refusing to publish "
+                    "a revision from a moving source."
+                )
+            if wal_path.exists() and wal_path.stat().st_size > 0:
+                raise ValueError(
+                    "A non-empty SQLite WAL appeared during migration; refusing commit."
+                )
 
             result = store.commit(
                 revision,
