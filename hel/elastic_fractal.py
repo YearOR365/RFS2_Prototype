@@ -596,6 +596,30 @@ def build_model_family_graph(
         },
         provenance={"revision_id": revision_id},
     )
+    router_id = "hel.elastic-fractal.language-router"
+    active_specialist_scopes = {
+        str(item.get("language_scope"))
+        for item in branch_catalog
+        if item.get("status") == "active" and item.get("language_scope") is not None
+    }
+    graph.add_router_node(
+        router_id,
+        top_k=max(1, 1 + len(active_specialist_scopes)),
+        policy_id="deterministic-language-scope-v1",
+        routing={
+            "scope_key": "language_scope",
+            "include_universal": True,
+            "fallback": "universal",
+            "selection": "universal plus all active experts matching requested language",
+        },
+        aggregation_executor_id="hel.elastic-fractal.autoregressive-byte",
+        version=MODEL_VERSION,
+        resources={
+            "estimated_memory_bytes": int(parameter_count_active) * 4,
+        },
+        provenance={"revision_id": revision_id},
+    )
+    graph.add_edge("CALLS", executor_id, router_id)
 
     for item in branch_catalog:
         branch_id = str(item.get("branch_id", ""))
@@ -653,7 +677,7 @@ def build_model_family_graph(
         )
         graph.add_edge("READS", expert_id, data_id)
         if status == "active":
-            graph.add_edge("CALLS", executor_id, expert_id)
+            graph.add_edge("ROUTES_TO", router_id, expert_id)
 
     graph.validate()
     return graph
@@ -879,6 +903,18 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
     graph_executor = family_graph.nodes.get("hel.elastic-fractal.executor")
     if graph_executor is None or graph_executor.node_type != "model_executor":
         raise ValueError("RFS2 FamilyGraph has no HEL model executor node")
+    graph_router = family_graph.nodes.get("hel.elastic-fractal.language-router")
+    if graph_router is None or graph_router.node_type != "router":
+        raise ValueError("RFS2 FamilyGraph has no HEL language router node")
+    router_spec = graph_router.spec
+    router_config = router_spec.get("routing", {})
+    if (
+        router_spec.get("policy_id") != "deterministic-language-scope-v1"
+        or router_config.get("scope_key") != "language_scope"
+        or router_config.get("include_universal") is not True
+        or router_config.get("fallback") != "universal"
+    ):
+        raise ValueError("RFS2 FamilyGraph language routing contract is invalid")
     expected_active_from_catalog = [
         str(entry["branch_id"]) for entry in catalog if entry.get("status") == "active"
     ]
@@ -896,6 +932,11 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
         (edge.edge_type, edge.source, edge.target)
         for edge in family_graph.edges
     }
+    if (
+        "CALLS", "hel.elastic-fractal.executor",
+        "hel.elastic-fractal.language-router"
+    ) not in graph_edges:
+        raise ValueError("RFS2 model executor is not connected to its language router")
     for entry in catalog:
         branch_id = str(entry.get("branch_id", ""))
         status = entry.get("status")
@@ -933,9 +974,9 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
             ):
                 raise ValueError(f"RFS2 FamilyGraph branch record mismatch for {branch_id}")
         if status == "active" and (
-            "CALLS", "hel.elastic-fractal.executor", f"expert.{branch_id}"
+            "ROUTES_TO", "hel.elastic-fractal.language-router", f"expert.{branch_id}"
         ) not in graph_edges:
-            raise ValueError(f"RFS2 FamilyGraph executor is not linked to {branch_id}")
+            raise ValueError(f"RFS2 language router is not linked to {branch_id}")
 
     target_device = torch.device(device)
     if max_host_memory_bytes is not None and max_host_memory_bytes <= 0:
