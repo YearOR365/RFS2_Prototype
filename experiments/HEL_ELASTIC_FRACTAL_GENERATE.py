@@ -28,15 +28,6 @@ def select_device(value: str) -> torch.device:
     return device
 
 
-def utf8_next_range(remaining: int, minimum: int, maximum: int) -> tuple[int, int]:
-    if remaining > 0:
-        return minimum, maximum
-    # ASCII, valid 2-byte leads, valid 3-byte leads, valid 4-byte leads.
-    # Continuation bytes, overlong leads and code points above U+10FFFF
-    # cannot begin a new character.
-    return -1, -1
-
-
 def utf8_allowed_mask(
     remaining: int,
     minimum: int,
@@ -180,6 +171,13 @@ def main() -> None:
         evidence_lines = []
         for item in evidence:
             sentence = str(item.get("sentence", "")).strip()
+            neighbors = [
+                str(value).strip()
+                for value in item.get("neighboring_sentences", [])
+                if str(value).strip()
+            ]
+            if neighbors:
+                evidence_lines.extend(f"- {value}" for value in neighbors)
             if sentence:
                 evidence_lines.append(f"- {sentence}")
         if evidence_lines:
