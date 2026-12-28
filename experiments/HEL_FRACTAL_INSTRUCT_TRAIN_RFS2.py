@@ -520,10 +520,14 @@ def main() -> None:
         model_store_api = RFS2HelStore(model_store, MODEL_FAMILY_ID)
         parent_revision = model_store_api.latest_revision()
         model, previous = load_model_from_rfs2(model_store, parent_revision, device)
-        if previous.get("dataset_sha256") != dataset.metadata.get("source_sha256"):
+        if (
+            previous.get("dataset_sha256") != dataset.metadata.get("source_sha256")
+            or previous.get("dataset_revision") != data_revision
+        ):
             raise ValueError(
-                "Dataset SHA-256 differs from the RFS2 model checkpoint. "
-                "Start a new model family/store for a new corpus; do not overwrite this lineage."
+                "The RFS2 dataset revision or source SHA-256 differs from the model checkpoint. "
+                "Resume only with the exact same immutable dataset revision; use a new model store "
+                "for a different corpus or prepared revision."
             )
         global_step = int(previous.get("global_step", 0))
         best_revision = previous.get("best_revision")
