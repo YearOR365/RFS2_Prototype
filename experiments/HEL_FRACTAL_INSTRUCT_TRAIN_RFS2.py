@@ -239,7 +239,7 @@ def make_batch(
                     f"Invalid assistant target window for record {record_id}: "
                     f"[{target_start}, {target_end}) vs [{answer_start}, {answer_end})"
                 )
-            context_bytes = max(1, sequence_bytes // 3)
+            context_bytes = max(1, sequence_bytes // 2)
             start = max(0, target_start - context_bytes)
             usable = min(sequence_bytes, record_length - start - 1)
             if target_end > start + usable + 1:
@@ -302,7 +302,7 @@ def build_target_windows(
     """Partition every assistant answer byte (including EOS) into disjoint targets."""
     if sequence_bytes < 4:
         raise ValueError("sequence_bytes must be at least 4 for target-window coverage")
-    context_bytes = max(1, sequence_bytes // 3)
+    context_bytes = max(1, sequence_bytes // 2)
     target_stride = sequence_bytes - context_bytes
     windows: list[tuple[int, int, int]] = []
     for record_id in record_ids:
@@ -909,8 +909,8 @@ def main() -> None:
                 "data_cursor": 0,
                 "data_order_policy": "seeded-permutation-all-assistant-target-windows-once-per-epoch-v1",
                 "data_unit": "assistant-target-window",
-                "window_context_bytes": max(1, sequence_bytes // 3),
-                "window_target_stride_bytes": sequence_bytes - max(1, sequence_bytes // 3),
+                "window_context_bytes": max(1, sequence_bytes // 2),
+                "window_target_stride_bytes": sequence_bytes - max(1, sequence_bytes // 2),
             },
         )
 
@@ -988,8 +988,8 @@ def main() -> None:
                     "growth_rounds_completed": len(growth_history),
                     "growth_rounds_target": growth_rounds,
                     "data_unit": "assistant-target-window",
-                    "window_context_bytes": max(1, sequence_bytes // 3),
-                    "window_target_stride_bytes": sequence_bytes - max(1, sequence_bytes // 3),
+                    "window_context_bytes": max(1, sequence_bytes // 2),
+                    "window_target_stride_bytes": sequence_bytes - max(1, sequence_bytes // 2),
                 },
             )
 
