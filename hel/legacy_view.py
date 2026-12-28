@@ -780,6 +780,51 @@ class RFS2GraphView:
         self._base_statistics = base_stats
         self._base_max_domain_id = int(base_max_domain)
 
+    def advance_to_revision(self, revision: str) -> None:
+        """Append one committed child delta without reopening the older lineage."""
+        revision = str(revision)
+        if revision == self.revision:
+            return
+        graph = self.store.load_family_graph(revision)
+        if graph.parent_revision != self.revision:
+            raise ValueError(
+                f"Cannot advance RFS2 view from {self.revision!r} to non-child "
+                f"revision {revision!r}"
+            )
+        metadata = graph.metadata
+        if metadata.get("hel_graph_format") != "HEL-DYNAMIC-GRAPH-RFS2":
+            raise ValueError(f"Revision {revision!r} is not a HEL graph")
+        if int(metadata.get("hel_graph_schema_version", -1)) != 2:
+            raise ValueError(f"Unsupported HEL graph schema in {revision}")
+        kind = str(metadata.get("hel_graph_revision_type", ""))
+        if kind != "delta":
+            raise ValueError(
+                "Online RFS2 view advancement currently accepts delta revisions only"
+            )
+        segment = _RFS2DeltaSegment(
+            self.repository,
+            revision,
+            metadata,
+            self.cache,
+        )
+        self.segments.append(segment)
+        self.revision = revision
+        self.progress = dict(metadata.get("hel_graph_progress", self.progress))
+        self.config.update(metadata.get("hel_graph_config", {}))
+        self.active_epoch = int(self.progress.get("epoch", self.active_epoch) or 0)
+        domains = segment.tables.get("domains")
+        if domains is not None and domains.row_count:
+            self.max_domain_id = max(
+                self.max_domain_id,
+                int(domains.value("domain_id", domains.row_count - 1)),
+            )
+        candidates = segment.tables.get("sense_candidates")
+        if candidates is not None and candidates.row_count:
+            self.max_candidate_id = max(
+                self.max_candidate_id,
+                int(candidates.value("candidate_id", candidates.row_count - 1)),
+            )
+
     def _segment_tables(self, table_name: str):
         # Segments are stored oldest-to-newest. Merge callers can let newer
         # records overwrite old ones; exact lookups reverse this sequence.
