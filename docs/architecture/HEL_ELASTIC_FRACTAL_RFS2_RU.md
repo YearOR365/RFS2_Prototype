@@ -67,6 +67,24 @@ The new generator can optionally retrieve evidence from the existing DG05 RFS2 s
 
 The generator can also run without a graph and produce text from the trained byte model alone. The DG05 graph trainer and this generator remain separate training jobs in this first integration.
 
+The Python API is available as `hel.generation.HELElasticGenerationExecutor`; the older `HELGenerationExecutor` remains bound to Fractal 0.2 and is not silently replaced. Example:
+
+```python
+from hel.generation import HELElasticGenerationExecutor
+
+with HELElasticGenerationExecutor(
+    generator_checkpoint="experiments/hel_elastic_fractal/checkpoints_rfs2/best.rfs2",
+    graph_root="experiments/hel_dynamic_growth_05/rfs2_native",
+    device="auto",
+) as executor:
+    result = executor.generate(
+        "Что известно об этом понятии?",
+        language="ru",
+        max_new_bytes=512,
+    )
+    print(result["text"])
+```
+
 ## Windows entry point
 
 Run HEL_ELASTIC_FRACTAL_PIPELINE.bat from the repository root. It expects the existing Python environment at .venv-hel311\Scripts\python.exe and the prepared byte dataset above.
