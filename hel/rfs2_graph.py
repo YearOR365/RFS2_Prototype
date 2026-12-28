@@ -91,17 +91,65 @@ TABLE_SCHEMAS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
 }
 
+    "domain_context_index": (
+        ("domain_id", "U64"), ("context_id", "U64"),
+        ("position", "U64"), ("role", "TEXT"),
+    ),
+    "surface_context_index": (
+        ("surface_id", "U64"), ("context_id", "U64"),
+        ("position", "U64"), ("role", "TEXT"),
+    ),
+    "paragraph_sentence_index": (
+        ("parent_context_id", "U64"), ("byte_start", "U64"),
+        ("context_domain_id", "U64"),
+    ),
+    "domain_identity_index": (
+        ("kind", "TEXT"), ("label", "TEXT"),
+        ("language", "TEXT"), ("domain_id", "U64"),
+    ),
+    "context_source_index": (
+        ("source_id", "TEXT"), ("source_sha256", "TEXT"),
+        ("kind", "TEXT"), ("byte_start", "U64"),
+        ("byte_end", "U64"), ("context_domain_id", "U64"),
+    ),
 DELTA_TABLES = frozenset({
     "domains", "surface_index", "contexts", "members", "edge_deltas",
     "composites", "pair_observations", "senses", "sense_candidates",
     "sense_occurrences", "feature_weights", "training_sources",
-    "domain_support_deltas", "graph_meta",
+    "domain_support_deltas", "graph_meta", "domain_context_index",
+    "surface_context_index", "paragraph_sentence_index",
+    "domain_identity_index", "context_source_index",
 })
 SNAPSHOT_TABLES = frozenset({
     "domains", "surface_index", "contexts", "members", "edges",
     "composites", "pair_observations", "senses", "sense_candidates",
     "sense_occurrences", "feature_weights", "training_sources", "graph_meta",
+    "domain_context_index", "surface_context_index", "paragraph_sentence_index",
+    "domain_identity_index", "context_source_index",
 })
+
+TABLE_SORT_KEYS: dict[str, tuple[str, ...]] = {
+    "domains": ("domain_id",),
+    "surface_index": ("language", "normalized"),
+    "contexts": ("context_domain_id",),
+    "members": ("context_id", "position", "role"),
+    "edges": ("source_domain_id", "target_domain_id", "edge_type", "role", "ordinal"),
+    "edge_deltas": ("source_domain_id", "target_domain_id", "edge_type", "role", "ordinal"),
+    "composites": ("left_domain_id", "right_domain_id"),
+    "pair_observations": ("left_domain_id", "right_domain_id", "source_id", "byte_start"),
+    "senses": ("surface_domain_id", "ordinal", "sense_id"),
+    "sense_candidates": ("surface_domain_id", "left_domain_id", "right_domain_id", "context_signature", "candidate_id"),
+    "sense_occurrences": ("candidate_id", "source_id", "byte_start"),
+    "feature_weights": ("domain_id", "role", "feature_domain_id"),
+    "training_sources": ("source_id",),
+    "domain_support_deltas": ("domain_id",),
+    "graph_meta": ("key",),
+    "domain_context_index": ("domain_id", "context_id", "position", "role"),
+    "surface_context_index": ("surface_id", "context_id", "position", "role"),
+    "paragraph_sentence_index": ("parent_context_id", "byte_start", "context_domain_id"),
+    "domain_identity_index": ("kind", "label", "language", "domain_id"),
+    "context_source_index": ("source_id", "source_sha256", "kind", "byte_start", "byte_end", "context_domain_id"),
+}
 
 
 def _pack_numeric(values: Sequence[Any], dtype: str) -> bytes:
@@ -351,8 +399,13 @@ class RFS2GraphRepository:
             rows = tables[table]
             if not rows:
                 continue
-            payloads.extend(_encode_table(table, rows, prefix))
-            nonempty[table] = rows
+            sort_fields = TABLE_SORT_KEYS.get(table)
+            ordered_rows = (
+                sorted(rows, key=lambda row: tuple(row[field] for field in sort_fields))
+                if sort_fields else list(rows)
+            )
+            payloads.extend(_encode_table(table, ordered_rows, prefix))
+            nonempty[table] = ordered_rows
         metadata = {
             "hel_graph_format": HEL_GRAPH_FORMAT,
             "hel_graph_schema_version": HEL_GRAPH_SCHEMA_VERSION,
@@ -390,8 +443,13 @@ class RFS2GraphRepository:
             rows = tables[table]
             if not rows:
                 continue
-            payloads.extend(_encode_table(table, rows, prefix))
-            nonempty[table] = rows
+            sort_fields = TABLE_SORT_KEYS.get(table)
+            ordered_rows = (
+                sorted(rows, key=lambda row: tuple(row[field] for field in sort_fields))
+                if sort_fields else list(rows)
+            )
+            payloads.extend(_encode_table(table, ordered_rows, prefix))
+            nonempty[table] = ordered_rows
         metadata = {
             "hel_graph_format": HEL_GRAPH_FORMAT,
             "hel_graph_schema_version": HEL_GRAPH_SCHEMA_VERSION,
