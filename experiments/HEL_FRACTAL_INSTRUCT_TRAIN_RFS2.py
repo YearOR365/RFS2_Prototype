@@ -669,6 +669,7 @@ def main() -> None:
     resume_status: str | None = None
     resume_progress: dict[str, Any] = {}
     resume_training_config: dict[str, Any] = {}
+    resume_validation_report: dict[str, Any] = {}
 
     if args.resume:
         from rfs2.hel_native_store import RFS2HelStore
@@ -686,6 +687,7 @@ def main() -> None:
             )
         global_step = int(previous.get("global_step", 0))
         resume_training_config = dict(previous.get("training_config", {}))
+        resume_validation_report = dict(previous.get("validation_report", {}))
         best_revision = previous.get("best_revision")
         best_validation_loss = float(previous.get("best_validation_loss", float("inf")))
         # Legacy scores were based on random crops/small samples and are not
@@ -819,7 +821,16 @@ def main() -> None:
         "epoch": int(resume_progress.get("data_epoch", 0)),
         "cursor": int(resume_progress.get("data_cursor", 0)),
     }
-    last_saved_step = -1
+    last_saved_step = (
+        global_step
+        if args.resume and bool(resume_validation_report.get("full_split", False))
+        else -1
+    )
+    last_saved_report: dict[str, Any] | None = (
+        resume_validation_report
+        if args.resume and bool(resume_validation_report.get("full_split", False))
+        else None
+    )
     last_saved_status = resume_status
 
     def save_revision(
@@ -830,7 +841,7 @@ def main() -> None:
         progress: dict[str, Any],
         changed_parameter_names: set[str] | None = None,
     ) -> None:
-        nonlocal parent_revision, best_revision, best_validation_loss, last_saved_step, last_saved_status
+        nonlocal parent_revision, best_revision, best_validation_loss, last_saved_step, last_saved_status, last_saved_report
         current_loss = float(report["mean_loss"])
         improved = (
             bool(report.get("full_split", False))
@@ -885,6 +896,7 @@ def main() -> None:
             best_validation_loss = current_loss
         last_saved_step = checkpoint_step
         last_saved_status = status
+        last_saved_report = dict(report)
         from rfs2.hel_native_store import RFS2HelStore
         archive_path = RFS2HelStore(model_store, MODEL_FAMILY_ID).archive_path(revision)
         print(
@@ -1041,17 +1053,25 @@ def main() -> None:
             ),
         )
 
-    base_report, _base_scores = evaluate(
-        model,
-        dataset,
-        validation_windows,
-        batch_size=batch_size,
-        sequence_bytes=sequence_bytes,
-        device=device,
-        sample_limit=eval_examples,
-        seed=eval_seed,
-        amp=amp_enabled,
-    )
+    if (
+        last_saved_step == global_step
+        and last_saved_report is not None
+        and bool(last_saved_report.get("full_split", False))
+    ):
+        base_report = last_saved_report
+        _base_scores = []
+    else:
+        base_report, _base_scores = evaluate(
+            model,
+            dataset,
+            validation_windows,
+            batch_size=batch_size,
+            sequence_bytes=sequence_bytes,
+            device=device,
+            sample_limit=eval_examples,
+            seed=eval_seed,
+            amp=amp_enabled,
+        )
     print(
         f"[BASE VALIDATION] mean={base_report['mean_loss']:.5f} "
         f"strata={json.dumps(base_report['strata'], ensure_ascii=False)} "
@@ -1085,19 +1105,10 @@ def main() -> None:
         )
         return
 
+    current_full_report = base_report
     growth_round_start = len(growth_history) + 1
     for growth_round in range(growth_round_start, growth_rounds + 1):
-        baseline_report, _ = evaluate(
-            model,
-            dataset,
-            validation_windows,
-            batch_size=batch_size,
-            sequence_bytes=sequence_bytes,
-            device=device,
-            sample_limit=eval_examples,
-            seed=eval_seed,
-            amp=amp_enabled,
-        )
+        baseline_report = current_full_report
         hard_limit = min(len(train_ids), int(train_cfg.get("hard_example_sample", 256)))
         _hard_report, scores = evaluate(
             model,
@@ -1273,6 +1284,7 @@ def main() -> None:
 
         if accepted:
             growth_history.append(growth_record)
+            current_full_report = candidate_report
             model.accept_growth_block()
             retired_ids = {id(parameter) for parameter in retired_output_parameters}
             for parameter in retired_output_parameters:
@@ -1312,6 +1324,7 @@ def main() -> None:
             )
         else:
             growth_history.append(growth_record)
+            current_full_report = baseline_report
             for parameter in candidate_parameters:
                 optimizer.state.pop(parameter, None)
             if not optimizer.param_groups:
@@ -1341,17 +1354,7 @@ def main() -> None:
                 changed_parameter_names=set(),
             )
 
-    final_report, _ = evaluate(
-        model,
-        dataset,
-        validation_windows,
-        batch_size=batch_size,
-        sequence_bytes=sequence_bytes,
-        device=device,
-        sample_limit=eval_examples,
-        seed=eval_seed,
-        amp=amp_enabled,
-    )
+    final_report = current_full_report
     if (
         len(growth_history) >= growth_rounds
         and last_saved_status != "training-complete"
