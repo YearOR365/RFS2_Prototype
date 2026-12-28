@@ -361,9 +361,9 @@ $GenerateArgs = @(
 
 В этой ветке **добавлен код** миграции, typed graph store, lazy Reader, observation workers, reducer, RFS2 revision lineage и retrieval-grounded generation.
 
-Статическая ревизия дополнительно закрыла дедупликацию уникальных context hits, повторный учёт source при росте composite, поддержку secondary indexes в typed snapshot и корректное закрытие генеративного Reader.
+Статическая ревизия дополнительно закрыла дедупликацию уникальных context hits, повторный учёт source при росте composite, поддержку secondary indexes в typed snapshot и корректное закрытие генеративного Reader. Table-directory metadata, materialized column descriptors, открытые RFS2 readers и decompressed chunks ограничены отдельными LRU. Агрегаты domain/pair/feature/edge кэшируются в RAM с фиксированными пределами и обновляются по только что committed delta rows. Новые delta/snapshot metadata несут sort-key min/max bounds, поэтому точечные lookup пропускают revisions вне нужного key range. Statistics используют компактные row counts, а internal verify обход тензоров и lineage потоковый.
 
-В этой работе не запускались тесты, обучение или локальная миграция. Поэтому сейчас не подтверждены:
+Из этой работы не выполнялись локальное обучение, физическая миграция пользовательской DG4 базы или запуск генерации. Автоматические и ручные тесты также не запускались; изменения reviewed статически по исходникам GitHub. Поэтому сейчас не подтверждены:
 - точное совпадение всех legacy row counts после физической миграции локальной DG4 базы;
 - реальное потребление RAM/скорость worker/reducer на локальной машине;
 - стабильность обучения и quality генератора на GTX 1650 4 GiB;
