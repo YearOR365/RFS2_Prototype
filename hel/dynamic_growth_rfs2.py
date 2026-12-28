@@ -105,6 +105,10 @@ class HELDynamicGraphState:
         self.sense_candidate_sources: dict[int, set[str]] = {}
         self.sense_occurrences: dict[tuple[int, str, int], dict[str, Any]] = {}
         self.feature_weights: dict[tuple[int, str, int], dict[str, Any]] = {}
+        self.features_by_domain: dict[int, set[tuple[int, str, int]]] = {}
+        self.edges_by_source: dict[int, set[tuple[int, int, str, str, int]]] = {}
+        self.composite_depth: dict[int, int] = {}
+        self.unpromoted_pairs: set[tuple[int, int]] = set()
         self.training_sources: dict[str, dict[str, Any]] = {}
         self.next_domain_id = 1
         self.next_candidate_id = 1
@@ -281,6 +285,7 @@ class HELDynamicGraphState:
                 "weight": 0.0,
             }
             self.edges[key] = row
+            self.edges_by_source.setdefault(key[0], set()).add(key)
         row["count"] = float(row["count"]) + float(amount)
         row["weight"] = float(row["weight"]) + float(weight_delta)
         self._emit("edge_deltas", {
@@ -373,6 +378,7 @@ class HELDynamicGraphState:
             "negative_count": int(negative_count),
         }
         self.feature_weights[key] = row
+        self.features_by_domain.setdefault(key[0], set()).add(key)
         self._emit("feature_weights", row)
 
     def _update_weight(
@@ -645,6 +651,7 @@ class HELDynamicGraphState:
             return
         self.pair_observations[key] = int(epoch)
         pair = (int(left_id), int(right_id))
+        self.unpromoted_pairs.add(pair)
         self.pair_support[pair] = self.pair_support.get(pair, 0) + 1
         self.pair_sources.setdefault(pair, set()).add(source_id)
         self._emit("pair_observations", {
@@ -656,13 +663,7 @@ class HELDynamicGraphState:
         })
 
     def _domain_depth(self, domain_id: int) -> int:
-        domain = self.domains.get(domain_id)
-        if domain is None or domain["kind"] != "composite":
-            return 0
-        for composite in self.composites.values():
-            if int(composite["composite_domain_id"]) == domain_id:
-                return int(composite["depth"])
-        return 0
+        return int(self.composite_depth.get(domain_id, 0))
 
     def _compose_units(self, base_units: list[Unit]) -> list[Unit]:
         units = base_units
@@ -694,9 +695,12 @@ class HELDynamicGraphState:
 
     def promote_composites(self, *, epoch: int) -> int:
         candidates = [
-            (pair, count, len(self.pair_sources.get(pair, set())))
-            for pair, count in self.pair_support.items()
-            if pair not in self.composites
+            (
+                pair,
+                self.pair_support.get(pair, 0),
+                len(self.pair_sources.get(pair, set())),
+            )
+            for pair in self.unpromoted_pairs
         ]
         candidates.sort(key=lambda item: (-item[1], item[0][0], item[0][1]))
         created = 0
@@ -723,6 +727,8 @@ class HELDynamicGraphState:
                 "source_count": source_count,
             }
             self.composites[(left_id, right_id)] = row
+            self.composite_depth[composite_id] = depth
+            self.unpromoted_pairs.discard((left_id, right_id))
             self._emit("composites", row)
             self._add_edge(composite_id, left_id, "COMPOSES", role="left", ordinal=0)
             self._add_edge(composite_id, right_id, "COMPOSES", role="right", ordinal=1)
@@ -1073,8 +1079,9 @@ class HELDynamicGraphState:
             next_frontier: set[int] = set()
             for domain_id in frontier:
                 feature_rows = [
-                    row for row in self.feature_weights.values()
-                    if int(row["domain_id"]) == domain_id and float(row["weight"]) > 0.15
+                    self.feature_weights[key]
+                    for key in self.features_by_domain.get(domain_id, ())
+                    if float(self.feature_weights[key]["weight"]) > 0.15
                 ]
                 feature_rows.sort(
                     key=lambda row: (-float(row["weight"]), -int(row["positive_count"]))
@@ -1083,9 +1090,9 @@ class HELDynamicGraphState:
                     int(row["feature_domain_id"]) for row in feature_rows[:per_domain]
                 )
                 edge_rows = [
-                    row for row in self.edges.values()
-                    if int(row["source_domain_id"]) == domain_id
-                    and row["edge_type"] in {"PRECEDES", "HAS_SENSE"}
+                    self.edges[key]
+                    for key in self.edges_by_source.get(domain_id, ())
+                    if self.edges[key]["edge_type"] in {"PRECEDES", "HAS_SENSE"}
                 ]
                 edge_rows.sort(
                     key=lambda row: (-float(row["count"]), int(row["target_domain_id"]))
@@ -1260,6 +1267,16 @@ class HELDynamicGraphState:
                 int(row["byte_start"]), int(row["byte_end"]),
             )
             self.context_lookup[key] = context_id
+        self.edges_by_source = {}
+        for edge_key in self.edges:
+            self.edges_by_source.setdefault(edge_key[0], set()).add(edge_key)
+        self.features_by_domain = {}
+        for feature_key in self.feature_weights:
+            self.features_by_domain.setdefault(feature_key[0], set()).add(feature_key)
+        self.composite_depth = {
+            int(row["composite_domain_id"]): int(row["depth"])
+            for row in self.composites.values()
+        }
         self.senses_by_surface = {}
         for sense_id, row in self.senses.items():
             self.senses_by_surface.setdefault(int(row["surface_domain_id"]), []).append(sense_id)
@@ -1286,6 +1303,7 @@ class HELDynamicGraphState:
             pair = (left, right)
             self.pair_support[pair] = self.pair_support.get(pair, 0) + 1
             self.pair_sources.setdefault(pair, set()).add(source)
+        self.unpromoted_pairs = set(self.pair_support) - set(self.composites)
 
     def load_snapshot_tables(self, tables: Mapping[str, list[dict[str, Any]]]) -> None:
         self._reset_state()
@@ -1416,17 +1434,25 @@ class HELDynamicGraphState:
                 self.edges[key] = edge
             edge["count"] = float(edge["count"]) + float(row["count_delta"])
             edge["weight"] = float(edge["weight"]) + float(row["weight_delta"])
+            self.edges_by_source.setdefault(key[0], set()).add(key)
 
         for row in tables.get("composites", []):
             key = (int(row["left_domain_id"]), int(row["right_domain_id"]))
             self.composites[key] = dict(row)
+            self.composite_depth[int(row["composite_domain_id"])] = int(row["depth"])
+            self.unpromoted_pairs.discard(key)
 
         for row in tables.get("pair_observations", []):
             key = (
                 int(row["left_domain_id"]), int(row["right_domain_id"]),
                 str(row["source_id"]), int(row["byte_start"]),
             )
-            self.pair_observations[key] = int(row["epoch"])
+            if key not in self.pair_observations:
+                self.pair_observations[key] = int(row["epoch"])
+                pair_key = (key[0], key[1])
+                self.unpromoted_pairs.add(pair_key)
+                self.pair_support[pair_key] = self.pair_support.get(pair_key, 0) + 1
+                self.pair_sources.setdefault(pair_key, set()).add(key[2])
 
         for row in tables.get("senses", []):
             sense_id = int(row["sense_id"])
@@ -1448,6 +1474,7 @@ class HELDynamicGraphState:
                 int(row["domain_id"]), str(row["role"]), int(row["feature_domain_id"])
             )
             self.feature_weights[key] = dict(row)
+            self.features_by_domain.setdefault(key[0], set()).add(key)
 
         for row in tables.get("training_sources", []):
             self.training_sources[str(row["source_id"])] = dict(row)
