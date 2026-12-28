@@ -19,7 +19,7 @@ from experiments.HEL_DG_01_TRAIN import (
     load_dataset_manifest,
 )
 from experiments.HEL_DG_02_EXECUTOR import (
-    apply_relation_events,
+    EVENT_TABLE,
     create_worker_seed,
     merge_worker_shards,
     process_worker_shard,
@@ -280,6 +280,69 @@ def cleanup_committed_workdirs(
             shutil.rmtree(work_dir, ignore_errors=True)
 
 
+def apply_round_relation_events(model: HELDynamicGraph) -> int:
+    """Apply one globally aggregated sparse gradient per relation for this batch."""
+    rows = model.connection.execute(
+        f"SELECT domain_id,role,feature_domain_id,"
+        f"SUM(positive_mass) AS positive_mass,"
+        f"SUM(negative_mass) AS negative_mass,"
+        f"SUM(positive_count) AS positive_count,"
+        f"SUM(negative_count) AS negative_count "
+        f"FROM {EVENT_TABLE} "
+        "GROUP BY domain_id,role,feature_domain_id "
+        "ORDER BY domain_id,role,feature_domain_id"
+    )
+    updated = 0
+    for row in rows:
+        domain_id = int(row["domain_id"])
+        role = str(row["role"])
+        feature_id = int(row["feature_domain_id"])
+        positive_mass = float(row["positive_mass"] or 0.0)
+        negative_mass = float(row["negative_mass"] or 0.0)
+        positive_count = int(row["positive_count"] or 0)
+        negative_count = int(row["negative_count"] or 0)
+        total_examples = positive_count + negative_count
+        if total_examples <= 0:
+            continue
+
+        current = model.connection.execute(
+            "SELECT weight FROM feature_weights "
+            "WHERE domain_id=? AND role=? AND feature_domain_id=?",
+            (domain_id, role, feature_id),
+        ).fetchone()
+        weight = 0.0 if current is None else float(current["weight"])
+        probability = model._sigmoid(weight)
+        gradient = (
+            positive_mass * (1.0 - probability)
+            - negative_mass * probability
+        ) / total_examples - model.l2 * weight
+        new_weight = max(-8.0, min(8.0, weight + model.learning_rate * gradient))
+
+        if current is None:
+            model.connection.execute(
+                "INSERT INTO feature_weights(domain_id,role,feature_domain_id,"
+                "weight,positive_count,negative_count) VALUES(?,?,?,?,?,?)",
+                (
+                    domain_id, role, feature_id, new_weight,
+                    positive_count, negative_count,
+                ),
+            )
+        else:
+            model.connection.execute(
+                "UPDATE feature_weights SET weight=?,"
+                "positive_count=positive_count+?,negative_count=negative_count+? "
+                "WHERE domain_id=? AND role=? AND feature_domain_id=?",
+                (
+                    new_weight, positive_count, negative_count,
+                    domain_id, role, feature_id,
+                ),
+            )
+        updated += 1
+
+    model.connection.execute(f"DELETE FROM {EVENT_TABLE}")
+    return updated
+
+
 def run_document_batch(
     model: HELDynamicGraph,
     documents: list[dict[str, str]],
@@ -391,7 +454,7 @@ def run_document_batch(
 
         with model.connection:
             merge_worker_shards(model, database_paths, epoch=epoch)
-            relation_updates = apply_relation_events(model)
+            relation_updates = apply_round_relation_events(model)
             new_senses = promote_sense_candidates(model, epoch=epoch)
             new_composites = model.promote_composites(epoch=epoch, commit=False)
 
