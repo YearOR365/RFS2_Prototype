@@ -351,12 +351,11 @@ class RFS2LegacyGraphView:
             )
 
         self.archive_path = self.store._archive_path(self.revision)
+        # The immutable store verifies every chunk before publishing a
+        # revision. Normal lazy reads verify the SHA-256/CRC of each chunk
+        # when it is accessed; the explicit inspector performs whole-container
+        # verification when requested.
         self.reader = RFS2Reader(self.archive_path)
-        try:
-            self.reader.verify_integrity()
-        except Exception:
-            self.reader.close()
-            raise
         self.cache = cache if cache is not None else _ChunkCache(cache_bytes)
         self.tables = {
             name: _LegacyTable(
@@ -669,12 +668,9 @@ class _RFS2DeltaSegment:
     ) -> None:
         self.revision = str(revision)
         self.archive_path = repository.store._archive_path(self.revision)
+        # Chunks are verified on first read; a full-container scan is
+        # deliberately reserved for the explicit revision inspector.
         self.reader = RFS2Reader(self.archive_path)
-        try:
-            self.reader.verify_integrity()
-        except Exception:
-            self.reader.close()
-            raise
         tables_meta = metadata.get("hel_graph_tables", {})
         if not isinstance(tables_meta, dict):
             raise ValueError(f"Revision {revision!r} has no HEL table directory")
