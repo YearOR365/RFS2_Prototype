@@ -1,3 +1,516 @@
 from __future__ import annotations
 
-# HEL Elastic Fractal implementation is written in this file.
+"""RFS2-native dynamically extensible HEL Fractal generator."""
+
+import hashlib
+import json
+import math
+import os
+import tempfile
+from pathlib import Path
+from typing import Any, Mapping
+
+import torch
+import torch.nn as nn
+
+from rfs2.reader import RFS2Reader
+from rfs2.writer import RFS2Writer
+
+MODEL_FORMAT = "HEL-ELASTIC-FRACTAL"
+MODEL_VERSION = "1.0.0"
+ARCH_FORMAT = "HEL-ELASTIC-FRACTAL-ARCH"
+EXPERT_FORMAT = "HEL-ELASTIC-FRACTAL-EXPERT"
+POINTER_FORMAT = "HEL-ELASTIC-FRACTAL-POINTER"
+
+
+def canonical_json_bytes(value: Any) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def expert_parameter_count(width: int, rank: int) -> int:
+    if width < 32 or rank < 8 or rank > width:
+        raise ValueError("Invalid fractal expert width/rank")
+    return 256 * width + 8 * width * rank + 4 * width + 256 * width + 257
+
+
+class FractalExpert(nn.Module):
+    """Variable-width recursive binary byte expert with shared operators."""
+
+    def __init__(self, width: int, rank: int, gain: float = 1.0) -> None:
+        super().__init__()
+        expert_parameter_count(width, rank)
+        self.width = int(width)
+        self.rank = int(rank)
+        self.embedding = nn.Embedding(256, width)
+        self.left_factors = nn.Parameter(torch.empty(4, width, rank))
+        self.right_factors = nn.Parameter(torch.empty(4, rank, width))
+        self.relation_bias = nn.Parameter(torch.zeros(4, width))
+        self.readout = nn.Linear(width, 256)
+        self.mix_gain = nn.Parameter(torch.tensor(float(gain)))
+        self.reset_parameters()
+
+    def reset_parameters(self) -> None:
+        nn.init.normal_(self.embedding.weight, std=0.035)
+        nn.init.normal_(self.left_factors, std=0.075)
+        nn.init.normal_(self.right_factors, std=0.075)
+        nn.init.zeros_(self.relation_bias)
+        nn.init.normal_(self.readout.weight, std=0.025)
+        nn.init.zeros_(self.readout.bias)
+
+    def compose(self, left: torch.Tensor, right: torch.Tensor, level: int) -> torch.Tensor:
+        if left.shape != right.shape or left.shape[-1] != self.width:
+            raise ValueError("Fractal child states have incompatible shapes")
+        relations = torch.stack((left, right, left * right, left + right), dim=-2)
+        projected = torch.einsum("...kd,kdr->...kr", relations, self.left_factors)
+        transformed = torch.einsum("...kr,krd->...kd", projected, self.right_factors)
+        merged = transformed.sum(dim=-2) * 0.5
+        merged = merged + self.relation_bias.sum(dim=0) * 0.5
+        return torch.tanh(merged) / math.sqrt(1.0 + 0.05 * float(level))
+
+    def encode(self, byte_ids: torch.Tensor) -> torch.Tensor:
+        if byte_ids.ndim != 2 or byte_ids.shape[1] < 1:
+            raise ValueError("byte_ids must have shape [batch, positive sequence length]")
+        if byte_ids.dtype not in (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64):
+            raise TypeError("byte_ids must be an integer tensor")
+        states = self.embedding(byte_ids.to(dtype=torch.long))
+        level = 0
+        while states.shape[1] > 1:
+            even_length = (states.shape[1] // 2) * 2
+            left = states[:, 0:even_length:2, :]
+            right = states[:, 1:even_length:2, :]
+            merged = self.compose(left, right, level)
+            if states.shape[1] & 1:
+                merged = torch.cat((merged, states[:, -1:, :]), dim=1)
+            states = merged
+            level += 1
+        return states[:, 0, :]
+
+    def forward(self, byte_ids: torch.Tensor) -> torch.Tensor:
+        return self.readout(self.encode(byte_ids)) * self.mix_gain
+
+
+class HELDynamicFractalModel(nn.Module):
+    """Additive ensemble of active fractal experts plus at most one candidate."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.experts = nn.ModuleList()
+        self.active_count = 0
+
+    @property
+    def candidate(self) -> FractalExpert | None:
+        return self.experts[-1] if len(self.experts) > self.active_count else None
+
+    def add_expert(self, expert: FractalExpert, active: bool) -> None:
+        self.experts.append(expert)
+        if active:
+            self.active_count += 1
+
+    def parameter_count(self) -> int:
+        return sum(p.numel() for p in self.parameters())
+
+    def active_parameter_count(self) -> int:
+        return sum(p.numel() for expert in list(self.experts)[:self.active_count]
+                   for p in expert.parameters())
+
+    def next_byte_logits(self, context: torch.Tensor, candidate_only: bool = False) -> torch.Tensor:
+        if context.ndim != 2 or context.shape[1] < 1:
+            raise ValueError("context must have shape [batch, positive sequence length]")
+        if not self.experts:
+            raise RuntimeError("The model has no trained experts")
+        result = None
+        for index, expert in enumerate(self.experts):
+            if candidate_only and index < self.active_count:
+                with torch.no_grad():
+                    value = expert(context)
+            else:
+                value = expert(context)
+            result = value if result is None else result + value
+        return result
+
+    def forward(self, context: torch.Tensor, candidate_only: bool = False) -> torch.Tensor:
+        return self.next_byte_logits(context, candidate_only=candidate_only)
+
+
+class FractalMomentum:
+    """Small SGD-momentum optimizer whose state is saved as RFS2 tensors."""
+
+    def __init__(self, momentum: float = 0.85, weight_decay: float = 0.0001) -> None:
+        if not 0.0 <= momentum < 1.0 or weight_decay < 0:
+            raise ValueError("Invalid momentum optimizer configuration")
+        self.momentum = float(momentum)
+        self.weight_decay = float(weight_decay)
+        self.velocity: dict[str, torch.Tensor] = {}
+
+    def step(self, expert: FractalExpert, learning_rate: float,
+             max_grad_norm: float) -> float:
+        parameters = [p for p in expert.parameters() if p.grad is not None]
+        if not parameters:
+            raise RuntimeError("Candidate expert has no gradients")
+        grad_norm = torch.nn.utils.clip_grad_norm_(parameters, max_grad_norm)
+        with torch.no_grad():
+            for name, parameter in expert.named_parameters():
+                gradient = parameter.grad
+                if gradient is None:
+                    continue
+                if parameter.ndim > 1 and self.weight_decay:
+                    gradient = gradient.add(parameter, alpha=self.weight_decay)
+                velocity = self.velocity.get(name)
+                if velocity is None:
+                    velocity = torch.zeros_like(parameter)
+                    self.velocity[name] = velocity
+                velocity.mul_(self.momentum).add_(gradient)
+                parameter.add_(velocity, alpha=-float(learning_rate))
+        return float(grad_norm.detach().cpu())
+
+    def state_dict(self) -> dict[str, torch.Tensor]:
+        return {name: tensor.detach() for name, tensor in self.velocity.items()}
+
+
+def _safe_name(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{label} must be a non-empty filename")
+    path = Path(value)
+    if path.name != value or value in {".", ".."} or path.suffix.lower() != ".rfs2":
+        raise ValueError(f"{label} must be a local .rfs2 filename")
+    return value
+
+
+def _write_json_tensor(writer: RFS2Writer, name: str, value: Mapping[str, Any]) -> None:
+    raw = canonical_json_bytes(dict(value))
+    writer.add_tensor(name, raw, dtype="U8", shape=[len(raw)], codec="deflate",
+                      metadata={"purpose": "versioned_hel_architecture_metadata",
+                                "encoding": "utf-8-json"})
+
+
+def _read_json_tensor(reader: RFS2Reader, name: str) -> dict[str, Any]:
+    descriptor = reader.tensors.get(name)
+    if descriptor is None or descriptor.get("dtype") != "U8":
+        raise ValueError(f"Missing typed JSON tensor {name}")
+    value = json.loads(reader.read_tensor(name).decode("utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError(f"Tensor {name} must contain a JSON object")
+    return value
+
+
+def _add_f16_tensor(writer: RFS2Writer, name: str, tensor: torch.Tensor,
+                    purpose: str) -> None:
+    cpu = tensor.detach().to(device="cpu", dtype=torch.float16).contiguous()
+    writer.add_tensor(name, memoryview(cpu.numpy()).cast("B"), dtype="F16",
+                      shape=list(cpu.shape), codec="deflate",
+                      metadata={"purpose": purpose})
+
+
+def save_expert_archive(path: Path, expert: FractalExpert, branch_id: str,
+                        status: str, global_step: int,
+                        momentum_state: Mapping[str, torch.Tensor] | None = None,
+                        momentum_config: Mapping[str, float] | None = None) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    metadata = {
+        "model_format": EXPERT_FORMAT,
+        "model_version": MODEL_VERSION,
+        "branch_id": branch_id,
+        "status_at_save": status,
+        "width": expert.width,
+        "rank": expert.rank,
+        "parameter_count": sum(p.numel() for p in expert.parameters()),
+        "storage_dtype": "F16",
+        "compute_dtype": "F32",
+        "global_step": int(global_step),
+        "optimizer": "HEL-FractalMomentum",
+        "optimizer_config": dict(momentum_config or {}),
+        "optimizer_state_included": momentum_state is not None,
+    }
+    with RFS2Writer(path, model_metadata=metadata,
+                    max_chunk_bytes=1024 * 1024, deflate_level=6) as writer:
+        for name, tensor in expert.state_dict().items():
+            _add_f16_tensor(writer, f"param.{name}", tensor, "fractal_expert_weight")
+        if momentum_state:
+            for name, tensor in momentum_state.items():
+                _add_f16_tensor(writer, f"optimizer.momentum.{name}", tensor,
+                                "resume_optimizer_momentum")
+        writer.finalize()
+    with RFS2Reader(path) as reader:
+        report = reader.verify_all()
+        saved = reader.manifest.get("model", {})
+        if not report.get("ok") or saved.get("model_format") != EXPERT_FORMAT:
+            raise ValueError("Expert archive failed RFS2 integrity verification")
+        if int(saved.get("parameter_count", -1)) != sum(p.numel() for p in expert.parameters()):
+            raise ValueError("Expert archive parameter count mismatch")
+    return sha256_file(path)
+
+
+def _read_f16(reader: RFS2Reader, name: str, shape: tuple[int, ...],
+              device: torch.device) -> torch.Tensor:
+    descriptor = reader.tensors.get(name)
+    if descriptor is None or descriptor.get("dtype") != "F16":
+        raise ValueError(f"Missing F16 tensor {name}")
+    if tuple(descriptor.get("shape", [])) != shape:
+        raise ValueError(f"Tensor shape mismatch for {name}")
+    raw = reader.read_tensor(name)
+    if len(raw) != math.prod(shape) * 2:
+        raise ValueError(f"Tensor byte count mismatch for {name}")
+    value = torch.frombuffer(bytearray(raw), dtype=torch.float16).clone()
+    return value.reshape(shape).to(device=device, dtype=torch.float32)
+
+
+def load_expert_archive(path: Path, branch_id: str, device: torch.device,
+                        restore_momentum: bool) -> tuple[FractalExpert, dict[str, torch.Tensor]]:
+    with RFS2Reader(path) as reader:
+        reader.verify_integrity()
+        metadata = reader.manifest.get("model", {})
+        if metadata.get("model_format") != EXPERT_FORMAT or metadata.get("branch_id") != branch_id:
+            raise ValueError(f"Invalid RFS2 expert identity: {path}")
+        width, rank = int(metadata.get("width", 0)), int(metadata.get("rank", 0))
+        expert = FractalExpert(width, rank)
+        with torch.no_grad():
+            for name, current in expert.state_dict().items():
+                current.copy_(_read_f16(reader, f"param.{name}", tuple(current.shape),
+                                        torch.device("cpu")))
+        expert.to(device)
+        momentum: dict[str, torch.Tensor] = {}
+        if restore_momentum and metadata.get("optimizer_state_included"):
+            for name, parameter in expert.named_parameters():
+                key = f"optimizer.momentum.{name}"
+                if key in reader.tensors:
+                    momentum[name] = _read_f16(reader, key, tuple(parameter.shape), device)
+        if int(metadata.get("parameter_count", -1)) != expert_parameter_count(width, rank):
+            raise ValueError("Expert RFS2 parameter count mismatch")
+        return expert, momentum
+
+
+def _write_pointer(path: Path, manifest_name: str, manifest_sha: str,
+                   revision_id: str) -> None:
+    fd, temp_name = tempfile.mkstemp(prefix=f".{path.stem}.",
+                                     suffix=".pending.rfs2", dir=str(path.parent))
+    os.close(fd)
+    temporary = Path(temp_name)
+    temporary.unlink(missing_ok=True)
+    data = {"target_manifest": manifest_name, "target_sha256": manifest_sha,
+            "revision_id": revision_id}
+    try:
+        with RFS2Writer(temporary, model_metadata={
+            "model_format": POINTER_FORMAT, "model_version": MODEL_VERSION,
+            **data,
+        }, max_chunk_bytes=4096) as writer:
+            _write_json_tensor(writer, "pointer", data)
+            writer.finalize()
+        with RFS2Reader(temporary) as reader:
+            reader.verify_all()
+        os.replace(temporary, path)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def save_model_revision(output_dir: Path, branch_catalog: list[dict[str, Any]],
+                        model: HELDynamicFractalModel,
+                        training_state: Mapping[str, Any],
+                        growth_history: list[dict[str, Any]],
+                        current_branch_id: str | None,
+                        momentum: FractalMomentum | None,
+                        momentum_config: Mapping[str, float] | None,
+                        update_best: bool) -> tuple[list[dict[str, Any]], str, str]:
+    output_dir = output_dir.expanduser().resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    catalog = [dict(item) for item in branch_catalog]
+
+    revision_number = 1
+    for existing in output_dir.glob("model-revision-*.rfs2"):
+        try:
+            revision_number = max(revision_number, int(existing.stem.rsplit("-", 1)[1]) + 1)
+        except (ValueError, IndexError):
+            pass
+
+    if current_branch_id is not None:
+        index = next((i for i, item in enumerate(catalog)
+                      if item.get("branch_id") == current_branch_id), None)
+        if index is None or index >= len(model.experts):
+            raise ValueError("Current candidate branch is not present in the model catalog")
+        expert = model.experts[index]
+        artifact_name = (
+            f"{current_branch_id}-revision-{revision_number:08d}-"
+            f"step-{int(training_state.get('global_step', 0)):012d}.rfs2"
+        )
+        artifact_sha = save_expert_archive(
+            output_dir / artifact_name, expert, current_branch_id,
+            str(catalog[index].get("status", "candidate")),
+            int(training_state.get("global_step", 0)),
+            momentum.state_dict() if momentum is not None else None,
+            momentum_config,
+        )
+        history = list(catalog[index].get("artifact_history", []))
+        if catalog[index].get("artifact"):
+            history.append({"artifact": catalog[index]["artifact"],
+                            "sha256": catalog[index].get("sha256")})
+        catalog[index].update({
+            "artifact": artifact_name, "sha256": artifact_sha,
+            "artifact_history": history,
+            "width": expert.width, "rank": expert.rank,
+            "parameter_count": sum(p.numel() for p in expert.parameters()),
+            "last_saved_step": int(training_state.get("global_step", 0)),
+        })
+
+    revision_number = 1
+    for existing in output_dir.glob("model-revision-*.rfs2"):
+        try:
+            revision_number = max(revision_number, int(existing.stem.rsplit("-", 1)[1]) + 1)
+        except (ValueError, IndexError):
+            pass
+
+    revision_id = f"revision-{revision_number:08d}"
+    active_ids = [str(x["branch_id"]) for x in catalog if x.get("status") == "active"]
+    candidate_ids = [str(x["branch_id"]) for x in catalog if x.get("status") == "candidate"]
+    architecture = {
+        "format": ARCH_FORMAT,
+        "schema_version": 1,
+        "revision_id": revision_id,
+        "parent_revision": training_state.get("parent_revision"),
+        "recursive_operator": {
+            "branching": 2,
+            "relations": ["ordered_left", "ordered_right", "pair_interaction", "carry_sum"],
+            "sharing": "same low-rank operator at every node and recursive depth within each expert",
+            "odd_leaf_policy": "carry the unpaired final node to the next level",
+            "context_policy": "arbitrary positive byte length; execution budget only",
+        },
+        "input_alphabet": {"type": "raw_utf8_bytes", "values": 256, "tokenizer": None},
+        "branch_catalog": catalog,
+        "active_branch_ids": active_ids,
+        "candidate_branch_ids": candidate_ids,
+        "growth_history": growth_history,
+        "storage": {
+            "container": "RFS2",
+            "weight_dtype": "F16",
+            "compute_dtype": "F32",
+            "optimizer_state": "RFS2 tensors; candidate momentum only",
+            "database": None,
+            "pickle": False,
+        },
+    }
+    metadata = {
+        "model_format": MODEL_FORMAT,
+        "model_version": MODEL_VERSION,
+        "model_name": "HEL Elastic Fractal",
+        "revision_id": revision_id,
+        "parent_revision": training_state.get("parent_revision"),
+        "branch_count": len(active_ids),
+        "candidate_count": len(candidate_ids),
+        "parameter_count_including_candidate": model.parameter_count(),
+        "parameter_count_active": model.active_parameter_count(),
+        "training_state": dict(training_state),
+        "execution_contract": {
+            "task": "autoregressive_next_utf8_byte_prediction",
+            "context_length": "dynamic; no architecture-level fixed window",
+            "growth": "append independently sized experts after held-out validation",
+            "candidate_publication": "candidate is isolated until independent validation passes",
+            "resource_policy": "per-execution CPU/RAM/GPU budget; no global model-size ceiling",
+        },
+    }
+
+    revision_path = output_dir / f"model-revision-{revision_number:08d}.rfs2"
+    with RFS2Writer(revision_path, model_metadata=metadata,
+                    max_chunk_bytes=64 * 1024, deflate_level=6) as writer:
+        _write_json_tensor(writer, "architecture", architecture)
+        writer.finalize()
+    with RFS2Reader(revision_path) as reader:
+        reader.verify_all()
+        if _read_json_tensor(reader, "architecture").get("revision_id") != revision_id:
+            raise ValueError("Architecture manifest verification failed")
+    revision_sha = sha256_file(revision_path)
+    _write_pointer(output_dir / "latest.rfs2", revision_path.name, revision_sha, revision_id)
+    if update_best:
+        _write_pointer(output_dir / "best.rfs2", revision_path.name, revision_sha, revision_id)
+    return catalog, revision_id, revision_sha
+
+
+def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
+                      device: torch.device | str = "cpu",
+                      include_candidate: bool = False
+                      ) -> tuple[HELDynamicFractalModel, dict[str, Any], dict[str, torch.Tensor]]:
+    checkpoint = Path(checkpoint_path).expanduser().resolve(strict=True)
+    with RFS2Reader(checkpoint) as pointer:
+        pointer.verify_integrity()
+        pointer_metadata = pointer.manifest.get("model", {})
+        if pointer_metadata.get("model_format") != POINTER_FORMAT:
+            raise ValueError("Expected an RFS2 HEL Elastic Fractal pointer")
+        pointer_data = _read_json_tensor(pointer, "pointer")
+
+    manifest_name = _safe_name(pointer_data.get("target_manifest"), "target_manifest")
+    expected_sha = str(pointer_data.get("target_sha256", ""))
+    if len(expected_sha) != 64:
+        raise ValueError("Pointer contains an invalid manifest SHA-256")
+    manifest_path = checkpoint.parent / manifest_name
+    if not manifest_path.is_file() or sha256_file(manifest_path) != expected_sha:
+        raise ValueError("Pointer target is missing or its SHA-256 differs")
+
+    with RFS2Reader(manifest_path) as reader:
+        reader.verify_integrity()
+        metadata = reader.manifest.get("model", {})
+        if metadata.get("model_format") != MODEL_FORMAT or metadata.get("model_version") != MODEL_VERSION:
+            raise ValueError("Unsupported HEL Elastic Fractal RFS2 revision")
+        architecture = _read_json_tensor(reader, "architecture")
+    if architecture.get("format") != ARCH_FORMAT or architecture.get("schema_version") != 1:
+        raise ValueError("Unsupported HEL Elastic Fractal architecture schema")
+
+    catalog = architecture.get("branch_catalog")
+    if not isinstance(catalog, list):
+        raise ValueError("Architecture manifest has no branch catalog")
+    target_device = torch.device(device)
+    model = HELDynamicFractalModel()
+    restored_momentum: dict[str, torch.Tensor] = {}
+    seen: set[str] = set()
+
+    for entry in catalog:
+        if not isinstance(entry, dict):
+            raise ValueError("Invalid branch catalog entry")
+        status = entry.get("status")
+        if status not in {"active", "candidate", "rejected"}:
+            raise ValueError("Invalid branch status")
+        if status == "rejected" or (status == "candidate" and not include_candidate):
+            continue
+        branch_id = str(entry.get("branch_id", ""))
+        if not branch_id or branch_id in seen:
+            raise ValueError("Missing or duplicate branch identity")
+        seen.add(branch_id)
+        artifact_name = _safe_name(entry.get("artifact"), "branch artifact")
+        artifact_sha = str(entry.get("sha256", ""))
+        artifact = checkpoint.parent / artifact_name
+        if len(artifact_sha) != 64 or not artifact.is_file() or sha256_file(artifact) != artifact_sha:
+            raise ValueError(f"Branch artifact missing or corrupted: {branch_id}")
+        expert, momentum = load_expert_archive(
+            artifact, branch_id, target_device,
+            restore_momentum=(status == "candidate" and include_candidate),
+        )
+        if expert.width != int(entry.get("width", -1)) or expert.rank != int(entry.get("rank", -1)):
+            raise ValueError(f"Branch architecture mismatch: {branch_id}")
+        model.add_expert(expert, active=(status == "active"))
+        if status == "candidate":
+            restored_momentum = momentum
+
+    expected_active = architecture.get("active_branch_ids", [])
+    if model.active_count != len(expected_active):
+        raise ValueError("Active branch list differs from executable model")
+    if not model.experts:
+        raise ValueError("No active trained experts exist in this RFS2 revision")
+    result_metadata = dict(metadata)
+    result_metadata["architecture"] = architecture
+    return model, result_metadata, restored_momentum
+
+
+__all__ = [
+    "FractalExpert",
+    "FractalMomentum",
+    "HELDynamicFractalModel",
+    "expert_parameter_count",
+    "load_elastic_rfs2",
+    "save_model_revision",
+]
