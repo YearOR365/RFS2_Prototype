@@ -1,0 +1,56 @@
+{
+  "model": {
+    "architecture": "recursive_variable_domain_semantic_context_graph",
+    "executor": "hel.dynamic_growth.cpu_graph.v4",
+    "fixed_global_width": false,
+    "fixed_layer_count": false,
+    "fixed_vocabulary": false,
+    "fixed_context_window": false,
+    "recursive_composition": "ordered_recursive_domain_graph_with_evidence_gated_birth",
+    "context_scales": "dyadic_1_2_4_8_until_sequence_boundary",
+    "resource_planner": "adaptive_cpu_ram_cuda_vram",
+    "resource_ceiling": 0.75
+  },
+  "training": {
+    "learning_rate": 0.08,
+    "l2": 0.015,
+    "min_sense_fit": -0.12,
+    "sense_min_occurrences": 4,
+    "sense_min_documents": 2,
+    "pair_min_occurrences": 3,
+    "pair_min_documents": 2,
+    "negative_samples": 1,
+    "workers": "auto",
+    "maximum_workers": 64,
+    "epochs": 3,
+    "checkpoint_name": "latest.rfs2",
+    "checkpoint_executor": "HEL Dynamic Growth + Adaptive Resource Executor 0.4",
+    "rfs2_executor_id": "hel.dynamic_growth.cpu_graph.v4",
+    "rfs2_executor_version": "0.4",
+    "training_execution_mode": "adaptive_parallel_observation_shared_weights_incremental_reducer",
+    "resource_policy": {
+      "cpu_available_idle_fraction": 0.75,
+      "ram_currently_available_fraction": 0.75,
+      "gpu_currently_free_vram_fraction": 0.75,
+      "dynamic_replan_each_document_batch": true,
+      "windows_job_object_hard_caps_when_available": true,
+      "one_native_thread_per_process": true
+    },
+    "relation_weight_policy": "chunked_sparse_gradient_cuda_when_admitted_else_numpy",
+    "in_epoch_weight_policy": "updated_after_each_resource_sized_batch",
+    "growth_commit_policy": "after_each_document_batch",
+    "checkpoint_policy": "atomic_latest_rfs2_after_each_reduced_document_batch",
+    "batch_policy": "resource_sized_documents_one_per_worker",
+    "rfs2_executor_capabilities": [
+      "recursive_domain_lookup",
+      "context_resolution",
+      "evidence_retrieval",
+      "adaptive_cpu_parallel_document_observation",
+      "shared_read_only_relation_weights",
+      "cuda_sparse_relation_gradient",
+      "incremental_recursive_growth",
+      "mid_epoch_rfs2_resume",
+      "resource_budget_telemetry"
+    ]
+  }
+}
