@@ -1012,11 +1012,6 @@ def main() -> None:
     # Grow a variable number of branches per invocation. Resume with another
     # invocation to continue growth; there is no global architecture-size cap.
     while growth_attempts_this_run < growth_rounds and failed_growth < max_failed_growth:
-        baseline_report = evaluate(
-            model, validation_streams, validation_sizes, torch.device("cpu"),
-            eval_batch_size, eval_batches, prediction_steps,
-        )
-        baseline_validation = float(baseline_report["mean"])
         accepted_count = model.active_count
         branch_id = next_branch_id(branch_catalog)
         width = candidate_width(base_width, accepted_count)
@@ -1025,6 +1020,11 @@ def main() -> None:
             device, width, rank, training_candidate=True
         )
         ensure_candidate_host_budget(width, rank, candidate_device)
+        baseline_report = evaluate(
+            model, validation_streams, validation_sizes, candidate_device,
+            eval_batch_size, eval_batches, prediction_steps,
+        )
+        baseline_validation = float(baseline_report["mean"])
         expert = FractalExpert(width, rank, gain=0.10).to(candidate_device)
         model.add_expert(expert, active=False)
         branch_catalog.append({
