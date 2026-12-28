@@ -15,7 +15,7 @@ The model is autoregressive: given a variable-length UTF-8 byte context, it pred
 
   N(w,r) = 512w + 2wr + 5w + 257
 
-- Initial raw storage: about 330,754 bytes of F16 weights (about 323 KiB), before RFS2 headers/compression. Runtime tensors are F32 (about 646 KiB for the initial expert).
+- Initial published raw storage: about 330,754 bytes of F16 weights (about 323 KiB), before RFS2 headers/compression. Runtime tensors are F32 (about 646 KiB for the initial expert). While the base candidate is still training, its RFS2 checkpoint uses F32 weights and F32 momentum to preserve learning precision.
 - Each accepted growth branch is an independent expert with its own width/rank and a persisted `language_scope`. The first expert is universal; new candidates specialize in the language with the highest current held-out loss. The default width proposal gradually increases with the number of accepted branches; there is no global parameter ceiling.
 - A candidate is trained only on its selected language while previously published branches are frozen. Candidate quality is measured on held-out data for every language. A growth branch is accepted only if the overall validation mean improves by at least the configured threshold and no language exceeds the allowed regression. Otherwise it is rejected and excluded from generation.
 - The executor's deterministic language router selects the universal expert plus all active experts whose `language_scope` matches the requested language. Other language-specialist branches are not encoded or evaluated for that request. The typed RFS2 FamilyGraph records the executor-to-router `CALLS` edge and router-to-expert `ROUTES_TO` edges; it also records each branch's `language_scope` beside its RFS2 artifact `READS` edge. The loader cross-checks these routes against the executable branch catalogue.
@@ -35,7 +35,7 @@ The trainer uses PyTorch intra-op threads. By default it sets the CPU thread cou
 
 The trainer memory-maps the prepared byte streams from disk and samples only small batches into the execution device. It does not copy the full data corpus into GPU memory. CUDA is selected automatically when available and at least 768 MiB of free device memory is reported. The automatic CUDA batch size is conservative (1–8) to leave headroom on 4 GiB cards; CPU batch size is also selected conservatively. Published experts are kept in host memory while a new candidate occupies the GPU; the model transfers the small branch outputs to the active execution device. This trades some CPU/GPU transfer overhead for more VRAM headroom as branches accumulate.
 
-Weights are computed in F32 and stored in RFS2 as F16 tensors with Deflate compression. The active experts do not retain optimizer moments. Only an in-progress candidate stores its small SGD-momentum state, which is also persisted as F16 in RFS2. The trainer records Python and PyTorch RNG state in the RFS2 revision so a resumed candidate continues from its persisted training position.
+Published expert weights are computed in F32 and stored in RFS2 as F16 tensors with Deflate compression. An in-progress candidate and its SGD-momentum state are stored in RFS2 as F32, so checkpoint/resume does not quantize away small optimizer updates. Candidate state is converted to compact F16 only when the independent validation gate accepts and publishes that branch. Active experts do not retain optimizer moments. The trainer records Python and PyTorch RNG state in the RFS2 revision so a resumed candidate continues from its persisted training position.
 
 CUDA minibatches are pinned before transfer when CUDA is active. The auto resource policy is a conservative default, not a benchmark-derived optimum for every CPU, memory configuration, or GTX 1650 variant. The loader checks estimated resident expert memory against a per-run fraction of currently available host RAM and refuses to overcommit; this is not a global parameter cap. Batch size, threads, context range and training steps can be overridden.
 
@@ -50,7 +50,7 @@ All persistent model state is RFS2:
 
 The loader validates that the architecture catalogue, typed FamilyGraph, branch artifact hashes and active executor edges agree. This path does not open SQLite, does not call torch.save, and does not use Python pickle. The dataset files and the JSON training profile are inputs/configuration, not an alternate persistent model store. The old DG4 SQLite checkpoint is not migrated or accessed by this trainer.
 
-The RFS2 archives are immutable. The trainer compacts only its dedicated model output directory after each committed revision: it retains `latest.rfs2`, `best.rfs2`, the eight newest numbered model revisions and every branch artifact referenced by those revisions. Rejected branch artifacts become unreferenced in the current revision; they are pruned only after no retained revision refers to them. Older parent-revision files may therefore fall outside the bounded history, while the latest revision retains the complete growth/validation event summary. The compactor never touches dataset inputs, DG05 stores, old DG4 state, or files outside this new model directory. Model weights grow with accepted experts rather than with source-corpus byte count.
+The RFS2 archives are immutable. By default, the trainer does not delete or compact any previous revision or branch archive. This avoids automatic cleanup I/O and preserves the full model-owned history. When the user explicitly passes `--compact-history`, the compactor operates only inside the dedicated Elastic Fractal output directory: it retains `latest.rfs2`, `best.rfs2`, the eight newest numbered model revisions and every branch artifact referenced by those revisions; only unreferenced `model-revision-*.rfs2` and `branch-*.rfs2` files in that directory are eligible for pruning. Rejected branch artifacts are not removed during ordinary training. The compactor never touches dataset inputs, DG05 stores, old DG4 state, or files outside this model directory. Model weights grow with accepted experts rather than with source-corpus byte count.
 
 ## Dataset contract
 
@@ -111,6 +111,10 @@ python -u -m experiments.HEL_ELASTIC_FRACTAL_TRAIN_RFS2 --cpu-threads 10
 Continue a saved candidate and perform more growth attempts:
 
 python -u -m experiments.HEL_ELASTIC_FRACTAL_TRAIN_RFS2 --resume --growth-rounds 5 --growth-steps 2000
+
+Explicitly compact old model-owned RFS2 files after training (no cleanup is automatic):
+
+python -u -m experiments.HEL_ELASTIC_FRACTAL_TRAIN_RFS2 --resume --growth-rounds 0 --compact-history
 
 Generate without graph retrieval:
 
