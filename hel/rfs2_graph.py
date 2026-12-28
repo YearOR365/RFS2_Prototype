@@ -168,6 +168,88 @@ def _pack_numeric(values: Sequence[Any], dtype: str) -> bytes:
     return struct.pack("<" + fmt * len(values), *values)
 
 
+def _text_bytes(value: Any) -> bytes:
+    if value is None:
+        return b""
+    return value.encode("utf-8") if isinstance(value, str) else bytes(value)
+
+
+def _iter_numeric_column(
+    rows: Sequence[Mapping[str, Any]],
+    field: str,
+    dtype: str,
+    *,
+    block_rows: int = 16384,
+):
+    values: list[Any] = []
+    is_float = dtype.startswith("F")
+    for row in rows:
+        value = row.get(field)
+        if value is None:
+            value = 0.0 if is_float else 0
+        values.append(float(value) if is_float else int(value))
+        if len(values) >= block_rows:
+            yield _pack_numeric(values, dtype)
+            values.clear()
+    if values:
+        yield _pack_numeric(values, dtype)
+
+
+def _iter_validity_column(
+    rows: Sequence[Mapping[str, Any]],
+    field: str,
+    *,
+    block_rows: int = 65536,
+):
+    values = bytearray()
+    for row in rows:
+        values.append(1 if row.get(field) is not None else 0)
+        if len(values) >= block_rows:
+            yield bytes(values)
+            values.clear()
+    if values:
+        yield bytes(values)
+
+
+def _iter_text_offsets(
+    rows: Sequence[Mapping[str, Any]],
+    field: str,
+    *,
+    block_rows: int = 16384,
+):
+    offsets: list[int] = [0]
+    running = 0
+    for row in rows:
+        running += len(_text_bytes(row.get(field)))
+        offsets.append(running)
+        if len(offsets) >= block_rows:
+            yield _pack_numeric(offsets, "U64")
+            offsets.clear()
+    if offsets:
+        yield _pack_numeric(offsets, "U64")
+
+
+def _iter_text_payload(
+    rows: Sequence[Mapping[str, Any]],
+    field: str,
+    *,
+    block_bytes: int = 4 * 1024 * 1024,
+):
+    buffer = bytearray()
+    for row in rows:
+        raw = _text_bytes(row.get(field))
+        cursor = 0
+        while cursor < len(raw):
+            take = min(block_bytes - len(buffer), len(raw) - cursor)
+            buffer.extend(raw[cursor:cursor + take])
+            cursor += take
+            if len(buffer) >= block_bytes:
+                yield bytes(buffer)
+                buffer.clear()
+    if buffer:
+        yield bytes(buffer)
+
+
 def _encode_table(
     table: str,
     rows: Sequence[Mapping[str, Any]],
@@ -180,65 +262,38 @@ def _encode_table(
     payloads: list[TensorPayload] = []
     row_count = len(rows)
     for field, dtype in schema:
-        values = [row.get(field) for row in rows]
         logical_name = f"{prefix}/{table}/{field}"
         if dtype == "TEXT":
-            offsets = [0]
-            text_payload = bytearray()
-            validity = bytearray()
-            for value in values:
-                valid = value is not None
-                validity.append(1 if valid else 0)
-                raw = b"" if not valid else (
-                    value.encode("utf-8") if isinstance(value, str) else bytes(value)
-                )
-                text_payload.extend(raw)
-                offsets.append(len(text_payload))
+            payload_size = sum(len(_text_bytes(row.get(field))) for row in rows)
             payloads.append(TensorPayload(
                 name=logical_name + ".offsets",
                 dtype="U64",
                 shape=(row_count + 1,),
-                blocks=(_pack_numeric(offsets, "U64"),),
+                blocks=_iter_text_offsets(rows, field),
                 metadata={"table": table, "column": field, "role": "offsets"},
             ))
             payloads.append(TensorPayload(
                 name=logical_name + ".bytes",
                 dtype="U8",
-                shape=(len(text_payload),),
-                blocks=(bytes(text_payload),),
+                shape=(payload_size,),
+                blocks=_iter_text_payload(rows, field),
                 metadata={"table": table, "column": field, "role": "utf8"},
             ))
-            payloads.append(TensorPayload(
-                name=logical_name + ".valid",
-                dtype="U8",
-                shape=(row_count,),
-                blocks=(bytes(validity),),
-                metadata={"table": table, "column": field, "role": "null-mask"},
-            ))
         else:
-            normalized: list[Any] = []
-            validity = bytearray()
-            for value in values:
-                valid = value is not None
-                validity.append(1 if valid else 0)
-                if dtype.startswith("F"):
-                    normalized.append(0.0 if not valid else float(value))
-                else:
-                    normalized.append(0 if not valid else int(value))
             payloads.append(TensorPayload(
                 name=logical_name,
                 dtype=dtype,
                 shape=(row_count,),
-                blocks=(_pack_numeric(normalized, dtype),),
+                blocks=_iter_numeric_column(rows, field, dtype),
                 metadata={"table": table, "column": field, "role": "values"},
             ))
-            payloads.append(TensorPayload(
-                name=logical_name + ".valid",
-                dtype="U8",
-                shape=(row_count,),
-                blocks=(bytes(validity),),
-                metadata={"table": table, "column": field, "role": "null-mask"},
-            ))
+        payloads.append(TensorPayload(
+            name=logical_name + ".valid",
+            dtype="U8",
+            shape=(row_count,),
+            blocks=_iter_validity_column(rows, field),
+            metadata={"table": table, "column": field, "role": "null-mask"},
+        ))
     return payloads
 
 
