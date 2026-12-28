@@ -1097,10 +1097,15 @@ def main() -> None:
             ),
         )
 
-    if float(base_report["mean_loss"]) >= UNIFORM_BYTE_LOSS - 0.02:
+    if (
+        not bool(base_report.get("full_split", False))
+        or global_step < min_quality_steps
+        or float(base_report["mean_loss"]) >= UNIFORM_BYTE_LOSS - 0.02
+    ):
         print(
-            "[BASE GATE NOT PASSED] The current checkpoint is retained in RFS2, "
-            "but growth is stopped because validation did not beat the uniform-byte baseline.",
+            "[BASE GATE NOT PASSED] The RFS2 checkpoint is retained, but growth is stopped. "
+            "A trained-step minimum, complete held-out evaluation, and improvement over "
+            "the uniform-byte baseline are all required.",
             flush=True,
         )
         return
