@@ -281,14 +281,22 @@ class SkillTrainingSpec:
             _text(getattr(self, name), name)
         _identifier(self.skill_id, "skill_id")
         _identifier(self.version, "version")
-        if not self.capabilities or any(
-            not isinstance(item, str) or not item.strip()
-            for item in self.capabilities
+        if (
+            not isinstance(self.capabilities, (tuple, list))
+            or not self.capabilities
+            or any(
+                not isinstance(item, str) or not item.strip()
+                for item in self.capabilities
+            )
         ):
             raise HELLearningError("At least one non-empty capability is required")
         if len(set(self.capabilities)) != len(self.capabilities):
             raise HELLearningError("Capability labels must be unique")
         _score(self.min_quality_score, "min_quality_score")
+        if not isinstance(self.training_config, Mapping):
+            raise HELLearningError("training_config must be a mapping")
+        if not isinstance(self.resource_estimates, Mapping):
+            raise HELLearningError("resource_estimates must be a mapping")
         _jsonable(dict(self.training_config), "training_config")
         _validate_resource_map(self.resource_estimates, "resource_estimates")
         if self.parent_agent_id is not None:
@@ -387,24 +395,73 @@ class RFS2AgentCatalog:
             evidence = json.loads(raw_evidence) if raw_evidence else None
         except (KeyError, TypeError, json.JSONDecodeError) as exc:
             raise HELLearningError("Stored RFS2 agent version metadata is invalid") from exc
-        if not isinstance(capabilities, list) or not isinstance(resources, dict):
+        if (
+            not isinstance(capabilities, list)
+            or not capabilities
+            or any(not isinstance(item, str) or not item.strip() for item in capabilities)
+            or len(set(capabilities)) != len(capabilities)
+            or not isinstance(resources, dict)
+            or not isinstance(provenance, dict)
+            or (evidence is not None and not isinstance(evidence, dict))
+        ):
             raise HELLearningError("Stored RFS2 agent version has invalid typed metadata")
-        if not isinstance(provenance, dict) or (evidence is not None and not isinstance(evidence, dict)):
-            raise HELLearningError("Stored RFS2 agent provenance/evidence is invalid")
+
+        agent_id = _identifier(row["agent_id"], "stored agent_id")
+        version = _identifier(row["version"], "stored agent version")
+        executor_id = _text(row["executor_id"], "stored executor_id", 256)
+        artifact_uri = _text(row["artifact_uri"], "stored artifact_uri", 4096)
+        if not artifact_uri.startswith("rfs2://") or not artifact_uri[7:].strip():
+            raise HELLearningError("Stored candidate artifact URI is not an immutable RFS2 URI")
+        artifact_sha256 = _sha256(row["artifact_sha256"], "stored artifact SHA-256")
+        status = str(row["status"])
+        if status not in {"candidate", "validated", "published", "deprecated", "rejected"}:
+            raise HELLearningError(f"Unknown stored agent status: {status!r}")
+        quality_score = _score(row["quality_score"], "stored quality_score")
+        _validate_resource_map(resources, "stored candidate resources")
+        _jsonable(provenance, "stored candidate provenance")
+        _validate_provenance_sources(provenance)
+        if evidence is not None:
+            gates = evidence.get("gates")
+            if not isinstance(gates, dict) or any(
+                gate not in gates or gates[gate] is not True
+                for gate in _REQUIRED_GATES
+            ) and status in {"validated", "published", "deprecated"}:
+                raise HELLearningError("Stored published/validated version has incomplete gates")
+            if not isinstance(gates, dict) or any(
+                not isinstance(value, bool) for value in gates.values()
+            ):
+                raise HELLearningError("Stored validation gate values must be boolean")
+            if not isinstance(evidence.get("metrics", {}), dict):
+                raise HELLearningError("Stored validation metrics must be an object")
+            if "quality_score" in evidence:
+                _score(evidence["quality_score"], "stored validation quality_score")
+        elif status in {"validated", "published", "deprecated"}:
+            raise HELLearningError("Stored validated version has no validation evidence")
+
+        created_at = _text(row["created_at"], "stored created_at", 128)
+        updated_at = _text(row["updated_at"], "stored updated_at", 128)
+        try:
+            if datetime.fromisoformat(created_at).tzinfo is None:
+                raise ValueError("naive created_at")
+            if datetime.fromisoformat(updated_at).tzinfo is None:
+                raise ValueError("naive updated_at")
+        except ValueError as exc:
+            raise HELLearningError("Stored agent timestamps must be timezone-aware ISO-8601") from exc
+
         return AgentVersion(
-            agent_id=str(row["agent_id"]),
-            version=str(row["version"]),
-            executor_id=str(row["executor_id"]),
-            artifact_uri=str(row["artifact_uri"]),
-            artifact_sha256=str(row["artifact_sha256"]),
-            capabilities=tuple(str(item) for item in capabilities),
-            status=str(row["status"]),
-            quality_score=float(row["quality_score"]),
+            agent_id=agent_id,
+            version=version,
+            executor_id=executor_id,
+            artifact_uri=artifact_uri,
+            artifact_sha256=artifact_sha256,
+            capabilities=tuple(capabilities),
+            status=status,
+            quality_score=quality_score,
             resources=resources,
             provenance=provenance,
             validation_evidence=evidence,
-            created_at=str(row["created_at"]),
-            updated_at=str(row["updated_at"]),
+            created_at=created_at,
+            updated_at=updated_at,
         )
 
     @staticmethod
@@ -564,6 +621,8 @@ class RFS2AgentCatalog:
         if not artifact_uri.startswith("rfs2://"):
             raise HELLearningError("Agent artifact_uri must reference an immutable RFS2 artifact")
         artifact_sha256 = _sha256(artifact_sha256, "artifact_sha256")
+        if isinstance(capabilities, (str, bytes)):
+            raise HELLearningError("capabilities must be a sequence of labels, not a string")
         clean_capabilities = tuple(sorted({
             _text(item, "capability", 128) for item in capabilities
         }))
