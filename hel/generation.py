@@ -461,6 +461,17 @@ class HELElasticGenerationExecutor:
         routed_indices = self.model.expert_indices_for_language(language)
         if not routed_indices:
             raise RuntimeError(f"No fractal experts are routed for language {language!r}")
+        routed_index_set = set(routed_indices)
+
+        # Release accelerator memory held by experts from the previous request
+        # before bringing the currently routed language specialists onto CUDA.
+        for index, expert in enumerate(self.model.experts):
+            if (
+                index not in routed_index_set
+                and next(expert.parameters()).device.type == "cuda"
+            ):
+                expert.to(device=torch.device("cpu"))
+
         routed_experts = [self.model.experts[index] for index in routed_indices]
 
         # Inference initially loads only the universal expert to CUDA. Move the
@@ -472,9 +483,8 @@ class HELElasticGenerationExecutor:
             except Exception:
                 free_gpu = 0
             estimated_weights = sum(
-                parameter.numel() * 4
+                sum(parameter.numel() * 4 for parameter in expert.parameters())
                 for expert in routed_experts
-                for parameter in expert.parameters()
                 if next(expert.parameters()).device.type == "cpu"
             )
             estimated_tree = (
