@@ -14,7 +14,7 @@
     "base_steps": 4000,
     "growth_steps": 1500,
     "growth_rounds": 3,
-    "checkpoint_interval": 500,
+    "checkpoint_interval": 1000,
     "progress_interval": 50,
     "eval_batches": 12,
     "eval_batch_size": 4,
