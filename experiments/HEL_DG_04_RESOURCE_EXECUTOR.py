@@ -101,6 +101,19 @@ def allowed_cpu_count() -> int:
     return max(1, int(os.cpu_count() or 1))
 
 
+def cpu_job_rate_percent(allowed_logical: int, utilization: float, fraction: float) -> float:
+    """Convert allowed-core idle budget to Job Object percent of whole host capacity."""
+    system_logical = max(
+        int(allowed_logical),
+        int(os.cpu_count() or allowed_logical),
+        1,
+    )
+    rate = 100.0 * float(fraction) * (
+        max(1, int(allowed_logical)) / system_logical
+    ) * (1.0 - min(1.0, max(0.0, float(utilization))))
+    return min(75.0, max(0.01, rate))
+
+
 class _FILETIME(ctypes.Structure):
     _fields_ = [
         ("dwLowDateTime", ctypes.c_uint32),
@@ -461,9 +474,8 @@ class ResourcePlanner:
         # Do not reserve an artificial single core: workers and reducer run in
         # different phases and the coordinator is already inside the same cap.
         cpu_worker_budget = cpu_total_budget
-        cpu_rate_percent = min(
-            75.0,
-            max(0.01, 100.0 * self.cpu_fraction * (1.0 - utilization)),
+        cpu_rate_percent = cpu_job_rate_percent(
+            logical, utilization, self.cpu_fraction
         )
 
         ram_total, ram_available = physical_memory()
@@ -599,7 +611,9 @@ class ResourcePlanner:
             3,
         )
         plan.cpu_rate_percent = round(
-            min(75.0, max(0.01, 100.0 * self.cpu_fraction * (1.0 - utilization))),
+            cpu_job_rate_percent(
+                plan.cpu_logical_allowed, utilization, self.cpu_fraction
+            ),
             2,
         )
         ram_total, ram_available = physical_memory()
