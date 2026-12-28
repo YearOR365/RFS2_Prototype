@@ -288,11 +288,14 @@ def main() -> None:
             model.set_meta("training_workers", actual_workers)
             model.connection.commit()
 
+            checkpoint_config = dict(raw_config)
+            checkpoint_config["workers"] = actual_workers
+            checkpoint_config["workers_requested"] = requested_workers
             checkpoint_path = model.save_rfs2_checkpoint(
                 checkpoint_path,
                 epoch=epoch,
                 dataset_manifest_sha256=manifest_sha,
-                config=raw_config,
+                config=checkpoint_config,
             )
 
             stats = model.statistics()
