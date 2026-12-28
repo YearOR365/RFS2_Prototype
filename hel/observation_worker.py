@@ -348,6 +348,7 @@ class MappingLike(dict):
 def read_observation_shard(path: str | Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Read one worker shard into one-document observation records."""
     with RFS2Reader(path) as reader:
+        reader.verify_integrity()
         metadata = dict(reader.manifest.get("model", {}))
         if metadata.get("format") != OBSERVATION_FORMAT:
             raise ValueError(f"Not a HEL observation shard: {path}")
