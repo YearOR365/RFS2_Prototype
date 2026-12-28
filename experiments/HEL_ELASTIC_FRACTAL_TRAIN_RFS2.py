@@ -576,7 +576,7 @@ def main() -> None:
     progress_interval = int(train_config.get("progress_interval", 50))
     eval_batches = int(train_config.get("eval_batches", 3))
     eval_batch_size = int(train_config.get("eval_batch_size", max(1, min(4, batch_size // 2))))
-    base_width = int(model_config.get("initial_width", 128))
+    base_width = int(model_config.get("initial_width", 256))
     base_rank = int(model_config.get("initial_rank", max(8, base_width // 4)))
     min_improvement = float(train_config.get("min_growth_improvement", 0.003))
     max_language_regression = float(train_config.get("max_language_regression", 0.08))
