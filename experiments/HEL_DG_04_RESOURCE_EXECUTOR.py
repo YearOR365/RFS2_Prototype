@@ -315,6 +315,7 @@ class WindowsResourceJob:
 
     def __init__(self) -> None:
         self._handle: int | None = None
+        self.memory_limit_bytes = 0
         self.status = "soft_admission_only"
 
     def apply(self, cpu_rate_percent: float, memory_budget_bytes: int) -> str:
@@ -336,6 +337,7 @@ class WindowsResourceJob:
             ]
             kernel32.AssignProcessToJobObject.restype = ctypes.c_int
             kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            kernel32.CloseHandle.restype = ctypes.c_int
             handle = create_job(None, None)
             if not handle:
                 raise OSError(ctypes.get_last_error(), "CreateJobObjectW failed")
@@ -363,25 +365,31 @@ class WindowsResourceJob:
                 )
 
             self._handle = int(handle)
+            self.memory_limit_bytes = int(memory_info.JobMemoryLimit)
             self.status = "windows_job_cpu_and_memory_hard_caps"
         except Exception as exc:
             self.status = f"soft_admission_only ({type(exc).__name__}: {exc})"
             try:
                 if "handle" in locals() and handle:
-                    ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(handle)
+                    close_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                    close_kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+                    close_kernel32.CloseHandle.restype = ctypes.c_int
+                    close_kernel32.CloseHandle(ctypes.c_void_p(handle))
             except Exception:
                 pass
         return self.status
 
-    def update_cpu(self, cpu_rate_percent: float) -> None:
+    def update_limits(self, cpu_rate_percent: float, memory_budget_bytes: int) -> None:
+        """Refresh process-tree CPU and RAM hard caps at each batch boundary."""
         if self._handle is None or os.name != "nt":
             return
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.SetInformationJobObject.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32
+        ]
+        kernel32.SetInformationJobObject.restype = ctypes.c_int
+
         try:
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            kernel32.SetInformationJobObject.argtypes = [
-                ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32
-            ]
-            kernel32.SetInformationJobObject.restype = ctypes.c_int
             cpu_info = _JOBOBJECT_CPU_RATE_CONTROL_INFORMATION()
             cpu_info.ControlFlags = 0x1 | 0x4  # ENABLE | HARD_CAP
             cpu_info.CpuRate = int(max(1, min(10000, round(cpu_rate_percent * 100.0))))
@@ -391,14 +399,28 @@ class WindowsResourceJob:
             ):
                 raise OSError(ctypes.get_last_error(), "Update CPU job limit failed")
         except Exception as exc:
-            self.status = f"job_memory_cap_active_cpu_update_failed ({type(exc).__name__})"
+            self.status = f"cpu_limit_update_failed ({type(exc).__name__}: {exc})"
+
+        try:
+            memory_info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+            memory_info.BasicLimitInformation.LimitFlags = 0x200  # JOB_MEMORY
+            memory_info.JobMemoryLimit = int(max(64 * MiB, memory_budget_bytes))
+            if not kernel32.SetInformationJobObject(
+                ctypes.c_void_p(self._handle), 9,
+                ctypes.byref(memory_info), ctypes.sizeof(memory_info)
+            ):
+                raise OSError(ctypes.get_last_error(), "Update job memory limit failed")
+            self.memory_limit_bytes = int(memory_info.JobMemoryLimit)
+        except Exception as exc:
+            self.status += f"; memory_limit_update_failed ({type(exc).__name__}: {exc})"
 
     def close(self) -> None:
         if self._handle is not None:
             try:
-                ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(
-                    ctypes.c_void_p(self._handle)
-                )
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+                kernel32.CloseHandle.restype = ctypes.c_int
+                kernel32.CloseHandle(ctypes.c_void_p(self._handle))
             except Exception:
                 pass
             self._handle = None
@@ -435,11 +457,13 @@ class ResourcePlanner:
         cpu_total_budget = max(
             1, min(logical, int(math.ceil(available_equivalents * self.cpu_fraction)))
         )
-        # One logical slot is held for the coordinator/canonical SQLite writer.
-        cpu_worker_budget = max(1, cpu_total_budget - (1 if cpu_total_budget > 1 else 0))
+        # The Job Object caps the complete process tree, including the coordinator.
+        # Do not reserve an artificial single core: workers and reducer run in
+        # different phases and the coordinator is already inside the same cap.
+        cpu_worker_budget = cpu_total_budget
         cpu_rate_percent = min(
             75.0,
-            max(1.0, 100.0 * self.cpu_fraction * (1.0 - utilization)),
+            max(0.01, 100.0 * self.cpu_fraction * (1.0 - utilization)),
         )
 
         ram_total, ram_available = physical_memory()
@@ -458,10 +482,12 @@ class ResourcePlanner:
         # deliberately excludes the multi-million-row feature_weights table copy.
         estimated_seed = min(128 * MiB, base_bytes // 8)
         per_worker = max(
-            192 * MiB,
-            128 * MiB + estimated_seed + largest_document * 20,
+            384 * MiB,
+            256 * MiB + estimated_seed + largest_document * 20,
         )
-        ram_worker_budget = int(ram_budget // max(1, per_worker))
+        coordinator_reserve = min(512 * MiB, max(128 * MiB, ram_budget // 8))
+        usable_worker_ram = max(0, ram_budget - coordinator_reserve)
+        ram_worker_budget = int(usable_worker_ram // max(1, per_worker))
         if ram_worker_budget < 1 and documents:
             raise MemoryError(
                 "Available RAM is below the 75% admission budget needed for one worker. "
@@ -492,8 +518,9 @@ class ResourcePlanner:
                 "Worker count reduced by live CPU/RAM budget; plan is refreshed for each batch"
             )
 
+        worker_ram_slice = usable_worker_ram // max(1, worker_count)
         cache_per_worker = (
-            max(8, min(64, int((ram_budget // max(1, worker_count)) // (8 * MiB))))
+            max(8, min(32, int(worker_ram_slice // (8 * MiB))))
             if worker_count else 8
         )
         canonical_cache = max(32, min(256, int(ram_budget // (4 * MiB))))
@@ -550,7 +577,7 @@ class ResourcePlanner:
             self.job.apply(cpu_rate_percent, ram_budget)
             self._job_initialized = True
         else:
-            self.job.update_cpu(cpu_rate_percent)
+            self.job.update_limits(cpu_rate_percent, ram_budget)
         plan.enforcement = self.job.status
         return plan
 
@@ -560,6 +587,8 @@ class ResourcePlanner:
         plan.ram_total_bytes = ram_total
         plan.ram_available_bytes = ram_available
         plan.ram_budget_bytes = int(ram_available * self.memory_fraction)
+        self.job.update_limits(plan.cpu_rate_percent, plan.ram_budget_bytes)
+        plan.enforcement = self.job.status
 
         gpu_ok, gpu_index, gpu_name, gpu_total, gpu_free, gpu_warning = gpu_memory()
         gpu_budget = int(gpu_free * self.gpu_fraction) if gpu_ok else 0
