@@ -37,6 +37,8 @@ SQLite freelist не является потерянной информацие�
 
 Пока отсутствует dbstat, нельзя достоверно назвать, какой процент 8.155 GiB приходится на каждую таблицу. Статистика page_count/freelist_count — только общий уровень.
 
+Новая инвентаризация владельца показывает `experiments` = 23.87 GiB. Восьми worker-файлам соответствуют восемь крупнейших одинаковых файлов примерно по 1.137 GiB: их суммарный размер около 9.096 GiB. Это согласуется с восемью seed DB DG 0.4. Точные полные пути обрезаны форматированием PowerShell, поэтому до получения untruncated listing сопоставление сильное, но не абсолютно подтверждённое.
+
 ## 4. Почему workers могли занимать около 1 GiB
 
 DG 0.4 не копирует feature_weights в каждом worker: они читаются через общую read-only SQLite connection. Это лучше DG 0.3. Однако каждый worker всё равно получает отдельную SQLite seed database, в которую копируются все не-context domains, surface_index, senses, composites, sense_candidates и sense_candidate_sources. Затем он добавляет свои context records, members, edges, observations и relation event shards.
@@ -47,7 +49,7 @@ DG 0.4 не копирует feature_weights в каждом worker: они чи
 
 Это эвристика, а не измеренный peak процесса. Для большого графа она ограничивает оценку seed-copy числом 128 MiB. SQLite cache_size=32 MiB ограничивает только SQLite page cache, но не полный RSS/private working set Python-процесса, Python-объекты, seed DB/indexes, временные структуры и OS/file-cache accounting.
 
-Найден ещё один конкретный горячий путь: _compose_units() вызывал _known_composites() на каждом предложении. _known_composites() каждый раз перечитывал всю таблицу composites и заново строил Python dict. При сотнях тысяч composites и большом числе предложений это лишний повторяющийся SQL scan + Python allocations, ухудшающий время и создающий повторную нагрузку на память. В этой ветке добавлено кэширование этого словаря с инвалидацией при появлении новых composites. Это точечное исправление горячего пути; оно не решает само по себе весь расход RAM.
+Найден ещё один конкретный горячий путь: _compose_units() вызывал _known_composites() на каждом предложении. _known_composites() каждый раз перечитывал всю таблицу composites и заново строил Python dict. Это лишний повторяющийся SQL scan + Python allocations. Первоначальный вариант полного кэша был пересмотрен: удерживать полный dict в каждом worker способно само создавать большой расход RAM. В текущей ревизии используется ограниченный LRU-кэш до 16 384 пар и индексированные point-lookups по составному первичному ключу composites. При рождении новых composites кэш очищается. Это bounded hot-path fix, который не загружает весь граф composites в Python память; выигрыш времени и реальный RSS ещё нужно измерить локально.
 
 Без точного Task Manager column/Process Private Bytes/Working Set и worker count нельзя разложить наблюдаемый 1 GiB на точные компоненты. Но текущая seed-copy архитектура и недооценка RAM планировщиком — реальные источники риска.
 
@@ -120,4 +122,4 @@ Reducer должен принимать columnar/batched updates и выполн
 - Перенести durable graph/weights/observations в RFS2-native typed payloads и FamilyGraph revisions, сохранив чтение/экспорт старого SQLite checkpoint только как migration adapter.
 - После миграции продолжать обучение на новую архитектуру; не терять старый checkpoint, provenance и cursor.
 
-**Не выполнено в рамках этого аудита:** локальная инвентаризация папки, table-level byte attribution, измерение per-worker private bytes, запуск/тесты, физическая миграция пользовательского checkpoint. Эти данные требуют локального запуска read-only диагностик владельцем или предоставленного отчёта.
+**Не выполнено в рамках этого аудита:** table-level byte attribution, измерение per-worker private bytes, запуск/тесты, физическая миграция пользовательского checkpoint. Эти данные требуют локального запуска read-only диагностик владельцем или предоставленного отчёта.
