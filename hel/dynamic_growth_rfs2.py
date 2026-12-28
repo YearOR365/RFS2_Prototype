@@ -499,6 +499,7 @@ class HELDynamicGraphState:
         ordinal: int = -1,
         amount: float = 1.0,
         weight_delta: float = 0.0,
+        count_new_evidence: bool = True,
     ) -> None:
         key = (
             int(source_id), int(target_id), str(edge_type),
@@ -508,9 +509,13 @@ class HELDynamicGraphState:
         if row is None and self.legacy_view is not None:
             base_edge = self.legacy_view.edge(*key)
             if base_edge is not None:
+                if not count_new_evidence:
+                    return
                 row = dict(base_edge)
                 self.edges[key] = row
                 self.edges_by_source.setdefault(key[0], set()).add(key)
+        elif row is not None and not count_new_evidence:
+            return
         if row is None:
             row = {
                 "source_domain_id": key[0],
@@ -1057,6 +1062,8 @@ class HELDynamicGraphState:
             }
             self.composites[(left_id, right_id)] = row
             self.composite_depth[composite_id] = depth
+            if support_count > 0:
+                self._update_support(composite_id, support_count)
             self.unpromoted_pairs.discard((left_id, right_id))
             self._emit("composites", row)
             self._add_edge(composite_id, left_id, "COMPOSES", role="left", ordinal=0)
@@ -1138,10 +1145,13 @@ class HELDynamicGraphState:
                 token_spans[position][0],
                 token_spans[position][1],
             )
-            if count_new_evidence:
-                self._add_edge(
-                    sentence_id, selected_id, "OBSERVES", role="surface_unit"
-                )
+            self._add_edge(
+                sentence_id,
+                selected_id,
+                "OBSERVES",
+                role="surface_unit",
+                count_new_evidence=count_new_evidence,
+            )
 
         if token_units:
             self._train_relations(
@@ -1188,10 +1198,13 @@ class HELDynamicGraphState:
                 byte_start,
                 byte_end,
             )
-            if count_new_evidence:
-                self._add_edge(
-                    sentence_id, selected_id, "OBSERVES", role="recursive_unit"
-                )
+            self._add_edge(
+                sentence_id,
+                selected_id,
+                "OBSERVES",
+                role="recursive_unit",
+                count_new_evidence=count_new_evidence,
+            )
 
         if any(unit.surface_id is None for unit in units):
             self._train_relations(
@@ -1203,13 +1216,13 @@ class HELDynamicGraphState:
             )
 
         for position in range(len(units) - 1):
-            if count_new_evidence:
-                self._add_edge(
-                    selected_units[position],
-                    selected_units[position + 1],
-                    "PRECEDES",
-                    role="ordered_context",
-                )
+            self._add_edge(
+                selected_units[position],
+                selected_units[position + 1],
+                "PRECEDES",
+                role="ordered_context",
+                count_new_evidence=count_new_evidence,
+            )
             self._observe_pair(
                 units[position].domain_id,
                 units[position + 1].domain_id,
