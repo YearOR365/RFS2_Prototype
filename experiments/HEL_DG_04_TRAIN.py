@@ -267,6 +267,7 @@ def run_document_batch(
             f"commit_total_mib={resource_plan.commit_total_bytes // (1024*1024)} "
             f"commit_free_mib={resource_plan.commit_available_bytes // (1024*1024)} "
             f"commit_budget_mib={resource_plan.commit_budget_bytes // (1024*1024)} "
+            f"process_commit_mib={resource_plan.process_private_commit_bytes // (1024*1024)} "
             f"job_memory_cap_mib={resource_plan.job_memory_cap_bytes // (1024*1024)} "
             f"worker_estimate_mib={resource_plan.ram_estimated_per_worker_bytes // (1024*1024)} "
             f"sqlite_cache_mib={resource_plan.sqlite_worker_cache_mib} "
