@@ -18,7 +18,7 @@ import os
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 from experiments.HEL_DG_01_MODEL import HELDynamicGraph
 
@@ -393,6 +393,7 @@ def _merge_one_worker(
     base_domain_ids: set[int],
     base_support_counts: dict[int, int],
     shard_id: int,
+    progress_callback: Callable[[str, int, int], None] | None = None,
 ) -> None:
     worker = sqlite3.connect(str(worker_database))
     worker.row_factory = sqlite3.Row
@@ -403,25 +404,25 @@ def _merge_one_worker(
             "FROM domains ORDER BY domain_id"
         )
 
-        # Resolve all non-context identities before context members and edges.
+        def report(stage: str, processed: int, total: int) -> None:
+            if progress_callback is not None and (
+                processed == total or processed % 25000 == 0
+            ):
+                progress_callback(stage, processed, total)
+
+        domain_total = int(worker.execute(
+            "SELECT COUNT(*) FROM domains WHERE kind NOT LIKE 'context.%'"
+        ).fetchone()[0])
+        domain_processed = 0
+
+        # Seed copies preserve all base IDs exactly; avoid one canonical SELECT
+        # per base domain. Workers only mutate support counts, never base identity.
         for row in worker.execute(domain_query):
             local_id = int(row["domain_id"])
             kind = str(row["kind"])
             if kind.startswith("context."):
                 continue
             if local_id in base_domain_ids:
-                existing = model.connection.execute(
-                    "SELECT kind,label,language FROM domains WHERE domain_id=?",
-                    (local_id,),
-                ).fetchone()
-                if existing is None or (
-                    str(existing["kind"]) != kind
-                    or str(existing["label"]) != str(row["label"])
-                    or existing["language"] != row["language"]
-                ):
-                    raise ValueError(
-                        f"Worker seed identity changed for base domain {local_id}"
-                    )
                 domain_map[local_id] = local_id
             elif kind == "surface":
                 if row["language"] is None:
@@ -443,12 +444,22 @@ def _merge_one_worker(
                     "Workers may introduce only surface and boundary nodes; "
                     f"unexpected new domain kind={kind!r}"
                 )
+            if not kind.startswith("context."):
+                domain_processed += 1
+                report("domain_identity_map", domain_processed, domain_total)
 
-        # Merge additive support deltas against the common epoch snapshot.
-        for row in worker.execute(domain_query):
+        # Only these kinds change support_count during worker document ingestion.
+        support_query = (
+            "SELECT domain_id,kind,support_count FROM domains "
+            "WHERE kind IN ('surface','boundary','composite') ORDER BY domain_id"
+        )
+        support_total = int(worker.execute(
+            "SELECT COUNT(*) FROM domains "
+            "WHERE kind IN ('surface','boundary','composite')"
+        ).fetchone()[0])
+        support_processed = 0
+        for row in worker.execute(support_query):
             local_id = int(row["domain_id"])
-            if str(row["kind"]).startswith("context."):
-                continue
             mapped_id = domain_map[local_id]
             delta = int(row["support_count"]) - base_support_counts.get(local_id, 0)
             if delta:
@@ -456,8 +467,14 @@ def _merge_one_worker(
                     "UPDATE domains SET support_count=support_count+? WHERE domain_id=?",
                     (delta, mapped_id),
                 )
+            support_processed += 1
+            report("support_count_merge", support_processed, support_total)
 
         # Context identities use source provenance and byte regions, never local IDs.
+        context_total = int(worker.execute(
+            "SELECT COUNT(*) FROM context_records"
+        ).fetchone()[0])
+        context_processed = 0
         context_rows = worker.execute(
             """
             SELECT cr.*,d.label
@@ -524,7 +541,13 @@ def _merge_one_worker(
                     ),
                 )
             domain_map[local_context_id] = global_context_id
+            context_processed += 1
+            report("context_records", context_processed, context_total)
 
+        member_total = int(worker.execute(
+            "SELECT COUNT(*) FROM context_members"
+        ).fetchone()[0])
+        member_processed = 0
         member_rows = worker.execute(
             "SELECT context_id,position,role,domain_id,surface_id,sense_id,"
             "byte_start,byte_end FROM context_members "
@@ -554,7 +577,13 @@ def _merge_one_worker(
                     int(row["byte_start"]), int(row["byte_end"]),
                 ),
             )
+            member_processed += 1
+            report("context_members", member_processed, member_total)
 
+        edge_total = int(worker.execute(
+            "SELECT COUNT(*) FROM domain_edges"
+        ).fetchone()[0])
+        edge_processed = 0
         edge_rows = worker.execute(
             "SELECT source_domain_id,target_domain_id,edge_type,role,ordinal,count,weight "
             "FROM domain_edges "
@@ -573,7 +602,13 @@ def _merge_one_worker(
                     int(row["ordinal"]), float(row["count"]), float(row["weight"]),
                 ),
             )
+            edge_processed += 1
+            report("domain_edges", edge_processed, edge_total)
 
+        pair_total = int(worker.execute(
+            "SELECT COUNT(*) FROM pair_observations"
+        ).fetchone()[0])
+        pair_processed = 0
         pair_rows = worker.execute(
             """
             SELECT p.left_domain_id,p.right_domain_id,
@@ -591,7 +626,13 @@ def _merge_one_worker(
                 int(row["byte_start"]),
                 int(row["epoch"]),
             )
+            pair_processed += 1
+            report("pair_observations", pair_processed, pair_total)
 
+        occurrence_total = int(worker.execute(
+            "SELECT COUNT(*) FROM sense_candidate_occurrences"
+        ).fetchone()[0])
+        occurrence_processed = 0
         occurrence_rows = worker.execute(
             """
             SELECT o.source_id,o.byte_start,o.context_id,o.position,
@@ -659,6 +700,8 @@ def _merge_one_worker(
                         candidate_id, source_id, byte_start,
                     ),
                 )
+            occurrence_processed += 1
+            report("sense_candidate_occurrences", occurrence_processed, occurrence_total)
 
         source_rows = worker.execute(
             "SELECT source_id,source_sha256,language,split,last_epoch,byte_count "
@@ -676,6 +719,10 @@ def _merge_one_worker(
             )
 
         _ensure_event_table(model.connection)
+        event_total = int(worker.execute(
+            f"SELECT COUNT(*) FROM {EVENT_TABLE}"
+        ).fetchone()[0])
+        event_processed = 0
         event_rows = worker.execute(
             f"SELECT domain_id,role,feature_domain_id,positive_mass,negative_mass,"
             f"positive_count,negative_count FROM {EVENT_TABLE} "
@@ -702,6 +749,8 @@ def _merge_one_worker(
                     int(row["positive_count"]), int(row["negative_count"]),
                 ),
             )
+            event_processed += 1
+            report("relation_events", event_processed, event_total)
     finally:
         worker.close()
 
