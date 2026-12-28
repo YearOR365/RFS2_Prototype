@@ -1328,7 +1328,7 @@ class RFS2GraphView:
     ) -> dict[int, set[int]]:
         result: dict[int, set[int]] = {}
         requested = sorted(set(int(value) for value in domain_ids))
-        per_domain_count: dict[int, int] = {}
+        seen_by_domain: dict[int, set[int]] = {}
         total = 0
 
         if self.legacy is not None:
@@ -1338,19 +1338,18 @@ class RFS2GraphView:
                 max_total=max_total,
             )
             result.update(base)
-            for hits in base.values():
+            for context_id, hits in base.items():
                 for domain_id in hits:
-                    per_domain_count[domain_id] = (
-                        per_domain_count.get(domain_id, 0) + 1
-                    )
-                    total += 1
+                    seen_by_domain.setdefault(domain_id, set()).add(context_id)
+            total = sum(len(values) for values in seen_by_domain.values())
 
         index_specs = (
             ("domain_context_index", "domain_id"),
             ("surface_context_index", "surface_id"),
         )
         for domain_id in requested:
-            remaining_domain = max_per_domain - per_domain_count.get(domain_id, 0)
+            seen_contexts = seen_by_domain.setdefault(domain_id, set())
+            remaining_domain = max_per_domain - len(seen_contexts)
             if remaining_domain <= 0:
                 continue
             for table_name, key_field in index_specs:
@@ -1362,15 +1361,19 @@ class RFS2GraphView:
                     if take <= 0:
                         return result
                     for row in table.iter_prefix(
-                        (key_field,), (domain_id,), limit=take
+                        (key_field,), (domain_id,), limit=None
                     ):
                         context_id = int(row["context_id"])
+                        if context_id in seen_contexts:
+                            continue
+                        seen_contexts.add(context_id)
                         result.setdefault(context_id, set()).add(domain_id)
                         total += 1
                         remaining_domain -= 1
                         if total >= max_total or remaining_domain <= 0:
                             break
-                per_domain_count[domain_id] = max_per_domain - remaining_domain
+                if total >= max_total:
+                    return result
         return result
 
 
