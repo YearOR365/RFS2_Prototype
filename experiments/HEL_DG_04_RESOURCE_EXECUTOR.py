@@ -74,7 +74,7 @@ class ResourcePlan:
     commit_total_bytes: int
     commit_available_bytes: int
     commit_budget_bytes: int
-    process_private_commit_bytes: int
+    process_private_commit_bytes: int | None
     job_memory_cap_bytes: int
     ram_estimated_per_worker_bytes: int
     sqlite_worker_cache_mib: int
@@ -323,8 +323,8 @@ class _PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
     ]
 
 
-def current_process_private_commit() -> int:
-    """Return the trainer process's existing private commit for Job Object baseline."""
+def current_process_private_commit() -> int | None:
+    """Return current private commit, or None if Windows telemetry is unavailable."""
     if os.name != "nt":
         return 0
     try:
@@ -347,8 +347,8 @@ def current_process_private_commit() -> int:
         if ok:
             return int(counters.PrivateUsage)
     except Exception:
-        return 0
-    return 0
+        return None
+    return None
 
 
 def gpu_memory() -> tuple[bool, int | None, str, int, int, str | None]:
@@ -534,22 +534,28 @@ class WindowsResourceJob:
         except Exception as exc:
             failures.append(f"cpu_limit_update_failed ({type(exc).__name__}: {exc})")
 
-        try:
-            if int(memory_budget_bytes) < 64 * MiB:
-                raise MemoryError(
-                    "Refusing to set a Windows job memory limit above the current 75% budget."
-                )
-            memory_info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
-            memory_info.BasicLimitInformation.LimitFlags = 0x200  # JOB_MEMORY
-            memory_info.JobMemoryLimit = int(memory_budget_bytes)
-            if not kernel32.SetInformationJobObject(
-                ctypes.c_void_p(self._handle), 9,
-                ctypes.byref(memory_info), ctypes.sizeof(memory_info)
-            ):
-                raise OSError(ctypes.get_last_error(), "Update job memory limit failed")
-            self.memory_limit_bytes = int(memory_info.JobMemoryLimit)
-        except Exception as exc:
-            failures.append(f"memory_limit_update_failed ({type(exc).__name__}: {exc})")
+        if int(memory_budget_bytes) <= 0:
+            # Unknown baseline: retain any already-confirmed stricter cap,
+            # but do not invent a new committed-memory cap from zero.
+            if self.memory_limit_bytes == 0:
+                self.status = "windows_job_cpu_hard_cap_memory_baseline_unknown"
+        else:
+            try:
+                if int(memory_budget_bytes) < 64 * MiB:
+                    raise MemoryError(
+                        "Refusing to set a Windows job memory limit above the current 75% budget."
+                    )
+                memory_info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+                memory_info.BasicLimitInformation.LimitFlags = 0x200  # JOB_MEMORY
+                memory_info.JobMemoryLimit = int(memory_budget_bytes)
+                if not kernel32.SetInformationJobObject(
+                    ctypes.c_void_p(self._handle), 9,
+                    ctypes.byref(memory_info), ctypes.sizeof(memory_info)
+                ):
+                    raise OSError(ctypes.get_last_error(), "Update job memory limit failed")
+                self.memory_limit_bytes = int(memory_info.JobMemoryLimit)
+            except Exception as exc:
+                failures.append(f"memory_limit_update_failed ({type(exc).__name__}: {exc})")
 
         if failures:
             self.status = "; ".join(failures)
@@ -615,9 +621,16 @@ class ResourcePlanner:
         commit_budget = int(commit_available * self.memory_fraction)
         process_private_commit = current_process_private_commit()
         # JobMemoryLimit is an absolute job-wide commit ceiling, so include
-        # the Python coordinator's already-committed private memory plus the
-        # additional free-commit budget admitted for this training job.
-        job_memory_cap = process_private_commit + commit_budget
+        # the Python coordinator's existing private commit plus the additional
+        # free-commit budget admitted for this training job.
+        if os.name == "nt" and process_private_commit is None:
+            job_memory_cap = 0
+            warnings.append(
+                "Could not measure coordinator private commit; Windows Job Object "
+                "commit cap is disabled and physical-RAM worker admission remains active."
+            )
+        else:
+            job_memory_cap = int(process_private_commit or 0) + commit_budget
         if os.name == "nt" and documents and commit_budget < 64 * MiB:
             raise MemoryError(
                 "Less than 64 MiB of the 75% free-commit budget is available; "
@@ -818,9 +831,16 @@ class ResourcePlanner:
         plan.commit_available_bytes = commit_available
         plan.commit_budget_bytes = int(commit_available * self.memory_fraction)
         plan.process_private_commit_bytes = current_process_private_commit()
-        plan.job_memory_cap_bytes = (
-            plan.process_private_commit_bytes + plan.commit_budget_bytes
-        )
+        if os.name == "nt" and plan.process_private_commit_bytes is None:
+            plan.job_memory_cap_bytes = 0
+            plan.warnings += (
+                "Could not measure coordinator private commit; Windows Job Object "
+                "commit cap is disabled and physical-RAM worker admission remains active.",
+            )
+        else:
+            plan.job_memory_cap_bytes = (
+                int(plan.process_private_commit_bytes or 0) + plan.commit_budget_bytes
+            )
         if os.name == "nt" and plan.commit_budget_bytes < 64 * MiB:
             raise MemoryError(
                 "Less than 64 MiB of the current 75% free-commit budget is available."
