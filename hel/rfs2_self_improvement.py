@@ -144,9 +144,15 @@ def _validate_provenance_sources(provenance: Mapping[str, Any]) -> None:
             _text(raw.get("attribution"), f"{label}[{index}].attribution", 2048)
             digest = _sha256(raw.get("sha256"), f"{label}[{index}].sha256")
             purposes = raw.get("permitted_purposes")
-            if not isinstance(purposes, list) or not required_purposes.intersection(purposes):
+            if (
+                not isinstance(purposes, list)
+                or any(not isinstance(item, str) for item in purposes)
+                or len(set(purposes)) != len(purposes)
+                or not set(purposes).issubset(_ALLOWED_PURPOSES)
+                or not required_purposes.intersection(purposes)
+            ):
                 raise HELLearningError(
-                    f"{label}[{index}] is not licensed for the required purpose"
+                    f"{label}[{index}] has invalid or insufficient permitted purposes"
                 )
             source_provenance = raw.get("provenance")
             if not isinstance(source_provenance, Mapping) or not source_provenance:
