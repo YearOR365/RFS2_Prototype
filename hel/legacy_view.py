@@ -1251,7 +1251,9 @@ class RFS2GraphView:
         cached_support = self._domain_support_cache.pop(domain_id, None)
         if cached_support is None:
             support_count = int(row["support_count"])
-            for table in self._segment_tables("domain_support_deltas"):
+            for table in self._segment_tables(
+                "domain_support_deltas", ("domain_id",), (domain_id,)
+            ):
                 for delta in table.iter_prefix(("domain_id",), (domain_id,)):
                     support_count += int(delta["increment"])
         else:
@@ -1470,7 +1472,9 @@ class RFS2GraphView:
                     int(row["byte_start"]),
                 )
                 rows[key] = dict(row)
-        for table in self._segment_tables("sense_occurrences"):
+        for table in self._segment_tables(
+            "sense_occurrences", ("candidate_id",), (int(candidate_id),)
+        ):
             for row in table.iter_prefix(("candidate_id",), (int(candidate_id),)):
                 key = (
                     int(row["candidate_id"]), str(row["source_id"]),
