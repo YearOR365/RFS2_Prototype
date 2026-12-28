@@ -548,6 +548,7 @@ def main() -> None:
 
     epochs = int(args.epochs or raw_config["epochs"])
     requested_workers = int(args.workers or raw_config["workers"])
+    raw_config["workers"] = requested_workers
     if epochs <= 0:
         raise ValueError("--epochs must be positive")
     if requested_workers <= 0 or requested_workers > MAX_WORKERS:
