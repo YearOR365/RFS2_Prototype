@@ -857,6 +857,10 @@ class _RFS2DeltaSegment:
         # deliberately reserved for the explicit revision inspector.
         self.reader = reader_pool.handle(self.archive_path)
         metadata = metadata_cache.get(self.revision)
+        self.table_row_counts = {
+            str(name): int(descriptor["row_count"])
+            for name, descriptor in metadata["tables"].items()
+        }
         self.tables = _LazyTableMap(
             self.reader,
             cache,
@@ -1853,32 +1857,23 @@ class RFS2GraphView:
             int(stats["domains"])
             + max(0, self.max_domain_id - self._base_max_domain_id)
         )
-        stats["surface_domains"] += sum(
-            table.row_count for table in self._segment_tables("surface_index")
+
+        def row_count(table_name: str) -> int:
+            return sum(
+                segment.table_row_counts.get(table_name, 0)
+                for segment in self.segments
+            )
+
+        stats["surface_domains"] += row_count("surface_index")
+        stats["sense_domains"] += row_count("senses")
+        stats["composites"] += row_count("composites")
+        stats["context_domains"] += row_count("contexts")
+        stats["semantic_edges"] += (
+            row_count("edges") + row_count("edge_deltas")
         )
-        stats["sense_domains"] += sum(
-            table.row_count for table in self._segment_tables("senses")
-        )
-        stats["composites"] += sum(
-            table.row_count for table in self._segment_tables("composites")
-        )
-        stats["context_domains"] += sum(
-            table.row_count for table in self._segment_tables("contexts")
-        )
-        stats["semantic_edges"] += sum(
-            table.row_count for table in self._segment_tables("edges")
-        ) + sum(
-            table.row_count for table in self._segment_tables("edge_deltas")
-        )
-        stats["relation_parameters"] += sum(
-            table.row_count for table in self._segment_tables("feature_weights")
-        )
-        stats["pair_observations"] += sum(
-            table.row_count for table in self._segment_tables("pair_observations")
-        )
-        stats["training_sources"] += sum(
-            table.row_count for table in self._segment_tables("training_sources")
-        )
+        stats["relation_parameters"] += row_count("feature_weights")
+        stats["pair_observations"] += row_count("pair_observations")
+        stats["training_sources"] += row_count("training_sources")
         return stats
 
     def close(self) -> None:
