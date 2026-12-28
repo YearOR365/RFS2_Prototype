@@ -456,8 +456,9 @@ class RFS2AgentCatalog:
                     gate not in gates or gates[gate] is not True
                     for gate in _REQUIRED_GATES
                 )
+                or not all(gates.values())
             ):
-                raise HELLearningError("Stored published/validated version has incomplete gates")
+                raise HELLearningError("Stored published/validated version has incomplete or failing gates")
             if "metrics" in evidence and not isinstance(evidence["metrics"], dict):
                 raise HELLearningError("Stored validation metrics must be an object")
             if "quality_score" in evidence:
@@ -641,7 +642,11 @@ class RFS2AgentCatalog:
         if not pinned or item.status != "deprecated" or not item.validation_evidence:
             return False
         gates = item.validation_evidence.get("gates", {})
-        return all(gates.get(gate) is True for gate in _REQUIRED_GATES)
+        return (
+            isinstance(gates, dict)
+            and all(gates.get(gate) is True for gate in _REQUIRED_GATES)
+            and all(gates.values())
+        )
 
     def add_candidate(
         self,
@@ -787,7 +792,10 @@ class RFS2AgentCatalog:
                 "notes": notes,
             }
             _jsonable(validation, "validation evidence")
-            passed = all(final_gates.get(gate) is True for gate in _REQUIRED_GATES)
+            passed = (
+                all(final_gates.get(gate) is True for gate in _REQUIRED_GATES)
+                and all(final_gates.values())
+            )
             updated = replace(
                 candidate,
                 status="validated" if passed else "rejected",
@@ -821,7 +829,10 @@ class RFS2AgentCatalog:
             if candidate.status != "validated" or not candidate.validation_evidence:
                 raise HELLearningError("Only validated candidates can be published")
             gates = candidate.validation_evidence.get("gates", {})
-            if not all(gates.get(gate) is True for gate in _REQUIRED_GATES):
+            if (
+                not all(gates.get(gate) is True for gate in _REQUIRED_GATES)
+                or not all(gates.values())
+            ):
                 raise HELLearningError("Publication gates are incomplete or not passing")
             current = self.active_version(agent_id)
             if current is not None and current.version == version:
@@ -881,7 +892,10 @@ class RFS2AgentCatalog:
             if target.status not in {"deprecated", "published"} or not target.validation_evidence:
                 raise HELLearningError("Rollback target must be a previously validated version")
             gates = target.validation_evidence.get("gates", {})
-            if not all(gates.get(gate) is True for gate in _REQUIRED_GATES):
+            if (
+                not all(gates.get(gate) is True for gate in _REQUIRED_GATES)
+                or not all(gates.values())
+            ):
                 raise HELLearningError("Rollback target no longer satisfies publication gates")
             current = self.active_version(agent_id)
             if current is not None and current.version == version:
