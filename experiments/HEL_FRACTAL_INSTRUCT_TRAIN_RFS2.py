@@ -378,8 +378,9 @@ def main() -> None:
     parser.add_argument("--dataset-revision", default="latest")
     parser.add_argument("--model-store-dir", type=Path, default=DEFAULT_MODEL_STORE)
     parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--steps", type=int)
-    parser.add_argument("--growth-rounds", type=int)
+    parser.add_argument("--steps", type=int, help="Total target steps for the initial base-training stage")
+    parser.add_argument("--additional-base-steps", type=int, default=0, help="Extra base-model fine-tuning steps when resuming a completed run")
+    parser.add_argument("--growth-rounds", type=int, help="Total target number of accepted/rejected growth proposals")
     parser.add_argument("--growth-steps", type=int)
     parser.add_argument("--batch-size", type=int, default=0, help="0 selects a conservative hardware-aware batch")
     parser.add_argument("--sequence-bytes", type=int)
@@ -393,6 +394,10 @@ def main() -> None:
     train_cfg = dict(config["training"])
     if args.steps is not None and args.steps <= 0:
         raise ValueError("--steps must be positive")
+    if args.additional_base_steps < 0:
+        raise ValueError("--additional-base-steps cannot be negative")
+    if args.additional_base_steps and not args.resume:
+        raise ValueError("--additional-base-steps requires --resume")
     if args.growth_rounds is not None and args.growth_rounds < 0:
         raise ValueError("--growth-rounds cannot be negative")
     if args.growth_steps is not None and args.growth_steps <= 0:
@@ -625,12 +630,14 @@ def main() -> None:
     base_target_steps = steps
     base_start_step = 0
     base_completed = False
+    base_mode = "initial"
 
     if args.resume:
         if resume_status == "base-training":
             if resume_progress.get("stage") != "base":
                 raise ValueError("RFS2 checkpoint has an invalid base-training cursor")
             base_start_step = int(resume_progress.get("stage_step", 0))
+            base_mode = str(resume_progress.get("base_mode", "initial"))
             saved_target = int(resume_progress.get("stage_target_steps", steps))
             base_target_steps = int(args.steps or saved_target)
             if base_start_step > base_target_steps:
@@ -642,6 +649,10 @@ def main() -> None:
             "base-trained", "growth-accepted", "growth-rejected", "training-complete"
         }:
             base_completed = True
+            if args.additional_base_steps > 0:
+                base_completed = False
+                base_mode = "additional"
+                base_target_steps = int(args.additional_base_steps)
         else:
             raise ValueError(
                 f"Cannot resume unknown RFS2 training stage: {resume_status!r}"
@@ -669,6 +680,7 @@ def main() -> None:
                     "stage": "base",
                     "stage_step": local_step,
                     "stage_target_steps": base_target_steps,
+                    "base_mode": base_mode,
                     "growth_rounds_completed": len(growth_history),
                     "growth_rounds_target": growth_rounds,
                 },
@@ -725,6 +737,7 @@ def main() -> None:
                 "stage": "growth",
                 "stage_step": len(growth_history),
                 "stage_target_steps": growth_rounds,
+                "base_mode": base_mode,
                 "growth_rounds_completed": len(growth_history),
                 "growth_rounds_target": growth_rounds,
             },
