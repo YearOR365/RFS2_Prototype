@@ -170,6 +170,7 @@ def run_document_batch(
     next_document_index: int,
     total_documents: int,
     resource_plan: ResourcePlan,
+    planner: ResourcePlanner,
 ) -> tuple[dict[str, int], int, int, int, int, str, Path]:
     """Parallel observations, one canonical reduction/learning transaction."""
     worker_count = len(documents)
@@ -309,15 +310,7 @@ def run_document_batch(
 
         # Refresh hardware telemetry after workers exit. Other applications may
         # have claimed RAM/VRAM while the documents were being processed.
-        resource_plan = ResourcePlanner(
-            cpu_fraction=0.75,
-            memory_fraction=0.75,
-            gpu_fraction=0.75,
-        ).plan_batch(
-            documents,
-            requested_workers=resource_plan.requested_workers,
-            base_database=model.database_path,
-        )
+        resource_plan = planner.refresh_memory(resource_plan)
         # The outer ResourcePlanner owns the Windows Job Object. The refreshed
         # snapshot is only used to bound GPU/host chunk sizes for this reducer.
         _log(
@@ -673,6 +666,7 @@ def main() -> None:
                         next_document_index=next_index,
                         total_documents=total_documents,
                         resource_plan=resource_plan,
+                        planner=planner,
                     )
 
                     revision = f"epoch-{epoch:08d}-batch-{next_batch_index:06d}"
