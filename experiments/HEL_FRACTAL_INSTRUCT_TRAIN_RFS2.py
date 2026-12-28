@@ -775,7 +775,15 @@ def main() -> None:
     if checkpoint_eval_windows < 1:
         raise ValueError("checkpoint_eval_windows must be positive")
     log_every = int(train_cfg.get("log_every", 100))
-    base_lr = float(train_cfg.get("learning_rate", 0.0003))
+    base_lr = float(
+        resume_training_config.get("learning_rate", train_cfg.get("learning_rate", 0.0003))
+        if args.resume else train_cfg.get("learning_rate", 0.0003)
+    )
+    if args.resume and "data_order_policy" not in resume_training_config:
+        # The previous sampler used replacement and its cosine schedule may
+        # have been halfway complete. Continue legacy weights conservatively
+        # while beginning full-data coverage instead of jumping back to peak LR.
+        base_lr *= 0.5
     growth_lr = float(train_cfg.get("growth_learning_rate", base_lr * 0.5))
     warmup_steps = int(train_cfg.get("warmup_steps", 250))
     max_grad_norm = float(train_cfg.get("max_grad_norm", 1.0))
