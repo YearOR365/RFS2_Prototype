@@ -10,12 +10,12 @@ The model is autoregressive: given a variable-length UTF-8 byte context, it pred
 
 ## Architecture and controlled growth
 
-- Initial expert: width 128, rank 32, 74,625 trainable parameters.
+- Initial expert: width 256, rank 64, 165,377 trainable parameters.
 - Per-expert parameter count:
 
   N(w,r) = 512w + 2wr + 5w + 257
 
-- Initial raw storage: about 149,250 bytes of F16 weights (about 146 KiB), before RFS2 headers/compression. Runtime tensors are F32 (about 292 KiB for the initial expert).
+- Initial raw storage: about 330,754 bytes of F16 weights (about 323 KiB), before RFS2 headers/compression. Runtime tensors are F32 (about 646 KiB for the initial expert).
 - Each accepted growth branch is an independent expert with its own width/rank. The default width proposal gradually increases with the number of accepted branches; there is no global parameter ceiling.
 - A candidate is trained while previously published branches are frozen. Candidate loss is measured on the held-out split. A growth branch is accepted only if the validation mean improves by at least the configured threshold and no language exceeds the allowed regression. Otherwise it is rejected and excluded from generation.
 - The first base expert is accepted only when its held-out loss is finite. A growth proposal is never published solely because it finished training.
