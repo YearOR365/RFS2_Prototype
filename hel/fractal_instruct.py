@@ -305,15 +305,25 @@ class FractalCausalBlock(nn.Module):
         token_state = self.input_projection(token_state)
         new_events, event_levels = stack.append(token_state, self.fractal)
         count = new_events.shape[1]
-        times = torch.full((count,), int(position), dtype=torch.long, device=token_state.device)
-        levels = torch.tensor(event_levels, dtype=torch.long, device=token_state.device)
-        new_events = self._add_position(new_events, times, levels)
-        query, key, value = self._project_qkv(new_events)
-        all_key, all_value = cache.append(key, value)
-        attended = F.scaled_dot_product_attention(query, all_key, all_value, dropout_p=0.0)
-        output = self._finish(new_events, attended)
-        # The first event is the new raw token; summary-event outputs are key/value context only.
-        return output[:, 0, :], cache
+        position_tensor = torch.tensor([int(position)], dtype=torch.long, device=token_state.device)
+        layer_outputs: list[torch.Tensor] = []
+        # Append and attend one event at a time. This preserves the same
+        # causal ordering used by the full training mask when a token and
+        # several recursive summaries share one right-edge timestamp.
+        for event_index in range(count):
+            level = int(event_levels[event_index])
+            level_tensor = torch.tensor([level], dtype=torch.long, device=token_state.device)
+            event = new_events[:, event_index : event_index + 1, :]
+            event = self._add_position(event, position_tensor, level_tensor)
+            query, key, value = self._project_qkv(event)
+            all_key, all_value = cache.append(key, value)
+            attended = F.scaled_dot_product_attention(
+                query, all_key, all_value, dropout_p=0.0
+            )
+            layer_outputs.append(self._finish(event, attended))
+        # The first event is the raw token. Later same-position summaries
+        # become context for subsequent byte positions, never for this token.
+        return layer_outputs[0][:, 0, :], cache
 
 
 class HELFractalInstructModel(nn.Module):
@@ -453,7 +463,9 @@ class HELFractalInstructModel(nn.Module):
             with torch.no_grad():
                 hidden = self.embedding(input_ids)
                 for block in list(self.blocks)[:-1]:
+                    block.eval()
                     hidden = block(hidden)
+            self.blocks[-1].train(self.training)
             hidden = self.blocks[-1](hidden)
         else:
             hidden = self.embedding(input_ids)
