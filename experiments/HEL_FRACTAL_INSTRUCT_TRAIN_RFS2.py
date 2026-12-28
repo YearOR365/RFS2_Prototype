@@ -540,6 +540,7 @@ def main() -> None:
     )
 
     last_saved_step = -1
+    last_saved_status = resume_status
 
     def save_revision(
         report: dict[str, Any],
@@ -548,7 +549,7 @@ def main() -> None:
         checkpoint_step: int,
         progress: dict[str, Any],
     ) -> None:
-        nonlocal parent_revision, best_revision, best_validation_loss, last_saved_step
+        nonlocal parent_revision, best_revision, best_validation_loss, last_saved_step, last_saved_status
         current_loss = float(report["mean_loss"])
         improved = current_loss < best_validation_loss
         proposed_best = "__CURRENT__" if improved else best_revision
@@ -586,6 +587,7 @@ def main() -> None:
             best_revision = revision
             best_validation_loss = current_loss
         last_saved_step = checkpoint_step
+        last_saved_status = status
         from rfs2.hel_native_store import RFS2HelStore
         archive_path = RFS2HelStore(model_store, MODEL_FAMILY_ID)._archive_path(revision)
         print(
@@ -596,28 +598,34 @@ def main() -> None:
             flush=True,
         )
 
-    global_step = train_steps(
-        model,
-        optimizer,
-        scaler,
-        dataset,
-        train_ids,
-        steps=steps,
-        global_step=global_step,
-        batch_size=batch_size,
-        sequence_bytes=sequence_bytes,
-        learning_rate=base_lr,
-        warmup_steps=warmup_steps,
-        max_grad_norm=max_grad_norm,
-        device=device,
-        sampler=sampler,
-        amp=amp_enabled,
-        log_every=log_every,
-        stage_name="base",
-        candidate_only=False,
-        checkpoint_interval=checkpoint_interval,
-        on_checkpoint=lambda step: save_revision(
-            evaluate(
+    base_target_steps = steps
+    base_start_step = 0
+    base_completed = False
+
+    if args.resume:
+        if resume_status == "base-training":
+            if resume_progress.get("stage") != "base":
+                raise ValueError("RFS2 checkpoint has an invalid base-training cursor")
+            base_start_step = int(resume_progress.get("stage_step", 0))
+            saved_target = int(resume_progress.get("stage_target_steps", steps))
+            base_target_steps = int(args.steps or saved_target)
+            if base_start_step > base_target_steps:
+                raise ValueError(
+                    "The requested base step target is behind the saved RFS2 cursor; "
+                    "increase --steps to the saved total or start a new model family."
+                )
+        elif resume_status in {
+            "base-trained", "growth-accepted", "growth-rejected", "training-complete"
+        }:
+            base_completed = True
+        else:
+            raise ValueError(
+                f"Cannot resume unknown RFS2 training stage: {resume_status!r}"
+            )
+
+    if not base_completed:
+        def save_base_checkpoint(checkpoint_step: int, local_step: int) -> None:
+            report, _ = evaluate(
                 model,
                 dataset,
                 validation_ids,
@@ -627,12 +635,44 @@ def main() -> None:
                 sample_limit=eval_examples,
                 seed=eval_seed,
                 amp=amp_enabled,
-            )[0],
-            "base-training",
+            )
+            save_revision(
+                report,
+                "base-training",
+                optimizer,
+                checkpoint_step,
+                {
+                    "stage": "base",
+                    "stage_step": local_step,
+                    "stage_target_steps": base_target_steps,
+                    "growth_rounds_completed": len(growth_history),
+                    "growth_rounds_target": growth_rounds,
+                },
+            )
+
+        global_step = train_steps(
+            model,
             optimizer,
-            step,
-        ),
-    )
+            scaler,
+            dataset,
+            train_ids,
+            steps=base_target_steps,
+            global_step=global_step,
+            batch_size=batch_size,
+            sequence_bytes=sequence_bytes,
+            learning_rate=base_lr,
+            warmup_steps=warmup_steps,
+            max_grad_norm=max_grad_norm,
+            device=device,
+            sampler=sampler,
+            amp=amp_enabled,
+            log_every=log_every,
+            stage_name="base",
+            candidate_only=False,
+            checkpoint_interval=checkpoint_interval,
+            on_checkpoint=save_base_checkpoint,
+            start_local_step=base_start_step,
+        )
 
     base_report, _base_scores = evaluate(
         model,
@@ -651,8 +691,20 @@ def main() -> None:
         f"uniform_byte_baseline={UNIFORM_BYTE_LOSS:.5f}",
         flush=True,
     )
-    if last_saved_step != global_step:
-        save_revision(base_report, "base-trained", optimizer, global_step)
+    if not base_completed:
+        save_revision(
+            base_report,
+            "base-trained",
+            optimizer,
+            global_step,
+            {
+                "stage": "growth",
+                "stage_step": len(growth_history),
+                "stage_target_steps": growth_rounds,
+                "growth_rounds_completed": len(growth_history),
+                "growth_rounds_target": growth_rounds,
+            },
+        )
 
     if float(base_report["mean_loss"]) >= UNIFORM_BYTE_LOSS - 0.02:
         print(
