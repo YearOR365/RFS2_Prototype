@@ -213,13 +213,17 @@ def evaluate(
         row_tokens = mask.sum(dim=1)
         row_sums = (losses * mask).sum(dim=1)
         row_means = row_sums / row_tokens.clamp_min(1)
+        token_counts = row_tokens.detach().cpu().tolist()
+        row_loss_sums = row_sums.detach().cpu().tolist()
+        row_loss_means = row_means.detach().cpu().tolist()
 
         for row, record_id in enumerate(ids):
-            token_count = int(row_tokens[row])
+            token_count = int(token_counts[row])
             if token_count <= 0:
                 continue
-            row_loss = float(row_means[row])
-            total_loss += float(row_sums[row])
+            row_loss = float(row_loss_means[row])
+            row_sum = float(row_loss_sums[row])
+            total_loss += row_sum
             total_target_tokens += token_count
             length = int(dataset.offsets[record_id + 1] - dataset.offsets[record_id])
             if length <= sequence_bytes:
@@ -229,7 +233,7 @@ def evaluate(
             else:
                 bucket = "long"
             slot = strata.setdefault(bucket, [0.0, 0.0])
-            slot[0] += float(row_sums[row])
+            slot[0] += row_sum
             slot[1] += token_count
             scored.append((record_id, row_loss))
 
@@ -238,8 +242,13 @@ def evaluate(
     if total_target_tokens == 0:
         raise RuntimeError("Validation did not contain any assistant target bytes")
 
+    mean_loss = total_loss / total_target_tokens
+    if not math.isfinite(mean_loss):
+        raise RuntimeError("Validation loss is not finite; refusing to publish this model revision")
+    if any(not math.isfinite(values[0] / max(1.0, values[1])) for values in strata.values()):
+        raise RuntimeError("Validation stratum loss is not finite; refusing to publish this model revision")
     report = {
-        "mean_loss": total_loss / total_target_tokens,
+        "mean_loss": mean_loss,
         "target_tokens": total_target_tokens,
         "examples": len(scored),
         "strata": {
