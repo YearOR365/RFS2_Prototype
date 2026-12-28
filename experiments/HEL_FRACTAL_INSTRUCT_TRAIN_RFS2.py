@@ -434,6 +434,9 @@ def main() -> None:
     best_validation_loss = float("inf")
     growth_history: list[dict[str, Any]] = []
     restored_optimizer_tensors = 0
+    resume_status: str | None = None
+    resume_progress: dict[str, Any] = {}
+    resume_training_config: dict[str, Any] = {}
 
     if args.resume:
         from rfs2.hel_native_store import RFS2HelStore
@@ -449,6 +452,9 @@ def main() -> None:
         best_revision = previous.get("best_revision")
         best_validation_loss = float(previous.get("best_validation_loss", float("inf")))
         growth_history = list(previous.get("growth_history", []))
+        resume_status = str(previous.get("training_status", ""))
+        resume_progress = dict(previous.get("training_progress", {}))
+        resume_training_config = dict(previous.get("training_config", {}))
         optimizer = torch.optim.AdamW(
             model.parameters(),
             lr=float(train_cfg.get("learning_rate", 0.0003)),
