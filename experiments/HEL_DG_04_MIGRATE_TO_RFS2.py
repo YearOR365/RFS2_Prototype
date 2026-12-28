@@ -21,6 +21,11 @@ def main() -> None:
     parser.add_argument("--revision", type=str, required=True)
     parser.add_argument("--parent-revision", type=str)
     parser.add_argument("--chunk-rows", type=int, default=4096)
+    parser.add_argument(
+        "--temp-dir",
+        type=Path,
+        help="Directory for raw column spools; use a drive with several GiB free",
+    )
     args = parser.parse_args()
 
     result = ReadOnlySQLiteMigrator(args.legacy_sqlite).migrate(
@@ -30,6 +35,7 @@ def main() -> None:
         parent_revision=args.parent_revision,
         chunk_rows=args.chunk_rows,
         checkpoint_path=args.checkpoint,
+        temp_dir=args.temp_dir,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
 
