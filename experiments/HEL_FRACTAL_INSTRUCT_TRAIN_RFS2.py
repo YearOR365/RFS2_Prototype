@@ -202,49 +202,84 @@ def candidate_resource_budget(
 
 def make_batch(
     dataset: Any,
-    record_ids: list[int],
+    record_ids: list[Any],
     sequence_bytes: int,
     generator: torch.Generator,
     device: torch.device,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     if not record_ids:
-        raise ValueError("Cannot sample a batch from an empty record set")
+        raise ValueError("Cannot build a batch from an empty record/window set")
     batch = len(record_ids)
     inputs = torch.full((batch, sequence_bytes), PAD_ID, dtype=torch.long)
     targets = torch.full((batch, sequence_bytes), -100, dtype=torch.long)
 
-    for row, record_id in enumerate(record_ids):
+    for row, record_ref in enumerate(record_ids):
+        if isinstance(record_ref, tuple):
+            if len(record_ref) != 3:
+                raise ValueError("A target-window reference must be (record_id, start, end)")
+            record_id, target_start, target_end = map(int, record_ref)
+        else:
+            record_id = int(record_ref)
+            target_start = target_end = -1
+
         base = int(dataset.offsets[record_id])
         end = int(dataset.offsets[record_id + 1])
         record_length = end - base
         answer_start = int(dataset.answer_ranges[record_id, 0])
         answer_end = int(dataset.answer_ranges[record_id, 1])
 
-        low = max(0, answer_start - sequence_bytes + 1)
-        high = min(answer_end - 2, record_length - 2)
-        if high < low:
-            raise ValueError(
-                f"Record {record_id} has no valid input window intersecting its answer"
-            )
+        if target_start >= 0:
+            if (
+                target_start < answer_start
+                or target_end > answer_end
+                or target_end <= target_start
+                or target_start < 1
+            ):
+                raise ValueError(
+                    f"Invalid assistant target window for record {record_id}: "
+                    f"[{target_start}, {target_end}) vs [{answer_start}, {answer_end})"
+                )
+            context_bytes = max(1, sequence_bytes // 3)
+            start = max(0, target_start - context_bytes)
+            usable = min(sequence_bytes, record_length - start - 1)
+            if target_end > start + usable + 1:
+                raise ValueError(
+                    f"Target window for record {record_id} exceeds its model context"
+                )
+        else:
+            low = max(0, answer_start - sequence_bytes + 1)
+            high = min(answer_end - 2, record_length - 2)
+            if high < low:
+                raise ValueError(
+                    f"Record {record_id} has no valid input window intersecting its answer"
+                )
+            # Record-level random crops are retained for hard-example mining.
+            if int(torch.randint(0, 2, (1,), generator=generator)) == 0:
+                prompt_high = min(high, answer_start - 1)
+                if prompt_high >= low:
+                    high = prompt_high
+            start = int(torch.randint(low, high + 1, (1,), generator=generator))
+            usable = min(sequence_bytes, record_length - start - 1)
 
-        # Half the windows include as much instruction prefix as possible;
-        # the other half also cover later portions of long answers.
-        if int(torch.randint(0, 2, (1,), generator=generator)) == 0:
-            prompt_high = min(high, answer_start - 1)
-            if prompt_high >= low:
-                high = prompt_high
-        start = int(torch.randint(low, high + 1, (1,), generator=generator))
-
-        usable = min(sequence_bytes, record_length - start - 1)
         if usable <= 0:
             raise RuntimeError("Sampler selected an empty language-model window")
-        inputs[row, :usable] = dataset.tokens[base + start : base + start + usable].long()
-        # Convert uint16 storage tokens before writing the -100 ignore sentinel.
+        inputs[row, :usable] = dataset.tokens[
+            base + start : base + start + usable
+        ].long()
         next_tokens = dataset.tokens[
             base + start + 1 : base + start + usable + 1
         ].long().clone()
         absolute_targets = torch.arange(start + 1, start + usable + 1)
-        answer_mask = (absolute_targets >= answer_start) & (absolute_targets < answer_end)
+        if target_start >= 0:
+            answer_mask = (
+                (absolute_targets >= target_start)
+                & (absolute_targets < target_end)
+            )
+        else:
+            answer_mask = (
+                (absolute_targets >= answer_start)
+                & (absolute_targets < answer_end)
+            )
         next_tokens[~answer_mask] = -100
         if not bool((next_tokens != -100).any()):
             raise RuntimeError("Sampler produced a window without assistant target bytes")
@@ -258,6 +293,38 @@ def make_batch(
         targets.to(device=device, non_blocking=device.type == "cuda"),
     )
 
+
+def build_target_windows(
+    dataset: Any,
+    record_ids: list[int],
+    sequence_bytes: int,
+) -> list[tuple[int, int, int]]:
+    """Partition every assistant answer byte (including EOS) into disjoint targets."""
+    if sequence_bytes < 4:
+        raise ValueError("sequence_bytes must be at least 4 for target-window coverage")
+    context_bytes = max(1, sequence_bytes // 3)
+    target_stride = sequence_bytes - context_bytes
+    windows: list[tuple[int, int, int]] = []
+    for record_id in record_ids:
+        record_length = int(dataset.offsets[record_id + 1]) - int(dataset.offsets[record_id])
+        answer_start = int(dataset.answer_ranges[record_id, 0])
+        answer_end = int(dataset.answer_ranges[record_id, 1])
+        if answer_start < 1 or answer_end <= answer_start or answer_end > record_length:
+            raise ValueError(
+                f"Record {record_id} has an invalid assistant target range "
+                f"[{answer_start}, {answer_end}) for length {record_length}"
+            )
+        for target_start in range(answer_start, answer_end, target_stride):
+            target_end = min(answer_end, target_start + target_stride)
+            start = max(0, target_start - context_bytes)
+            if target_end > min(sequence_bytes, record_length - start - 1) + start + 1:
+                raise RuntimeError(
+                    f"Target partition for record {record_id} cannot fit into sequence window"
+                )
+            windows.append((int(record_id), target_start, target_end))
+    if not windows:
+        raise ValueError("The selected dataset split produced no assistant target windows")
+    return windows
 
 def _autocast(device: torch.device, enabled: bool):
     if device.type == "cuda" and enabled:
