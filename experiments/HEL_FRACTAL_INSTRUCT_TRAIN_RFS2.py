@@ -621,7 +621,7 @@ def main() -> None:
         last_saved_step = checkpoint_step
         last_saved_status = status
         from rfs2.hel_native_store import RFS2HelStore
-        archive_path = RFS2HelStore(model_store, MODEL_FAMILY_ID)._archive_path(revision)
+        archive_path = RFS2HelStore(model_store, MODEL_FAMILY_ID).archive_path(revision)
         print(
             f"[RFS2 COMMIT] revision={revision} step={checkpoint_step} "
             f"parameters={model.parameter_count():,} "
