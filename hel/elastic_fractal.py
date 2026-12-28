@@ -584,10 +584,15 @@ def save_model_revision(output_dir: Path, branch_catalog: list[dict[str, Any]],
         if model_index >= len(model.experts):
             raise ValueError("Current candidate branch is not loaded in the executor")
         expert = model.experts[model_index]
-        artifact_name = (
+        artifact_stem = (
             f"{current_branch_id}-revision-{revision_number:08d}-"
-            f"step-{int(training_state.get('global_step', 0)):012d}.rfs2"
+            f"step-{int(training_state.get('global_step', 0)):012d}"
         )
+        artifact_name = f"{artifact_stem}.rfs2"
+        retry_index = 1
+        while (output_dir / artifact_name).exists() or (output_dir / artifact_name).is_symlink():
+            artifact_name = f"{artifact_stem}-retry-{retry_index:04d}.rfs2"
+            retry_index += 1
         artifact_sha = save_expert_archive(
             output_dir / artifact_name, expert, current_branch_id,
             str(catalog[index].get("status", "candidate")),
