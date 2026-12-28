@@ -59,7 +59,7 @@ The preparer reads the source once and recognizes common JSONL layouts:
 
 It creates a reversible UTF-8 byte token stream with IDs 0–255 plus BOS/EOS/PAD. Exact duplicate prompt-answer records are removed before the deterministic train/validation split. A record's prompt and answer stay adjacent in the token stream; loss is applied only to answer bytes and EOS, not to the prompt.
 
-The split is grouped by prompt identity: the same prompt cannot leak between training and validation even when it has multiple answers. The trainer partitions each assistant answer range (including EOS) into non-overlapping target windows. With the default 384-byte context, each window carries up to 192 preceding bytes as context and scores the next 192 target bytes. A deterministic shuffled permutation visits every target window exactly once per epoch, so every assistant target byte in the training split contributes to the loss once per epoch; the final window may be shorter. Prompt bytes are context, not loss targets, preserving the original instruction-tuning objective. The default profile makes two complete passes. Validation is partitioned in the same way but remains read-only and evaluates every held-out target byte; it never enters gradient updates.
+The split is grouped by prompt identity: the same prompt cannot leak between training and validation even when it has multiple answers. The trainer partitions each assistant answer range (including EOS) into non-overlapping target windows. With the default 384-byte context, each window carries up to 192 preceding bytes as context and scores the next 192 target bytes. A deterministic shuffled permutation visits every target window exactly once per epoch, so every assistant target byte in the training split contributes to the loss once per epoch; the final window may be shorter. Prompt bytes are context, not loss targets, preserving the original instruction-tuning objective. The default profile makes two complete passes. Validation is partitioned in the same way but remains read-only and never enters gradient updates. Intermediate 4,000-step checkpoints score a deterministic 1,024-window monitor sample for speed; a checkpoint is marked as a quality-approved best revision only after the entire held-out target-window set has been evaluated. Each epoch boundary triggers this complete evaluation and an RFS2 commit.
 
 The parser refuses to create a dataset if fewer than 80% of non-empty rows match supported schemas. This is a guard against silently training on a tiny accidental subset. If it refuses, inspect a few JSONL records and extend the explicit field mapping; do not lower the guard just to force a run.
 
@@ -75,9 +75,9 @@ Initial profile:
 - AdamW with foreach updates, CUDA mixed precision when CUDA is available;
 - single-call causal SDPA for bounded short windows, with the original 128-query chunked path retained for larger contexts;
 - hardware-aware batch selection, all visible logical CPU cores by default;
-- a seeded shuffled pass over every training record in each base epoch (two epochs by default);
-- the entire prompt-group-held-out validation split is evaluated at checkpoints;
-- an initial RFS2 checkpoint before step 1, then a checkpoint every 4,000 base steps;
+- two seeded shuffled passes over every disjoint assistant-target window by default, covering every answer byte and EOS in the training split once per epoch;
+- a fixed 1,024-window validation monitor at intermediate 4,000-step checkpoints, with the entire held-out split evaluated and saved at each completed epoch;
+- an initial RFS2 checkpoint before step 1, periodic checkpoints every 4,000 global steps, and an additional checkpoint at each full-epoch boundary;
 - two growth proposals by default.
 
 The initial model is approximately **6.42 million parameters**, about **25.7 MB decimal / 24.5 MiB** of raw FP32 weights. This is not a 29 GB model.
