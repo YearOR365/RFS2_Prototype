@@ -230,7 +230,11 @@ def evaluate(model: HELDynamicFractalModel,
                     device, generator=validation_rng,
                 )
                 states: list[FractalExpertBatchStreamState] = []
-                for expert in model.experts:
+                routed_indices = model.expert_indices_for_language(language)
+                if not routed_indices:
+                    raise RuntimeError(f"No fractal experts are routed for {language}")
+                for expert_index in routed_indices:
+                    expert = model.experts[expert_index]
                     expert_device = next(expert.parameters()).device
                     local_context = (
                         context if expert_device == device
@@ -395,6 +399,14 @@ def train_candidate(model: HELDynamicFractalModel,
     candidate = model.candidate
     if candidate is None:
         raise RuntimeError("Training checkpoint has no candidate expert")
+    language_scope = model.expert_language_scopes[model.active_count]
+    if language_scope is not None:
+        if language_scope not in streams or language_scope not in sizes:
+            raise ValueError(
+                f"Candidate is scoped to {language_scope!r}, but that language is absent"
+            )
+        streams = {language_scope: streams[language_scope]}
+        sizes = {language_scope: sizes[language_scope]}
     language_names = sorted(streams)
     candidate_device = next(candidate.parameters()).device
     effective_batch_size = batch_size
@@ -420,8 +432,14 @@ def train_candidate(model: HELDynamicFractalModel,
         )
         candidate.zero_grad(set_to_none=True)
 
-        stream_states: list[FractalExpertBatchStreamState] = []
-        for expert_index, expert in enumerate(model.experts):
+        stream_states: list[tuple[int, FractalExpertBatchStreamState]] = []
+        routed_indices = model.expert_indices_for_language(language)
+        if model.active_count not in routed_indices:
+            raise RuntimeError(
+                f"Candidate branch is not routed for its training language {language!r}"
+            )
+        for expert_index in routed_indices:
+            expert = model.experts[expert_index]
             expert_device = next(expert.parameters()).device
             local_context = (
                 context if expert_device == candidate_device
@@ -432,12 +450,12 @@ def train_candidate(model: HELDynamicFractalModel,
                     state = FractalExpertBatchStreamState(expert, local_context)
             else:
                 state = FractalExpertBatchStreamState(expert, local_context)
-            stream_states.append(state)
+            stream_states.append((expert_index, state))
 
         token_losses: list[torch.Tensor] = []
         for token_index in range(targets.shape[1]):
             logits: torch.Tensor | None = None
-            for expert_index, state in enumerate(stream_states):
+            for expert_index, state in stream_states:
                 if expert_index < model.active_count:
                     with torch.no_grad():
                         contribution = state.logits()
@@ -458,7 +476,7 @@ def train_candidate(model: HELDynamicFractalModel,
 
             if token_index + 1 < targets.shape[1]:
                 next_bytes = targets[:, token_index]
-                for expert_index, state in enumerate(stream_states):
+                for expert_index, state in stream_states:
                     if expert_index < model.active_count:
                         with torch.no_grad():
                             state.append(next_bytes)
