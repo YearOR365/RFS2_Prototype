@@ -112,14 +112,14 @@ def _copy_rows(
     query: str | None = None,
 ) -> None:
     sql = query or f"SELECT {','.join(columns)} FROM {table}"
-    rows = source.execute(sql).fetchall()
-    if not rows:
-        return
+    cursor = source.execute(sql)
     placeholders = ",".join("?" for _ in columns)
-    target.executemany(
-        f"INSERT INTO {table}({','.join(columns)}) VALUES({placeholders})",
-        [tuple(row) for row in rows],
-    )
+    insert_sql = f"INSERT INTO {table}({','.join(columns)}) VALUES({placeholders})"
+    while True:
+        rows = cursor.fetchmany(8192)
+        if not rows:
+            break
+        target.executemany(insert_sql, [tuple(row) for row in rows])
 
 
 def create_worker_seed(
@@ -347,14 +347,16 @@ def read_base_domain_snapshot(
 ) -> tuple[set[int], dict[int, int]]:
     connection = sqlite3.connect(str(base_database))
     try:
-        rows = connection.execute(
+        domain_ids: set[int] = set()
+        support_counts: dict[int, int] = {}
+        for row in connection.execute(
             "SELECT domain_id,support_count FROM domains "
             "WHERE kind NOT LIKE 'context.%'"
-        ).fetchall()
-        return (
-            {int(row[0]) for row in rows},
-            {int(row[0]): int(row[1]) for row in rows},
-        )
+        ):
+            domain_id = int(row[0])
+            domain_ids.add(domain_id)
+            support_counts[domain_id] = int(row[1])
+        return domain_ids, support_counts
     finally:
         connection.close()
 
@@ -394,13 +396,13 @@ def _merge_one_worker(
     worker.row_factory = sqlite3.Row
     domain_map: dict[int, int] = {}
     try:
-        domain_rows = worker.execute(
+        domain_query = (
             "SELECT domain_id,kind,label,language,status,support_count "
             "FROM domains ORDER BY domain_id"
-        ).fetchall()
+        )
 
         # Resolve all non-context identities before context members and edges.
-        for row in domain_rows:
+        for row in worker.execute(domain_query):
             local_id = int(row["domain_id"])
             kind = str(row["kind"])
             if kind.startswith("context."):
@@ -441,9 +443,9 @@ def _merge_one_worker(
                 )
 
         # Merge additive support deltas against the common epoch snapshot.
-        for row in domain_rows:
+        for row in worker.execute(domain_query):
             local_id = int(row["domain_id"])
-            if str(row["kind"]).startswith("context."):
+            if str(row["kind"]).startswith("context.")
                 continue
             mapped_id = domain_map[local_id]
             delta = int(row["support_count"]) - base_support_counts.get(local_id, 0)
@@ -468,7 +470,7 @@ def _merge_one_worker(
                 END,
                 cr.source_id,cr.byte_start,cr.byte_end
             """
-        ).fetchall()
+        )
         for row in context_rows:
             local_context_id = int(row["context_domain_id"])
             local_parent = row["parent_context_id"]
@@ -523,8 +525,9 @@ def _merge_one_worker(
 
         member_rows = worker.execute(
             "SELECT context_id,position,role,domain_id,surface_id,sense_id,"
-            "byte_start,byte_end FROM context_members"
-        ).fetchall()
+            "byte_start,byte_end FROM context_members "
+            "ORDER BY context_id,position,role"
+        )
         for row in member_rows:
             try:
                 context_id = domain_map[int(row["context_id"])]
@@ -552,8 +555,9 @@ def _merge_one_worker(
 
         edge_rows = worker.execute(
             "SELECT source_domain_id,target_domain_id,edge_type,role,ordinal,count,weight "
-            "FROM domain_edges"
-        ).fetchall()
+            "FROM domain_edges "
+            "ORDER BY source_domain_id,target_domain_id,edge_type,role,ordinal"
+        )
         for row in edge_rows:
             source_id = domain_map[int(row["source_domain_id"])]
             target_id = domain_map[int(row["target_domain_id"])]
@@ -576,7 +580,7 @@ def _merge_one_worker(
             JOIN pair_candidates p ON p.candidate_id=o.candidate_id
             ORDER BY o.source_id,o.byte_start
             """
-        ).fetchall()
+        )
         for row in pair_rows:
             model._observe_pair(
                 domain_map[int(row["left_domain_id"])],
@@ -595,7 +599,7 @@ def _merge_one_worker(
             JOIN sense_candidates c ON c.candidate_id=o.candidate_id
             ORDER BY o.source_id,o.byte_start
             """
-        ).fetchall()
+        )
         for row in occurrence_rows:
             surface_id = domain_map[int(row["surface_domain_id"])]
             left_local_id = int(row["left_domain_id"])
@@ -657,7 +661,7 @@ def _merge_one_worker(
         source_rows = worker.execute(
             "SELECT source_id,source_sha256,language,split,last_epoch,byte_count "
             "FROM training_sources"
-        ).fetchall()
+        )
         for row in source_rows:
             model.connection.execute(
                 "INSERT INTO training_sources(source_id,source_sha256,language,split,"
@@ -674,7 +678,7 @@ def _merge_one_worker(
             f"SELECT domain_id,role,feature_domain_id,positive_mass,negative_mass,"
             f"positive_count,negative_count FROM {EVENT_TABLE} "
             "ORDER BY domain_id,role,feature_domain_id"
-        ).fetchall()
+        )
         for row in event_rows:
             domain_id = domain_map[int(row["domain_id"])]
             feature_id = domain_map[int(row["feature_domain_id"])]
@@ -729,7 +733,7 @@ def apply_relation_events(model: HELDynamicGraph) -> int:
         f"SELECT shard_id,domain_id,role,feature_domain_id,positive_mass,negative_mass,"
         f"positive_count,negative_count FROM {EVENT_TABLE} "
         "ORDER BY shard_id,domain_id,role,feature_domain_id"
-    ).fetchall()
+    )
     updated = 0
     for row in rows:
         domain_id = int(row["domain_id"])
