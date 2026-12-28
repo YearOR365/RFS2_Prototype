@@ -1531,16 +1531,17 @@ class HELDynamicGraphState:
                 "training_sources": 0,
             }
         else:
+            view_stats = self.legacy_view.statistics()
             base = {
-                "domains": self.legacy_view.statistics()["domains"],
-                "surface_domains": self.legacy_view.statistics()["surface_domains"],
-                "sense_domains": self.legacy_view.statistics()["sense_domains"],
-                "composite_domains": self.legacy_view.statistics()["composites"],
-                "context_domains": self.legacy_view.statistics()["context_domains"],
-                "semantic_edges": self.legacy_view.statistics()["semantic_edges"],
-                "relation_parameters": self.legacy_view.statistics()["relation_parameters"],
-                "pair_observations": self.legacy_view.tables["pair_observations"].row_count,
-                "training_sources": self.legacy_view.statistics()["training_sources"],
+                "domains": int(view_stats["domains"]),
+                "surface_domains": int(view_stats["surface_domains"]),
+                "sense_domains": int(view_stats["sense_domains"]),
+                "composite_domains": int(view_stats["composites"]),
+                "context_domains": int(view_stats["context_domains"]),
+                "semantic_edges": int(view_stats["semantic_edges"]),
+                "relation_parameters": int(view_stats["relation_parameters"]),
+                "pair_observations": int(view_stats["pair_observations"]),
+                "training_sources": int(view_stats["training_sources"]),
             }
             base["domains"] += sum(
                 1 for domain_id in self.domains
@@ -1575,7 +1576,9 @@ class HELDynamicGraphState:
         if self.legacy_view is None:
             base.update({
                 "domains": len(self.domains),
-                "surface_domains": sum(1 for row in self.domains.values() if row["kind"] == "surface"),
+                "surface_domains": sum(
+                    1 for row in self.domains.values() if row["kind"] == "surface"
+                ),
                 "sense_domains": len(self.senses),
                 "composite_domains": len(self.composites),
                 "context_domains": len(self.contexts),
@@ -1752,17 +1755,13 @@ class HELDynamicGraphState:
                     None if self.legacy_view is None
                     else self.legacy_view.pair_candidate(left, right)
                 )
-                candidate_id = (
-                    -1 if base_candidate is None
-                    else int(base_candidate["candidate_id"])
-                )
                 self.pair_support[pair] = (
                     0 if base_candidate is None
                     else int(base_candidate["support_count"])
                 )
                 self.pair_base_source_counts[pair] = (
-                    0 if candidate_id < 0
-                    else self.legacy_view.pair_source_count(candidate_id)
+                    0 if self.legacy_view is None
+                    else self.legacy_view.pair_source_count_for_pair(*pair)
                 )
                 if (
                     pair not in self.composites
@@ -1772,14 +1771,9 @@ class HELDynamicGraphState:
                     )
                 ):
                     self.unpromoted_pairs.add(pair)
-            candidate = (
-                None if self.legacy_view is None
-                else self.legacy_view.pair_candidate(left, right)
-            )
-            candidate_id = -1 if candidate is None else int(candidate["candidate_id"])
             base_has_source = (
-                candidate_id >= 0
-                and self.legacy_view.pair_has_source(candidate_id, source)
+                self.legacy_view is not None
+                and self.legacy_view.pair_has_source_for_pair(left, right, source)
             )
             if not base_has_source:
                 self.pair_sources.setdefault(pair, set()).add(source)
