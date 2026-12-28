@@ -81,9 +81,19 @@ def extract_instruction_pair(item: dict[str, Any]) -> tuple[str, str] | None:
             answer_index = assistant_positions[-1]
             answer = parsed[answer_index][1]
             history = parsed[:answer_index]
-            prompt = "\n".join(f"{role}: {text}" for role, text in history)
-            if prompt and answer:
+            role_labels = {
+                "system": "Система",
+                "user": "Инструкция",
+                "assistant": "Предыдущий ответ",
+            }
+            prompt_parts = [
+                f"### {role_labels[role]}:\n{text}"
+                for role, text in history
+            ]
+            if prompt_parts and answer:
+                prompt = "\n".join(prompt_parts) + "\n### Ответ:\n"
                 return prompt, answer
+
 
     instruction = _first_nonempty(
         item, ("instruction", "task", "question", "query", "prompt", "user")
