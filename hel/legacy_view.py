@@ -586,25 +586,33 @@ class RFS2LegacyGraphView:
         max_total: int = 32768,
     ) -> dict[int, set[int]]:
         result: dict[int, set[int]] = {}
+        total = 0
         index_specs = (
             ("domain_context_index", "domain_id"),
             ("surface_context_index", "surface_id"),
         )
-        total = 0
         for domain_id in sorted(set(int(value) for value in domain_ids)):
+            seen_contexts: set[int] = set()
             for index_name, key_field in index_specs:
+                remaining = max_per_domain - len(seen_contexts)
+                if remaining <= 0 or total >= max_total:
+                    return result
                 index = self.indexes[index_name]
                 for row in index.iter_prefix(
                     (key_field,),
                     (domain_id,),
-                    limit=max_per_domain,
+                    limit=remaining,
                 ):
                     context_id = int(row["context_id"])
+                    if context_id in seen_contexts:
+                        continue
+                    seen_contexts.add(context_id)
                     result.setdefault(context_id, set()).add(domain_id)
                     total += 1
                     if total >= max_total:
                         return result
         return result
+
 
     def paragraph_sentences(
         self,
