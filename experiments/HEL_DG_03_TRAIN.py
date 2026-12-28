@@ -300,6 +300,11 @@ def run_document_batch(
         model.connection.commit()
         model.connection.execute("PRAGMA wal_checkpoint(FULL)")
         model.connection.commit()
+        print(
+            f"incremental_batch_prepare_start epoch={epoch} batch={batch_index} "
+            f"workers={len(documents)}",
+            flush=True,
+        )
 
         for worker_index, document in enumerate(documents):
             input_path = work_dir / f"worker_{worker_index:02d}.input.jsonl"
@@ -311,6 +316,10 @@ def run_document_batch(
             create_worker_seed(model.database_path, worker_db, worker_model_args)
             input_paths.append(input_path)
             database_paths.append(worker_db)
+            print(
+                f"worker_seed_ready id={worker_index} database_bytes={worker_db.stat().st_size}",
+                flush=True,
+            )
 
         worker_results: dict[int, dict[str, Any]] = {}
         futures = {}
