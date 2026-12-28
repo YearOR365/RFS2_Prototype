@@ -1074,6 +1074,7 @@ class HELDynamicGraphState:
         epoch: int,
         bos_domain_id: int,
         eos_domain_id: int,
+        count_new_evidence: bool,
     ) -> dict[str, int]:
         tokens = list(sentence["tokens"])
         counters = {"surface_occurrences": 0, "composite_units": 0}
@@ -1083,7 +1084,8 @@ class HELDynamicGraphState:
 
         for token in tokens:
             surface_id = self._get_surface(language, str(token["normalized"]), epoch)
-            self._update_support(surface_id, 1)
+            if count_new_evidence:
+                self._update_support(surface_id, 1)
             surface_ids.append(surface_id)
             token_units.append(Unit(
                 surface_id,
@@ -1227,6 +1229,7 @@ class HELDynamicGraphState:
         existing_source = self.training_sources.get(source_id)
         if existing_source is None and self.legacy_view is not None:
             existing_source = self.legacy_view.training_source(source_id)
+        count_new_evidence = existing_source is None
         if existing_source is not None:
             if existing_source["source_sha256"] != source_sha256:
                 raise ValueError(
@@ -1305,6 +1308,7 @@ class HELDynamicGraphState:
                     epoch=epoch,
                     bos_domain_id=bos_domain_id,
                     eos_domain_id=eos_domain_id,
+                    count_new_evidence=count_new_evidence,
                 )
                 counters["surface_occurrences"] += result["surface_occurrences"]
                 counters["composite_units"] += result["composite_units"]
