@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 from typing import Any
@@ -60,10 +61,14 @@ def main() -> None:
 
     if args.max_new_bytes < 0:
         raise ValueError("--max-new-bytes must be non-negative")
-    if args.temperature <= 0:
-        raise ValueError("--temperature must be positive")
+    if not math.isfinite(args.temperature) or args.temperature <= 0:
+        raise ValueError("--temperature must be finite and positive")
     if args.top_k < 0 or args.context_budget_bytes < 0:
         raise ValueError("--top-k and context budget must be non-negative")
+    if args.evidence_limit < 0 or args.expansion_depth < 0:
+        raise ValueError("Evidence limit and expansion depth must be non-negative")
+    if args.graph_cache_mib <= 0:
+        raise ValueError("--graph-cache-mib must be positive")
 
     prompt_text = (
         args.prompt_file.read_text(encoding="utf-8")
