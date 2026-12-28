@@ -1,0 +1,29 @@
+{
+  "model": {
+    "initial_width": 128,
+    "initial_rank": 32,
+    "min_context_bytes": 32,
+    "max_context_bytes": 1024
+  },
+  "training": {
+    "device": "auto",
+    "cpu_threads": 0,
+    "batch_size": 0,
+    "seed": 20261228,
+    "base_steps": 2500,
+    "growth_steps": 1000,
+    "growth_rounds": 3,
+    "checkpoint_interval": 500,
+    "progress_interval": 50,
+    "eval_batches": 3,
+    "eval_batch_size": 4,
+    "learning_rate": 0.035,
+    "momentum": 0.85,
+    "weight_decay": 0.0001,
+    "max_grad_norm": 1.0,
+    "min_growth_improvement": 0.003,
+    "max_language_regression": 0.08,
+    "max_failed_growth": 2,
+    "output_dir": "experiments/hel_elastic_fractal/checkpoints_rfs2"
+  }
+}
