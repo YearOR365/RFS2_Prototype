@@ -1053,14 +1053,19 @@ class HELDynamicGraphState:
         language = str(metadata["language"])
         source_bytes = int(metadata["source_byte_count"])
         existing_source = self.training_sources.get(source_id)
+        source_is_legacy = False
+        if existing_source is None and self.legacy_view is not None:
+            existing_source = self.legacy_view.training_source(source_id)
+            source_is_legacy = existing_source is not None
         if existing_source is not None:
             if existing_source["source_sha256"] != source_sha256:
                 raise ValueError(
                     f"Source ID {source_id!r} already exists with a different SHA-256"
                 )
-            # One source contributes evidence once, but its context-conditioned
-            # relation weights may be revisited in later epochs.
-            if int(existing_source["last_epoch"]) >= int(epoch):
+            # Legacy evidence is already committed and is not replayed into
+            # new revisions. New sources already committed by this trainer
+            # may be revisited in later epochs to refine sparse relation weights.
+            if source_is_legacy or int(existing_source["last_epoch"]) >= int(epoch):
                 return {
                     "documents": 0, "paragraphs": 0, "sentences": 0,
                     "surface_occurrences": 0, "composite_units": 0,
@@ -1154,15 +1159,26 @@ class HELDynamicGraphState:
         domain_ids_all: set[int] = set()
         token_total = 0
         known_total = 0
-        bos_id = self.domain_lookup.get(self._domain_key("boundary", "BOS", language), -1)
-        eos_id = self.domain_lookup.get(self._domain_key("boundary", "EOS", language), -1)
+        bos_id = self._get_boundary(language, "BOS", self.active_epoch) if (
+            self._domain_row(
+                self.domain_lookup.get(self._domain_key("boundary", "BOS", language), -1)
+            ) is not None
+        ) else -1
+        eos_id = self._get_boundary(language, "EOS", self.active_epoch) if (
+            self._domain_row(
+                self.domain_lookup.get(self._domain_key("boundary", "EOS", language), -1)
+            ) is not None
+        ) else -1
+        if self.legacy_view is not None:
+            bos_id = self.legacy_view.boundary_domain(language, "BOS") or bos_id
+            eos_id = self.legacy_view.boundary_domain(language, "EOS") or eos_id
 
         for sentence in _sentence_texts(text):
             tokens = tokenize_surface(sentence)
             surface_ids: list[int | None] = []
             for token in tokens:
                 surface_ids.append(
-                    self.surface_index.get((language, str(token["normalized"])))
+                    self._surface_domain(language, str(token["normalized"]))
                 )
             interpretations: list[dict[str, Any]] = []
             selected_ids: list[int] = []
@@ -1184,8 +1200,9 @@ class HELDynamicGraphState:
                     eos_id,
                 )
                 senses = [
-                    sense_id for sense_id in self.senses_by_surface.get(surface_id, [])
-                    if self.senses[sense_id]["status"] == "active"
+                    int(row["sense_id"])
+                    for row in self._senses_for_surface(surface_id)
+                    if row["status"] == "active"
                 ]
                 if senses and features:
                     scored = sorted(
@@ -1238,10 +1255,34 @@ class HELDynamicGraphState:
         for _ in range(max(0, depth)):
             next_frontier: set[int] = set()
             for domain_id in frontier:
-                feature_rows = [
-                    self.feature_weights[key]
+                feature_map = {
+                    key: self.feature_weights[key]
                     for key in self.features_by_domain.get(domain_id, ())
-                    if float(self.feature_weights[key]["weight"]) > 0.15
+                }
+                edge_map = {
+                    key: self.edges[key]
+                    for key in self.edges_by_source.get(domain_id, ())
+                }
+                if self.legacy_view is not None:
+                    for row in self.legacy_view.features_for_domain(domain_id):
+                        key = (
+                            int(row["domain_id"]),
+                            str(row["role"]),
+                            int(row["feature_domain_id"]),
+                        )
+                        feature_map.setdefault(key, row)
+                    for row in self.legacy_view.edges_from(domain_id):
+                        key = (
+                            int(row["source_domain_id"]),
+                            int(row["target_domain_id"]),
+                            str(row["edge_type"]),
+                            str(row["role"]),
+                            int(row["ordinal"]),
+                        )
+                        edge_map.setdefault(key, row)
+                feature_rows = [
+                    row for row in feature_map.values()
+                    if float(row["weight"]) > 0.15
                 ]
                 feature_rows.sort(
                     key=lambda row: (-float(row["weight"]), -int(row["positive_count"]))
@@ -1250,9 +1291,8 @@ class HELDynamicGraphState:
                     int(row["feature_domain_id"]) for row in feature_rows[:per_domain]
                 )
                 edge_rows = [
-                    self.edges[key]
-                    for key in self.edges_by_source.get(domain_id, ())
-                    if self.edges[key]["edge_type"] in {"PRECEDES", "HAS_SENSE"}
+                    row for row in edge_map.values()
+                    if row["edge_type"] in {"PRECEDES", "HAS_SENSE"}
                 ]
                 edge_rows.sort(
                     key=lambda row: (-float(row["count"]), int(row["target_domain_id"]))
@@ -1279,6 +1319,8 @@ class HELDynamicGraphState:
             return []
         expanded = self._expand_domains(seeds, depth=expansion_depth)
         matched: dict[int, set[int]] = {}
+        if self.legacy_view is not None:
+            matched.update(self.legacy_view.context_member_hits(expanded))
         for member in self.members.values():
             domain_id = int(member["domain_id"])
             surface_id = int(member["surface_id"])
@@ -1289,6 +1331,8 @@ class HELDynamicGraphState:
         candidates: list[tuple[int, int, dict[str, Any]]] = []
         for context_id, hits in matched.items():
             context = self.contexts.get(context_id)
+            if context is None and self.legacy_view is not None:
+                context = self.legacy_view.context(context_id)
             if context is None or context["kind"] != "sentence":
                 continue
             candidates.append((
@@ -1307,21 +1351,32 @@ class HELDynamicGraphState:
             ))
         candidates.sort(key=lambda item: (-item[0], item[1]))
         selected = [item[2] for item in candidates[:max(0, int(limit))]]
-        selected_ids = {int(item["context_id"]) for item in selected}
-        selected_parents = {
-            int(self.contexts[item_id]["parent_context_id"])
-            for item_id in selected_ids
-            if item_id in self.contexts
-        }
         for item in selected:
-            context = self.contexts[int(item["context_id"])]
-            parent = int(context["parent_context_id"])
-            siblings = [
-                candidate for candidate in self.contexts.values()
-                if candidate["kind"] == "sentence"
-                and int(candidate["parent_context_id"]) == parent
-                and int(candidate["context_domain_id"]) != int(item["context_id"])
-            ]
+            context_id = int(item["context_id"])
+            context = self.contexts.get(context_id)
+            if context is None and self.legacy_view is not None:
+                context = self.legacy_view.context(context_id)
+            if context is None:
+                item["neighboring_sentences"] = []
+                item.pop("context_id", None)
+                continue
+            parent_id = context["parent_context_id"]
+            parent = -1 if parent_id is None else int(parent_id)
+            if parent < 0:
+                item["neighboring_sentences"] = []
+                item.pop("context_id", None)
+                continue
+            if context_id in self.contexts:
+                siblings = [
+                    candidate for candidate in self.contexts.values()
+                    if candidate["kind"] == "sentence"
+                    and int(candidate["parent_context_id"]) == parent
+                    and int(candidate["context_domain_id"]) != context_id
+                ]
+            elif self.legacy_view is not None:
+                siblings = self.legacy_view.paragraph_sentences(parent)
+            else:
+                siblings = []
             previous = [
                 candidate for candidate in siblings
                 if int(candidate["byte_end"]) <= int(item["byte_start"])
@@ -1358,17 +1413,73 @@ class HELDynamicGraphState:
         return {"interpretation": inspected, "evidence": evidence}
 
     def statistics(self) -> dict[str, int]:
-        return {
-            "domains": len(self.domains),
-            "surface_domains": sum(1 for row in self.domains.values() if row["kind"] == "surface"),
-            "sense_domains": len(self.senses),
-            "composite_domains": len(self.composites),
-            "context_domains": len(self.contexts),
-            "semantic_edges": len(self.edges),
-            "relation_parameters": len(self.feature_weights),
-            "pair_observations": len(self.pair_observations),
-            "training_sources": len(self.training_sources),
-        }
+        if self.legacy_view is None:
+            base = {
+                "domains": 0,
+                "surface_domains": 0,
+                "sense_domains": 0,
+                "composite_domains": 0,
+                "context_domains": 0,
+                "semantic_edges": 0,
+                "relation_parameters": 0,
+                "pair_observations": 0,
+                "training_sources": 0,
+            }
+        else:
+            base = {
+                "domains": self.legacy_view.statistics()["domains"],
+                "surface_domains": self.legacy_view.statistics()["surface_domains"],
+                "sense_domains": self.legacy_view.statistics()["sense_domains"],
+                "composite_domains": self.legacy_view.statistics()["composites"],
+                "context_domains": self.legacy_view.statistics()["context_domains"],
+                "semantic_edges": self.legacy_view.statistics()["semantic_edges"],
+                "relation_parameters": self.legacy_view.statistics()["relation_parameters"],
+                "pair_observations": self.legacy_view.tables["pair_observations"].row_count,
+                "training_sources": self.legacy_view.statistics()["training_sources"],
+            }
+            base["domains"] += sum(
+                1 for domain_id in self.domains
+                if domain_id > self.legacy_view.max_domain_id
+            )
+            base["surface_domains"] += len(self.surface_index)
+            base["sense_domains"] += sum(
+                1 for sense_id in self.senses
+                if sense_id > self.legacy_view.max_domain_id
+            )
+            base["composite_domains"] += sum(
+                1 for row in self.composites.values()
+                if int(row["composite_domain_id"]) > self.legacy_view.max_domain_id
+            )
+            base["context_domains"] += sum(
+                1 for context_id in self.contexts
+                if context_id > self.legacy_view.max_domain_id
+            )
+            base["semantic_edges"] += sum(
+                1 for key in self.edges
+                if self.legacy_view.edge(*key) is None
+            )
+            base["relation_parameters"] += sum(
+                1 for key in self.feature_weights
+                if self.legacy_view.feature_weight(*key) is None
+            )
+            base["pair_observations"] += len(self.pair_observations)
+            base["training_sources"] += sum(
+                1 for source_id in self.training_sources
+                if self.legacy_view.training_source(source_id) is None
+            )
+        if self.legacy_view is None:
+            base.update({
+                "domains": len(self.domains),
+                "surface_domains": sum(1 for row in self.domains.values() if row["kind"] == "surface"),
+                "sense_domains": len(self.senses),
+                "composite_domains": len(self.composites),
+                "context_domains": len(self.contexts),
+                "semantic_edges": len(self.edges),
+                "relation_parameters": len(self.feature_weights),
+                "pair_observations": len(self.pair_observations),
+                "training_sources": len(self.training_sources),
+            })
+        return base
 
     def snapshot_tables(self) -> dict[str, list[dict[str, Any]]]:
         meta = {
@@ -1868,6 +1979,11 @@ class HELDynamicGraphState:
         *,
         progress: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if self.legacy_view is not None:
+            raise RuntimeError(
+                "Cannot compact a lazy legacy base into coordinator RAM. "
+                "Keep immutable RFS2 parent segments or use a streaming compactor."
+            )
         tables = self.snapshot_tables()
         parent = self.revision
         result = repository.commit_snapshot(
