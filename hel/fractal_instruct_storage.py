@@ -432,7 +432,8 @@ def commit_model_revision(
         "best_revision": best_revision,
         "best_validation_loss": float(best_validation_loss),
         "base_quality_gate_passed": (
-            float(validation_report.get("mean_loss", float("inf")))
+            int(global_step) >= int(training_config.get("min_quality_steps", 4000))
+            and float(validation_report.get("mean_loss", float("inf")))
             < math.log(256.0) - 0.02
         ),
         "validation_report": validation_report,
@@ -460,8 +461,8 @@ def resolve_model_revision(store_root: str | Path, requested: str) -> str:
     store = RFS2HelStore(store_root, MODEL_FAMILY_ID)
     latest = store.latest_revision()
     if requested == "latest":
-        return latest
-    if requested == "best":
+        selected = latest
+    elif requested == "best":
         metadata = store.load_family_graph(latest).metadata
         selected = metadata.get("best_revision")
         if not isinstance(selected, str) or not selected:
