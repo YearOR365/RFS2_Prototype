@@ -288,35 +288,48 @@ class FractalCausalBlock(nn.Module):
         )
         events = self._add_position(events, times, levels)
         query, key, value = self._project_qkv(events)
-        # Process query rows in bounded chunks. This keeps attention working
-        # memory proportional to chunk_size * context_length, not context^2.
-        # The stable event order places each raw token before summaries that
-        # share its right edge, so the lower-triangular mask is strictly causal.
+        # Events are stably ordered by right edge; raw tokens precede summaries
+        # ending at the same position. Therefore SDPA's lower triangle is exactly
+        # the same strict causal relation as the reference chunked mask.
         event_count = events.shape[1]
-        key_positions = torch.arange(event_count, device=events.device)
-        chunk_size = 128
-        output_chunks: list[torch.Tensor] = []
         dropout_p = self.dropout.p if self.training else 0.0
-        for query_start in range(0, event_count, chunk_size):
-            query_end = min(event_count, query_start + chunk_size)
-            query_positions = torch.arange(
-                query_start, query_end, device=events.device
+        # Conservative FP32 score-map estimate. For the standard 384-byte window
+        # this enables one fused SDPA call, removing Python launch loops while
+        # staying within a small, explicit workspace budget. Long contexts retain
+        # the original bounded-query path.
+        score_workspace = (
+            int(query.shape[0]) * int(query.shape[1])
+            * int(event_count) * int(event_count) * 4
+        )
+        if score_workspace <= 32 * 1024 * 1024:
+            attended = F.scaled_dot_product_attention(
+                query, key, value, is_causal=True, dropout_p=dropout_p
             )
-            allowed = key_positions.unsqueeze(0) <= query_positions.unsqueeze(1)
-            attended_chunk = F.scaled_dot_product_attention(
-                query[:, :, query_start:query_end, :],
-                key,
-                value,
-                attn_mask=allowed.unsqueeze(0).unsqueeze(0),
-                dropout_p=dropout_p,
-            )
-            output_chunks.append(
-                self._finish(
-                    events[:, query_start:query_end, :],
-                    attended_chunk,
+            output = self._finish(events, attended)
+        else:
+            key_positions = torch.arange(event_count, device=events.device)
+            chunk_size = 128
+            output_chunks: list[torch.Tensor] = []
+            for query_start in range(0, event_count, chunk_size):
+                query_end = min(event_count, query_start + chunk_size)
+                query_positions = torch.arange(
+                    query_start, query_end, device=events.device
                 )
-            )
-        output = torch.cat(output_chunks, dim=1)
+                allowed = key_positions.unsqueeze(0) <= query_positions.unsqueeze(1)
+                attended_chunk = F.scaled_dot_product_attention(
+                    query[:, :, query_start:query_end, :],
+                    key,
+                    value,
+                    attn_mask=allowed.unsqueeze(0).unsqueeze(0),
+                    dropout_p=dropout_p,
+                )
+                output_chunks.append(
+                    self._finish(
+                        events[:, query_start:query_end, :],
+                        attended_chunk,
+                    )
+                )
+            output = torch.cat(output_chunks, dim=1)
         token_output = output.index_select(1, token_positions)
         if not return_state:
             return token_output
