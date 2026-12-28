@@ -517,6 +517,20 @@ class ReadOnlySQLiteMigrator:
                     ],
                     "SELECT COUNT(*) FROM context_records WHERE kind='sentence'",
                 ),
+                "context_source_index": (
+                    "SELECT source_id,source_sha256,kind,byte_start,byte_end,"
+                    "context_domain_id FROM context_records "
+                    "ORDER BY source_id,source_sha256,kind,byte_start,byte_end,context_domain_id",
+                    [
+                        ColumnDescriptor("source_id", "TEXT", "text", None, False, 1),
+                        ColumnDescriptor("source_sha256", "TEXT", "text", None, False, 2),
+                        ColumnDescriptor("kind", "TEXT", "text", None, False, 3),
+                        ColumnDescriptor("byte_start", "INTEGER", "numeric", "I64", False, 4),
+                        ColumnDescriptor("byte_end", "INTEGER", "numeric", "I64", False, 5),
+                        ColumnDescriptor("context_domain_id", "INTEGER", "numeric", "I64", False, 6),
+                    ],
+                    "SELECT COUNT(*) FROM context_records",
+                ),
                 "surface_sense_index": (
                     "SELECT surface_domain_id,sense_id,ordinal,support_count,status "
                     "FROM senses ORDER BY surface_domain_id,ordinal,sense_id",
