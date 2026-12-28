@@ -83,12 +83,16 @@ if not exist "%OUT%\latest.rfs2" (
 )
 set "GROWTH_STEPS=1500"
 set "ROUNDS=3"
+set "DATASET_ARGS="
+set "DATASET_REVISION="
 set /p "GROWTH_STEPS=Steps per new growth candidate [1500]: "
 if not defined GROWTH_STEPS set "GROWTH_STEPS=1500"
 set /p "ROUNDS=Additional growth attempts in this run [3]: "
 if not defined ROUNDS set "ROUNDS=3"
+set /p "DATASET_REVISION=Accept a new verified corpus revision at idle boundary? [y/N]: "
+if /I "%DATASET_REVISION%"=="Y" set "DATASET_ARGS=--allow-dataset-revision"
 echo.
-"%PY%" -u -m experiments.HEL_ELASTIC_FRACTAL_TRAIN_RFS2 --config "%CONFIG%" --data-dir "%DATA%" --output-dir "%OUT%" --growth-steps "%GROWTH_STEPS%" --growth-rounds "%ROUNDS%" --resume
+"%PY%" -u -m experiments.HEL_ELASTIC_FRACTAL_TRAIN_RFS2 --config "%CONFIG%" --data-dir "%DATA%" --output-dir "%OUT%" --growth-steps "%GROWTH_STEPS%" --growth-rounds "%ROUNDS%" --resume %DATASET_ARGS%
 if errorlevel 1 goto STEP_FAILED
 goto STEP_DONE
 
