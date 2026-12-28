@@ -19,6 +19,7 @@ from hel.elastic_fractal import (
     FractalMomentum,
     HELDynamicFractalModel,
     choose_expert_device,
+    expert_parameter_count,
     load_elastic_rfs2,
     save_model_revision,
 )
@@ -81,6 +82,29 @@ def choose_batch_size(configured: int, device: torch.device) -> int:
         except Exception:
             return 2
     return max(2, min(12, torch.get_num_threads()))
+
+
+def ensure_candidate_host_budget(
+    width: int,
+    rank: int,
+    candidate_device: torch.device,
+) -> None:
+    if candidate_device.type != "cpu":
+        return
+    available = available_ram_bytes()
+    if available is None:
+        return
+    # Account for weights, gradients, momentum, fractal-tree activations and
+    # optimizer temporaries. This is a per-run reserve, not a model-size cap.
+    estimated_working_set = expert_parameter_count(width, rank) * 4 * 32
+    safe_budget = int(available * 0.65)
+    if estimated_working_set > safe_budget:
+        raise MemoryError(
+            "The next HEL fractal candidate is estimated to need "
+            f"{estimated_working_set:,} bytes of working RAM, but the current "
+            f"65% free-memory budget is {safe_budget:,} bytes. Free RAM or "
+            "use a machine with more memory; existing RFS2 revisions are untouched."
+        )
 
 
 def load_config(path: Path) -> dict[str, Any]:
@@ -896,6 +920,7 @@ def main() -> None:
         base_device = choose_expert_device(
             device, base_width, base_rank, training_candidate=True
         )
+        ensure_candidate_host_budget(base_width, base_rank, base_device)
         expert = FractalExpert(base_width, base_rank, gain=1.0).to(base_device)
         model.add_expert(expert, active=False)
         branch_catalog.append({
@@ -945,6 +970,7 @@ def main() -> None:
         candidate_device = choose_expert_device(
             device, width, rank, training_candidate=True
         )
+        ensure_candidate_host_budget(width, rank, candidate_device)
         expert = FractalExpert(width, rank, gain=0.10).to(candidate_device)
         model.add_expert(expert, active=False)
         branch_catalog.append({
