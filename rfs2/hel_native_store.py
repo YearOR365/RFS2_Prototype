@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
-from .family_graph import FamilyGraph, GraphNode
+from .family_graph import FamilyGraph, GraphNode, MAX_GRAPH_FILE_BYTES
 from .reader import RFS2Reader
 from .writer import RFS2Writer
 
@@ -131,18 +131,29 @@ class RFS2HelStore:
         self.max_chunk_bytes = int(max_chunk_bytes)
         self.deflate_level = int(deflate_level)
 
+    def _family_file_key(self) -> str:
+        return hashlib.sha256(self.family_id.encode("utf-8")).hexdigest()[:32]
+
     def _archive_name(self, revision: str) -> str:
         FamilyGraph(family_id=self.family_id, revision=revision)
-        return f"{self.family_id}__{revision}.rfs2"
+        revision_key = hashlib.sha256(revision.encode("utf-8")).hexdigest()[:32]
+        return f"hel-{self._family_file_key()}__rev-{revision_key}.rfs2"
 
     def _archive_path(self, revision: str) -> Path:
         return self.root / self._archive_name(revision)
 
     def _resolve_archive_uri(self, uri: str) -> Path:
-        if not isinstance(uri, str) or not uri or Path(uri).name != uri:
+        expected_prefix = f"hel-{self._family_file_key()}__rev-"
+        if (
+            not isinstance(uri, str)
+            or not uri
+            or "/" in uri
+            or "\\" in uri
+            or ":" in uri
+            or not uri.startswith(expected_prefix)
+            or not uri.endswith(".rfs2")
+        ):
             raise ValueError(f"Unsafe RFS2 archive URI in FamilyGraph: {uri!r}")
-        if not uri.endswith(".rfs2"):
-            raise ValueError(f"FamilyGraph URI is not an RFS2 archive: {uri!r}")
         path = (self.root / uri).resolve()
         root = self.root.resolve()
         if path.parent != root:
@@ -364,6 +375,10 @@ class RFS2HelStore:
                     )
 
                 graph_bytes = _json_bytes(graph.to_dict())
+                if len(graph_bytes) > MAX_GRAPH_FILE_BYTES:
+                    raise ValueError(
+                        f"Embedded FamilyGraph exceeds {MAX_GRAPH_FILE_BYTES} bytes"
+                    )
                 writer.add_tensor(
                     FAMILY_GRAPH_TENSOR,
                     graph_bytes,
@@ -516,12 +531,20 @@ class RFS2HelStore:
 
     def latest_revision(self) -> str:
         """Return the sole leaf revision; fail when candidate branches diverge."""
-        archives = sorted(self.root.glob(f"{self.family_id}__*.rfs2"))
+        archives = sorted(
+            self.root.glob(f"hel-{self._family_file_key()}__rev-*.rfs2")
+        )
         if not archives:
             raise FileNotFoundError(f"No RFS2 revisions found for family {self.family_id!r}")
         graphs: dict[str, FamilyGraph] = {}
         for path in archives:
             graph = self._load_family_graph_from_path(path)
+            if path.name != self._archive_name(graph.revision):
+                raise ValueError(
+                    f"RFS2 archive filename does not match embedded revision: {path.name}"
+                )
+            if graph.revision in graphs:
+                raise ValueError(f"Duplicate RFS2 revision archive: {graph.revision}")
             graphs[graph.revision] = graph
         parents = {
             graph.parent_revision
