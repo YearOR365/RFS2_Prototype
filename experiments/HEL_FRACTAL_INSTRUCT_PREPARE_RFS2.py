@@ -200,7 +200,10 @@ def prepare(source: Path, store_root: Path, max_records: int | None = None) -> s
             answer_ranges.extend((answer_start, answer_end))
 
             # Stable, content-addressed split prevents exact duplicates crossing train/validation.
-            split = int.from_bytes(identity[:8], "little") % 100 < 10
+            # Keep every identical instruction prompt in one split even when
+            # it has several distinct target answers.
+            split_identity = hashlib.sha256(prefix_bytes).digest()
+            split = int.from_bytes(split_identity[:8], "little") % 100 < 10
             split_ids.append(1 if split else 0)
             if split:
                 validation_count += 1
@@ -230,14 +233,12 @@ def prepare(source: Path, store_root: Path, max_records: int | None = None) -> s
             "instruction schemas. Refusing to write an incomplete RFS2 dataset. "
             "The source JSONL field mapping must be reviewed first."
         )
-    if validation_count == 0:
-        split_ids[-1] = 1
-        validation_count = 1
-        train_count -= 1
-    if train_count == 0:
-        split_ids[0] = 0
-        train_count = 1
-        validation_count -= 1
+    if validation_count == 0 or train_count == 0:
+        raise ValueError(
+            "The deterministic prompt-group split produced an empty partition. "
+            "The corpus needs at least two distinct instruction prompts with "
+            "a usable train/validation split; refusing to create a leaked hold-out."
+        )
 
     source_sha = source_digest.hexdigest()
     store = RFS2HelStore(store_root, DATA_FAMILY_ID)
@@ -317,7 +318,7 @@ def prepare(source: Path, store_root: Path, max_records: int | None = None) -> s
             "duplicates_removed": duplicates,
             "unsupported_records": skipped,
             "token_count": len(corpus),
-            "split_policy": "sha256-content-mod-100; validation=10%; deduplicated-before-split",
+            "split_policy": "sha256-prompt-group-mod-100; validation=10%; exact-pair-dedup-before-split",
             "max_records": max_records,
         }
     }
