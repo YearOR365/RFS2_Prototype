@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 from .family_graph import FamilyGraph, GraphNode, MAX_GRAPH_FILE_BYTES
+from .format import DTYPE_SIZES
 from .reader import RFS2Reader
 from .writer import RFS2Writer
 
@@ -512,6 +513,10 @@ class RFS2HelStore:
                 "key": str(node.spec["key"]),
                 "dtype": str(node.spec["dtype"]),
                 "shape": list(node.spec["shape"]),
+                "nbytes": (
+                    math.prod(int(value) for value in node.spec["shape"])
+                    * DTYPE_SIZES[str(node.spec["dtype"]).upper()]
+                ),
                 "sha256": node.spec.get("sha256"),
             })
         return result
