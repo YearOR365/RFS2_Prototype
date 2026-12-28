@@ -1,19 +1,19 @@
 {
   "model": {
-    "width": 320,
-    "heads": 5,
+    "width": 384,
+    "heads": 6,
     "ff_mult": 3,
     "base_layers": 4,
-    "base_rank": 80,
+    "base_rank": 96,
     "growth_rank_increment": 16,
-    "growth_width_increment": 40,
+    "growth_width_increment": 48,
     "dropout": 0.05
   },
   "training": {
     "device": "auto",
     "cpu_threads": 0,
     "batch_size": 0,
-    "sequence_bytes": 256,
+    "sequence_bytes": 384,
     "base_steps": 8000,
     "growth_steps": 1200,
     "growth_rounds": 2,
