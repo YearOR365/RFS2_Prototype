@@ -42,6 +42,7 @@ class ResourcePlan:
     ram_total_bytes: int
     ram_available_bytes: int
     ram_budget_bytes: int
+    commit_total_bytes: int
     commit_available_bytes: int
     commit_budget_bytes: int
     job_memory_cap_bytes: int
@@ -514,7 +515,12 @@ class ResourcePlanner:
         ram_budget = int(ram_available * self.memory_fraction)
         commit_total, commit_available = committed_memory()
         commit_budget = int(commit_available * self.memory_fraction)
-        job_memory_cap = max(64 * MiB, min(ram_budget, commit_budget))
+        job_memory_cap = min(ram_budget, commit_budget)
+        if os.name == "nt" and documents and job_memory_cap < 64 * MiB:
+            raise MemoryError(
+                "Less than 64 MiB of the 75% physical/commit budget is available; "
+                "refusing to start a Windows Job Object with a larger memory cap."
+            )
         try:
             base_bytes = Path(base_database).stat().st_size
         except OSError:
@@ -598,6 +604,7 @@ class ResourcePlanner:
             ram_total_bytes=ram_total,
             ram_available_bytes=ram_available,
             ram_budget_bytes=ram_budget,
+            commit_total_bytes=commit_total,
             commit_available_bytes=commit_available,
             commit_budget_bytes=commit_budget,
             job_memory_cap_bytes=job_memory_cap,
@@ -661,9 +668,13 @@ class ResourcePlanner:
         commit_total, commit_available = committed_memory()
         plan.commit_available_bytes = commit_available
         plan.commit_budget_bytes = int(commit_available * self.memory_fraction)
-        plan.job_memory_cap_bytes = max(
-            64 * MiB, min(plan.ram_budget_bytes, plan.commit_budget_bytes)
+        plan.job_memory_cap_bytes = min(
+            plan.ram_budget_bytes, plan.commit_budget_bytes
         )
+        if os.name == "nt" and plan.job_memory_cap_bytes < 64 * MiB:
+            raise MemoryError(
+                "Less than 64 MiB of the current 75% physical/commit budget is available."
+            )
         self.job.update_limits(plan.cpu_rate_percent, plan.job_memory_cap_bytes)
         plan.enforcement = self.job.status
 
