@@ -42,6 +42,9 @@ class ResourcePlan:
     ram_total_bytes: int
     ram_available_bytes: int
     ram_budget_bytes: int
+    commit_available_bytes: int
+    commit_budget_bytes: int
+    job_memory_cap_bytes: int
     ram_estimated_per_worker_bytes: int
     sqlite_worker_cache_mib: int
     sqlite_canonical_cache_mib: int
@@ -207,15 +210,21 @@ class _MEMORYSTATUSEX(ctypes.Structure):
     ]
 
 
+def _windows_memory_status() -> _MEMORYSTATUSEX | None:
+    if os.name != "nt":
+        return None
+    status = _MEMORYSTATUSEX()
+    status.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(_MEMORYSTATUSEX)]
+    kernel32.GlobalMemoryStatusEx.restype = ctypes.c_int
+    return status if kernel32.GlobalMemoryStatusEx(ctypes.byref(status)) else None
+
+
 def physical_memory() -> tuple[int, int]:
-    if os.name == "nt":
-        status = _MEMORYSTATUSEX()
-        status.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(_MEMORYSTATUSEX)]
-        kernel32.GlobalMemoryStatusEx.restype = ctypes.c_int
-        if kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-            return int(status.ullTotalPhys), int(status.ullAvailPhys)
+    status = _windows_memory_status()
+    if status is not None:
+        return int(status.ullTotalPhys), int(status.ullAvailPhys)
 
     if os.path.exists("/proc/meminfo"):
         values: dict[str, int] = {}
@@ -240,8 +249,31 @@ def physical_memory() -> tuple[int, int]:
         available_pages = int(os.sysconf("SC_AVPHYS_PAGES"))
         return total_pages * page_size, available_pages * page_size
     except (AttributeError, OSError, ValueError):
-        # Last-resort estimate; planner records the limitation in warnings.
         return 8 * GiB, 4 * GiB
+
+
+def committed_memory() -> tuple[int, int]:
+    """Return system commit limit and currently available commit, when measurable."""
+    status = _windows_memory_status()
+    if status is not None and status.ullTotalPageFile > 0:
+        return int(status.ullTotalPageFile), int(status.ullAvailPageFile)
+
+    if os.path.exists("/proc/meminfo"):
+        values: dict[str, int] = {}
+        with open("/proc/meminfo", "r", encoding="ascii") as stream:
+            for line in stream:
+                parts = line.split()
+                if len(parts) >= 2 and parts[0].rstrip(":") in {
+                    "CommitLimit", "Committed_AS"
+                }:
+                    values[parts[0].rstrip(":")] = int(parts[1]) * 1024
+        limit = values.get("CommitLimit", 0)
+        committed = values.get("Committed_AS", 0)
+        if limit > 0:
+            return limit, max(0, limit - committed)
+
+    total, available = physical_memory()
+    return total, available
 
 
 def gpu_memory() -> tuple[bool, int | None, str, int, int, str | None]:
@@ -480,6 +512,9 @@ class ResourcePlanner:
 
         ram_total, ram_available = physical_memory()
         ram_budget = int(ram_available * self.memory_fraction)
+        commit_total, commit_available = committed_memory()
+        commit_budget = int(commit_available * self.memory_fraction)
+        job_memory_cap = max(64 * MiB, min(ram_budget, commit_budget))
         try:
             base_bytes = Path(base_database).stat().st_size
         except OSError:
@@ -563,6 +598,9 @@ class ResourcePlanner:
             ram_total_bytes=ram_total,
             ram_available_bytes=ram_available,
             ram_budget_bytes=ram_budget,
+            commit_available_bytes=commit_available,
+            commit_budget_bytes=commit_budget,
+            job_memory_cap_bytes=job_memory_cap,
             ram_estimated_per_worker_bytes=per_worker,
             sqlite_worker_cache_mib=cache_per_worker,
             sqlite_canonical_cache_mib=canonical_cache,
@@ -586,10 +624,10 @@ class ResourcePlanner:
                 plan.warnings += ("PyTorch CUDA allocator cap unavailable; using CPU relation backend",)
 
         if not self._job_initialized:
-            self.job.apply(cpu_rate_percent, ram_budget)
+            self.job.apply(cpu_rate_percent, job_memory_cap)
             self._job_initialized = True
         else:
-            self.job.update_limits(cpu_rate_percent, ram_budget)
+            self.job.update_limits(cpu_rate_percent, job_memory_cap)
         plan.enforcement = self.job.status
         return plan
 
@@ -620,7 +658,13 @@ class ResourcePlanner:
         plan.ram_total_bytes = ram_total
         plan.ram_available_bytes = ram_available
         plan.ram_budget_bytes = int(ram_available * self.memory_fraction)
-        self.job.update_limits(plan.cpu_rate_percent, plan.ram_budget_bytes)
+        commit_total, commit_available = committed_memory()
+        plan.commit_available_bytes = commit_available
+        plan.commit_budget_bytes = int(commit_available * self.memory_fraction)
+        plan.job_memory_cap_bytes = max(
+            64 * MiB, min(plan.ram_budget_bytes, plan.commit_budget_bytes)
+        )
+        self.job.update_limits(plan.cpu_rate_percent, plan.job_memory_cap_bytes)
         plan.enforcement = self.job.status
 
         gpu_ok, gpu_index, gpu_name, gpu_total, gpu_free, gpu_warning = gpu_memory()
