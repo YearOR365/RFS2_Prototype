@@ -17,7 +17,7 @@
     "base_steps": 8000,
     "growth_steps": 1200,
     "growth_rounds": 2,
-    "checkpoint_interval": 2000,
+    "checkpoint_interval": 4000,
     "eval_examples": 96,
     "hard_example_sample": 256,
     "hard_example_fraction": 0.35,
