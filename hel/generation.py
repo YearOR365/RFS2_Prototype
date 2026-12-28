@@ -43,8 +43,8 @@ class HELGenerationExecutor:
         self.model.eval()
         self.device = target
         self.sampling_generator = torch.Generator(device=target)
-        cuda_rng = runtime_state.get("state.rng.cuda.0")
-        cpu_rng = runtime_state.get("state.rng.cpu")
+        cuda_rng = self.runtime_state.get("state.rng.cuda.0")
+        cpu_rng = self.runtime_state.get("state.rng.cpu")
         if target.type == "cuda" and cuda_rng is not None:
             self.sampling_generator.set_state(cuda_rng.cpu())
         elif target.type == "cpu" and cpu_rng is not None:
