@@ -427,6 +427,18 @@ class RFS2AgentCatalog:
         if status == "rejected" and evidence is None:
             raise HELLearningError("A rejected candidate must retain a rejection audit record")
         if evidence is not None:
+            evaluated_at = _text(
+                evidence.get("evaluated_at"),
+                "stored evidence evaluated_at",
+                128,
+            )
+            try:
+                if datetime.fromisoformat(evaluated_at).tzinfo is None:
+                    raise ValueError("naive evaluated_at")
+            except ValueError as exc:
+                raise HELLearningError(
+                    "Stored validation timestamp must be timezone-aware ISO-8601"
+                ) from exc
             gates = evidence.get("gates")
             if gates is not None:
                 if not isinstance(gates, dict) or any(
@@ -599,6 +611,21 @@ class RFS2AgentCatalog:
         finally:
             view.close()
 
+    def events(
+        self,
+        agent_id: str,
+        *,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        agent_id = _identifier(agent_id, "agent_id")
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise HELLearningError("event history limit must be a positive integer")
+        view, _ = self._open_view()
+        try:
+            return view.agent_lifecycle_events(agent_id, limit=limit)
+        finally:
+            view.close()
+
     def is_published(self, agent_id: str, version: str) -> bool:
         active = self.active_version(agent_id)
         return bool(active and active.version == version and active.status == "published")
@@ -715,6 +742,18 @@ class RFS2AgentCatalog:
         if not isinstance(metrics, Mapping):
             raise HELLearningError("Validation metrics must be a mapping")
         quality_score = _score(clean.get("quality_score"), "quality_score")
+        evaluated_at = _text(
+            clean.get("evaluated_at") or _utc_now(),
+            "evaluated_at",
+            128,
+        )
+        try:
+            if datetime.fromisoformat(evaluated_at).tzinfo is None:
+                raise ValueError("naive evaluated_at")
+        except ValueError as exc:
+            raise HELLearningError(
+                "evaluated_at must be a timezone-aware ISO-8601 timestamp"
+            ) from exc
         now = _utc_now()
 
         with self._lock:
@@ -738,7 +777,7 @@ class RFS2AgentCatalog:
             validation = {
                 "evidence_id": evidence_id,
                 "evaluator": evaluator,
-                "evaluated_at": str(clean.get("evaluated_at") or now),
+                "evaluated_at": evaluated_at,
                 "gates": final_gates,
                 "metrics": dict(metrics),
                 "quality_score": quality_score,
