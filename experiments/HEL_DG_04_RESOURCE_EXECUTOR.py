@@ -347,6 +347,22 @@ class WindowsResourceJob:
                 pass
         return self.status
 
+    def update_cpu(self, cpu_rate_percent: float) -> None:
+        if self._handle is None or os.name != "nt":
+            return
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            cpu_info = _JOBOBJECT_CPU_RATE_CONTROL_INFORMATION()
+            cpu_info.ControlFlags = 0x1 | 0x4  # ENABLE | HARD_CAP
+            cpu_info.CpuRate = int(max(1, min(10000, round(cpu_rate_percent * 100.0))))
+            if not kernel32.SetInformationJobObject(
+                ctypes.c_void_p(self._handle), 15,
+                ctypes.byref(cpu_info), ctypes.sizeof(cpu_info)
+            ):
+                raise OSError(ctypes.get_last_error(), "Update CPU job limit failed")
+        except Exception as exc:
+            self.status = f"job_memory_cap_active_cpu_update_failed ({type(exc).__name__})"
+
     def close(self) -> None:
         if self._handle is not None:
             try:
@@ -501,6 +517,8 @@ class ResourcePlanner:
         if not self._job_initialized:
             self.job.apply(cpu_rate_percent, ram_budget)
             self._job_initialized = True
+        else:
+            self.job.update_cpu(cpu_rate_percent)
         plan.enforcement = self.job.status
         return plan
 
@@ -508,10 +526,13 @@ class ResourcePlanner:
         self.job.close()
 
 
-def _configure_sqlite(connection: sqlite3.Connection, cache_mib: int) -> None:
+def _configure_sqlite(
+    connection: sqlite3.Connection, cache_mib: int, *, read_only: bool = False
+) -> None:
     connection.execute(f"PRAGMA cache_size=-{max(8, int(cache_mib)) * 1024}")
-    connection.execute("PRAGMA temp_store=FILE")
-    connection.execute("PRAGMA synchronous=NORMAL")
+    if not read_only:
+        connection.execute("PRAGMA temp_store=FILE")
+        connection.execute("PRAGMA synchronous=NORMAL")
 
 
 class HELDG04WorkerGraph(HELDG02WorkerGraph):
@@ -532,7 +553,7 @@ class HELDG04WorkerGraph(HELDG02WorkerGraph):
         self._base_feature_connection = sqlite3.connect(uri, uri=True)
         self._base_feature_connection.row_factory = sqlite3.Row
         self._base_feature_connection.execute("PRAGMA query_only=ON")
-        _configure_sqlite(self._base_feature_connection, cache_mib)
+        _configure_sqlite(self._base_feature_connection, cache_mib, read_only=True)
         _configure_sqlite(self.connection, cache_mib)
 
     def _feature_weight(
@@ -573,7 +594,7 @@ def create_worker_seed_shared(
     source = sqlite3.connect(source_uri, uri=True)
     source.row_factory = sqlite3.Row
     source.execute("PRAGMA query_only=ON")
-    _configure_sqlite(source, cache_mib)
+    _configure_sqlite(source, cache_mib, read_only=True)
     try:
         with HELDynamicGraph(worker_path, **model_args) as target_model:
             target = target_model.connection
@@ -813,9 +834,12 @@ def apply_relation_events_resource_aware(
     )
     connection.execute("DELETE FROM temp.dg04_event_batch")
 
-    batch_rows = max(16_384, int(plan.gpu_batch_rows or 0))
-    if not plan.gpu_available:
-        batch_rows = max(32_768, min(131_072, plan.ram_budget_bytes // 1024))
+    ram_chunk_rows = max(16_384, min(131_072, plan.ram_budget_bytes // 1024))
+    batch_rows = (
+        min(ram_chunk_rows, max(16_384, int(plan.gpu_batch_rows)))
+        if plan.gpu_available
+        else max(16_384, min(131_072, ram_chunk_rows))
+    )
     backend = "cpu_numpy"
     torch = None
     device = None
