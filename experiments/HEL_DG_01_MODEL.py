@@ -1791,7 +1791,7 @@ class HELDynamicGraph:
             family.add_data_ref(
                 "hel_rfs2_archive",
                 provider="local.artifact",
-                uri=family_archive_name,
+                uri=str(config.get("family_archive_uri", family_archive_name)),
                 key="archive",
                 version=version,
                 data_kind="artifact",
