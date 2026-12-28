@@ -24,7 +24,6 @@
     "max_grad_norm": 1.0,
     "min_growth_improvement": 0.003,
     "min_base_improvement_vs_uniform": 0.01,
-    "min_base_improvement_vs_uniform": 0.01,
     "max_language_regression": 0.08,
     "max_failed_growth": 2,
     "output_dir": "experiments/hel_elastic_fractal/checkpoints_rfs2"
