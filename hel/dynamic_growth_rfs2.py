@@ -903,17 +903,8 @@ class HELDynamicGraphState:
         key = (int(left_id), int(right_id), source_id, int(byte_start))
         if key in self.pair_observations:
             return
+
         pair = (int(left_id), int(right_id))
-        base_candidate = (
-            None if self.legacy_view is None
-            else self.legacy_view.pair_candidate(*pair)
-        )
-        if self.legacy_view is not None and (
-            self.legacy_view.pair_observation_exists_for_pair(
-                pair[0], pair[1], source_id, int(byte_start)
-            )
-        ):
-            return
         composite_exists = (
             pair in self.composites
             or (
@@ -921,41 +912,43 @@ class HELDynamicGraphState:
                 and self.legacy_view.composite(*pair) is not None
             )
         )
-        self.pair_observations[key] = int(epoch)
-        base_has_source = (
+
+        # Seed the in-memory promotion candidate from the complete committed
+        # RFS2 lineage before checking whether this exact occurrence already
+        # exists. This allows old, still-unpromoted pairs to be reconsidered
+        # in later epochs without duplicating their evidence.
+        if not composite_exists and pair not in self.pair_support:
+            self.pair_support[pair] = (
+                0 if self.legacy_view is None
+                else self.legacy_view.pair_support_for_pair(*pair)
+            )
+            self.pair_base_source_counts[pair] = (
+                0 if self.legacy_view is None
+                else self.legacy_view.pair_source_count_for_pair(*pair)
+            )
+            self.pair_sources.setdefault(pair, set())
+            self.unpromoted_pairs.add(pair)
+
+        already_committed = (
             self.legacy_view is not None
-            and self.legacy_view.pair_has_source_for_pair(
-                pair[0], pair[1], source_id
+            and self.legacy_view.pair_observation_exists_for_pair(
+                pair[0], pair[1], source_id, int(byte_start)
             )
         )
+        if already_committed:
+            return
+
+        self.pair_observations[key] = int(epoch)
         if not composite_exists:
-            if pair not in self.pair_support:
-                self.pair_support[pair] = (
-                    0 if base_candidate is None
-                    else int(base_candidate["support_count"])
+            self.pair_support[pair] = self.pair_support.get(pair, 0) + 1
+            base_has_source = (
+                self.legacy_view is not None
+                and self.legacy_view.pair_has_source_for_pair(
+                    pair[0], pair[1], source_id
                 )
-                self.pair_base_source_counts[pair] = (
-                    0 if self.legacy_view is None
-                    else self.legacy_view.pair_source_count_for_pair(*pair)
-                )
-                self.pair_sources.setdefault(pair, set())
-                self.unpromoted_pairs.add(pair)
-            self.pair_support[pair] += 1
+            )
             if not base_has_source:
                 self.pair_sources.setdefault(pair, set()).add(source_id)
-        else:
-            composite = self.composites.get(pair)
-            if composite is None and self.legacy_view is not None:
-                composite = self.legacy_view.composite(*pair)
-            if composite is not None:
-                updated = dict(composite)
-                updated["support_count"] = int(updated["support_count"]) + 1
-                current_batch_sources = self.pair_sources.setdefault(pair, set())
-                if not base_has_source and source_id not in current_batch_sources:
-                    updated["source_count"] = int(updated["source_count"]) + 1
-                    current_batch_sources.add(source_id)
-                self.composites[pair] = updated
-                self._emit("composites", updated)
         self._emit("pair_observations", {
             "left_domain_id": int(left_id),
             "right_domain_id": int(right_id),
@@ -963,6 +956,7 @@ class HELDynamicGraphState:
             "byte_start": int(byte_start),
             "epoch": int(epoch),
         })
+
 
     def _domain_depth(self, domain_id: int) -> int:
         depth = self.composite_depth.get(domain_id)
@@ -1849,13 +1843,9 @@ class HELDynamicGraphState:
         for left, right, source, byte_start in sorted(self.pair_observations):
             pair = (left, right)
             if pair not in self.pair_support:
-                base_candidate = (
-                    None if self.legacy_view is None
-                    else self.legacy_view.pair_candidate(left, right)
-                )
                 self.pair_support[pair] = (
-                    0 if base_candidate is None
-                    else int(base_candidate["support_count"])
+                    0 if self.legacy_view is None
+                    else self.legacy_view.pair_support_for_pair(*pair)
                 )
                 self.pair_base_source_counts[pair] = (
                     0 if self.legacy_view is None
