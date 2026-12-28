@@ -116,16 +116,14 @@ def candidate_resource_budget(
     *,
     sequence_bytes: int,
     batch_size: int,
+    candidate_width: int,
     device: torch.device,
 ) -> dict[str, Any]:
     parameter_count = sum(parameter.numel() for parameter in candidate_parameters)
     # FP32 weights + gradients + two Adam moments. The activation estimate
     # covers QKV, attention output and feed-forward intermediates for one layer.
     persistent_bytes = parameter_count * 16
-    candidate_width = max(
-        (int(parameter.shape[-1]) for parameter in candidate_parameters if parameter.ndim >= 2),
-        default=384,
-    )
+    candidate_width = int(candidate_width)
     event_count = 2 * sequence_bytes
     activation_factor = 96 if device.type == "cuda" else 256
     activation_bytes = batch_size * event_count * candidate_width * activation_factor
@@ -852,6 +850,56 @@ def main() -> None:
             + list(model.final_norm.parameters())
             + list(model.lm_head.parameters())
         )
+        resource_report = candidate_resource_budget(
+            candidate_parameters,
+            sequence_bytes=sequence_bytes,
+            batch_size=batch_size,
+            candidate_width=model.current_width,
+            device=device,
+        )
+        if not resource_report["fits"]:
+            growth_record = {
+                "round": growth_round,
+                "block_index": len(model.blocks) - 1,
+                "rank": rank,
+                "width": model.block_widths[-1],
+                "width_increment": width_increment,
+                "status": "rejected-resource-budget",
+                "resource_report": resource_report,
+                "gates": {
+                    "provenance": True,
+                    "schema": True,
+                    "held_out_quality": False,
+                    "regression": False,
+                    "resource_budget": False,
+                    "safety": True,
+                },
+            }
+            growth_history.append(growth_record)
+            model.remove_growth_block()
+            restore_trainable(model)
+            print(
+                f"[GROWTH REJECTED: RESOURCE BUDGET] "
+                f"required={resource_report['required_bytes']:,} "
+                f"safe_budget={resource_report['safe_budget_bytes']:,}",
+                flush=True,
+            )
+            save_revision(
+                baseline_report,
+                "growth-rejected",
+                optimizer,
+                global_step,
+                {
+                    "stage": "growth",
+                    "stage_step": len(growth_history),
+                    "stage_target_steps": growth_rounds,
+                    "growth_rounds_completed": len(growth_history),
+                    "growth_rounds_target": growth_rounds,
+                },
+                changed_parameter_names=set(),
+            )
+            continue
+
         retired_output_parameters = (
             list(model._growth_previous[0].parameters())
             + list(model._growth_previous[1].parameters())
@@ -922,6 +970,7 @@ def main() -> None:
             "candidate_validation_loss": float(candidate_report["mean_loss"]),
             "improvement_nats_per_byte": improvement,
             "minimum_improvement": min_growth_improvement,
+            "resource_report": resource_report,
             "stratum_regressions": regressions,
             "status": "accepted" if accepted else "rejected",
             "gates": {
@@ -929,7 +978,7 @@ def main() -> None:
                 "schema": True,
                 "held_out_quality": improvement >= min_growth_improvement,
                 "regression": not regressions,
-                "resource_budget": True,
+                "resource_budget": bool(resource_report["fits"]),
                 "safety": True,
             },
         }
