@@ -1161,19 +1161,17 @@ class HELDynamicGraphState:
         language = str(metadata["language"])
         source_bytes = int(metadata["source_byte_count"])
         existing_source = self.training_sources.get(source_id)
-        source_is_legacy = False
         if existing_source is None and self.legacy_view is not None:
             existing_source = self.legacy_view.training_source(source_id)
-            source_is_legacy = existing_source is not None
         if existing_source is not None:
             if existing_source["source_sha256"] != source_sha256:
                 raise ValueError(
                     f"Source ID {source_id!r} already exists with a different SHA-256"
                 )
-            # Legacy evidence is already committed and is not replayed into
-            # new revisions. New sources already committed by this trainer
-            # may be revisited in later epochs to refine sparse relation weights.
-            if source_is_legacy or int(existing_source["last_epoch"]) >= int(epoch):
+            # Each source contributes evidence once per source/byte region.
+            # On later epochs its contexts and evidence are resolved from RFS2,
+            # while sparse relation weights can be refined again.
+            if int(existing_source["last_epoch"]) >= int(epoch):
                 return {
                     "documents": 0, "paragraphs": 0, "sentences": 0,
                     "surface_occurrences": 0, "composite_units": 0,
