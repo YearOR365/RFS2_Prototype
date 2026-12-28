@@ -59,6 +59,8 @@ The preparer reads the source once and recognizes common JSONL layouts:
 
 It creates a reversible UTF-8 byte token stream with IDs 0–255 plus BOS/EOS/PAD. Exact duplicate prompt-answer records are removed before the deterministic train/validation split. A record's prompt and answer stay adjacent in the token stream; loss is applied only to answer bytes and EOS, not to the prompt.
 
+The split is grouped by prompt identity: the same prompt cannot leak between training and validation even when it has multiple answers. The base trainer now walks a deterministic shuffled permutation of every training record once per epoch rather than sampling records with replacement. Each record contributes one answer-focused window per epoch; long records can contribute different random windows across epochs, so this is full record coverage, not a claim that every byte of every long answer is consumed in a single epoch. The default profile makes two such passes. Validation evaluates every held-out record, not a 96-record sample.
+
 The parser refuses to create a dataset if fewer than 80% of non-empty rows match supported schemas. This is a guard against silently training on a tiny accidental subset. If it refuses, inspect a few JSONL records and extend the explicit field mapping; do not lower the guard just to force a run.
 
 The prepared dataset is committed to RFS2 and reused by later training runs. The source JSONL is left in place and is never deleted or rewritten.
@@ -70,8 +72,11 @@ Initial profile:
 - width 384, 6 attention heads, feed-forward multiplier 3;
 - 4 fractal blocks, each rank 96;
 - training window 384 bytes;
-- AdamW, CUDA mixed precision when CUDA is available;
+- AdamW with foreach updates, CUDA mixed precision when CUDA is available;
+- single-call causal SDPA for bounded short windows, with the original 128-query chunked path retained for larger contexts;
 - hardware-aware batch selection, all visible logical CPU cores by default;
+- a seeded shuffled pass over every training record in each base epoch (two epochs by default);
+- the entire prompt-group-held-out validation split is evaluated at checkpoints;
 - an initial RFS2 checkpoint before step 1, then a checkpoint every 4,000 base steps;
 - two growth proposals by default.
 
