@@ -9,7 +9,11 @@ from typing import Any
 
 import torch
 
-from hel.elastic_fractal import FractalExpertStreamState, load_elastic_rfs2
+from hel.elastic_fractal import (
+    FractalExpertStreamState,
+    available_host_memory_bytes,
+    load_elastic_rfs2,
+)
 
 
 def select_device(value: str) -> torch.device:
@@ -219,6 +223,48 @@ def main() -> None:
         )
         if not initial_context:
             initial_context = b"\n"
+
+        # Bound the temporary encoder working set before materializing the
+        # prompt tree. Long prompts may be opted into with budget=0, but that
+        # never bypasses the actual per-run memory budget.
+        gpu_experts = [
+            expert for expert in model.experts
+            if next(expert.parameters()).device.type == "cuda"
+        ]
+        if gpu_experts:
+            estimated_gpu_bytes = (
+                max(expert.width for expert in gpu_experts)
+                * len(initial_context) * 4 * 4
+            )
+            try:
+                free_gpu, _ = torch.cuda.mem_get_info(device)
+            except Exception:
+                free_gpu = 0
+            if estimated_gpu_bytes > max(0, int(free_gpu) - 512 * 1024 * 1024):
+                for expert in gpu_experts:
+                    expert.to(device=torch.device("cpu"))
+
+        cpu_experts = [
+            expert for expert in model.experts
+            if next(expert.parameters()).device.type == "cpu"
+        ]
+        if cpu_experts:
+            estimated_cpu_bytes = (
+                max(expert.width for expert in cpu_experts)
+                * len(initial_context) * 4 * 4
+            )
+            available_cpu = available_host_memory_bytes()
+            if (
+                available_cpu is not None
+                and estimated_cpu_bytes > int(available_cpu * 0.50)
+            ):
+                raise MemoryError(
+                    "The initial prompt/context tree is estimated to need "
+                    f"{estimated_cpu_bytes:,} temporary RAM bytes, but only "
+                    f"{available_cpu:,} bytes are currently available. "
+                    "Reduce --context-budget-bytes or free system RAM."
+                )
+
         stream_states = [
             FractalExpertStreamState(expert, initial_context)
             for expert in model.experts
