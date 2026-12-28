@@ -621,6 +621,15 @@ def _plan_batch(
 
 
 def main() -> None:
+    raise SystemExit(
+        "HEL DG 0.4 is frozen: this trainer writes its canonical graph through "
+        "SQLite and is not an allowed training path anymore. Do not start a new "
+        "DG04 run or resume it as a training backend. Preserve the existing "
+        "latest.rfs2 and domain_graph.sqlite3 until a verified read-only "
+        "migration has committed the required tensors into the RFS2-native "
+        "store. Use rfs2.hel_native_store.RFS2HelStore for new durable state."
+    )
+
     parser = argparse.ArgumentParser(
         description=(
             "HEL DG 0.4: adaptive CPU/RAM/CUDA budgets, shared read-only base weights, "
