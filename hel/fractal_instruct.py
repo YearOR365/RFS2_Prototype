@@ -331,7 +331,7 @@ class FractalCausalBlock(nn.Module):
         stack: FractalStreamStack,
         cache: FractalKVCache,
     ) -> tuple[torch.Tensor, FractalKVCache]:
-        token_state = self.input_projection(token_state)
+        token_state = self.input_projection(token_state).squeeze(1)
         new_events, event_levels = stack.append(token_state, self.fractal)
         count = new_events.shape[1]
         position_tensor = torch.tensor([int(position)], dtype=torch.long, device=token_state.device)
