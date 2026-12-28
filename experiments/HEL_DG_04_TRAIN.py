@@ -435,7 +435,7 @@ def run_document_batch(
             relation_backend,
             work_dir,
         )
-    except Exception:
+    except BaseException:
         _log(f"incremental_batch_preserved path={work_dir}")
         raise
 
