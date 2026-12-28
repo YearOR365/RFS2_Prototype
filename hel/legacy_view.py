@@ -1361,7 +1361,7 @@ class RFS2GraphView:
                     if take <= 0:
                         return result
                     for row in table.iter_prefix(
-                        (key_field,), (domain_id,), limit=take
+                        (key_field,), (domain_id,), limit=None
                     ):
                         context_id = int(row["context_id"])
                         if context_id in seen_contexts:
