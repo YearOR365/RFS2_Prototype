@@ -35,13 +35,14 @@ class _ChunkCache:
         self.entries: OrderedDict[str, bytes] = OrderedDict()
 
     def get(self, reader: RFS2Reader, chunk_id: str) -> bytes:
-        cached = self.entries.pop(chunk_id, None)
+        cache_key = f"{reader.path.resolve()}::{chunk_id}"
+        cached = self.entries.pop(cache_key, None)
         if cached is not None:
-            self.entries[chunk_id] = cached
+            self.entries[cache_key] = cached
             return cached
         value = reader.read_chunk(chunk_id)
         if len(value) <= self.maximum_bytes:
-            self.entries[chunk_id] = value
+            self.entries[cache_key] = value
             self.bytes_used += len(value)
             while self.bytes_used > self.maximum_bytes and self.entries:
                 _, removed = self.entries.popitem(last=False)
@@ -500,6 +501,14 @@ class RFS2LegacyGraphView:
         )
         return end - begin
 
+    def pair_candidate_source_ids(self, candidate_id: int) -> set[str]:
+        return {
+            str(row["source_id"])
+            for row in self.tables["candidate_sources"].iter_prefix(
+                ("candidate_id",), (int(candidate_id),)
+            )
+        }
+
     def pair_observation_exists(
         self,
         candidate_id: int,
@@ -761,7 +770,9 @@ class RFS2GraphView:
         self._base_max_domain_id = int(base_max_domain)
 
     def _segment_tables(self, table_name: str):
-        for segment in reversed(self.segments):
+        # Segments are stored oldest-to-newest. Merge callers can let newer
+        # records overwrite old ones; exact lookups reverse this sequence.
+        for segment in self.segments:
             table = segment.tables.get(table_name)
             if table is not None:
                 yield table
@@ -772,7 +783,8 @@ class RFS2GraphView:
         columns: Sequence[str],
         key: Sequence[Any],
     ) -> dict[str, Any] | None:
-        for table in tables:
+        ordered = list(tables)
+        for table in reversed(ordered):
             row = table.find_exact(columns, key)
             if row is not None:
                 return row
@@ -1238,16 +1250,9 @@ class RFS2GraphView:
 
     def statistics(self) -> dict[str, int]:
         stats = dict(self._base_statistics)
-        new_domain_ids: set[int] = set()
-        for table in self._segment_tables("domains"):
-            for row in table.iter_prefix(("domain_id",), ()):
-                new_domain_ids.add(int(row["domain_id"]))
-        stats["domains"] = max(
-            int(stats["domains"]) + len(
-                domain_id for domain_id in new_domain_ids
-                if domain_id > self._base_max_domain_id
-            ),
-            self.max_domain_id,
+        stats["domains"] = (
+            int(stats["domains"])
+            + max(0, self.max_domain_id - self._base_max_domain_id)
         )
         stats["surface_domains"] += sum(
             table.row_count for table in self._segment_tables("surface_index")
