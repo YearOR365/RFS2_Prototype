@@ -139,6 +139,7 @@ def prepare(source: Path, store_root: Path, max_records: int | None = None) -> s
     parsed = 0
     duplicates = 0
     skipped = 0
+    nonempty_records = 0
     train_count = 0
     validation_count = 0
     started = time.perf_counter()
@@ -148,6 +149,7 @@ def prepare(source: Path, store_root: Path, max_records: int | None = None) -> s
             source_digest.update(raw_line)
             if not raw_line.strip():
                 continue
+            nonempty_records += 1
             try:
                 line = raw_line.decode("utf-8-sig" if line_number == 1 else "utf-8")
                 item = json.loads(line)
@@ -210,6 +212,13 @@ def prepare(source: Path, store_root: Path, max_records: int | None = None) -> s
         raise ValueError(
             f"Only {parsed} usable instruction records found. "
             "The JSONL schema may need another explicit field mapping."
+        )
+    parse_ratio = (parsed + duplicates) / max(1, nonempty_records)
+    if parse_ratio < 0.80:
+        raise ValueError(
+            f"Only {parse_ratio:.1%} of non-empty JSONL rows matched the supported "
+            "instruction schemas. Refusing to write an incomplete RFS2 dataset. "
+            "The source JSONL field mapping must be reviewed first."
         )
     if validation_count == 0:
         split_ids[-1] = 1
@@ -291,6 +300,8 @@ def prepare(source: Path, store_root: Path, max_records: int | None = None) -> s
             "vocab_size": 259,
             "special_ids": {"eos": EOS_ID, "bos": BOS_ID, "pad": 258},
             "records": parsed,
+            "nonempty_source_records": nonempty_records,
+            "parse_ratio": parse_ratio,
             "train_records": train_count,
             "validation_records": validation_count,
             "duplicates_removed": duplicates,
@@ -317,6 +328,8 @@ def prepare(source: Path, store_root: Path, max_records: int | None = None) -> s
                 "revision": revision,
                 "archive": result.get("archive"),
                 "records": parsed,
+                "nonempty_source_records": nonempty_records,
+                "parse_ratio": round(parse_ratio, 4),
                 "train_records": train_count,
                 "validation_records": validation_count,
                 "tokens": len(corpus),
