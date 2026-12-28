@@ -66,11 +66,11 @@ Windows:
 - Из него вычитается reserve координатора.
 - Worker count ограничивается консервативной оценкой памяти на worker.
 - Размер SQLite cache ограничен отдельно для каждого worker и canonical writer.
-- Для admission workers используется физически доступная RAM.
-- Отдельно измеряется свободный system commit (Windows pagefile/commit budget).
-- Windows Job Object по возможности задаёт process-tree JOB_OBJECT_LIMIT_JOB_MEMORY cap не выше минимума из 75% доступной физической RAM и 75% свободного commit; лимит обновляется на границе каждой порции.
-- JOB_OBJECT_LIMIT_JOB_MEMORY ограничивает committed memory всех процессов в job, а не физические resident pages. Поэтому оба значения сохраняются раздельно в resource telemetry.
-- Если новый лимит ниже уже занятой процессным деревом committed memory и Windows его не принимает, статус и ошибка записываются; процесс не должен молча утверждать, что новый hard cap активен.
+- Отдельно измеряется свободный system commit (Windows pagefile/commit budget), из которого допускается до 75% дополнительных commit allocations.
+- Windows Job Object по возможности задаёт абсолютный process-tree JOB_OBJECT_LIMIT_JOB_MEMORY cap: текущий private commit Python-координатора плюс 75% свободного system commit. Так baseline-память уже запущенного координатора не отнимается повторно из бюджета дополнительных allocations.
+- JOB_OBJECT_LIMIT_JOB_MEMORY ограничивает committed memory всех процессов в job, а не физические resident pages. Поэтому physical RAM admission и system commit budget сохраняются раздельно в telemetry.
+- Если Windows не может понизить уже установленный job cap до нового бюджета, следующая порция не стартует; предыдущий RFS2 checkpoint остаётся точкой восстановления.
+- Если текущий private commit координатора нельзя измерить, Job Object может отклонить лимит; такой режим будет явно отмечен и не выдаётся за подтверждённый hard cap.
 
 RAM policy — предел и admission control, а не намеренное заполнение 75% памяти.
 
