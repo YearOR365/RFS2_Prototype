@@ -455,7 +455,7 @@ class ResourcePlanner:
         utilization = cpu_utilization()
         available_equivalents = max(0.25, logical * (1.0 - utilization))
         cpu_total_budget = max(
-            1, min(logical, int(math.ceil(available_equivalents * self.cpu_fraction)))
+            1, min(logical, int(round(available_equivalents * self.cpu_fraction)))
         )
         # The Job Object caps the complete process tree, including the coordinator.
         # Do not reserve an artificial single core: workers and reducer run in
@@ -593,8 +593,11 @@ class ResourcePlanner:
         gpu_ok, gpu_index, gpu_name, gpu_total, gpu_free, gpu_warning = gpu_memory()
         gpu_budget = int(gpu_free * self.gpu_fraction) if gpu_ok else 0
         gpu_enabled = bool(gpu_ok and gpu_budget >= 128 * MiB)
+        allocator_warning = None
         if gpu_enabled and gpu_index is not None:
-            gpu_enabled = _set_gpu_allocator_cap(gpu_index, gpu_budget, gpu_total)
+            if not _set_gpu_allocator_cap(gpu_index, gpu_budget, gpu_total):
+                gpu_enabled = False
+                allocator_warning = "PyTorch CUDA allocator cap unavailable; CPU fallback selected"
         plan.gpu_available = gpu_enabled
         plan.gpu_device_index = gpu_index if gpu_enabled else None
         plan.gpu_name = gpu_name if gpu_enabled else ""
@@ -608,8 +611,10 @@ class ResourcePlanner:
         warnings = [item for item in plan.warnings if not item.startswith("CUDA")]
         if gpu_warning:
             warnings.append(gpu_warning)
-        if gpu_ok and not gpu_enabled and not gpu_warning:
-            warnings.append("CUDA allocator cap unavailable; CPU fallback selected")
+        if allocator_warning:
+            warnings.append(allocator_warning)
+        if gpu_ok and not gpu_enabled and not gpu_warning and not allocator_warning:
+            warnings.append("CUDA detected but insufficient free VRAM inside the 75% budget")
         plan.warnings = tuple(warnings)
         return plan
 
