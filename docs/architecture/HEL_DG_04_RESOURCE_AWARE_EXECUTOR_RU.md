@@ -66,8 +66,11 @@ Windows:
 - Из него вычитается reserve координатора.
 - Worker count ограничивается консервативной оценкой памяти на worker.
 - Размер SQLite cache ограничен отдельно для каждого worker и canonical writer.
-- На Windows Job Object по возможности задаёт process-tree job-memory/commit cap, обновляемый на границе каждой порции.
-- Если новый лимит ниже уже занятой процессным деревом памяти и Windows его не принимает, статус и ошибка записываются; процесс не должен молча утверждать, что новый hard cap активен.
+- Для admission workers используется физически доступная RAM.
+- Отдельно измеряется свободный system commit (Windows pagefile/commit budget).
+- Windows Job Object по возможности задаёт process-tree JOB_OBJECT_LIMIT_JOB_MEMORY cap не выше минимума из 75% доступной физической RAM и 75% свободного commit; лимит обновляется на границе каждой порции.
+- JOB_OBJECT_LIMIT_JOB_MEMORY ограничивает committed memory всех процессов в job, а не физические resident pages. Поэтому оба значения сохраняются раздельно в resource telemetry.
+- Если новый лимит ниже уже занятой процессным деревом committed memory и Windows его не принимает, статус и ошибка записываются; процесс не должен молча утверждать, что новый hard cap активен.
 
 RAM policy — предел и admission control, а не намеренное заполнение 75% памяти.
 
