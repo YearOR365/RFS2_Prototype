@@ -74,10 +74,11 @@ def choose_batch_size(configured: int, device: torch.device) -> int:
     if device.type == "cuda":
         try:
             free_bytes, _ = torch.cuda.mem_get_info(device)
-            return max(8, min(32, int(free_bytes // (192 * 1024 * 1024))))
+            # Conservative headroom for autograd activations on 4 GiB cards.
+            return max(1, min(8, int(free_bytes // (512 * 1024 * 1024))))
         except Exception:
-            return 8
-    return max(4, min(16, torch.get_num_threads()))
+            return 2
+    return max(2, min(12, torch.get_num_threads()))
 
 
 def load_config(path: Path) -> dict[str, Any]:
@@ -506,7 +507,7 @@ def main() -> None:
     )
     progress_interval = int(train_config.get("progress_interval", 50))
     eval_batches = int(train_config.get("eval_batches", 3))
-    eval_batch_size = int(train_config.get("eval_batch_size", max(4, batch_size // 2)))
+    eval_batch_size = int(train_config.get("eval_batch_size", max(1, min(4, batch_size // 2))))
     base_width = int(model_config.get("initial_width", 128))
     base_rank = int(model_config.get("initial_rank", max(8, base_width // 4)))
     min_improvement = float(train_config.get("min_growth_improvement", 0.003))
