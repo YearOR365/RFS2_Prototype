@@ -756,12 +756,49 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
         or family_graph.family_id != "hel.elastic-fractal"
         or family_graph.revision != revision_id
         or family_graph.parent_revision != metadata.get("parent_revision")
+        or family_graph.metadata.get("model_format") != MODEL_FORMAT
     ):
         raise ValueError("RFS2 pointer, revision, architecture and FamilyGraph identities differ")
 
     catalog = architecture.get("branch_catalog")
     if not isinstance(catalog, list):
         raise ValueError("Architecture manifest has no branch catalog")
+    graph_executor = family_graph.nodes.get("hel.elastic-fractal.executor")
+    if graph_executor is None or graph_executor.node_type != "model_executor":
+        raise ValueError("RFS2 FamilyGraph has no HEL model executor node")
+    graph_edges = {
+        (edge.edge_type, edge.source, edge.target)
+        for edge in family_graph.edges
+    }
+    for entry in catalog:
+        branch_id = str(entry.get("branch_id", ""))
+        status = entry.get("status")
+        expert_node = family_graph.nodes.get(f"expert.{branch_id}")
+        artifact_node = family_graph.nodes.get(f"artifact.{branch_id}")
+        if entry.get("artifact") and status in {"active", "candidate", "rejected"}:
+            if expert_node is None or artifact_node is None:
+                raise ValueError(f"RFS2 FamilyGraph is missing branch nodes for {branch_id}")
+            expected_state = {
+                "active": "published",
+                "candidate": "candidate",
+                "rejected": "rejected",
+            }[status]
+            if (
+                expert_node.node_type != "expert"
+                or expert_node.spec.get("status") != expected_state
+                or expert_node.spec.get("artifact_sha256") != entry.get("sha256")
+                or artifact_node.node_type != "artifact_ref"
+                or artifact_node.spec.get("uri") != entry.get("artifact")
+                or artifact_node.spec.get("sha256") != entry.get("sha256")
+                or ("READS", f"expert.{branch_id}", f"artifact.{branch_id}")
+                    not in graph_edges
+            ):
+                raise ValueError(f"RFS2 FamilyGraph branch record mismatch for {branch_id}")
+        if status == "active" and (
+            "CALLS", "hel.elastic-fractal.executor", f"expert.{branch_id}"
+        ) not in graph_edges:
+            raise ValueError(f"RFS2 FamilyGraph executor is not linked to {branch_id}")
+
     target_device = torch.device(device)
     if max_host_memory_bytes is not None and max_host_memory_bytes <= 0:
         raise ValueError("max_host_memory_bytes must be positive when supplied")
