@@ -72,7 +72,7 @@ Initial profile:
 - training window 384 bytes;
 - AdamW, CUDA mixed precision when CUDA is available;
 - hardware-aware batch selection, all visible logical CPU cores by default;
-- checkpoint every 4,000 base steps;
+- an initial RFS2 checkpoint before step 1, then a checkpoint every 4,000 base steps;
 - two growth proposals by default.
 
 The initial model is approximately **6.42 million parameters**, about **25.7 MB decimal / 24.5 MiB** of raw FP32 weights. This is not a 29 GB model.
@@ -95,7 +95,7 @@ At each growth boundary:
 
 This is controlled model-structure growth, not unrestricted self-rewriting. The prototype grows neural blocks and their widths/ranks; it does not yet discover arbitrary new executable operators or rewrite Python code. A growth proposal is not considered published until it passes the validation gates.
 
-The trainer supports --resume, --additional-base-steps, and a larger total --growth-rounds value to continue a lineage. There is no global parameter cap in the model schema; practical growth is bounded by each run's resource budget and available training time.
+The trainer supports --resume, --additional-base-steps, and a larger total --growth-rounds value to continue a lineage. The initial weights, optimizer state and step-0 cursor are committed before training starts, so the first interruption is resumable. Base training must beat the uniform-byte held-out loss baseline before growth is allowed. Generation refuses revisions that have not passed this base quality gate. There is no global parameter cap in the model schema; practical growth is bounded by each run's resource budget and available training time.
 
 ## 6. Windows commands
 
