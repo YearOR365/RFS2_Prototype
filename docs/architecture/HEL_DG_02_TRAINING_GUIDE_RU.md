@@ -11,7 +11,7 @@
 - HEL_DG_01_MODEL.py — общий HEL graph core; последняя версия также записывает DG 0.2 executor identity в checkpoint;
 - HEL_DG_02_MULTI_PROCESS_EXECUTOR_RU.md — архитектура, batch objective и RFS2 boundary.
 
-Новая версия использует тот же HEL graph schema, но меняет исполнение обучения. DG 0.2 не является продолжением DG 0.1 по параметрам online optimizer: relation weights в течение эпохи заморожены, а события объединяются и обновляются одним batch-шагом на границе эпохи.
+Новая версия использует тот же HEL graph schema, но меняет исполнение обучения. DG 0.2 не является продолжением DG 0.1 по параметрам online optimizer: relation weights во время параллельного наблюдения заморожены; после этого reducer применяет до восьми детерминированных mini-batch обновлений по shard-ам.
 
 ## 2. Безопасная остановка DG 0.1
 
