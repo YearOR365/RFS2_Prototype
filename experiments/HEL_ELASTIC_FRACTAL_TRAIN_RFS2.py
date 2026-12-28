@@ -566,8 +566,8 @@ def main() -> None:
         flush=True,
     )
 
-    base_steps = int(args.steps or train_config.get("base_steps", 2500))
-    growth_steps = int(args.growth_steps or train_config.get("growth_steps", 1000))
+    base_steps = int(args.steps or train_config.get("base_steps", 4000))
+    growth_steps = int(args.growth_steps or train_config.get("growth_steps", 1500))
     growth_rounds = int(args.growth_rounds if args.growth_rounds is not None
                         else train_config.get("growth_rounds", 3))
     checkpoint_interval = int(
