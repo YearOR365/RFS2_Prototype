@@ -198,6 +198,55 @@ class FractalExpertStreamState:
         return self.expert.readout(root) * self.expert.mix_gain
 
 
+class FractalExpertBatchStreamState:
+    """Batched incremental fractal tree used for multi-byte teacher forcing."""
+
+    def __init__(self, expert: FractalExpert, contexts: torch.Tensor) -> None:
+        if contexts.ndim != 2 or contexts.shape[0] < 1 or contexts.shape[1] < 1:
+            raise ValueError("contexts must have shape [batch, positive sequence_length]")
+        self.expert = expert
+        self.device = next(expert.parameters()).device
+        byte_ids = contexts.to(device=self.device, dtype=torch.long)
+        self.batch_size = int(byte_ids.shape[0])
+        self.length = int(byte_ids.shape[1])
+        self.stack: dict[int, torch.Tensor] = {}
+        offset = 0
+
+        for level in range(self.length.bit_length() - 1, -1, -1):
+            block_size = 1 << level
+            if self.length & block_size:
+                block = byte_ids[:, offset:offset + block_size]
+                self.stack[level] = expert.encode(block)
+                offset += block_size
+        if offset != self.length:
+            raise RuntimeError("Batched fractal stream initialization lost context bytes")
+
+    def append(self, byte_values: torch.Tensor) -> None:
+        if byte_values.ndim == 2 and byte_values.shape[1] == 1:
+            byte_values = byte_values[:, 0]
+        if byte_values.ndim != 1 or byte_values.shape[0] != self.batch_size:
+            raise ValueError("byte_values must have shape [batch]")
+        node = self.expert.embedding(
+            byte_values.to(device=self.device, dtype=torch.long)
+        )
+        level = 0
+        while level in self.stack:
+            left = self.stack.pop(level)
+            node = self.expert.compose(left, node, level)
+            level += 1
+        self.stack[level] = node
+        self.length += 1
+
+    def logits(self) -> torch.Tensor:
+        if not self.stack:
+            raise RuntimeError("Batched fractal stream state is empty")
+        levels = sorted(self.stack)
+        root = self.stack[levels[0]]
+        for level in levels[1:]:
+            root = self.expert.compose(self.stack[level], root, level)
+        return self.expert.readout(root) * self.expert.mix_gain
+
+
 class HELDynamicFractalModel(nn.Module):
     """Additive ensemble of active fractal experts plus at most one candidate."""
 
@@ -942,6 +991,7 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
 
 __all__ = [
     "FractalExpert",
+    "FractalExpertBatchStreamState",
     "FractalExpertStreamState",
     "FractalMomentum",
     "HELDynamicFractalModel",
