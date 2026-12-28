@@ -1,4 +1,15 @@
-from __future__ import annotations
+"""HEL DG 0.2 multi-process executor.
+
+Workers collect observations against one frozen HEL graph revision in isolated
+SQLite shards. A single deterministic reducer remaps domain identities, merges
+provenance, applies per-shard sparse relation mini-batches, and commits recursive
+growth to one canonical graph.
+
+RFS2 remains the archive/version/integrity layer: this module does not add
+semantic operations to .rfs2 or .rfsrf and does not claim native runtime support.
+The HEL graph remains variable-sized and recursively compositional; no global
+embedding width, fixed layer count, vocabulary, or context window is introduced.
+"""
 
 import json
 import os
@@ -721,7 +732,6 @@ def apply_relation_events(model: HELDynamicGraph) -> int:
     ).fetchall()
     updated = 0
     for row in rows:
-        shard_id = int(row["shard_id"])
         domain_id = int(row["domain_id"])
         role = str(row["role"])
         feature_id = int(row["feature_domain_id"])
