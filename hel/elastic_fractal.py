@@ -642,12 +642,37 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
     target_device = torch.device(device)
     if max_host_memory_bytes is not None and max_host_memory_bytes <= 0:
         raise ValueError("max_host_memory_bytes must be positive when supplied")
-    required_host_bytes = sum(
-        expert_parameter_count(int(entry.get("width", 0)), int(entry.get("rank", 0))) * 4
-        for entry in catalog
-        if entry.get("status") == "active"
-        or (include_candidate and entry.get("status") == "candidate")
-    )
+    required_host_bytes = 0
+    active_placement_checked = False
+    for entry in catalog:
+        status = entry.get("status")
+        if status == "rejected" or (status == "candidate" and not include_candidate):
+            continue
+        width = int(entry.get("width", 0))
+        rank = int(entry.get("rank", 0))
+        if status == "candidate":
+            placement = choose_expert_device(
+                target_device, width, rank, training_candidate=True
+            )
+            # Reserve room for gradients, optimizer velocity and activations
+            # when a candidate has to train on host RAM rather than the GPU.
+            multiplier = 24 if placement.type == "cpu" else 0
+        elif include_candidate:
+            placement = torch.device("cpu")
+            multiplier = 1
+        elif not active_placement_checked:
+            placement = choose_expert_device(
+                target_device, width, rank, training_candidate=False
+            )
+            active_placement_checked = True
+            multiplier = 1 if placement.type == "cpu" else 0
+        else:
+            placement = torch.device("cpu")
+            multiplier = 1
+        if placement.type == "cpu":
+            required_host_bytes += (
+                expert_parameter_count(width, rank) * 4 * multiplier
+            )
     available_host_bytes = available_host_memory_bytes()
     host_budget = (
         int(max_host_memory_bytes)
@@ -732,12 +757,19 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
         for entry in catalog
         if entry.get("status") == "candidate"
     ]
+    expected_candidates = architecture.get("candidate_branch_ids", [])
     if model.active_count != len(expected_active) or loaded_active != expected_active:
         raise ValueError("Active branch identities differ from executable model")
-    if len(loaded_candidates) > 1:
-        raise ValueError("Architecture permits at most one isolated candidate branch")
+    if loaded_candidates != expected_candidates or len(loaded_candidates) > 1:
+        raise ValueError("Candidate branch identities differ or more than one candidate exists")
     if not model.experts:
         raise ValueError("No active trained experts exist in this RFS2 revision")
+    if model.active_parameter_count() != int(metadata.get("parameter_count_active", -1)):
+        raise ValueError("Active parameter count differs from the RFS2 model manifest")
+    if include_candidate and model.parameter_count() != int(
+        metadata.get("parameter_count_including_candidate", -1)
+    ):
+        raise ValueError("Loaded parameter count differs from the RFS2 model manifest")
     result_metadata = dict(metadata)
     result_metadata["architecture"] = architecture
     return model, result_metadata, restored_momentum
