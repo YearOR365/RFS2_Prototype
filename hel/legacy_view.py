@@ -714,6 +714,74 @@ class RFS2LegacyGraphView:
         self.close()
 
 
+class _TableDescriptorCache:
+    """Bounded LRU for materialized table/column descriptors across revisions."""
+
+    def __init__(self, maximum_entries: int = 64) -> None:
+        if maximum_entries <= 0:
+            raise ValueError("maximum_entries must be positive")
+        self.maximum_entries = int(maximum_entries)
+        self.entries: OrderedDict[tuple[str, str], _LegacyTable] = OrderedDict()
+
+    def get(
+        self,
+        reader: _ReaderHandle,
+        cache: _ChunkCache,
+        *,
+        name: str,
+        metadata: Mapping[str, Any],
+    ) -> _LegacyTable:
+        key = (str(reader.path.resolve()), str(name))
+        table = self.entries.pop(key, None)
+        if table is None:
+            table = _LegacyTable(
+                reader,
+                cache,
+                name=name,
+                metadata=metadata,
+            )
+        self.entries[key] = table
+        while len(self.entries) > self.maximum_entries:
+            self.entries.popitem(last=False)
+        return table
+
+    def clear(self) -> None:
+        self.entries.clear()
+
+
+class _LazyTableMap:
+    """Dictionary-like table directory backed by a shared descriptor LRU."""
+
+    def __init__(
+        self,
+        reader: _ReaderHandle,
+        cache: _ChunkCache,
+        descriptors: Mapping[str, Any],
+        table_cache: _TableDescriptorCache,
+    ) -> None:
+        self.reader = reader
+        self.cache = cache
+        self.descriptors = dict(descriptors)
+        self.table_cache = table_cache
+
+    def get(self, name: str, default: Any = None) -> _LegacyTable | Any:
+        descriptor = self.descriptors.get(str(name))
+        if descriptor is None:
+            return default
+        return self.table_cache.get(
+            self.reader,
+            self.cache,
+            name=str(name),
+            metadata=descriptor,
+        )
+
+    def __getitem__(self, name: str) -> _LegacyTable:
+        value = self.get(name)
+        if value is None:
+            raise KeyError(name)
+        return value
+
+
 class _RFS2DeltaSegment:
     """Lazy column reader for one immutable HEL delta/snapshot archive."""
 
@@ -724,6 +792,7 @@ class _RFS2DeltaSegment:
         metadata: Mapping[str, Any],
         cache: _ChunkCache,
         reader_pool: _ReaderPool,
+        table_cache: _TableDescriptorCache,
     ) -> None:
         self.revision = str(revision)
         self.archive_path = repository.store._archive_path(self.revision)
@@ -733,15 +802,12 @@ class _RFS2DeltaSegment:
         tables_meta = metadata.get("hel_graph_tables", {})
         if not isinstance(tables_meta, dict):
             raise ValueError(f"Revision {revision!r} has no HEL table directory")
-        self.tables = {
-            str(name): _LegacyTable(
-                self.reader,
-                cache,
-                name=str(name),
-                metadata=table_meta,
-            )
-            for name, table_meta in tables_meta.items()
-        }
+        self.tables = _LazyTableMap(
+            self.reader,
+            cache,
+            tables_meta,
+            table_cache,
+        )
         self.revision_type = str(metadata.get("hel_graph_revision_type", "delta"))
         self.progress = dict(metadata.get("hel_graph_progress", {}))
         self.config = dict(metadata.get("hel_graph_config", {}))
@@ -775,6 +841,7 @@ class RFS2GraphView:
         self.revision = str(revision)
         self.cache = _ChunkCache(cache_bytes)
         self.reader_pool = _ReaderPool(maximum_open=16)
+        self.table_cache = _TableDescriptorCache(maximum_entries=64)
         self.legacy: RFS2LegacyGraphView | None = None
         self.segments: list[_RFS2DeltaSegment] = []
         self._closed = False
@@ -811,6 +878,7 @@ class RFS2GraphView:
                             metadata,
                             self.cache,
                             self.reader_pool,
+                            self.table_cache,
                         )
                     )
                 else:
@@ -893,6 +961,7 @@ class RFS2GraphView:
             metadata,
             self.cache,
             self.reader_pool,
+            self.table_cache,
         )
         self.segments.append(segment)
         self.revision = revision
@@ -1507,6 +1576,7 @@ class RFS2GraphView:
         if self.legacy is not None:
             self.legacy.close()
         self.cache.clear()
+        self.table_cache.clear()
         self.reader_pool.close()
         self._closed = True
 
