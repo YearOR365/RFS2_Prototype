@@ -196,6 +196,9 @@ def main() -> None:
         "rfs2_executor_id": "hel.dynamic_growth.cpu_graph.v2",
         "rfs2_executor_version": "0.2",
         "training_execution_mode": "isolated_document_shards_batch_relation_reducer",
+        "relation_weight_policy": "one_deterministic_batch_gradient_per_epoch",
+        "in_epoch_weight_policy": "frozen_epoch_snapshot",
+        "growth_commit_policy": "single_sqlite_epoch_transaction",
         "rfs2_executor_capabilities": [
             "recursive_domain_lookup",
             "context_resolution",
