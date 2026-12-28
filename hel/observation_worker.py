@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import multiprocessing
+from array import array
 import re
 import unicodedata
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -230,7 +231,7 @@ def build_observation_shard(
 
     # Build absolute UTF-8 byte offsets once. Re-encoding every prefix for
     # every token makes observation O(n^2) on long documents.
-    char_to_byte = [0]
+    char_to_byte = array("Q", [0])
     byte_cursor = 0
     for char in text:
         byte_cursor += len(char.encode("utf-8"))
