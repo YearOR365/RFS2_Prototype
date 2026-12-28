@@ -427,18 +427,21 @@ class RFS2AgentCatalog:
         if status == "rejected" and evidence is None:
             raise HELLearningError("A rejected candidate must retain a rejection audit record")
         if evidence is not None:
-            evaluated_at = _text(
-                evidence.get("evaluated_at"),
-                "stored evidence evaluated_at",
-                128,
-            )
-            try:
-                if datetime.fromisoformat(evaluated_at).tzinfo is None:
-                    raise ValueError("naive evaluated_at")
-            except ValueError as exc:
-                raise HELLearningError(
-                    "Stored validation timestamp must be timezone-aware ISO-8601"
-                ) from exc
+            if "evaluated_at" in evidence:
+                evaluated_at = _text(
+                    evidence["evaluated_at"],
+                    "stored evidence evaluated_at",
+                    128,
+                )
+                try:
+                    if datetime.fromisoformat(evaluated_at).tzinfo is None:
+                        raise ValueError("naive evaluated_at")
+                except ValueError as exc:
+                    raise HELLearningError(
+                        "Stored validation timestamp must be timezone-aware ISO-8601"
+                    ) from exc
+            elif "gates" in evidence or status in {"validated", "published", "deprecated"}:
+                raise HELLearningError("Validation evidence is missing evaluated_at")
             gates = evidence.get("gates")
             if gates is not None:
                 if not isinstance(gates, dict) or any(
