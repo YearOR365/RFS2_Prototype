@@ -59,7 +59,7 @@ Reducer после commit очищает временные Python-словар�
 
 Полный typed snapshot содержит тот же набор вторичных индексов, что и delta: domain/surface-to-context, paragraph-to-sentence, sense-candidate, domain identity и source-region. Это сохраняет одинаковый query contract после смены lineage root на snapshot.
 
-**Streaming compaction пока не включён в training CLI.** Старые delta revisions сохраняются как immutable lineage. Для длительных многолетних обучающих потоков следующим отдельным этапом нужен streaming snapshot compactor, который будет читать lineage по блокам и публиковать новый typed snapshot без материализации всего графа. Текущая state.compact() намеренно отклоняет попытку уплотнить lazy legacy base через RAM.
+**Streaming compaction пока не включён в training CLI.** Старые delta revisions сохраняются как immutable lineage. Для длительных многолетних обучающих потоков следующим отдельным этапом нужен streaming snapshot compactor, который будет читать lineage по блокам и публиковать новый typed snapshot без материализации всего графа. Текущая state.compact() намеренно отклоняет попытку уплотнить любой уже подключённый lazy RFS2 lineage через RAM; нужен отдельный потоковый compactor.
 
 ## 4. Worker / reducer
 
