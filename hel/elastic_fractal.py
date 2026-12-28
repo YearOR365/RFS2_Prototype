@@ -533,8 +533,20 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
             restored_momentum = momentum
 
     expected_active = architecture.get("active_branch_ids", [])
-    if model.active_count != len(expected_active):
-        raise ValueError("Active branch list differs from executable model")
+    loaded_active = [
+        str(entry.get("branch_id"))
+        for entry in catalog
+        if entry.get("status") == "active"
+    ]
+    loaded_candidates = [
+        str(entry.get("branch_id"))
+        for entry in catalog
+        if entry.get("status") == "candidate"
+    ]
+    if model.active_count != len(expected_active) or loaded_active != expected_active:
+        raise ValueError("Active branch identities differ from executable model")
+    if len(loaded_candidates) > 1:
+        raise ValueError("Architecture permits at most one isolated candidate branch")
     if not model.experts:
         raise ValueError("No active trained experts exist in this RFS2 revision")
     result_metadata = dict(metadata)
