@@ -80,10 +80,10 @@ if not exist "%OUT%\latest.rfs2" (
   echo [ERROR] No RFS2 latest pointer found. Start option 1 first.
   goto STEP_DONE
 )
-set "GROWTH_STEPS=1000"
+set "GROWTH_STEPS=1500"
 set "ROUNDS=3"
-set /p "GROWTH_STEPS=Steps per new growth candidate [1000]: "
-if not defined GROWTH_STEPS set "GROWTH_STEPS=1000"
+set /p "GROWTH_STEPS=Steps per new growth candidate [1500]: "
+if not defined GROWTH_STEPS set "GROWTH_STEPS=1500"
 set /p "ROUNDS=Additional growth attempts in this run [3]: "
 if not defined ROUNDS set "ROUNDS=3"
 echo.
