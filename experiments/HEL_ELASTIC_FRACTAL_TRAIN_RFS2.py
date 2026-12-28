@@ -719,6 +719,10 @@ def main() -> None:
         best_validation = (
             float(saved_best) if saved_best is not None else float("inf")
         )
+        if dataset_revision_changed:
+            # Validation scores from different corpus revisions are not
+            # comparable. The next accepted candidate establishes a new best.
+            best_validation = float("inf")
         saved_baseline = training_state.get("baseline_validation_loss")
         baseline_validation = (
             float(saved_baseline) if saved_baseline is not None else float("inf")
