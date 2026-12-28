@@ -239,7 +239,7 @@ def evaluate(model: HELDynamicFractalModel,
                     expert_device = next(expert.parameters()).device
                     local_context = (
                         context if expert_device == device
-                        else context.to(device=expert_device, non_blocking=True)
+                        else context.to(device=expert_device, non_blocking=False)
                     )
                     states.append(FractalExpertBatchStreamState(expert, local_context))
 
@@ -444,7 +444,7 @@ def train_candidate(model: HELDynamicFractalModel,
             expert_device = next(expert.parameters()).device
             local_context = (
                 context if expert_device == candidate_device
-                else context.to(device=expert_device, non_blocking=True)
+                else context.to(device=expert_device, non_blocking=False)
             )
             if expert_index < model.active_count:
                 with torch.no_grad():
