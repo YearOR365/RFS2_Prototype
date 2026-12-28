@@ -98,6 +98,7 @@ class HELDynamicGraphState:
         self.pair_observations: dict[tuple[int, int, str, int], int] = {}
         self.pair_sources: dict[tuple[int, int], set[str]] = {}
         self.pair_support: dict[tuple[int, int], int] = {}
+        self.pair_base_source_counts: dict[tuple[int, int], int] = {}
         self.senses: dict[int, dict[str, Any]] = {}
         self.senses_by_surface: dict[int, list[int]] = {}
         self.sense_candidates: dict[int, dict[str, Any]] = {}
@@ -761,11 +762,45 @@ class HELDynamicGraphState:
         key = (int(left_id), int(right_id), source_id, int(byte_start))
         if key in self.pair_observations:
             return
-        self.pair_observations[key] = int(epoch)
         pair = (int(left_id), int(right_id))
-        self.unpromoted_pairs.add(pair)
-        self.pair_support[pair] = self.pair_support.get(pair, 0) + 1
-        self.pair_sources.setdefault(pair, set()).add(source_id)
+        base_candidate = (
+            None if self.legacy_view is None
+            else self.legacy_view.pair_candidate(*pair)
+        )
+        candidate_id = (
+            -1 if base_candidate is None else int(base_candidate["candidate_id"])
+        )
+        if candidate_id >= 0 and self.legacy_view.pair_observation_exists(
+            candidate_id, source_id, int(byte_start)
+        ):
+            return
+        composite_exists = (
+            pair in self.composites
+            or (
+                self.legacy_view is not None
+                and self.legacy_view.composite(*pair) is not None
+            )
+        )
+        self.pair_observations[key] = int(epoch)
+        if not composite_exists:
+            if pair not in self.pair_support:
+                self.pair_support[pair] = (
+                    0 if base_candidate is None
+                    else int(base_candidate["support_count"])
+                )
+                self.pair_base_source_counts[pair] = (
+                    0 if candidate_id < 0
+                    else self.legacy_view.pair_source_count(candidate_id)
+                )
+                self.pair_sources.setdefault(pair, set())
+                self.unpromoted_pairs.add(pair)
+            self.pair_support[pair] += 1
+            base_has_source = (
+                candidate_id >= 0
+                and self.legacy_view.pair_has_source(candidate_id, source_id)
+            )
+            if not base_has_source:
+                self.pair_sources.setdefault(pair, set()).add(source_id)
         self._emit("pair_observations", {
             "left_domain_id": int(left_id),
             "right_domain_id": int(right_id),
@@ -775,7 +810,12 @@ class HELDynamicGraphState:
         })
 
     def _domain_depth(self, domain_id: int) -> int:
-        return int(self.composite_depth.get(domain_id, 0))
+        depth = self.composite_depth.get(domain_id)
+        if depth is not None:
+            return int(depth)
+        if self.legacy_view is not None:
+            return int(self.legacy_view.domain_depth(domain_id))
+        return 0
 
     def _compose_units(self, base_units: list[Unit]) -> list[Unit]:
         units = base_units
@@ -787,6 +827,10 @@ class HELDynamicGraphState:
                 if index + 1 < len(units):
                     left, right = units[index], units[index + 1]
                     entry = self.composites.get((left.domain_id, right.domain_id))
+                    if entry is None and self.legacy_view is not None:
+                        entry = self.legacy_view.composite(
+                            left.domain_id, right.domain_id
+                        )
                     if entry is not None:
                         output.append(Unit(
                             int(entry["composite_domain_id"]),
@@ -810,7 +854,8 @@ class HELDynamicGraphState:
             (
                 pair,
                 self.pair_support.get(pair, 0),
-                len(self.pair_sources.get(pair, set())),
+                self.pair_base_source_counts.get(pair, 0)
+                + len(self.pair_sources.get(pair, set())),
             )
             for pair in self.unpromoted_pairs
         ]
