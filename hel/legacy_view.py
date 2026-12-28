@@ -326,6 +326,7 @@ class RFS2LegacyGraphView:
         revision: str,
         *,
         cache_bytes: int = 32 * 1024 * 1024,
+        cache: _ChunkCache | None = None,
     ) -> None:
         self.repository = repository
         self.store = repository.store
@@ -351,7 +352,7 @@ class RFS2LegacyGraphView:
 
         self.archive_path = self.store._archive_path(self.revision)
         self.reader = RFS2Reader(self.archive_path)
-        self.cache = _ChunkCache(cache_bytes)
+        self.cache = cache if cache is not None else _ChunkCache(cache_bytes)
         self.tables = {
             name: _LegacyTable(
                 self.reader,
@@ -722,7 +723,10 @@ class RFS2GraphView:
                     if self.legacy is not None:
                         raise ValueError("A HEL lineage may contain only one legacy base")
                     self.legacy = RFS2LegacyGraphView(
-                        repository, item_revision, cache_bytes=cache_bytes
+                        repository,
+                        item_revision,
+                        cache_bytes=cache_bytes,
+                        cache=self.cache,
                     )
                 elif kind in {"delta", "snapshot"}:
                     self.segments.append(
