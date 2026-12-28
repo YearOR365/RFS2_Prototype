@@ -1,6 +1,6 @@
 # HEL Fractal Instruct — RFS2-native prototype
 
-**Branch:** feature/hel-fractal-instruct-rfs2-2026-12-28
+**Branch:** feature/hel-fractal-instruct-full-data-fast-rfs2-2026-12-29
 
 **Status:** implementation prototype; static source review only. The model has not yet been trained or run on the target Windows machine.
 
@@ -90,7 +90,7 @@ The model's byte vocabulary has 259 entries. This trades more sequence positions
 
 At each growth boundary:
 
-1. Evaluate the currently published model on a fixed held-out validation sample.
+1. Evaluate the currently published model on the complete held-out validation split.
 2. Score a deterministic sample of training records and select the highest-loss examples.
 3. Propose a new recursive block with increased width and rank.
 4. Estimate the next block, output head, gradients and AdamW state from dimensions before allocating them; check a per-run free-VRAM/free-RAM budget.
@@ -100,7 +100,7 @@ At each growth boundary:
 
 This is controlled model-structure growth, not unrestricted self-rewriting. The prototype grows neural blocks and their widths/ranks; it does not yet discover arbitrary new executable operators or rewrite Python code. A growth proposal is not considered published until it passes the validation gates.
 
-The trainer supports --resume, --additional-base-steps, and a larger total --growth-rounds value to continue a lineage. The initial weights, optimizer state and step-0 cursor are committed before training starts, so the first interruption is resumable. Base training must beat the uniform-byte held-out loss baseline before growth is allowed. Generation refuses revisions that have not passed this base quality gate. There is no global parameter cap in the model schema; practical growth is bounded by each run's resource budget and available training time.
+The trainer supports --resume, --additional-base-steps, and a larger total --growth-rounds value to continue a lineage. The initial weights, optimizer state and step-0 cursor are committed before training starts, so the first interruption is resumable. Base training must run at least the configured minimum number of optimizer steps (4,000 by default) and beat the uniform-byte held-out loss baseline before a revision is enabled for generation or growth. The step-zero initialization checkpoint cannot pass this gate. The gate is enforced for both best and latest revision selectors. There is no global parameter cap in the model schema; practical growth is bounded by each run's resource budget and available training time.
 
 ## 6. Windows commands
 
