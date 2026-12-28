@@ -23,6 +23,8 @@ $Base = "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/$Branch"
 
 $Files = @(
     "experiments/HEL_DG_01_MODEL.py",
+    "experiments/HEL_DG_02_EXECUTOR.py",
+    "rfs2/family_graph.py",
     "experiments/HEL_DG_03_TRAIN.py",
     "experiments/HEL_DG_03_GROWTH.json",
     "experiments/HEL_DG_03_RUN.ps1"
@@ -43,7 +45,7 @@ foreach ($Relative in $Files) {
 }
 ~~~
 
-HEL_DG_02_EXECUTOR.py должен остаться из установленной DG 0.2 — версия DG 0.3 использует его изолированные worker и reducer primitives. Не заменяй его файлами из старой ветки.
+HEL_DG_02_EXECUTOR.py и rfs2/family_graph.py включены в загрузку, чтобы локальные worker/reducer и RFS2 FamilyGraph были точно той же ревизии, что и новый trainer.
 
 ## 3. Первый запуск
 
