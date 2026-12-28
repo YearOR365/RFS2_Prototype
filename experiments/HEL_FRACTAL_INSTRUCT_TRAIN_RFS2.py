@@ -532,7 +532,7 @@ def train_steps(
         if (
             checkpoint_interval > 0
             and on_checkpoint is not None
-            and local_step % checkpoint_interval == 0
+            and global_step % checkpoint_interval == 0
         ):
             on_checkpoint(global_step, local_step)
 
@@ -685,6 +685,15 @@ def main() -> None:
         resume_status = str(previous.get("training_status", ""))
         resume_progress = dict(previous.get("training_progress", {}))
         resume_training_config = dict(previous.get("training_config", {}))
+        if "data_epoch" in resume_progress and "data_cursor" in resume_progress:
+            saved_sequence_bytes = int(resume_training_config.get("sequence_bytes", sequence_bytes))
+            saved_batch_size = int(resume_training_config.get("batch_size", batch_size))
+            if saved_sequence_bytes != sequence_bytes or saved_batch_size != batch_size:
+                raise ValueError(
+                    "Cannot resume the full-dataset cursor with a different sequence_bytes "
+                    "or batch_size. Keep the saved training geometry, or start a new model "
+                    "RFS2 family to intentionally change it."
+                )
         optimizer = make_adamw(
             model.parameters(),
             learning_rate=float(train_cfg.get("learning_rate", 0.0003)),
