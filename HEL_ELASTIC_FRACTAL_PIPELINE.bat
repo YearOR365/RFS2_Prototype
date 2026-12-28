@@ -57,17 +57,17 @@ if exist "%OUT%\latest.rfs2" (
   echo Use option 2 to resume. No existing model will be overwritten.
   goto STEP_DONE
 )
-set "STEPS=2500"
-set "GROWTH_STEPS=1000"
+set "STEPS=4000"
+set "GROWTH_STEPS=1500"
 set "ROUNDS=3"
 echo.
 echo Starting from a compact 256-wide recursive expert.
 echo CPU threads: all logical cores by default. Device: auto (CUDA when available).
 echo All weights, optimizer state and architecture revisions are stored in RFS2.
-set /p "STEPS=Initial expert steps [2500]: "
-if not defined STEPS set "STEPS=2500"
-set /p "GROWTH_STEPS=Steps per growth candidate [1000]: "
-if not defined GROWTH_STEPS set "GROWTH_STEPS=1000"
+set /p "STEPS=Initial expert steps [4000]: "
+if not defined STEPS set "STEPS=4000"
+set /p "GROWTH_STEPS=Steps per growth candidate [1500]: "
+if not defined GROWTH_STEPS set "GROWTH_STEPS=1500"
 set /p "ROUNDS=Growth attempts in this run [3]: "
 if not defined ROUNDS set "ROUNDS=3"
 echo.
