@@ -1044,7 +1044,8 @@ def choose_expert_device(preferred: torch.device, width: int, rank: int,
 def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
                       device: torch.device | str = "cpu",
                       include_candidate: bool = False,
-                      max_host_memory_bytes: int | None = None
+                      max_host_memory_bytes: int | None = None,
+                      language: str | None = None
                       ) -> tuple[HELDynamicFractalModel, dict[str, Any], dict[str, torch.Tensor]]:
     checkpoint = Path(checkpoint_path).expanduser().resolve(strict=True)
     with RFS2Reader(checkpoint) as pointer:
@@ -1210,11 +1211,18 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
     target_device = torch.device(device)
     if max_host_memory_bytes is not None and max_host_memory_bytes <= 0:
         raise ValueError("max_host_memory_bytes must be positive when supplied")
+    if language is not None and (
+        not isinstance(language, str) or not language.strip()
+    ):
+        raise ValueError("language must be a non-empty language ID or None")
     required_host_bytes = 0
     active_placement_checked = False
     for entry in catalog:
         status = entry.get("status")
         if status == "rejected" or (status == "candidate" and not include_candidate):
+            continue
+        scope = entry.get("language_scope")
+        if language is not None and scope is not None and scope != language:
             continue
         width = int(entry.get("width", 0))
         rank = int(entry.get("rank", 0))
@@ -1262,6 +1270,8 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
     model = HELDynamicFractalModel()
     restored_momentum: dict[str, torch.Tensor] = {}
     seen: set[str] = set()
+    loaded_active: list[str] = []
+    loaded_candidates: list[str] = []
 
     for entry in catalog:
         if not isinstance(entry, dict):
@@ -1274,6 +1284,9 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
             raise ValueError("Missing or duplicate branch identity")
         seen.add(branch_id)
         if status == "rejected" or (status == "candidate" and not include_candidate):
+            continue
+        scope = entry.get("language_scope")
+        if language is not None and scope is not None and scope != language:
             continue
         artifact_name = _safe_name(entry.get("artifact"), "branch artifact")
         artifact_sha = str(entry.get("sha256", ""))
@@ -1315,35 +1328,73 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
             active=(status == "active"),
             language_scope=entry.get("language_scope"),
         )
-        if status == "candidate":
+        if status == "active":
+            loaded_active.append(branch_id)
+        elif status == "candidate":
+            loaded_candidates.append(branch_id)
             restored_momentum = momentum
 
-    expected_active = architecture.get("active_branch_ids", [])
-    loaded_active = [
-        str(entry.get("branch_id"))
+    expected_active = [
+        str(entry["branch_id"])
         for entry in catalog
         if entry.get("status") == "active"
+        and (
+            language is None
+            or entry.get("language_scope") is None
+            or entry.get("language_scope") == language
+        )
     ]
-    loaded_candidates = [
-        str(entry.get("branch_id"))
+    expected_candidates = [
+        str(entry["branch_id"])
         for entry in catalog
         if entry.get("status") == "candidate"
+        and (
+            include_candidate
+            and (
+                language is None
+                or entry.get("language_scope") is None
+                or entry.get("language_scope") == language
+            )
+        )
     ]
-    expected_candidates = architecture.get("candidate_branch_ids", [])
     if model.active_count != len(expected_active) or loaded_active != expected_active:
-        raise ValueError("Active branch identities differ from executable model")
+        raise ValueError("Loaded active branch identities differ from the selected RFS2 route")
     if loaded_candidates != expected_candidates or len(loaded_candidates) > 1:
-        raise ValueError("Candidate branch identities differ or more than one candidate exists")
-    if not model.experts and not include_candidate:
-        raise ValueError("No active trained experts exist in this RFS2 revision")
-    if model.active_parameter_count() != int(metadata.get("parameter_count_active", -1)):
-        raise ValueError("Active parameter count differs from the RFS2 model manifest")
-    if include_candidate and model.parameter_count() != int(
-        metadata.get("parameter_count_including_candidate", -1)
-    ):
-        raise ValueError("Loaded parameter count differs from the RFS2 model manifest")
+        raise ValueError("Loaded candidate identities differ or more than one candidate exists")
+    if not model.experts:
+        raise ValueError(
+            f"No active fractal experts are available for language route {language!r}"
+        )
+    expected_loaded_active_parameters = sum(
+        int(entry.get("parameter_count", 0))
+        for entry in catalog
+        if entry.get("status") == "active"
+        and (
+            language is None
+            or entry.get("language_scope") is None
+            or entry.get("language_scope") == language
+        )
+    )
+    if model.active_parameter_count() != expected_loaded_active_parameters:
+        raise ValueError("Loaded active parameter count differs from selected RFS2 experts")
+    if include_candidate:
+        expected_loaded_parameter_count = expected_loaded_active_parameters + sum(
+            int(entry.get("parameter_count", 0))
+            for entry in catalog
+            if entry.get("status") == "candidate"
+            and (
+                language is None
+                or entry.get("language_scope") is None
+                or entry.get("language_scope") == language
+            )
+        )
+        if model.parameter_count() != expected_loaded_parameter_count:
+            raise ValueError("Loaded parameter count differs from selected RFS2 experts")
     result_metadata = dict(metadata)
     result_metadata["architecture"] = architecture
+    result_metadata["loaded_language"] = language
+    result_metadata["loaded_branch_ids"] = loaded_active + loaded_candidates
+    result_metadata["parameter_count_loaded_active"] = expected_loaded_active_parameters
     return model, result_metadata, restored_momentum
 
 
