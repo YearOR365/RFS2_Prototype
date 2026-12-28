@@ -1567,7 +1567,11 @@ class RFS2GraphView:
         for table in self._segment_tables("agent_lifecycle_events"):
             for row in table.iter_prefix(("agent_id",), (str(agent_id),)):
                 rows[str(row["event_id"])] = row
-        return [rows[key] for key in sorted(rows)[-limit:]]
+        ordered = sorted(
+            rows.values(),
+            key=lambda row: (str(row["occurred_at"]), str(row["event_id"])),
+        )
+        return ordered[-limit:]
 
     def statistics(self) -> dict[str, int]:
         stats = dict(self._base_statistics)
