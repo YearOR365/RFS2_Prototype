@@ -15,7 +15,7 @@ import json
 import math
 import re
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping
 
@@ -595,14 +595,12 @@ class RFS2AgentCatalog:
             }
             _jsonable(validation, "validation evidence")
             passed = all(final_gates.get(gate) is True for gate in _REQUIRED_GATES)
-            updated = AgentVersion(
-                **{
-                    **candidate.to_dict(),
-                    "status": "validated" if passed else "rejected",
-                    "quality_score": quality_score,
-                    "validation_evidence": validation,
-                    "updated_at": now,
-                }
+            updated = replace(
+                candidate,
+                status="validated" if passed else "rejected",
+                quality_score=quality_score,
+                validation_evidence=validation,
+                updated_at=now,
             )
             evidence_sha = hashlib.sha256(
                 _canonical(validation).encode("utf-8")
@@ -644,20 +642,16 @@ class RFS2AgentCatalog:
             now = _utc_now()
             rows = []
             if current is not None:
-                deprecated = AgentVersion(
-                    **{
-                        **current.to_dict(),
-                        "status": "deprecated",
-                        "updated_at": now,
-                    }
+                deprecated = replace(
+                    current,
+                    status="deprecated",
+                    updated_at=now,
                 )
                 rows.append(self._agent_row(deprecated))
-            published = AgentVersion(
-                **{
-                    **candidate.to_dict(),
-                    "status": "published",
-                    "updated_at": now,
-                }
+            published = replace(
+                candidate,
+                status="published",
+                updated_at=now,
             )
             rows.append(self._agent_row(published))
             self._commit(
@@ -708,19 +702,15 @@ class RFS2AgentCatalog:
             now = _utc_now()
             rows = []
             if current is not None:
-                rows.append(self._agent_row(AgentVersion(
-                    **{
-                        **current.to_dict(),
-                        "status": "deprecated",
-                        "updated_at": now,
-                    }
+                rows.append(self._agent_row(replace(
+                    current,
+                    status="deprecated",
+                    updated_at=now,
                 )))
-            restored = AgentVersion(
-                **{
-                    **target.to_dict(),
-                    "status": "published",
-                    "updated_at": now,
-                }
+            restored = replace(
+                target,
+                status="published",
+                updated_at=now,
             )
             rows.append(self._agent_row(restored))
             self._commit(
@@ -757,13 +747,11 @@ class RFS2AgentCatalog:
                 raise HELLearningError(f"Cannot reject a version in state {candidate.status}")
             evidence = dict(candidate.validation_evidence or {})
             evidence["rejection_reason"] = reason
-            updated = AgentVersion(
-                **{
-                    **candidate.to_dict(),
-                    "status": "rejected",
-                    "validation_evidence": evidence,
-                    "updated_at": _utc_now(),
-                }
+            updated = replace(
+                candidate,
+                status="rejected",
+                validation_evidence=evidence,
+                updated_at=_utc_now(),
             )
             self._commit(
                 action="candidate_rejected",
