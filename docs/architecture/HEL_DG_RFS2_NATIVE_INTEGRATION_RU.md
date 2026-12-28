@@ -344,7 +344,7 @@ $GenerateArgs = @(
     "--generator-checkpoint", (Join-Path $Repo "experiments\hel_fractal_02\checkpoints\best.rfs2"),
     "--graph-dir", (Join-Path $Repo "experiments\hel_dynamic_growth_04\rfs2_native"),
     "--agent-id", "hel.fractal.generator",
-    "--agent-version", "0.1",
+    "--agent-version", "candidate-0.1",
     "--prompt", "Объясни связь между понятиями из памяти HEL.",
     "--language", "ru",
     "--max-new-bytes", "256",
@@ -366,7 +366,7 @@ $GenerateArgs = @(
 - реальное потребление RAM/скорость worker/reducer на локальной машине;
 - стабильность обучения и quality генератора на GTX 1650 4 GiB;
 - качество свободной генерации на русском, английском и китайском;
-- полноценный HEL self-improvement F2 candidate/evaluator/publish/rollback lifecycle.
+- реальное создание кандидата зарегистрированными trainer/evaluator callbacks на локальных данных, качество новых весов и end-to-end публикацию/rollback в работающем serving-процессе. Сам RFS2 candidate/publish/rollback lifecycle добавлен в код, но его end-to-end поведение пока не подтверждено исполнением.
 
 В этой ветке появился RFS2-native F2 lifecycle: таблицы agent_versions, agent_active и agent_lifecycle_events сохраняют candidate metadata, artifact URI/SHA-256, provenance, independent evaluation evidence, active pointer, publish/deprecate/reject/rollback transitions. RFS2AgentCatalog и RFS2LearningPipeline требуют доверенных trainer/evaluator callbacks, disjoint training/held-out sources и gates provenance/schema/held-out quality/regression/safety/resource budget. Каждая смена статуса — отдельная immutable RFS2 revision. Публикация и rollback только явные операции.
 
