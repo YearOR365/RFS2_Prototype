@@ -26,7 +26,7 @@ The model is autoregressive: given a variable-length UTF-8 byte context, it pred
 
 The encoder accepts any positive sequence length; its model schema has no context-window field. Training uses a configurable context curriculum (default 32 to 1,024 bytes). Generation uses a per-run context budget, default 4,096 bytes. Set the budget to 0 to use the full prefix.
 
-Generation maintains an incremental fractal tree for each expert. Appending a byte updates only the binary-carry path (O(log N) merges). When a finite rolling context budget is reached and the left edge must move, the tree is rebuilt from the selected suffix. This avoids a full context re-encode on every token during ordinary append-only generation.
+Training and generation maintain incremental fractal trees for each expert. Training appends the known next byte after each teacher-forced prediction; generation appends each sampled byte. Appending a byte updates only the binary-carry path (O(log N) merges). When a finite rolling context budget is reached and the left edge must move, the tree is rebuilt from the selected suffix. This avoids a full context re-encode on every token during ordinary append-only generation.
 
 ## Training, CPU, RAM and GPU
 
@@ -59,7 +59,7 @@ experiments/hel_fractal_01/data
 
 It must contain metadata.json with format HEL-FRACTAL-BYTE-DATA-v1. Each language entry must have train and validation records containing a relative file path, byte count and SHA-256. The trainer verifies each referenced stream and refuses to resume if the dataset metadata or split hashes have changed. Training and validation streams with identical content hashes are rejected.
 
-Sampling is stochastic with replacement; base_steps=4,000 and growth_steps=1,500 by default; base_steps and growth_steps are optimizer update counts, not literal epochs or a promise to traverse every byte exactly once. For more corpus exposure, increase these values. The model-size estimate is independent of dataset byte count: a 24 MB source corpus does not force a 24 MB, 200 MB, or multi-gigabyte parameter file.
+Sampling is stochastic with replacement. Each update predicts a contiguous teacher-forced sequence of up to 8 next bytes, using the incremental fractal context tree between predictions; the model is therefore trained on more than one target byte per optimizer update. The defaults are base_steps=4,000 and growth_steps=1,500; these are optimizer update counts, not literal epochs or a promise to traverse every byte exactly once. For more corpus exposure, increase these values or continue with resume. The model-size estimate is independent of dataset byte count: a 24 MB source corpus does not force a 24 MB, 200 MB, or multi-gigabyte parameter file.
 
 ## HEL and DG05 memory integration
 
