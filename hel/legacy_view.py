@@ -1530,6 +1530,45 @@ class RFS2GraphView:
         result = sorted(rows.values(), key=lambda row: int(row["byte_start"]))
         return result[:max(0, int(limit))]
 
+    def agent_version_row(
+        self,
+        agent_id: str,
+        version: str,
+    ) -> dict[str, Any] | None:
+        return self._latest_row(
+            self._segment_tables("agent_versions"),
+            ("agent_id", "version"),
+            (str(agent_id), str(version)),
+        )
+
+    def agent_versions_for(self, agent_id: str) -> list[dict[str, Any]]:
+        rows: dict[str, dict[str, Any]] = {}
+        for table in self._segment_tables("agent_versions"):
+            for row in table.iter_prefix(("agent_id",), (str(agent_id),)):
+                rows[str(row["version"])] = row
+        return [rows[key] for key in sorted(rows)]
+
+    def active_agent_version_row(self, agent_id: str) -> dict[str, Any] | None:
+        return self._latest_row(
+            self._segment_tables("agent_active"),
+            ("agent_id",),
+            (str(agent_id),),
+        )
+
+    def agent_lifecycle_events(
+        self,
+        agent_id: str,
+        *,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if limit <= 0:
+            return []
+        rows: dict[str, dict[str, Any]] = {}
+        for table in self._segment_tables("agent_lifecycle_events"):
+            for row in table.iter_prefix(("agent_id",), (str(agent_id),)):
+                rows[str(row["event_id"])] = row
+        return [rows[key] for key in sorted(rows)[-limit:]]
+
     def statistics(self) -> dict[str, int]:
         stats = dict(self._base_statistics)
         stats["pair_observations"] = (
