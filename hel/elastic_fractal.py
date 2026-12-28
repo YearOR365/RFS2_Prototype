@@ -40,7 +40,7 @@ def sha256_file(path: Path) -> str:
 def expert_parameter_count(width: int, rank: int) -> int:
     if width < 32 or rank < 8 or rank > width:
         raise ValueError("Invalid fractal expert width/rank")
-    return 256 * width + 2 * width * rank + 4 * width + 256 * width + 257
+    return 256 * width + 2 * width * rank + 5 * width + 256 * width + 257
 
 
 class FractalExpert(nn.Module):
@@ -136,13 +136,21 @@ class HELDynamicFractalModel(nn.Module):
             raise ValueError("context must have shape [batch, positive sequence length]")
         if not self.experts:
             raise RuntimeError("The model has no trained experts")
+        target_device = context.device
         result = None
         for index, expert in enumerate(self.experts):
+            expert_device = next(expert.parameters()).device
+            local_context = (
+                context if expert_device == target_device
+                else context.to(device=expert_device, non_blocking=True)
+            )
             if candidate_only and index < self.active_count:
                 with torch.no_grad():
-                    value = expert(context)
+                    value = expert(local_context)
             else:
-                value = expert(context)
+                value = expert(local_context)
+            if value.device != target_device:
+                value = value.to(device=target_device, non_blocking=True)
             result = value if result is None else result + value
         return result
 
@@ -501,8 +509,21 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
         artifact = checkpoint.parent / artifact_name
         if len(artifact_sha) != 64 or not artifact.is_file() or sha256_file(artifact) != artifact_sha:
             raise ValueError(f"Branch artifact missing or corrupted: {branch_id}")
+        # Keep published experts in host RAM. During training only the isolated
+        # candidate occupies the accelerator; generation may place the first
+        # active expert on the accelerator and offload the remaining branches.
+        if status == "candidate":
+            expert_device = target_device
+        elif include_candidate:
+            expert_device = torch.device("cpu")
+        else:
+            expert_device = (
+                target_device
+                if model.active_count == 0
+                else torch.device("cpu")
+            )
         expert, momentum = load_expert_archive(
-            artifact, branch_id, target_device,
+            artifact, branch_id, expert_device,
             restore_momentum=(status == "candidate" and include_candidate),
         )
         if expert.width != int(entry.get("width", -1)) or expert.rank != int(entry.get("rank", -1)):
