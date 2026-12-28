@@ -522,6 +522,36 @@ class ResourcePlanner:
         plan.enforcement = self.job.status
         return plan
 
+    def refresh_memory(self, plan: ResourcePlan) -> ResourcePlan:
+        """Refresh RAM/VRAM admission budgets without changing the active worker count."""
+        ram_total, ram_available = physical_memory()
+        plan.ram_total_bytes = ram_total
+        plan.ram_available_bytes = ram_available
+        plan.ram_budget_bytes = int(ram_available * self.memory_fraction)
+
+        gpu_ok, gpu_index, gpu_name, gpu_total, gpu_free, gpu_warning = gpu_memory()
+        gpu_budget = int(gpu_free * self.gpu_fraction) if gpu_ok else 0
+        gpu_enabled = bool(gpu_ok and gpu_budget >= 128 * MiB)
+        if gpu_enabled and gpu_index is not None:
+            gpu_enabled = _set_gpu_allocator_cap(gpu_index, gpu_budget, gpu_total)
+        plan.gpu_available = gpu_enabled
+        plan.gpu_device_index = gpu_index if gpu_enabled else None
+        plan.gpu_name = gpu_name if gpu_enabled else ""
+        plan.gpu_total_bytes = gpu_total
+        plan.gpu_free_bytes = gpu_free
+        plan.gpu_budget_bytes = gpu_budget if gpu_enabled else 0
+        plan.gpu_batch_rows = (
+            max(16_384, min(524_288, gpu_budget // 128))
+            if gpu_enabled else 0
+        )
+        warnings = [item for item in plan.warnings if not item.startswith("CUDA")]
+        if gpu_warning:
+            warnings.append(gpu_warning)
+        if gpu_ok and not gpu_enabled and not gpu_warning:
+            warnings.append("CUDA allocator cap unavailable; CPU fallback selected")
+        plan.warnings = tuple(warnings)
+        return plan
+
     def close(self) -> None:
         self.job.close()
 
