@@ -978,7 +978,7 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
         raise ValueError("Active branch identities differ from executable model")
     if loaded_candidates != expected_candidates or len(loaded_candidates) > 1:
         raise ValueError("Candidate branch identities differ or more than one candidate exists")
-    if not model.experts:
+    if not model.experts and not include_candidate:
         raise ValueError("No active trained experts exist in this RFS2 revision")
     if model.active_parameter_count() != int(metadata.get("parameter_count_active", -1)):
         raise ValueError("Active parameter count differs from the RFS2 model manifest")
