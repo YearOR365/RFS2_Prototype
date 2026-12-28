@@ -132,7 +132,7 @@ def make_batch(
         answer_end = int(dataset.answer_ranges[record_id, 1])
 
         low = max(0, answer_start - sequence_bytes + 1)
-        high = min(answer_end - 1, record_length - 2)
+        high = min(answer_end - 2, record_length - 2)
         if high < low:
             raise ValueError(
                 f"Record {record_id} has no valid input window intersecting its answer"
@@ -150,9 +150,10 @@ def make_batch(
         if usable <= 0:
             raise RuntimeError("Sampler selected an empty language-model window")
         inputs[row, :usable] = dataset.tokens[base + start : base + start + usable].long()
+        # Convert uint16 storage tokens before writing the -100 ignore sentinel.
         next_tokens = dataset.tokens[
             base + start + 1 : base + start + usable + 1
-        ].long()
+        ].long().clone()
         absolute_targets = torch.arange(start + 1, start + usable + 1)
         answer_mask = (absolute_targets >= answer_start) & (absolute_targets < answer_end)
         next_tokens[~answer_mask] = -100
