@@ -175,10 +175,12 @@ def make_checkpoint_payloads(
             name = names.get(id(parameter))
             if name is None:
                 continue
-            for key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
+            for key in ("step", "exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
                 value = state.get(key)
-                if isinstance(value, torch.Tensor):
-                    view, shape, dtype = _tensor_bytes(value)
+                if value is not None:
+                    if not isinstance(value, torch.Tensor):
+                        value = torch.tensor(float(value), dtype=torch.float32)
+                    view, shape, dtype = _tensor_bytes(value.to(dtype=torch.float32))
                     payloads.append(
                         TensorPayload(
                             f"optimizer.{key}.{name}",
@@ -224,14 +226,21 @@ def restore_optimizer_state(
         for name, parameter in model.named_parameters():
             avg_name = "optimizer.exp_avg." + name
             square_name = "optimizer.exp_avg_sq." + name
+            step_name = "optimizer.step." + name
             if avg_name not in names or square_name not in names:
                 continue
             avg_raw = reader.read_tensor(avg_name)
             square_raw = reader.read_tensor(square_name)
             avg = torch.frombuffer(bytearray(avg_raw), dtype=torch.float32).reshape(parameter.shape).to(parameter.device)
             square = torch.frombuffer(bytearray(square_raw), dtype=torch.float32).reshape(parameter.shape).to(parameter.device)
+            if step_name in names:
+                step_value = float(torch.frombuffer(
+                    bytearray(reader.read_tensor(step_name)), dtype=torch.float32
+                )[0])
+            else:
+                step_value = float(global_step)
             optimizer.state[parameter] = {
-                "step": torch.tensor(float(global_step), dtype=torch.float32),
+                "step": torch.tensor(step_value, dtype=torch.float32),
                 "exp_avg": avg.clone(),
                 "exp_avg_sq": square.clone(),
             }
@@ -315,6 +324,8 @@ def commit_model_revision(
         "revision_counter": revision_counter,
         "checkpoint_contract": "all durable model and optimizer tensors are inside this immutable RFS2 archive",
     }
+    if best_revision == "__CURRENT__":
+        best_revision = revision
     result = store.commit(
         revision,
         payloads,
