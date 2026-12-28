@@ -311,13 +311,7 @@ class HELDynamicFractalModel(nn.Module):
     ) -> torch.Tensor:
         if context.ndim != 2 or context.shape[1] < 1:
             raise ValueError("context must have shape [batch, positive sequence length]")
-        indices = self.expert_indices_for_language(
-            language, candidate_only=False
-        )
-        if candidate_only:
-            indices = self.expert_indices_for_language(
-                language, candidate_only=True
-            )
+        indices = self.expert_indices_for_language(language)
         if not indices:
             raise RuntimeError(
                 f"No active fractal expert is routed for language {language!r}"
