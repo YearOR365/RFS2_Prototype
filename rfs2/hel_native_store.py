@@ -106,9 +106,9 @@ class RFS2HelStore:
     """Append-only, revisioned HEL tensor store backed exclusively by RFS2.
 
     Each revision archive contains only tensors changed in that revision plus
-    the current FamilyGraph envelope. The embedded FamilyGraph carries a
-    cumulative tensor_heads map, so unchanged tensors resolve directly to
-    their immutable parent archives without copying their bytes forward.
+    the current FamilyGraph envelope. Each FamilyGraph carries only its local
+    tensor heads; the Reader resolves unchanged logical tensors by traversing
+    immutable parent revisions without copying their bytes or reference maps.
 
     Concurrent writers must use distinct revision identifiers. Candidate
     branches are supported by specifying their parent revision explicitly.
@@ -260,8 +260,8 @@ class RFS2HelStore:
                 parent_revision=parent_revision,
                 metadata=inherited_metadata,
             )
-            # Normal revisions inherit current tensor heads. A compaction
-            # revision retains lineage but starts a fresh logical head index.
+            # Tensor-head inheritance is opt-in. HEL deltas keep a sparse
+            # local head map and resolve unchanged tensors through lineage.
             if inherit_tensor_heads:
                 for logical_name, node_id in tensor_heads.items():
                     parent_node = parent_graph.nodes.get(node_id)
@@ -635,28 +635,46 @@ class RFS2HelStore:
         return chain
 
     def latest_revision(self) -> str:
-        """Return the sole leaf revision; fail when candidate branches diverge."""
+        """Return the sole leaf revision using compact IDs, not retained graph objects."""
         archives = sorted(
             self.root.glob(f"hel-{self._family_file_key()}__rev-*.rfs2")
         )
         if not archives:
             raise FileNotFoundError(f"No RFS2 revisions found for family {self.family_id!r}")
-        graphs: dict[str, FamilyGraph] = {}
+
+        revisions: set[str] = set()
+        parents: set[str] = set()
+        inheritance: dict[str, tuple[str | None, bool]] = {}
         for path in archives:
             graph = self._load_family_graph_from_path(path)
             if path.name != self._archive_name(graph.revision):
                 raise ValueError(
                     f"RFS2 archive filename does not match embedded revision: {path.name}"
                 )
-            if graph.revision in graphs:
+            if graph.revision in revisions:
                 raise ValueError(f"Duplicate RFS2 revision archive: {graph.revision}")
-            graphs[graph.revision] = graph
-        parents = {
-            graph.parent_revision
-            for graph in graphs.values()
-            if graph.parent_revision is not None
-        }
-        heads = sorted(set(graphs) - parents)
+            revisions.add(graph.revision)
+            if graph.parent_revision is not None:
+                parents.add(graph.parent_revision)
+            inheritance[graph.revision] = (
+                graph.parent_revision,
+                bool(graph.metadata.get("inherit_existing", True)),
+            )
+            # Do not keep full FamilyGraph objects alive across iterations.
+            del graph
+
+        missing_parents = sorted({
+            parent
+            for parent, inherits in inheritance.values()
+            if inherits and parent is not None and parent not in revisions
+        })
+        if missing_parents:
+            raise ValueError(
+                "RFS2 revision lineage is missing required parent archives: "
+                + ", ".join(missing_parents)
+            )
+
+        heads = sorted(revisions - parents.intersection(revisions))
         if len(heads) != 1:
             raise ValueError(
                 "RFS2 family has multiple revision heads; select a candidate explicitly: "
