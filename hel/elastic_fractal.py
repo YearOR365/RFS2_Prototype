@@ -276,10 +276,24 @@ def _read_json_tensor(reader: RFS2Reader, name: str) -> dict[str, Any]:
 
 def _add_f16_tensor(writer: RFS2Writer, name: str, tensor: torch.Tensor,
                     purpose: str) -> None:
-    cpu = tensor.detach().to(device="cpu", dtype=torch.float16).contiguous()
-    writer.add_tensor(name, memoryview(cpu.numpy()).cast("B"), dtype="F16",
-                      shape=list(cpu.shape), codec="deflate",
-                      metadata={"purpose": purpose})
+    source = tensor.detach().reshape(-1)
+    elements_per_block = max(1, (1024 * 1024) // 2)
+
+    def raw_blocks():
+        for start in range(0, source.numel(), elements_per_block):
+            cpu_block = source[start:start + elements_per_block].to(
+                device="cpu", dtype=torch.float16
+            ).contiguous()
+            yield memoryview(cpu_block.numpy()).cast("B")
+
+    writer.add_tensor_stream(
+        name,
+        raw_blocks(),
+        dtype="F16",
+        shape=list(tensor.shape),
+        codec="deflate",
+        metadata={"purpose": purpose},
+    )
 
 
 def save_expert_archive(path: Path, expert: FractalExpert, branch_id: str,
