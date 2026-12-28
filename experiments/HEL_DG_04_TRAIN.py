@@ -13,7 +13,6 @@ from typing import Any, Callable
 from experiments.HEL_DG_01_MODEL import HELDynamicGraph
 from experiments.HEL_DG_01_TRAIN import evaluate_validation, load_dataset_manifest
 from experiments.HEL_DG_03_TRAIN import (
-    cleanup_committed_workdirs as cleanup_dg03_workdirs,
     ensure_document_queue,
     read_document_batch,
 )
@@ -48,6 +47,36 @@ def _model_args(config: dict[str, Any]) -> dict[str, Any]:
 
 def _log(message: str) -> None:
     print(message, flush=True)
+
+
+def _configure_native_thread_caps() -> None:
+    """One native BLAS/OpenMP thread per worker; process count owns CPU parallelism."""
+    for name in (
+        "OMP_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
+        "VECLIB_MAXIMUM_THREADS",
+    ):
+        os.environ[name] = "1"
+    try:
+        import torch
+        torch.set_num_threads(1)
+        torch.set_num_interop_threads(1)
+    except Exception:
+        pass
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    encoded = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, indent=2
+    ).encode("utf-8")
+    with temporary.open("wb") as stream:
+        stream.write(encoded)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, path)
 
 
 def _write_checkpoint_atomic(
@@ -117,6 +146,21 @@ def _write_checkpoint_atomic(
     os.replace(pending_path, checkpoint_path)
     if pending_family.exists():
         os.replace(pending_family, final_family)
+    _write_json_atomic(
+        checkpoint_path.with_name("resources.latest.json"),
+        {
+            "checkpoint_revision": revision,
+            "training_progress": progress,
+            "resource_plan": resource_plan.to_dict(),
+            "worker_count": worker_count,
+            "requested_workers": requested_workers,
+            "resource_caps": {
+                "cpu": 0.75,
+                "ram": 0.75,
+                "gpu_vram": 0.75,
+            },
+        },
+    )
     _log(
         f"checkpoint_committed path={checkpoint_path} revision={revision} "
         f"epoch={epoch} next_document={progress['next_document_index']}/"
@@ -566,8 +610,10 @@ def main() -> None:
     _log("HEL Fractal Dynamic Growth 0.4 Adaptive Resource Executor")
     _log("architecture=recursive variable-domain HEL graph; no fixed width/layers/vocabulary/window")
     _log("RFS2=Archive + Family revision + Reader integrity; HEL graph remains U8 tensor payload")
-    _log("resource_caps=up to 75% of currently available CPU/RAM/CUDA resources")
-    _log("worker_policy=automatic by default; CPU coordinator slot reserved")
+    _log("resource_caps=up to 75% of currently idle CPU, currently available RAM and free CUDA VRAM")
+    _log("worker_policy=automatic; process-tree CPU/RAM caps applied where Windows Job Object is available")
+    _log("gpu_scope=CUDA accelerates sparse relation-gradient chunks; SQLite graph/provenance remains CPU")
+    _configure_native_thread_caps()
     _log(f"dataset={data_dir}")
     _log(f"manifest_sha256={manifest_sha256}")
     _log(f"queue={queue_path} documents={total_documents}")
