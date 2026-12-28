@@ -60,7 +60,8 @@ def run_parallel_epoch(
     requested_workers: int,
     model_args: dict[str, Any],
     output_dir: Path,
-) -> tuple[dict[str, int], int, int, int]:
+    manifest_sha: str,
+) -> tuple[dict[str, int], int, int, int, int]:
     work_dir = Path(
         tempfile.mkdtemp(prefix=f"hel_dg02_epoch_{epoch:04d}_", dir=output_dir)
     )
@@ -132,17 +133,27 @@ def run_parallel_epoch(
             ),
         }
 
-        merge_worker_shards(model, database_paths, epoch=epoch)
-        updated_parameters = apply_relation_events(model)
-        new_senses = promote_sense_candidates(model, epoch=epoch)
+        # One canonical epoch transaction: either graph merge, batch learning
+        # and evidence-gated growth all commit, or none of them do.
+        with model.connection:
+            merge_worker_shards(model, database_paths, epoch=epoch)
+            updated_parameters = apply_relation_events(model)
+            new_senses = promote_sense_candidates(model, epoch=epoch)
+            new_composites = model.promote_composites(epoch=epoch, commit=False)
+            model.set_meta("active_epoch", epoch)
+            model.set_meta("last_dataset_manifest_sha256", manifest_sha)
+            model.set_meta("last_completed_epoch", epoch)
+            model.set_meta("training_executor", "hel.dynamic_growth.cpu_graph.v2")
+            model.set_meta("training_workers", worker_count)
         succeeded = True
         print(
             f"parallel_reduction_complete documents={totals['documents']} "
             f"relation_parameters_updated={updated_parameters} "
-            f"new_sense_domains={new_senses}",
+            f"new_sense_domains={new_senses} "
+            f"new_composite_domains={new_composites}",
             flush=True,
         )
-        return totals, updated_parameters, new_senses, worker_count
+        return totals, updated_parameters, new_senses, new_composites, worker_count
     finally:
         if succeeded:
             shutil.rmtree(work_dir, ignore_errors=True)
@@ -270,7 +281,7 @@ def main() -> None:
     with HELDynamicGraph(database_path, **model_args) as model:
         for epoch in range(start_epoch, epochs + 1):
             epoch_started = time.time()
-            totals, updated_parameters, new_senses, actual_workers = run_parallel_epoch(
+            totals, updated_parameters, new_senses, new_composites, actual_workers = run_parallel_epoch(
                 model,
                 data_dir=data_dir,
                 manifest=manifest,
@@ -278,15 +289,8 @@ def main() -> None:
                 requested_workers=requested_workers,
                 model_args=model_args,
                 output_dir=output_dir,
+                manifest_sha=manifest_sha,
             )
-
-            new_composites = model.promote_composites(epoch=epoch)
-            model.set_meta("active_epoch", epoch)
-            model.set_meta("last_dataset_manifest_sha256", manifest_sha)
-            model.set_meta("last_completed_epoch", epoch)
-            model.set_meta("training_executor", "hel.dynamic_growth.cpu_graph.v2")
-            model.set_meta("training_workers", actual_workers)
-            model.connection.commit()
 
             checkpoint_config = dict(raw_config)
             checkpoint_config["workers"] = actual_workers
