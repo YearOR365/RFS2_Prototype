@@ -431,6 +431,10 @@ def commit_model_revision(
         "global_step": int(global_step),
         "best_revision": best_revision,
         "best_validation_loss": float(best_validation_loss),
+        "base_quality_gate_passed": (
+            float(validation_report.get("mean_loss", float("inf")))
+            < math.log(256.0) - 0.02
+        ),
         "validation_report": validation_report,
         "dataset_revision": dataset_revision,
         "dataset_sha256": dataset_sha256,
@@ -459,9 +463,17 @@ def resolve_model_revision(store_root: str | Path, requested: str) -> str:
         return latest
     if requested == "best":
         metadata = store.load_family_graph(latest).metadata
-        best = metadata.get("best_revision")
-        if not isinstance(best, str) or not best:
+        selected = metadata.get("best_revision")
+        if not isinstance(selected, str) or not selected:
             raise ValueError("The latest checkpoint does not contain a published best_revision")
-        return best
-    store.load_family_graph(requested)
-    return requested
+    else:
+        selected = requested
+
+    selected_metadata = store.load_family_graph(selected).metadata
+    if not bool(selected_metadata.get("base_quality_gate_passed", False)):
+        raise RuntimeError(
+            "This RFS2 revision has not passed the base held-out quality gate "
+            "(it must beat the uniform-byte baseline). The checkpoint is retained "
+            "for training/resume, but generation is not enabled."
+        )
+    return selected
