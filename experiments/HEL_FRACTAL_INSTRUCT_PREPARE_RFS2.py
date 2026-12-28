@@ -326,7 +326,7 @@ def prepare(source: Path, store_root: Path, max_records: int | None = None) -> s
             {
                 "status": "prepared",
                 "revision": revision,
-                "archive": result.get("archive"),
+                "archive": result.get("path"),
                 "records": parsed,
                 "nonempty_source_records": nonempty_records,
                 "parse_ratio": round(parse_ratio, 4),
