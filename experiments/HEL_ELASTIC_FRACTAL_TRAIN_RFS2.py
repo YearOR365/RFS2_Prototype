@@ -78,7 +78,7 @@ def choose_batch_size(configured: int, device: torch.device) -> int:
             return max(1, min(8, int(free_bytes // (512 * 1024 * 1024))))
         except Exception:
             return 2
-    return max(2, min(12, torch.get_num_threads()))
+    return max(2, min(8, torch.get_num_threads()))
 
 
 def ensure_candidate_host_budget(
@@ -397,8 +397,15 @@ def train_candidate(model: HELDynamicFractalModel,
         raise RuntimeError("Training checkpoint has no candidate expert")
     language_names = sorted(streams)
     candidate_device = next(candidate.parameters()).device
+    effective_batch_size = batch_size
+    if (
+        candidate_device.type == "cpu"
+        and int(train_config.get("batch_size", 0)) <= 0
+    ):
+        effective_batch_size = choose_batch_size(0, candidate_device)
     resources = dict(resources)
     resources["candidate_device"] = str(candidate_device)
+    resources["candidate_batch_size"] = int(effective_batch_size)
     model.train()
     started = time.time()
     round_start_bytes = bytes_seen
@@ -408,7 +415,7 @@ def train_candidate(model: HELDynamicFractalModel,
         language = language_names[global_step % len(language_names)]
         context_length = random.choice(sizes[language])
         context, targets = sample_sequence_batch(
-            streams[language], batch_size, context_length,
+            streams[language], effective_batch_size, context_length,
             prediction_steps, candidate_device,
         )
         candidate.zero_grad(set_to_none=True)
@@ -465,7 +472,7 @@ def train_candidate(model: HELDynamicFractalModel,
         rate = learning_rate_at(base_lr, local_step, steps)
         grad_norm = momentum.step(candidate, rate, max_grad_norm)
         global_step += 1
-        bytes_seen += batch_size * (context_length + targets.shape[1])
+        bytes_seen += effective_batch_size * (context_length + targets.shape[1])
 
         should_checkpoint = (
             (local_step + 1) % checkpoint_interval == 0
