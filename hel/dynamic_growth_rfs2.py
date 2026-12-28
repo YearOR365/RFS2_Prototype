@@ -1138,9 +1138,10 @@ class HELDynamicGraphState:
                 token_spans[position][0],
                 token_spans[position][1],
             )
-            self._add_edge(
-                sentence_id, selected_id, "OBSERVES", role="surface_unit"
-            )
+            if count_new_evidence:
+                self._add_edge(
+                    sentence_id, selected_id, "OBSERVES", role="surface_unit"
+                )
 
         if token_units:
             self._train_relations(
@@ -1166,7 +1167,8 @@ class HELDynamicGraphState:
                 raise ValueError("Recursive unit token span is outside sentence")
             byte_start = token_spans[start_index][0]
             byte_end = token_spans[end_index][1]
-            self._update_support(unit.domain_id, 1)
+            if count_new_evidence:
+                self._update_support(unit.domain_id, 1)
             if unit.surface_id is not None:
                 base_position = base_position_by_start[unit.start]
                 selected_id = base_selected[base_position]
@@ -1186,9 +1188,10 @@ class HELDynamicGraphState:
                 byte_start,
                 byte_end,
             )
-            self._add_edge(
-                sentence_id, selected_id, "OBSERVES", role="recursive_unit"
-            )
+            if count_new_evidence:
+                self._add_edge(
+                    sentence_id, selected_id, "OBSERVES", role="recursive_unit"
+                )
 
         if any(unit.surface_id is None for unit in units):
             self._train_relations(
@@ -1200,12 +1203,13 @@ class HELDynamicGraphState:
             )
 
         for position in range(len(units) - 1):
-            self._add_edge(
-                selected_units[position],
-                selected_units[position + 1],
-                "PRECEDES",
-                role="ordered_context",
-            )
+            if count_new_evidence:
+                self._add_edge(
+                    selected_units[position],
+                    selected_units[position + 1],
+                    "PRECEDES",
+                    role="ordered_context",
+                )
             self._observe_pair(
                 units[position].domain_id,
                 units[position + 1].domain_id,
