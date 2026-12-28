@@ -758,6 +758,11 @@ class ResourcePlanner:
                 "refusing to start another worker batch."
             )
         if self.job._handle is not None:
+            if job_memory_cap == 0 and self.job.memory_limit_bytes > 0:
+                raise RuntimeError(
+                    "Windows coordinator commit baseline is unknown while an older "
+                    "Job Object memory cap is active; refusing an unverified next batch."
+                )
             if (
                 job_memory_cap > 0
                 and self.job.memory_limit_bytes > job_memory_cap
@@ -853,6 +858,14 @@ class ResourcePlanner:
                 "the current batch will remain uncommitted and can be replayed."
             )
         if self.job._handle is not None:
+            if (
+                plan.job_memory_cap_bytes == 0
+                and self.job.memory_limit_bytes > 0
+            ):
+                raise RuntimeError(
+                    "Windows coordinator commit baseline became unknown while a prior "
+                    "Job Object memory cap was active; current batch remains uncommitted."
+                )
             if (
                 plan.job_memory_cap_bytes > 0
                 and self.job.memory_limit_bytes > plan.job_memory_cap_bytes
