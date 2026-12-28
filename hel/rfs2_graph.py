@@ -1,0 +1,517 @@
+"""Versioned columnar HEL cognitive graph stored in RFS2 tensors."""
+from __future__ import annotations
+
+import struct
+from typing import Any, Mapping, Sequence
+
+from rfs2.hel_native_store import RFS2HelStore, TensorPayload
+
+
+HEL_GRAPH_FORMAT = "HEL-DYNAMIC-GRAPH-RFS2"
+HEL_GRAPH_SCHEMA_VERSION = 2
+
+NUMERIC_FORMATS = {
+    "U8": ("B", 1),
+    "U16": ("H", 2),
+    "U32": ("I", 4),
+    "U64": ("Q", 8),
+    "I64": ("q", 8),
+    "F64": ("d", 8),
+}
+
+TABLE_SCHEMAS: dict[str, tuple[tuple[str, str], ...]] = {
+    "domains": (
+        ("domain_id", "U64"), ("kind", "TEXT"), ("label", "TEXT"),
+        ("language", "TEXT"), ("status", "TEXT"), ("support_count", "U64"),
+        ("created_epoch", "U64"), ("created_at", "F64"),
+    ),
+    "surface_index": (
+        ("language", "TEXT"), ("normalized", "TEXT"), ("surface_domain_id", "U64"),
+    ),
+    "contexts": (
+        ("context_domain_id", "U64"), ("kind", "TEXT"),
+        ("parent_context_id", "I64"), ("source_id", "TEXT"),
+        ("source_sha256", "TEXT"), ("language", "TEXT"),
+        ("byte_start", "U64"), ("byte_end", "U64"), ("content", "TEXT"),
+        ("epoch", "U64"),
+    ),
+    "members": (
+        ("context_id", "U64"), ("position", "U64"), ("role", "TEXT"),
+        ("domain_id", "U64"), ("surface_id", "I64"), ("sense_id", "I64"),
+        ("byte_start", "U64"), ("byte_end", "U64"),
+    ),
+    "edges": (
+        ("source_domain_id", "U64"), ("target_domain_id", "U64"),
+        ("edge_type", "TEXT"), ("role", "TEXT"), ("ordinal", "I64"),
+        ("count", "F64"), ("weight", "F64"),
+    ),
+    "edge_deltas": (
+        ("source_domain_id", "U64"), ("target_domain_id", "U64"),
+        ("edge_type", "TEXT"), ("role", "TEXT"), ("ordinal", "I64"),
+        ("count_delta", "F64"), ("weight_delta", "F64"),
+    ),
+    "composites": (
+        ("left_domain_id", "U64"), ("right_domain_id", "U64"),
+        ("composite_domain_id", "U64"), ("depth", "U64"),
+        ("support_count", "U64"), ("source_count", "U64"),
+    ),
+    "pair_observations": (
+        ("left_domain_id", "U64"), ("right_domain_id", "U64"),
+        ("source_id", "TEXT"), ("byte_start", "U64"), ("epoch", "U64"),
+    ),
+    "senses": (
+        ("sense_id", "U64"), ("surface_domain_id", "U64"),
+        ("ordinal", "U64"), ("support_count", "U64"), ("status", "TEXT"),
+    ),
+    "sense_candidates": (
+        ("candidate_id", "U64"), ("surface_domain_id", "U64"),
+        ("left_domain_id", "I64"), ("right_domain_id", "I64"),
+        ("support_count", "U64"), ("status", "TEXT"),
+        ("promoted_sense_id", "I64"), ("context_signature", "TEXT"),
+    ),
+    "sense_occurrences": (
+        ("candidate_id", "U64"), ("source_id", "TEXT"),
+        ("byte_start", "U64"), ("context_id", "U64"), ("position", "U64"),
+    ),
+    "feature_weights": (
+        ("domain_id", "U64"), ("role", "TEXT"),
+        ("feature_domain_id", "U64"), ("weight", "F64"),
+        ("positive_count", "U64"), ("negative_count", "U64"),
+    ),
+    "training_sources": (
+        ("source_id", "TEXT"), ("source_sha256", "TEXT"),
+        ("language", "TEXT"), ("split", "TEXT"),
+        ("last_epoch", "U64"), ("byte_count", "U64"),
+    ),
+    "domain_support_deltas": (
+        ("domain_id", "U64"), ("increment", "U64"),
+    ),
+    "graph_meta": (
+        ("key", "TEXT"), ("value", "TEXT"),
+    ),
+}
+
+DELTA_TABLES = frozenset({
+    "domains", "surface_index", "contexts", "members", "edge_deltas",
+    "composites", "pair_observations", "senses", "sense_candidates",
+    "sense_occurrences", "feature_weights", "training_sources",
+    "domain_support_deltas", "graph_meta",
+})
+SNAPSHOT_TABLES = frozenset({
+    "domains", "surface_index", "contexts", "members", "edges",
+    "composites", "pair_observations", "senses", "sense_candidates",
+    "sense_occurrences", "feature_weights", "training_sources", "graph_meta",
+})
+
+
+def _pack_numeric(values: Sequence[Any], dtype: str) -> bytes:
+    try:
+        fmt, _ = NUMERIC_FORMATS[dtype]
+    except KeyError as exc:
+        raise ValueError(f"Unknown HEL graph numeric dtype: {dtype}") from exc
+    if not values:
+        return b""
+    return struct.pack("<" + fmt * len(values), *values)
+
+
+def _encode_table(
+    table: str,
+    rows: Sequence[Mapping[str, Any]],
+    prefix: str,
+) -> list[TensorPayload]:
+    try:
+        schema = TABLE_SCHEMAS[table]
+    except KeyError as exc:
+        raise ValueError(f"Unknown HEL graph table: {table}") from exc
+    payloads: list[TensorPayload] = []
+    row_count = len(rows)
+    for field, dtype in schema:
+        values = [row.get(field) for row in rows]
+        logical_name = f"{prefix}/{table}/{field}"
+        if dtype == "TEXT":
+            offsets = [0]
+            text_payload = bytearray()
+            validity = bytearray()
+            for value in values:
+                valid = value is not None
+                validity.append(1 if valid else 0)
+                raw = b"" if not valid else (
+                    value.encode("utf-8") if isinstance(value, str) else bytes(value)
+                )
+                text_payload.extend(raw)
+                offsets.append(len(text_payload))
+            payloads.append(TensorPayload(
+                name=logical_name + ".offsets",
+                dtype="U64",
+                shape=(row_count + 1,),
+                blocks=(_pack_numeric(offsets, "U64"),),
+                metadata={"table": table, "column": field, "role": "offsets"},
+            ))
+            payloads.append(TensorPayload(
+                name=logical_name + ".bytes",
+                dtype="U8",
+                shape=(len(text_payload),),
+                blocks=(bytes(text_payload),),
+                metadata={"table": table, "column": field, "role": "utf8"},
+            ))
+            payloads.append(TensorPayload(
+                name=logical_name + ".valid",
+                dtype="U8",
+                shape=(row_count,),
+                blocks=(bytes(validity),),
+                metadata={"table": table, "column": field, "role": "null-mask"},
+            ))
+        else:
+            normalized: list[Any] = []
+            for value in values:
+                if value is None:
+                    raise ValueError(f"{table}.{field} is null but schema requires {dtype}")
+                if dtype.startswith("F"):
+                    normalized.append(float(value))
+                else:
+                    normalized.append(int(value))
+            payloads.append(TensorPayload(
+                name=logical_name,
+                dtype=dtype,
+                shape=(row_count,),
+                blocks=(_pack_numeric(normalized, dtype),),
+                metadata={"table": table, "column": field, "role": "values"},
+            ))
+    return payloads
+
+
+def _unpack_numeric(raw: bytes, dtype: str) -> list[Any]:
+    try:
+        fmt, itemsize = NUMERIC_FORMATS[dtype]
+    except KeyError as exc:
+        raise ValueError(f"Unknown HEL graph numeric dtype: {dtype}") from exc
+    if len(raw) % itemsize:
+        raise ValueError(f"Tensor byte count is not aligned for {dtype}")
+    return [item[0] for item in struct.iter_unpack("<" + fmt, raw)]
+
+
+def _decode_table(
+    store: RFS2HelStore,
+    logical_revision: str,
+    table: str,
+    prefix: str,
+) -> list[dict[str, Any]]:
+    schema = TABLE_SCHEMAS[table]
+    columns: dict[str, list[Any]] = {}
+    row_count: int | None = None
+    for field, dtype in schema:
+        logical_name = f"{prefix}/{table}/{field}"
+        if dtype == "TEXT":
+            offsets = _unpack_numeric(
+                store.read_tensor(logical_name + ".offsets", revision=logical_revision),
+                "U64",
+            )
+            payload = store.read_tensor(logical_name + ".bytes", revision=logical_revision)
+            valid = store.read_tensor(logical_name + ".valid", revision=logical_revision)
+            if not offsets or offsets[0] != 0 or offsets[-1] != len(payload):
+                raise ValueError(f"Invalid offsets in HEL graph column {logical_name}")
+            if len(valid) != len(offsets) - 1:
+                raise ValueError(f"Invalid null mask in HEL graph column {logical_name}")
+            values: list[Any] = []
+            for index in range(len(offsets) - 1):
+                if not valid[index]:
+                    values.append(None)
+                else:
+                    values.append(payload[offsets[index]:offsets[index + 1]].decode("utf-8"))
+        else:
+            values = _unpack_numeric(
+                store.read_tensor(logical_name, revision=logical_revision), dtype
+            )
+        if row_count is None:
+            row_count = len(values)
+        elif len(values) != row_count:
+            raise ValueError(f"Column lengths disagree in HEL graph table {table}")
+        columns[field] = values
+    if row_count is None:
+        return []
+    return [
+        {field: columns[field][row_index] for field, _ in schema}
+        for row_index in range(row_count)
+    ]
+
+
+def _decode_legacy_table(
+    store: RFS2HelStore,
+    logical_revision: str,
+    table: str,
+    columns_meta: Sequence[Mapping[str, Any]],
+    row_count: int,
+) -> list[dict[str, Any]]:
+    columns: dict[str, list[Any]] = {}
+    for descriptor in columns_meta:
+        name = str(descriptor["name"])
+        storage = str(descriptor["storage"])
+        dtype = descriptor.get("dtype")
+        prefix = f"hel/legacy/{table}/{name}"
+        if storage == "numeric":
+            if dtype not in NUMERIC_FORMATS:
+                raise ValueError(f"Unsupported legacy numeric dtype for {table}.{name}")
+            values = _unpack_numeric(
+                store.read_tensor(prefix, revision=logical_revision), str(dtype)
+            )
+        else:
+            offsets = _unpack_numeric(
+                store.read_tensor(prefix + ".offsets", revision=logical_revision),
+                "U64",
+            )
+            payload = store.read_tensor(prefix + ".bytes", revision=logical_revision)
+            valid = store.read_tensor(prefix + ".valid", revision=logical_revision)
+            if len(offsets) != row_count + 1 or offsets[0] != 0 or offsets[-1] != len(payload):
+                raise ValueError(f"Invalid legacy offsets for {table}.{name}")
+            if len(valid) != row_count:
+                raise ValueError(f"Invalid legacy null mask for {table}.{name}")
+            values = []
+            for index in range(row_count):
+                if not valid[index]:
+                    values.append(None)
+                else:
+                    raw = payload[offsets[index]:offsets[index + 1]]
+                    values.append(raw if storage == "blob" else raw.decode("utf-8"))
+        if len(values) != row_count:
+            raise ValueError(f"Legacy column length mismatch: {table}.{name}")
+        columns[name] = values
+    return [
+        {name: values[row_index] for name, values in columns.items()}
+        for row_index in range(row_count)
+    ]
+
+
+class RFS2GraphRepository:
+    """Commit HEL graph deltas/snapshots and replay them from immutable RFS2."""
+
+    def __init__(
+        self,
+        root: str,
+        family_id: str = "hel.dynamic-growth",
+    ) -> None:
+        self.store = RFS2HelStore(root, family_id)
+        self.family_id = family_id
+
+    @staticmethod
+    def _table_meta(
+        prefix: str,
+        tables: Mapping[str, Sequence[Mapping[str, Any]]],
+    ) -> dict[str, Any]:
+        return {
+            table: {
+                "prefix": prefix,
+                "row_count": len(rows),
+                "schema": [[field, dtype] for field, dtype in TABLE_SCHEMAS[table]],
+            }
+            for table, rows in tables.items()
+        }
+
+    def commit_delta(
+        self,
+        revision: str,
+        tables: Mapping[str, Sequence[Mapping[str, Any]]],
+        *,
+        parent_revision: str | None,
+        progress: Mapping[str, Any],
+        config: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        unknown = set(tables) - DELTA_TABLES
+        if unknown:
+            raise ValueError("Invalid HEL delta tables: " + ", ".join(sorted(unknown)))
+        prefix = f"hel/{revision}/delta"
+        payloads: list[TensorPayload] = []
+        nonempty: dict[str, Sequence[Mapping[str, Any]]] = {}
+        for table in sorted(tables):
+            rows = tables[table]
+            if not rows:
+                continue
+            payloads.extend(_encode_table(table, rows, prefix))
+            nonempty[table] = rows
+        metadata = {
+            "hel_graph_format": HEL_GRAPH_FORMAT,
+            "hel_graph_schema_version": HEL_GRAPH_SCHEMA_VERSION,
+            "hel_graph_revision_type": "delta",
+            "hel_graph_tables": self._table_meta(prefix, nonempty),
+            "hel_graph_progress": dict(progress),
+            "hel_graph_config": dict(config),
+            "hel_graph_family_id": self.family_id,
+        }
+        return self.store.commit(
+            revision,
+            payloads,
+            parent_revision=parent_revision,
+            metadata=metadata,
+            executor_id="hel.dynamic-growth.rfs2.reducer",
+            inherit_existing=True,
+        )
+
+    def commit_snapshot(
+        self,
+        revision: str,
+        tables: Mapping[str, Sequence[Mapping[str, Any]]],
+        *,
+        parent_revision: str | None,
+        progress: Mapping[str, Any],
+        config: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        unknown = set(tables) - SNAPSHOT_TABLES
+        if unknown:
+            raise ValueError("Invalid HEL snapshot tables: " + ", ".join(sorted(unknown)))
+        prefix = f"hel/{revision}/snapshot"
+        payloads: list[TensorPayload] = []
+        nonempty: dict[str, Sequence[Mapping[str, Any]]] = {}
+        for table in sorted(tables):
+            rows = tables[table]
+            if not rows:
+                continue
+            payloads.extend(_encode_table(table, rows, prefix))
+            nonempty[table] = rows
+        metadata = {
+            "hel_graph_format": HEL_GRAPH_FORMAT,
+            "hel_graph_schema_version": HEL_GRAPH_SCHEMA_VERSION,
+            "hel_graph_revision_type": "snapshot",
+            "hel_graph_tables": self._table_meta(prefix, nonempty),
+            "hel_graph_progress": dict(progress),
+            "hel_graph_config": dict(config),
+            "hel_graph_family_id": self.family_id,
+        }
+        return self.store.commit(
+            revision,
+            payloads,
+            parent_revision=parent_revision,
+            metadata=metadata,
+            executor_id="hel.dynamic-growth.rfs2.snapshot",
+            inherit_existing=False,
+        )
+
+    def commit_legacy_import(
+        self,
+        revision: str,
+        tensors: Sequence[TensorPayload],
+        *,
+        parent_revision: str | None,
+        metadata: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        payload = dict(metadata)
+        payload.update({
+            "hel_graph_format": HEL_GRAPH_FORMAT,
+            "hel_graph_schema_version": HEL_GRAPH_SCHEMA_VERSION,
+            "hel_graph_revision_type": "legacy_import",
+            "hel_graph_family_id": self.family_id,
+        })
+        return self.store.commit(
+            revision,
+            tensors,
+            parent_revision=parent_revision,
+            metadata=payload,
+            executor_id="hel.dynamic-growth.legacy-migration",
+            inherit_existing=False,
+        )
+
+    def read_delta_tables(
+        self,
+        revision: str,
+        tables_meta: Mapping[str, Any],
+        *,
+        logical_revision: str,
+    ) -> dict[str, list[dict[str, Any]]]:
+        result: dict[str, list[dict[str, Any]]] = {}
+        for table, descriptor in tables_meta.items():
+            if table not in DELTA_TABLES and table not in SNAPSHOT_TABLES:
+                raise ValueError(f"Unknown persisted HEL graph table: {table}")
+            if descriptor.get("schema") != [
+                [field, dtype] for field, dtype in TABLE_SCHEMAS[table]
+            ]:
+                raise ValueError(f"HEL graph schema mismatch for table {table}")
+            prefix = str(descriptor["prefix"])
+            rows = _decode_table(self.store, logical_revision, table, prefix)
+            if len(rows) != int(descriptor["row_count"]):
+                raise ValueError(f"HEL graph row count mismatch for table {table}")
+            result[table] = rows
+        return result
+
+    def read_legacy_tables(
+        self,
+        revision: str,
+        *,
+        max_materialized_bytes: int = 2 * 1024 * 1024 * 1024,
+    ) -> dict[str, list[dict[str, Any]]]:
+        graph = self.store.load_family_graph(revision)
+        metadata = graph.metadata.get("legacy_tables")
+        if not isinstance(metadata, dict):
+            raise ValueError("RFS2 revision has no legacy table schema")
+        descriptors = self.store.list_tensors(revision)
+        total_bytes = sum(int(item["nbytes"]) for item in descriptors)
+        if max_materialized_bytes > 0 and total_bytes > max_materialized_bytes:
+            raise MemoryError(
+                f"Legacy graph tensors total {total_bytes:,} raw bytes, exceeding "
+                f"the materialization budget {max_materialized_bytes:,}. The data "
+                "is safely in RFS2; use a larger explicit budget or a paged reader."
+            )
+        result: dict[str, list[dict[str, Any]]] = {}
+        for table, table_meta in metadata.items():
+            result[table] = _decode_legacy_table(
+                self.store,
+                revision,
+                table,
+                table_meta["columns"],
+                int(table_meta["row_count"]),
+            )
+        return result
+
+    def load_state(
+        self,
+        revision: str | None = None,
+        *,
+        max_legacy_materialized_bytes: int = 2 * 1024 * 1024 * 1024,
+    ) -> Any:
+        from hel.dynamic_growth_rfs2 import HELDynamicGraphState
+
+        target = self.store.latest_revision() if revision is None else revision
+        chain = self.store.revision_chain(target)
+        state = HELDynamicGraphState()
+        for item_revision in chain:
+            graph = self.store.load_family_graph(item_revision)
+            metadata = graph.metadata
+            if metadata.get("hel_graph_format") != HEL_GRAPH_FORMAT:
+                raise ValueError(f"Revision is not a HEL graph: {item_revision}")
+            if metadata.get("hel_graph_schema_version") != HEL_GRAPH_SCHEMA_VERSION:
+                raise ValueError(f"Unsupported HEL graph schema: {item_revision}")
+            revision_type = metadata.get("hel_graph_revision_type")
+            if revision_type == "legacy_import":
+                legacy_tables = self.read_legacy_tables(
+                    item_revision,
+                    max_materialized_bytes=max_legacy_materialized_bytes,
+                )
+                state.load_legacy_tables(legacy_tables)
+            elif revision_type in {"snapshot", "delta"}:
+                tables_meta = metadata.get("hel_graph_tables", {})
+                tables = self.read_delta_tables(
+                    item_revision,
+                    tables_meta,
+                    logical_revision=target,
+                )
+                if revision_type == "snapshot":
+                    state.load_snapshot_tables(tables)
+                else:
+                    state.apply_delta_tables(tables)
+                progress = metadata.get("hel_graph_progress", {})
+                if isinstance(progress, dict):
+                    state.progress.update(progress)
+                config = metadata.get("hel_graph_config", {})
+                if isinstance(config, dict):
+                    state.config.update(config)
+            else:
+                raise ValueError(
+                    f"Unknown HEL graph revision type {revision_type!r} in {item_revision}"
+                )
+            state.revision = item_revision
+        return state
+
+
+__all__ = [
+    "HEL_GRAPH_FORMAT",
+    "HEL_GRAPH_SCHEMA_VERSION",
+    "TABLE_SCHEMAS",
+    "RFS2GraphRepository",
+]
