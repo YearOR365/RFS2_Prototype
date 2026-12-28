@@ -303,10 +303,14 @@ def gpu_memory() -> tuple[bool, int | None, str, int, int, str | None]:
 def _set_gpu_allocator_cap(device_index: int, budget_bytes: int, total_bytes: int) -> bool:
     if total_bytes <= 0 or budget_bytes <= 0:
         return False
+    fraction = float(budget_bytes) / float(total_bytes)
+    # Do not round a very small free-memory budget upward to 1% of total VRAM.
+    # Such rounding could exceed the requested 75%-of-free-memory ceiling.
+    if not 0.01 <= fraction <= 0.75:
+        return False
     try:
         import torch
 
-        fraction = min(0.75, max(0.01, budget_bytes / total_bytes))
         torch.cuda.set_per_process_memory_fraction(fraction, device=device_index)
         return True
     except Exception:
