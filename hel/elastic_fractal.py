@@ -817,8 +817,10 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
         raise ValueError("RFS2 pointer, revision, architecture and FamilyGraph identities differ")
 
     catalog = architecture.get("branch_catalog")
-    if not isinstance(catalog, list):
-        raise ValueError("Architecture manifest has no branch catalog")
+    if not isinstance(catalog, list) or any(
+        not isinstance(entry, dict) for entry in catalog
+    ):
+        raise ValueError("Architecture manifest has an invalid branch catalog")
     graph_executor = family_graph.nodes.get("hel.elastic-fractal.executor")
     if graph_executor is None or graph_executor.node_type != "model_executor":
         raise ValueError("RFS2 FamilyGraph has no HEL model executor node")
