@@ -1078,7 +1078,9 @@ def save_model_revision(output_dir: Path, branch_catalog: list[dict[str, Any]],
     _write_pointer(output_dir / "latest.rfs2", revision_path.name, revision_sha, revision_id)
     if update_best:
         _write_pointer(output_dir / "best.rfs2", revision_path.name, revision_sha, revision_id)
-    # History pruning is deliberately opt-in. The default training path never\n    # deletes previous immutable revisions or branch archives.\n    return catalog, revision_id, revision_sha
+    # History pruning is deliberately opt-in. The default training path never
+    # deletes previous immutable revisions or branch archives.
+    return catalog, revision_id, revision_sha
 
 
 def choose_expert_device(preferred: torch.device, width: int, rank: int,
