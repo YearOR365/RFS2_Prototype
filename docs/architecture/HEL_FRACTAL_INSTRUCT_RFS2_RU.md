@@ -1,0 +1,144 @@
+# HEL Fractal Instruct — RFS2-native prototype
+
+**Branch:** feature/hel-fractal-instruct-rfs2-2026-12-28
+
+**Status:** implementation prototype; static source review only. The model has not yet been trained or run on the target Windows machine.
+
+## 1. What this model is
+
+HEL Fractal Instruct is a causal, byte-level generative language model. It is not the previous next-byte expert with a fixed-width state. It has:
+
+- an explicit causal language-model path: context representations predict the following byte;
+- a UTF-8 byte vocabulary with BOS/EOS markers, so no external BPE tokenizer or fixed-size learned vocabulary is required;
+- a recursive binary context pyramid: adjacent states are merged into larger, time-stamped subtrees;
+- one learned low-rank merge law per neural block, reused at every node and recursive scale;
+- causal attention over earlier raw-byte states and completed fractal summaries;
+- a streaming binary-counter state and a growing KV cache for token-by-token generation;
+- append-only growth proposals that may increase both block depth and width/rank.
+
+"Fractal" here means a finite recursive, multilevel self-similar computation over aligned context regions. It does not claim an infinite mathematical fractal or a proven fractal dimension.
+
+The model has no learned positional table or architecture-level maximum sequence length. Every run still needs finite VRAM/RAM and compute. Training uses a configurable context window; generation is bounded by the cache budget supplied to that run. Attention work grows with context length, so "no global context cap" must not be interpreted as infinite free context or constant-time attention.
+
+## 2. Why RFS2 is the persistence substrate
+
+The model uses the project's existing RFS2HelStore, not a new database layer.
+
+| RFS2 part | HEL use |
+|---|---|
+| Archive / Writer | Typed weight, optimizer, RNG, dataset and training-state tensors in immutable .rfs2 archives |
+| Reader | Read tensor payloads and verify chunk/tensor hashes and CRCs |
+| FamilyGraph | Versioned logical tensor references, revision lineage and model-executor metadata |
+| Immutable revisions | Resumable checkpoints without overwriting a parent revision |
+| Sparse tensor heads / lineage | Accepted growth stores only the new block, new output head and their optimizer state; unchanged tensors resolve from ancestors |
+| Streaming tensor interface | The underlying RFS2 Writer supports chunked tensor writes; the dataset is written in bounded blocks |
+
+There are two independent RFS2 families:
+
+- hel.fractal-instruct.dataset: prepared tokens, record offsets, assistant target ranges, split IDs and source provenance.
+- hel.fractal-instruct.model: weights, AdamW state, RNG state, model configuration, validation/growth history and training cursor.
+
+No SQLite, torch.save, pickle, mutable external checkpoint, JSON model-state sidecar, or separate optimizer checkpoint is used. The JSON config in experiments/ contains run hyperparameters only; it is not the source of truth for model weights or progress.
+
+On resume the loader resolves each logical tensor through the FamilyGraph and reads its owning immutable archive. Generation also loads the model from RFS2.
+
+**Important boundary:** the current neural executor loads the requested logical tensors into PyTorch CPU/GPU memory before computation. It does not yet execute GEMM directly against a compressed DOMAIN_REF/LOW_RANK/SPARSE RFS2 weight representation. That is a later RFS2 fractal-weight codec and native-operator milestone, not something this prototype should claim.
+
+## 3. Russian instruction dataset
+
+Input source:
+
+datasets/raw/russian_instructions_2_cleaned.jsonl
+
+The preparer reads the source once and recognizes common JSONL layouts:
+
+- Alpaca-style instruction/input/output;
+- prompt/completion, question/answer, query/response;
+- chat messages and conversations with role/content fields;
+- text/document/content continuation records.
+
+It creates a reversible UTF-8 byte token stream with IDs 0–255 plus BOS/EOS/PAD. Exact duplicate prompt-answer records are removed before the deterministic train/validation split. A record's prompt and answer stay adjacent in the token stream; loss is applied only to answer bytes and EOS, not to the prompt.
+
+The parser refuses to create a dataset if fewer than 80% of non-empty rows match supported schemas. This is a guard against silently training on a tiny accidental subset. If it refuses, inspect a few JSONL records and extend the explicit field mapping; do not lower the guard just to force a run.
+
+The prepared dataset is committed to RFS2 and reused by later training runs. The source JSONL is left in place and is never deleted or rewritten.
+
+## 4. Initial GTX 1650 profile and size
+
+Initial profile:
+
+- width 384, 6 attention heads, feed-forward multiplier 3;
+- 4 fractal blocks, each rank 96;
+- training window 384 bytes;
+- AdamW, CUDA mixed precision when CUDA is available;
+- hardware-aware batch selection, all visible logical CPU cores by default;
+- checkpoint every 4,000 base steps;
+- two growth proposals by default.
+
+The initial model is approximately **6.42 million parameters**, about **25.7 MB decimal / 24.5 MiB** of raw FP32 weights. This is not a 29 GB model.
+
+Training also needs gradients and AdamW's two FP32 moment tensors. A first full training checkpoint therefore contains more than just the weights (roughly three times the raw parameter bytes before compression and metadata). Subsequent accepted growth checkpoints are sparse RFS2 deltas. The RFS2 dataset archive is stored once and reused; it is not copied into every model revision.
+
+The model's byte vocabulary has 259 entries. This trades more sequence positions for a much smaller tokenizer and straightforward lossless UTF-8 reconstruction. Consequently 384 bytes are only around a few hundred Russian characters; use --sequence-bytes to increase the training window when hardware permits.
+
+## 5. Dynamic self-improvement lifecycle
+
+At each growth boundary:
+
+1. Evaluate the currently published model on a fixed held-out validation sample.
+2. Score a deterministic sample of training records and select the highest-loss examples.
+3. Propose a new recursive block with increased width and rank.
+4. Check a per-run VRAM/RAM admission budget.
+5. Freeze the published backbone and train only the isolated candidate block and its new output projection.
+6. Compare the candidate against the same held-out examples. Reject it if average loss does not improve by the configured threshold or if any measured length stratum regresses beyond its limit.
+7. On acceptance publish a new immutable RFS2 revision containing the new block, output head and optimizer state. On rejection publish only the updated growth history/RNG metadata; prior weights remain inherited unchanged.
+
+This is controlled model-structure growth, not unrestricted self-rewriting. The prototype grows neural blocks and their widths/ranks; it does not yet discover arbitrary new executable operators or rewrite Python code. A growth proposal is not considered published until it passes the validation gates.
+
+The trainer supports --resume, --additional-base-steps, and a larger total --growth-rounds value to continue a lineage. There is no global parameter cap in the model schema; practical growth is bounded by each run's resource budget and available training time.
+
+## 6. Windows commands
+
+Run from the repository root with the project's existing .venv-hel311. No dependency upgrade is performed by these commands.
+
+Prepare the dataset:
+
+    $ErrorActionPreference = 'Continue'
+    $PSNativeCommandUseErrorActionPreference = $false
+    Set-Location 'C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI'
+    $Python = '.\.venv-hel311\Scripts\python.exe'
+    $env:PYTHONUTF8 = '1'
+    & $Python -u -m experiments.HEL_FRACTAL_INSTRUCT_PREPARE_RFS2 --source '.\datasets\raw\russian_instructions_2_cleaned.jsonl'
+    if ($LASTEXITCODE -ne 0) { throw 'RFS2 dataset preparation failed; see the error above.' }
+
+Start clean training (uses a new, dedicated RFS2 model store and refuses to overwrite an existing one):
+
+    & $Python -u -m experiments.HEL_FRACTAL_INSTRUCT_TRAIN_RFS2 --config '.\experiments\HEL_FRACTAL_INSTRUCT_GTX1650.json'
+    if ($LASTEXITCODE -ne 0) { throw 'HEL training stopped with an error; resume from the latest RFS2 revision after reviewing the message.' }
+
+Resume an interrupted run:
+
+    & $Python -u -m experiments.HEL_FRACTAL_INSTRUCT_TRAIN_RFS2 --config '.\experiments\HEL_FRACTAL_INSTRUCT_GTX1650.json' --resume
+    if ($LASTEXITCODE -ne 0) { throw 'HEL resume failed; see the error above.' }
+
+Add base-model fine-tuning or extend the growth target:
+
+    & $Python -u -m experiments.HEL_FRACTAL_INSTRUCT_TRAIN_RFS2 --config '.\experiments\HEL_FRACTAL_INSTRUCT_GTX1650.json' --resume --additional-base-steps 2000 --growth-rounds 4
+    if ($LASTEXITCODE -ne 0) { throw 'HEL continuation failed; see the error above.' }
+
+Generate:
+
+    & $Python -u -m experiments.HEL_FRACTAL_INSTRUCT_GENERATE_RFS2 --revision best --prompt 'Объясни, что такое рекурсивная фрактальная структура и как она помогает модели учиться.' --max-new-bytes 700 --device auto
+    if ($LASTEXITCODE -ne 0) { throw 'HEL generation failed; see the error above.' }
+
+To use a longer training window, add --sequence-bytes 512 or another value to the training command. The per-run resource admission may reject growth if the candidate does not fit the free-memory budget.
+
+## 7. Known limitations / what is not claimed
+
+- This is a new small experimental language model, not a pretrained large language model. A 24 MB corpus does not guarantee high-quality general assistant behaviour; quality depends on record count, diversity, correctness and training.
+- The initial default run is a training schedule, not a promise of finishing in one hour. Actual wall time must be measured on the user's driver, GPU utilization, CPU, thermal and memory conditions.
+- The current model uses byte-level autoregressive language modelling. A later tokenizer/subword or hierarchical token layer may be justified by measured speed/quality, but is not assumed here.
+- Attention is causal over all previous fractal events. Query chunking bounds attention workspace, but arithmetic and KV-cache size still grow with context.
+- Candidate checkpoints are committed at growth boundaries; interruption during candidate training restarts that candidate from the preceding published RFS2 revision. Base training has periodic resumable checkpoints.
+- Fractal compression and native computation over low-rank/sparse referenced weights are not integrated yet. The code uses RFS2-native tensor storage/versioning today and leaves compressed-weight compute as a separately versioned RFS2 milestone.
+- No local training, inference, benchmark or test suite was run as part of this source preparation. Runtime compatibility with the user's installed PyTorch/CUDA must be checked on the target PC before a long training run.
