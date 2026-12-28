@@ -862,6 +862,16 @@ def main() -> None:
                 base_completed = False
                 base_mode = "additional"
                 base_target_steps = int(args.additional_base_steps)
+            elif not (
+                "data_epoch" in resume_progress and "data_cursor" in resume_progress
+            ):
+                # A legacy completed checkpoint predates complete-record
+                # traversal. Run the configured full-data passes before any
+                # further growth decision, preserving its weights and moments.
+                base_completed = False
+                base_mode = "full-data-coverage"
+                base_start_step = 0
+                base_target_steps = steps
         else:
             raise ValueError(
                 f"Cannot resume unknown RFS2 training stage: {resume_status!r}"
