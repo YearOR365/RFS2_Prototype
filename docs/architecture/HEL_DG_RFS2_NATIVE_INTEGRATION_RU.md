@@ -92,12 +92,15 @@ experiments/HEL_DG_05_TRAIN_RFS2.py:
 experiments/HEL_DG_04_MIGRATE_TO_RFS2.py открывает SQLite только через mode=ro, query_only=ON, проверяет integrity_check, фиксирует read transaction и экспортирует все постоянные DG4 graph tables колонками. Также создаёт сортированные RFS2 secondary-index tensors. Исходная SQLite не изменяется.
 
 При передаче --checkpoint мигратор проверяет:
-- RFS2 checkpoint container integrity;
-- модельный формат HEL DG4;
-- embedded snapshot byte size;
-- SHA-256 embedded SQLite graph payload против указанной SQLite source.
+- целостность контейнера RFS2 и всех tensor chunks;
+- модельный формат HEL DG4, имя графового U8-тензора, размер и SHA-256 извлечённого payload;
+- SQLite integrity_check и маркеры формата/schema внутри извлечённого checkpoint snapshot;
+- схему и логическое содержимое каждой постоянной DG4-таблицы: source и embedded snapshot сравниваются построчно в ограниченных batch, с порядком по primary key (или rowid при его отсутствии);
+- что исходный SQLite-файл не изменился за время экспорта.
 
-Мигратор откажется работать при непустом SQLite WAL: сначала требуется согласованный остановленный источник. Если checkpoint SHA и указанный SQLite file не совпадают, **не обходить проверку**: выяснить, какой именно snapshot зафиксирован в checkpoint.
+**Важно:** latest.rfs2 содержит SQLite backup, созданный через connection.backup(), а не гарантированно побайтную копию domain_graph.sqlite3. Поэтому хеши двух физических SQLite-файлов сравнивать нельзя. Мигратор проверяет SHA-256 именно извлечённого payload, затем доказывает равенство логических строк и экспортирует состояние из embedded checkpoint snapshot. Если строки отличаются, миграция останавливается с именем таблицы и номером строки; ничего не исправляется автоматически.
+
+Мигратор откажется работать при непустом SQLite WAL: сначала требуется согласованный остановленный источник. Не отключать проверку и не удалять ни базу, ни checkpoint при несовпадении логических данных.
 
 В новую RFS2 Family импорт публикуется как revision type legacy_import того же HEL schema v2. Cursor и training config DG4 сохраняются в метаданных. После импорта lazy Reader читает граф напрямую из typed RFS2 chunks; таблицы не разворачиваются в миллионы Python dict.
 
@@ -179,6 +182,13 @@ foreach ($Relative in $Files) {
 ~~~
 
 ### 7.2 Мигрировать committed DG4 checkpoint
+
+Для запуска этапов из меню без ручного ввода PowerShell-команд скачайте
+HEL_DG_RFS2_PIPELINE.bat (ссылка в корне этой ветки) в корень рабочей папки
+RFS2_AI и запустите его. Батник сам обновит только hel/rfs2_columns.py
+с этой ветки, предварительно сохранив резервную копию, затем предложит миграцию,
+инспекцию, продолжение DG05, обучение генератора или генерацию. Он не удаляет
+старые SQLite/checkpoint и не запускает обучение 200M без отдельного выбора.
 
 ~~~powershell
 $Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
