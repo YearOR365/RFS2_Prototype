@@ -824,6 +824,19 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
     graph_executor = family_graph.nodes.get("hel.elastic-fractal.executor")
     if graph_executor is None or graph_executor.node_type != "model_executor":
         raise ValueError("RFS2 FamilyGraph has no HEL model executor node")
+    expected_active_from_catalog = [
+        str(entry["branch_id"]) for entry in catalog if entry.get("status") == "active"
+    ]
+    executor_config = graph_executor.spec.get("config", {})
+    if int(executor_config.get("active_branch_count", -1)) != len(expected_active_from_catalog):
+        raise ValueError("RFS2 FamilyGraph executor active branch count mismatch")
+    state_metadata = metadata.get("training_state", {})
+    if not isinstance(state_metadata, dict):
+        raise ValueError("RFS2 revision has invalid training state metadata")
+    if family_graph.metadata.get("dataset_metadata_sha256") != state_metadata.get(
+        "dataset_metadata_sha256"
+    ):
+        raise ValueError("RFS2 FamilyGraph dataset provenance differs from training state")
     graph_edges = {
         (edge.edge_type, edge.source, edge.target)
         for edge in family_graph.edges
@@ -845,9 +858,17 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
                 expert_node.node_type != "expert"
                 or expert_node.spec.get("status") != expected_state
                 or expert_node.spec.get("artifact_sha256") != entry.get("sha256")
+                or expert_node.spec.get("config", {}).get("width") != int(entry.get("width", -1))
+                or expert_node.spec.get("config", {}).get("rank") != int(entry.get("rank", -1))
+                or expert_node.spec.get("config", {}).get("parameter_count")
+                    != int(entry.get("parameter_count", -1))
                 or artifact_node.node_type != "artifact_ref"
                 or artifact_node.spec.get("uri") != entry.get("artifact")
                 or artifact_node.spec.get("sha256") != entry.get("sha256")
+                or artifact_node.spec.get("metadata", {}).get("width") != int(entry.get("width", -1))
+                or artifact_node.spec.get("metadata", {}).get("rank") != int(entry.get("rank", -1))
+                or artifact_node.spec.get("metadata", {}).get("parameter_count")
+                    != int(entry.get("parameter_count", -1))
                 or ("READS", f"expert.{branch_id}", f"artifact.{branch_id}")
                     not in graph_edges
             ):
