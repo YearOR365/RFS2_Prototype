@@ -246,11 +246,10 @@ def _iter_text_offsets(
         running += len(_text_bytes(row.get(field)))
         offsets.append(running)
         if len(offsets) >= block_rows:
+            # RFS2Writer concatenates blocks into one tensor stream. Do not
+            # repeat the shared boundary: the previous block already emitted it.
             yield _pack_numeric(offsets, "U64")
-            # Repeat the cumulative boundary so concatenated offset blocks
-            # still contain exactly row_count + 1 entries.
             offsets.clear()
-            offsets.append(running)
     if offsets:
         yield _pack_numeric(offsets, "U64")
 
