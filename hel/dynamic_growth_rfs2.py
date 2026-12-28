@@ -1570,11 +1570,47 @@ class HELDynamicGraphState:
             ).add(str(occurrence["source_id"]))
         self.pair_support = {}
         self.pair_sources = {}
-        for left, right, source, byte_start in self.pair_observations:
+        self.pair_base_source_counts = {}
+        self.unpromoted_pairs = set()
+        for left, right, source, byte_start in sorted(self.pair_observations):
             pair = (left, right)
-            self.pair_support[pair] = self.pair_support.get(pair, 0) + 1
-            self.pair_sources.setdefault(pair, set()).add(source)
-        self.unpromoted_pairs = set(self.pair_support) - set(self.composites)
+            if pair not in self.pair_support:
+                base_candidate = (
+                    None if self.legacy_view is None
+                    else self.legacy_view.pair_candidate(left, right)
+                )
+                candidate_id = (
+                    -1 if base_candidate is None
+                    else int(base_candidate["candidate_id"])
+                )
+                self.pair_support[pair] = (
+                    0 if base_candidate is None
+                    else int(base_candidate["support_count"])
+                )
+                self.pair_base_source_counts[pair] = (
+                    0 if candidate_id < 0
+                    else self.legacy_view.pair_source_count(candidate_id)
+                )
+                if (
+                    pair not in self.composites
+                    and (
+                        self.legacy_view is None
+                        or self.legacy_view.composite(left, right) is None
+                    )
+                ):
+                    self.unpromoted_pairs.add(pair)
+            candidate = (
+                None if self.legacy_view is None
+                else self.legacy_view.pair_candidate(left, right)
+            )
+            candidate_id = -1 if candidate is None else int(candidate["candidate_id"])
+            base_has_source = (
+                candidate_id >= 0
+                and self.legacy_view.pair_has_source(candidate_id, source)
+            )
+            if not base_has_source:
+                self.pair_sources.setdefault(pair, set()).add(source)
+        
 
     def load_snapshot_tables(self, tables: Mapping[str, list[dict[str, Any]]]) -> None:
         self._reset_state()
@@ -1692,6 +1728,10 @@ class HELDynamicGraphState:
                 str(row["edge_type"]), str(row["role"]), int(row["ordinal"]),
             )
             edge = self.edges.get(key)
+            if edge is None and self.legacy_view is not None:
+                base_edge = self.legacy_view.edge(*key)
+                if base_edge is not None:
+                    edge = dict(base_edge)
             if edge is None:
                 edge = {
                     "source_domain_id": key[0],
@@ -1702,7 +1742,7 @@ class HELDynamicGraphState:
                     "count": 0.0,
                     "weight": 0.0,
                 }
-                self.edges[key] = edge
+            self.edges[key] = edge
             edge["count"] = float(edge["count"]) + float(row["count_delta"])
             edge["weight"] = float(edge["weight"]) + float(row["weight_delta"])
             self.edges_by_source.setdefault(key[0], set()).add(key)
@@ -1718,12 +1758,7 @@ class HELDynamicGraphState:
                 int(row["left_domain_id"]), int(row["right_domain_id"]),
                 str(row["source_id"]), int(row["byte_start"]),
             )
-            if key not in self.pair_observations:
-                self.pair_observations[key] = int(row["epoch"])
-                pair_key = (key[0], key[1])
-                self.unpromoted_pairs.add(pair_key)
-                self.pair_support[pair_key] = self.pair_support.get(pair_key, 0) + 1
-                self.pair_sources.setdefault(pair_key, set()).add(key[2])
+            self.pair_observations.setdefault(key, int(row["epoch"]))
 
         for row in tables.get("senses", []):
             sense_id = int(row["sense_id"])
@@ -1753,6 +1788,11 @@ class HELDynamicGraphState:
         for row in tables.get("domain_support_deltas", []):
             domain_id = int(row["domain_id"])
             domain = self.domains.get(domain_id)
+            if domain is None and self.legacy_view is not None:
+                base_domain = self.legacy_view.domain(domain_id)
+                if base_domain is not None:
+                    domain = dict(base_domain)
+                    self.domains[domain_id] = domain
             if domain is None:
                 raise ValueError(f"Support delta references missing domain {domain_id}")
             domain["support_count"] = int(domain["support_count"]) + int(row["increment"])
