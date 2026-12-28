@@ -396,13 +396,16 @@ class WindowsResourceJob:
             ):
                 raise OSError(ctypes.get_last_error(), "Set CPU job limit failed")
 
-            memory_info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
-            memory_info.BasicLimitInformation.LimitFlags = 0x200  # JOB_MEMORY
-            memory_info.JobMemoryLimit = int(max(64 * MiB, memory_budget_bytes))
-            if not kernel32.SetInformationJobObject(
-                handle, 9, ctypes.byref(memory_info), ctypes.sizeof(memory_info)
-            ):
-                raise OSError(ctypes.get_last_error(), "Set memory job limit failed")
+            memory_cap_applied = False
+            if int(memory_budget_bytes) >= 64 * MiB:
+                memory_info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+                memory_info.BasicLimitInformation.LimitFlags = 0x200  # JOB_MEMORY
+                memory_info.JobMemoryLimit = int(memory_budget_bytes)
+                if not kernel32.SetInformationJobObject(
+                    handle, 9, ctypes.byref(memory_info), ctypes.sizeof(memory_info)
+                ):
+                    raise OSError(ctypes.get_last_error(), "Set memory job limit failed")
+                memory_cap_applied = True
 
             if not kernel32.AssignProcessToJobObject(handle, kernel32.GetCurrentProcess()):
                 raise OSError(
@@ -411,8 +414,14 @@ class WindowsResourceJob:
                 )
 
             self._handle = int(handle)
-            self.memory_limit_bytes = int(memory_info.JobMemoryLimit)
-            self.status = "windows_job_cpu_and_memory_hard_caps"
+            self.memory_limit_bytes = (
+                int(memory_info.JobMemoryLimit) if memory_cap_applied else 0
+            )
+            self.status = (
+                "windows_job_cpu_and_memory_hard_caps"
+                if memory_cap_applied
+                else "windows_job_cpu_hard_cap_memory_not_set_before_worker_admission"
+            )
         except Exception as exc:
             self.status = f"soft_admission_only ({type(exc).__name__}: {exc})"
             try:
@@ -448,9 +457,13 @@ class WindowsResourceJob:
             self.status = f"cpu_limit_update_failed ({type(exc).__name__}: {exc})"
 
         try:
+            if int(memory_budget_bytes) < 64 * MiB:
+                raise MemoryError(
+                    "Refusing to set a Windows job memory limit above the current 75% budget."
+                )
             memory_info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
             memory_info.BasicLimitInformation.LimitFlags = 0x200  # JOB_MEMORY
-            memory_info.JobMemoryLimit = int(max(64 * MiB, memory_budget_bytes))
+            memory_info.JobMemoryLimit = int(memory_budget_bytes)
             if not kernel32.SetInformationJobObject(
                 ctypes.c_void_p(self._handle), 9,
                 ctypes.byref(memory_info), ctypes.sizeof(memory_info)
