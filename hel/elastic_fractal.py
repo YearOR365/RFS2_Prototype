@@ -37,6 +37,41 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def available_host_memory_bytes() -> int | None:
+    try:
+        import psutil
+        return int(psutil.virtual_memory().available)
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            status = MEMORYSTATUSEX()
+            status.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return int(status.ullAvailPhys)
+        except Exception:
+            pass
+    try:
+        return int(os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"))
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
 def expert_parameter_count(width: int, rank: int) -> int:
     if width < 32 or rank < 8 or rank > width:
         raise ValueError("Invalid fractal expert width/rank")
@@ -301,6 +336,8 @@ def save_expert_archive(path: Path, expert: FractalExpert, branch_id: str,
                         momentum_state: Mapping[str, torch.Tensor] | None = None,
                         momentum_config: Mapping[str, float] | None = None) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() or path.is_symlink():
+        raise FileExistsError(f"Refusing to overwrite immutable RFS2 expert archive: {path}")
     metadata = {
         "model_format": EXPERT_FORMAT,
         "model_version": MODEL_VERSION,
@@ -524,6 +561,8 @@ def save_model_revision(output_dir: Path, branch_catalog: list[dict[str, Any]],
     }
 
     revision_path = output_dir / f"model-revision-{revision_number:08d}.rfs2"
+    if revision_path.exists() or revision_path.is_symlink():
+        raise FileExistsError(f"Refusing to overwrite immutable RFS2 model revision: {revision_path}")
     with RFS2Writer(revision_path, model_metadata=metadata,
                     max_chunk_bytes=64 * 1024, deflate_level=6) as writer:
         _write_json_tensor(writer, "architecture", architecture)
@@ -559,7 +598,8 @@ def choose_expert_device(preferred: torch.device, width: int, rank: int,
 
 def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
                       device: torch.device | str = "cpu",
-                      include_candidate: bool = False
+                      include_candidate: bool = False,
+                      max_host_memory_bytes: int | None = None
                       ) -> tuple[HELDynamicFractalModel, dict[str, Any], dict[str, torch.Tensor]]:
     checkpoint = Path(checkpoint_path).expanduser().resolve(strict=True)
     with RFS2Reader(checkpoint) as pointer:
@@ -600,6 +640,32 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
     if not isinstance(catalog, list):
         raise ValueError("Architecture manifest has no branch catalog")
     target_device = torch.device(device)
+    if max_host_memory_bytes is not None and max_host_memory_bytes <= 0:
+        raise ValueError("max_host_memory_bytes must be positive when supplied")
+    required_host_bytes = sum(
+        expert_parameter_count(int(entry.get("width", 0)), int(entry.get("rank", 0))) * 4
+        for entry in catalog
+        if entry.get("status") == "active"
+        or (include_candidate and entry.get("status") == "candidate")
+    )
+    available_host_bytes = available_host_memory_bytes()
+    host_budget = (
+        int(max_host_memory_bytes)
+        if max_host_memory_bytes is not None
+        else (
+            int(available_host_bytes * 0.65)
+            if available_host_bytes is not None
+            else None
+        )
+    )
+    if host_budget is not None and required_host_bytes > host_budget:
+        raise MemoryError(
+            "HEL Elastic Fractal needs an estimated "
+            f"{required_host_bytes:,} bytes for resident F32 expert weights; "
+            f"the current host-memory execution budget is {host_budget:,} bytes. "
+            "Free RAM or run on a machine with more memory; the model has no "
+            "global parameter ceiling and no data will be deleted."
+        )
     model = HELDynamicFractalModel()
     restored_momentum: dict[str, torch.Tensor] = {}
     seen: set[str] = set()
