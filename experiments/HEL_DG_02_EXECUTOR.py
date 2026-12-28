@@ -10,7 +10,7 @@ from typing import Any, Iterable, Sequence
 from experiments.HEL_DG_01_MODEL import HELDynamicGraph
 
 
-EVENT_TABLE = "dg02_relation_events"
+EVENT_TABLE = "dg02_relation_events_v2"
 MAX_WORKERS = 8
 DEFERRED_GROWTH_LIMIT = 1 << 60
 
@@ -19,6 +19,7 @@ def _ensure_event_table(connection: sqlite3.Connection) -> None:
     connection.execute(
         f"""
         CREATE TABLE IF NOT EXISTS {EVENT_TABLE} (
+            shard_id INTEGER NOT NULL,
             domain_id INTEGER NOT NULL,
             role TEXT NOT NULL,
             feature_domain_id INTEGER NOT NULL,
@@ -26,7 +27,7 @@ def _ensure_event_table(connection: sqlite3.Connection) -> None:
             negative_mass REAL NOT NULL DEFAULT 0,
             positive_count INTEGER NOT NULL DEFAULT 0,
             negative_count INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY(domain_id, role, feature_domain_id)
+            PRIMARY KEY(shard_id, domain_id, role, feature_domain_id)
         )
         """
     )
@@ -35,7 +36,16 @@ def _ensure_event_table(connection: sqlite3.Connection) -> None:
 class HELDG02WorkerGraph(HELDynamicGraph):
     """Private epoch-frozen graph for one document shard."""
 
-    def __init__(self, database_path: str | os.PathLike[str], **kwargs: Any) -> None:
+    def __init__(
+        self,
+        database_path: str | os.PathLike[str],
+        *,
+        worker_index: int = 0,
+        **kwargs: Any,
+    ) -> None:
+        if worker_index < 0:
+            raise ValueError("worker_index must be non-negative")
+        self.worker_index = int(worker_index)
         kwargs["sense_min_occurrences"] = max(
             int(kwargs.get("sense_min_occurrences", 4)), DEFERRED_GROWTH_LIMIT
         )
@@ -60,16 +70,17 @@ class HELDG02WorkerGraph(HELDynamicGraph):
         self.connection.execute(
             f"""
             INSERT INTO {EVENT_TABLE}(
-                domain_id,role,feature_domain_id,
+                shard_id,domain_id,role,feature_domain_id,
                 positive_mass,negative_mass,positive_count,negative_count
-            ) VALUES(?,?,?,?,?,?,?)
-            ON CONFLICT(domain_id,role,feature_domain_id) DO UPDATE SET
+            ) VALUES(?,?,?,?,?,?,?,?)
+            ON CONFLICT(shard_id,domain_id,role,feature_domain_id) DO UPDATE SET
                 positive_mass=positive_mass+excluded.positive_mass,
                 negative_mass=negative_mass+excluded.negative_mass,
                 positive_count=positive_count+excluded.positive_count,
                 negative_count=negative_count+excluded.negative_count
             """,
             (
+                self.worker_index,
                 int(domain_id),
                 str(role),
                 int(feature_id),
@@ -254,7 +265,7 @@ def process_worker_shard(
         f"worker_start id={worker_index} pid={os.getpid()} input={input_file.name}",
         flush=True,
     )
-    with HELDG02WorkerGraph(database_file, **model_args) as model:
+    with HELDG02WorkerGraph(database_file, worker_index=worker_index, **model_args) as model:
         with input_file.open("r", encoding="utf-8") as stream:
             for line_number, line in enumerate(stream, start=1):
                 if not line.strip():
@@ -366,6 +377,7 @@ def _merge_one_worker(
     epoch: int,
     base_domain_ids: set[int],
     base_support_counts: dict[int, int],
+    shard_id: int,
 ) -> None:
     worker = sqlite3.connect(str(worker_database))
     worker.row_factory = sqlite3.Row
@@ -658,17 +670,17 @@ def _merge_one_worker(
             model.connection.execute(
                 f"""
                 INSERT INTO {EVENT_TABLE}(
-                    domain_id,role,feature_domain_id,
+                    shard_id,domain_id,role,feature_domain_id,
                     positive_mass,negative_mass,positive_count,negative_count
-                ) VALUES(?,?,?,?,?,?,?)
-                ON CONFLICT(domain_id,role,feature_domain_id) DO UPDATE SET
+                ) VALUES(?,?,?,?,?,?,?,?)
+                ON CONFLICT(shard_id,domain_id,role,feature_domain_id) DO UPDATE SET
                     positive_mass=positive_mass+excluded.positive_mass,
                     negative_mass=negative_mass+excluded.negative_mass,
                     positive_count=positive_count+excluded.positive_count,
                     negative_count=negative_count+excluded.negative_count
                 """,
                 (
-                    domain_id, str(row["role"]), feature_id,
+                    shard_id, domain_id, str(row["role"]), feature_id,
                     float(row["positive_mass"]), float(row["negative_mass"]),
                     int(row["positive_count"]), int(row["negative_count"]),
                 ),
@@ -683,31 +695,33 @@ def merge_worker_shards(
     *,
     epoch: int,
 ) -> None:
-    """Reduce all shards in one transaction into the canonical HEL graph."""
+    """Merge all shards into the canonical HEL graph; caller owns transaction."""
     base_domain_ids, base_support_counts = read_base_domain_snapshot(
         model.database_path
     )
     _ensure_event_table(model.connection)
-    for path in worker_databases:
+    for shard_id, path in enumerate(worker_databases):
         _merge_one_worker(
             model,
             Path(path),
             epoch=epoch,
             base_domain_ids=base_domain_ids,
             base_support_counts=base_support_counts,
+            shard_id=shard_id,
         )
 
 
 def apply_relation_events(model: HELDynamicGraph) -> int:
-    """Apply one deterministic sparse batch update per typed relation."""
+    """Apply deterministic sparse mini-batch updates in stable shard order."""
     _ensure_event_table(model.connection)
     rows = model.connection.execute(
-        f"SELECT domain_id,role,feature_domain_id,positive_mass,negative_mass,"
+        f"SELECT shard_id,domain_id,role,feature_domain_id,positive_mass,negative_mass,"
         f"positive_count,negative_count FROM {EVENT_TABLE} "
-        "ORDER BY domain_id,role,feature_domain_id"
+        "ORDER BY shard_id,domain_id,role,feature_domain_id"
     ).fetchall()
     updated = 0
     for row in rows:
+        shard_id = int(row["shard_id"])
         domain_id = int(row["domain_id"])
         role = str(row["role"])
         feature_id = int(row["feature_domain_id"])
