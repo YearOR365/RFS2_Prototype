@@ -870,9 +870,9 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
             placement = choose_expert_device(
                 target_device, width, rank, training_candidate=True
             )
-            # Reserve room for gradients, optimizer velocity and activations
-            # when a candidate has to train on host RAM rather than the GPU.
-            multiplier = 24 if placement.type == "cpu" else 0
+            # Reserve ample host RAM for gradients, momentum and recursive
+            # teacher-forcing activations when the candidate falls back to CPU.
+            multiplier = 128 if placement.type == "cpu" else 0
         elif include_candidate:
             placement = torch.device("cpu")
             multiplier = 1
