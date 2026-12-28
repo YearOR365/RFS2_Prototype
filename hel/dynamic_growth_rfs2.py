@@ -87,10 +87,12 @@ class Unit:
 class HELDynamicGraphState:
     """Variable-size semantic/context graph with sparse relation learning.
 
-    The state is materialized in one coordinator process only. Its durable
-    representation is a sequence of typed RFS2 delta segments, periodically
-    compacted to a typed RFS2 snapshot. No fixed graph width, layer count,
-    vocabulary or global context window is introduced.
+    The active batch is materialized in one coordinator process only. Its
+    durable representation is a sequence of typed immutable RFS2 delta
+    segments. Lazy lineages are never compacted by loading the whole graph
+    into coordinator RAM; compaction requires a separate streaming RFS2
+    snapshot writer. No fixed graph width, layer count, vocabulary or global
+    context window is introduced.
     """
 
     def __init__(
@@ -2315,8 +2317,9 @@ class HELDynamicGraphState:
     ) -> dict[str, Any]:
         if self.legacy_view is not None:
             raise RuntimeError(
-                "Cannot compact a lazy legacy base into coordinator RAM. "
-                "Keep immutable RFS2 parent segments or use a streaming compactor."
+                "Cannot compact a lazy RFS2 lineage in coordinator RAM. "
+                "Keep immutable RFS2 parent segments; a streaming snapshot "
+                "compactor is not yet implemented."
             )
         tables = self.snapshot_tables()
         parent = self.revision
