@@ -42,6 +42,9 @@ if (-not (Test-Path $DatabasePath -PathType Leaf)) {
 
 Set-Location $Repo
 
+$TemperatureText = $Temperature.ToString([Globalization.CultureInfo]::InvariantCulture)
+$ContextStrengthText = $ContextStrength.ToString([Globalization.CultureInfo]::InvariantCulture)
+
 $Arguments = @(
     "-u",
     "-m",
@@ -51,8 +54,8 @@ $Arguments = @(
     "--prompt", $Prompt,
     "--max-tokens", [string]$MaxTokens,
     "--top-k", [string]$TopK,
-    "--temperature", [string]$Temperature,
-    "--context-strength", [string]$ContextStrength,
+    "--temperature", $TemperatureText,
+    "--context-strength", $ContextStrengthText,
     "--seed", [string]$Seed
 )
 
