@@ -449,7 +449,12 @@ class RFS2AgentCatalog:
             "evidence_sha256": evidence_sha,
         }
         event_digest = hashlib.sha256(_canonical(event_seed).encode("utf-8")).hexdigest()
-        revision = f"f2.{action}.{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}.{event_digest[:12]}"
+        action_token = re.sub(r"[^A-Za-z0-9.-]+", "-", action).strip("-")
+        revision = (
+            f"f2.{action_token}."
+            f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}."
+            f"{event_digest[:12]}"
+        )
         event_row = {
             "event_id": revision,
             "agent_id": agent.agent_id,
