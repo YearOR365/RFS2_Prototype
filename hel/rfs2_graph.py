@@ -556,63 +556,26 @@ class RFS2GraphRepository:
         max_legacy_materialized_bytes: int = 2 * 1024 * 1024 * 1024,
         legacy_cache_bytes: int = 32 * 1024 * 1024,
     ) -> Any:
+        """Open a bounded lazy view over the selected HEL RFS2 revision lineage.
+
+        max_legacy_materialized_bytes is retained for API compatibility;
+        the current reader no longer materializes the legacy graph.
+        """
         from hel.dynamic_growth_rfs2 import HELDynamicGraphState
+        from hel.legacy_view import RFS2GraphView
 
         target = self.store.latest_revision() if revision is None else revision
-        chain = self.store.revision_chain(target)
         state = HELDynamicGraphState()
-        for item_revision in chain:
-            graph = self.store.load_family_graph(item_revision)
-            metadata = graph.metadata
-            if metadata.get("hel_graph_format") != HEL_GRAPH_FORMAT:
-                raise ValueError(f"Revision is not a HEL graph: {item_revision}")
-            if metadata.get("hel_graph_schema_version") != HEL_GRAPH_SCHEMA_VERSION:
-                raise ValueError(f"Unsupported HEL graph schema: {item_revision}")
-            revision_type = metadata.get("hel_graph_revision_type")
-            if revision_type == "legacy_import":
-                from hel.legacy_view import RFS2LegacyGraphView
-
-                # Open a bounded, chunk-cached RFS2 view. Do not turn the
-                # multi-GiB legacy graph into millions of Python dictionaries.
-                state.attach_legacy_view(
-                    RFS2LegacyGraphView(
-                        self, item_revision, cache_bytes=legacy_cache_bytes
-                    )
-                )
-                legacy_progress = metadata.get("legacy_training_progress", {})
-                if isinstance(legacy_progress, dict) and legacy_progress:
-                    state.progress = dict(legacy_progress)
-                legacy_checkpoint = metadata.get("legacy_checkpoint", {})
-                if isinstance(legacy_checkpoint, dict):
-                    legacy_config = legacy_checkpoint.get("training_config", {})
-                    if isinstance(legacy_config, dict):
-                        training_config = legacy_config.get("training", legacy_config)
-                        if isinstance(training_config, dict):
-                            for key in state.config:
-                                if key in training_config:
-                                    state.config[key] = training_config[key]
-            elif revision_type in {"snapshot", "delta"}:
-                tables_meta = metadata.get("hel_graph_tables", {})
-                tables = self.read_delta_tables(
-                    item_revision,
-                    tables_meta,
-                    logical_revision=target,
-                )
-                if revision_type == "snapshot":
-                    state.load_snapshot_tables(tables)
-                else:
-                    state.apply_delta_tables(tables)
-                progress = metadata.get("hel_graph_progress", {})
-                if isinstance(progress, dict):
-                    state.progress.update(progress)
-                config = metadata.get("hel_graph_config", {})
-                if isinstance(config, dict):
-                    state.config.update(config)
-            else:
-                raise ValueError(
-                    f"Unknown HEL graph revision type {revision_type!r} in {item_revision}"
-                )
-            state.revision = item_revision
+        view = RFS2GraphView(
+            self,
+            target,
+            cache_bytes=legacy_cache_bytes,
+        )
+        state.attach_legacy_view(view)
+        state.config.update(view.config)
+        state.progress = dict(view.progress)
+        state.active_epoch = int(view.active_epoch)
+        state.revision = target
         return state
 
 
