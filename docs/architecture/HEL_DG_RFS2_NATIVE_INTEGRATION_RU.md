@@ -166,9 +166,11 @@ foreach ($Relative in $Files) {
 
     if (Test-Path -LiteralPath $Destination) {
         $Backup = "$Destination.pre-rfs2-native.bak"
-        if (-not (Test-Path -LiteralPath $Backup)) {
-            Copy-Item -LiteralPath $Destination -Destination $Backup
+        if (Test-Path -LiteralPath $Backup) {
+            $Stamp = Get-Date -Format "yyyyMMddTHHmmssfff"
+            $Backup = "$Destination.pre-rfs2-native.$Stamp.bak"
         }
+        Copy-Item -LiteralPath $Destination -Destination $Backup
     }
 
     Invoke-WebRequest -Uri "$Raw/$Relative" -OutFile $Destination
