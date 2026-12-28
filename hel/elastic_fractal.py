@@ -459,6 +459,32 @@ def _add_f16_tensor(writer: RFS2Writer, name: str, tensor: torch.Tensor,
     )
 
 
+def _add_f32_tensor(writer: RFS2Writer, name: str, tensor: torch.Tensor,
+                    purpose: str) -> None:
+    source = tensor.detach().reshape(-1)
+    elements_per_block = max(1, (1024 * 1024) // 4)
+
+    def raw_blocks():
+        for start in range(0, source.numel(), elements_per_block):
+            cpu_block = source[start:start + elements_per_block].to(
+                device="cpu", dtype=torch.float32
+            ).contiguous()
+            if not bool(torch.isfinite(cpu_block).all()):
+                raise FloatingPointError(
+                    f"F32 storage contains non-finite values in tensor {name}"
+                )
+            yield memoryview(cpu_block.numpy()).cast("B")
+
+    writer.add_tensor_stream(
+        name,
+        raw_blocks(),
+        dtype="F32",
+        shape=list(tensor.shape),
+        codec="deflate",
+        metadata={"purpose": purpose},
+    )
+
+
 def save_expert_archive(path: Path, expert: FractalExpert, branch_id: str,
                         status: str, global_step: int,
                         momentum_state: Mapping[str, torch.Tensor] | None = None,
@@ -466,6 +492,13 @@ def save_expert_archive(path: Path, expert: FractalExpert, branch_id: str,
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists() or path.is_symlink():
         raise FileExistsError(f"Refusing to overwrite immutable RFS2 expert archive: {path}")
+    if status not in {"candidate", "active"}:
+        raise ValueError(f"Unsupported expert archive status: {status!r}")
+
+    # Keep an in-progress candidate and its optimizer state lossless so a
+    # checkpoint/resume boundary cannot quantize away small gradient updates.
+    # Once independently accepted, the immutable published expert is compact F16.
+    storage_dtype = "F32" if status == "candidate" else "F16"
     metadata = {
         "model_format": EXPERT_FORMAT,
         "model_version": MODEL_VERSION,
@@ -474,8 +507,9 @@ def save_expert_archive(path: Path, expert: FractalExpert, branch_id: str,
         "width": expert.width,
         "rank": expert.rank,
         "parameter_count": sum(p.numel() for p in expert.parameters()),
-        "storage_dtype": "F16",
+        "storage_dtype": storage_dtype,
         "compute_dtype": "F32",
+        "optimizer_state_dtype": "F32" if momentum_state is not None else None,
         "global_step": int(global_step),
         "optimizer": "HEL-FractalMomentum",
         "optimizer_config": dict(momentum_config or {}),
@@ -484,11 +518,14 @@ def save_expert_archive(path: Path, expert: FractalExpert, branch_id: str,
     with RFS2Writer(path, model_metadata=metadata,
                     max_chunk_bytes=1024 * 1024, deflate_level=6) as writer:
         for name, tensor in expert.state_dict().items():
-            _add_f16_tensor(writer, f"param.{name}", tensor, "fractal_expert_weight")
+            if storage_dtype == "F32":
+                _add_f32_tensor(writer, f"param.{name}", tensor, "fractal_expert_weight")
+            else:
+                _add_f16_tensor(writer, f"param.{name}", tensor, "fractal_expert_weight")
         if momentum_state:
             for name, tensor in momentum_state.items():
-                _add_f16_tensor(writer, f"optimizer.momentum.{name}", tensor,
-                                "resume_optimizer_momentum")
+                _add_f32_tensor(writer, f"optimizer.momentum.{name}", tensor,
+                                "lossless_resume_optimizer_momentum")
         writer.finalize()
     with RFS2Reader(path) as reader:
         report = reader.verify_all()
@@ -497,13 +534,24 @@ def save_expert_archive(path: Path, expert: FractalExpert, branch_id: str,
             raise ValueError("Expert archive failed RFS2 integrity verification")
         if int(saved.get("parameter_count", -1)) != sum(p.numel() for p in expert.parameters()):
             raise ValueError("Expert archive parameter count mismatch")
+        if saved.get("storage_dtype") != storage_dtype:
+            raise ValueError("Expert archive storage dtype differs from the requested precision")
     return sha256_file(path)
 
 
-def _copy_f16_tensor(reader: RFS2Reader, name: str, target: torch.Tensor) -> None:
+def _copy_rfs2_float_tensor(reader: RFS2Reader, name: str, target: torch.Tensor) -> None:
     descriptor = reader.tensors.get(name)
-    if descriptor is None or descriptor.get("dtype") != "F16":
-        raise ValueError(f"Missing F16 tensor {name}")
+    if descriptor is None:
+        raise ValueError(f"Missing RFS2 tensor {name}")
+    dtype_name = descriptor.get("dtype")
+    if dtype_name == "F16":
+        source_dtype = torch.float16
+        item_size = 2
+    elif dtype_name == "F32":
+        source_dtype = torch.float32
+        item_size = 4
+    else:
+        raise ValueError(f"Unsupported floating-point tensor dtype for {name}: {dtype_name!r}")
     if tuple(descriptor.get("shape", [])) != tuple(target.shape):
         raise ValueError(f"Tensor shape mismatch for {name}")
     digest = hashlib.sha256()
@@ -512,9 +560,9 @@ def _copy_f16_tensor(reader: RFS2Reader, name: str, target: torch.Tensor) -> Non
 
     for raw in reader.iter_tensor_chunks(name):
         digest.update(raw)
-        if len(raw) % 2:
-            raise ValueError(f"F16 tensor chunk is not element-aligned: {name}")
-        block = torch.frombuffer(bytearray(raw), dtype=torch.float16)
+        if len(raw) % item_size:
+            raise ValueError(f"Floating-point tensor chunk is not element-aligned: {name}")
+        block = torch.frombuffer(bytearray(raw), dtype=source_dtype)
         block = block.to(device=target.device, dtype=torch.float32, non_blocking=True)
         end = elements_written + block.numel()
         if end > flat_target.numel():
@@ -536,22 +584,33 @@ def load_expert_archive(path: Path, branch_id: str, device: torch.device,
         metadata = reader.manifest.get("model", {})
         if metadata.get("model_format") != EXPERT_FORMAT or metadata.get("branch_id") != branch_id:
             raise ValueError(f"Invalid RFS2 expert identity: {path}")
+        storage_dtype = metadata.get("storage_dtype", "F16")
+        if storage_dtype not in {"F16", "F32"}:
+            raise ValueError(f"Unsupported expert storage dtype: {storage_dtype!r}")
         width, rank = int(metadata.get("width", 0)), int(metadata.get("rank", 0))
         expert = FractalExpert(width, rank).to(device)
         with torch.no_grad():
             for name, current in expert.state_dict().items():
-                _copy_f16_tensor(reader, f"param.{name}", current)
+                descriptor = reader.tensors.get(f"param.{name}")
+                if descriptor is None or descriptor.get("dtype") != storage_dtype:
+                    raise ValueError(f"Expert parameter dtype mismatch: param.{name}")
+                _copy_rfs2_float_tensor(reader, f"param.{name}", current)
         momentum: dict[str, torch.Tensor] = {}
         if restore_momentum and metadata.get("optimizer_state_included"):
+            momentum_dtype = metadata.get("optimizer_state_dtype", storage_dtype)
             for name, parameter in expert.named_parameters():
                 key = f"optimizer.momentum.{name}"
                 if key in reader.tensors:
+                    if reader.tensors[key].get("dtype") != momentum_dtype:
+                        raise ValueError(f"Optimizer momentum dtype mismatch: {key}")
                     velocity = torch.empty_like(parameter, memory_format=torch.contiguous_format)
-                    _copy_f16_tensor(reader, key, velocity)
+                    _copy_rfs2_float_tensor(reader, key, velocity)
                     momentum[name] = velocity
         if int(metadata.get("parameter_count", -1)) != expert_parameter_count(width, rank):
             raise ValueError("Expert RFS2 parameter count mismatch")
         return expert, momentum
+
+
 
 
 DEFAULT_HISTORY_KEEP_REVISIONS = 8
@@ -1019,8 +1078,7 @@ def save_model_revision(output_dir: Path, branch_catalog: list[dict[str, Any]],
     _write_pointer(output_dir / "latest.rfs2", revision_path.name, revision_sha, revision_id)
     if update_best:
         _write_pointer(output_dir / "best.rfs2", revision_path.name, revision_sha, revision_id)
-    compact_rfs2_history(output_dir)
-    return catalog, revision_id, revision_sha
+    # History pruning is deliberately opt-in. The default training path never\n    # deletes previous immutable revisions or branch archives.\n    return catalog, revision_id, revision_sha
 
 
 def choose_expert_device(preferred: torch.device, width: int, rank: int,
