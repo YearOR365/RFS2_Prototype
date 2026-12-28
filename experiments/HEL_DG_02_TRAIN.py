@@ -137,7 +137,7 @@ def run_parallel_epoch(
         # and evidence-gated growth all commit, or none of them do.
         with model.connection:
             merge_worker_shards(model, database_paths, epoch=epoch)
-            updated_parameters = apply_relation_events(model)
+            relation_batch_updates = apply_relation_events(model)
             new_senses = promote_sense_candidates(model, epoch=epoch)
             new_composites = model.promote_composites(epoch=epoch, commit=False)
             model.set_meta("active_epoch", epoch)
@@ -148,12 +148,12 @@ def run_parallel_epoch(
         succeeded = True
         print(
             f"parallel_reduction_complete documents={totals['documents']} "
-            f"relation_parameters_updated={updated_parameters} "
+            f"relation_batch_updates={relation_batch_updates} "
             f"new_sense_domains={new_senses} "
             f"new_composite_domains={new_composites}",
             flush=True,
         )
-        return totals, updated_parameters, new_senses, new_composites, worker_count
+        return totals, relation_batch_updates, new_senses, new_composites, worker_count
     finally:
         if succeeded:
             shutil.rmtree(work_dir, ignore_errors=True)
@@ -284,7 +284,7 @@ def main() -> None:
     with HELDynamicGraph(database_path, **model_args) as model:
         for epoch in range(start_epoch, epochs + 1):
             epoch_started = time.time()
-            totals, updated_parameters, new_senses, new_composites, actual_workers = run_parallel_epoch(
+            totals, relation_batch_updates, new_senses, new_composites, actual_workers = run_parallel_epoch(
                 model,
                 data_dir=data_dir,
                 manifest=manifest,
@@ -315,7 +315,7 @@ def main() -> None:
                 f"composite_units_used={totals['composite_units']} "
                 f"new_sense_domains={new_senses} "
                 f"new_composite_domains={new_composites} "
-                f"batch_relation_parameters_updated={updated_parameters} "
+                f"batch_relation_batch_updates={relation_batch_updates} "
                 f"domains={stats['domains']} "
                 f"trainable_relation_parameters={stats['relation_parameters']} "
                 f"elapsed={elapsed:.1f}s",
