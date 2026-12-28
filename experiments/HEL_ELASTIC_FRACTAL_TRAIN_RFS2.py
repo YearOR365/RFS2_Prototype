@@ -365,6 +365,7 @@ def train_candidate(model: HELDynamicFractalModel,
                     sizes: dict[str, list[int]],
                     device: torch.device,
                     batch_size: int,
+                    prediction_steps: int,
                     steps: int,
                     start_step: int,
                     global_step: int,
@@ -399,19 +400,65 @@ def train_candidate(model: HELDynamicFractalModel,
     for local_step in range(start_step, steps):
         language = language_names[global_step % len(language_names)]
         context_length = random.choice(sizes[language])
-        context, target = sample_batch(
-            streams[language], batch_size, context_length, candidate_device
+        context, targets = sample_sequence_batch(
+            streams[language], batch_size, context_length,
+            prediction_steps, candidate_device,
         )
         candidate.zero_grad(set_to_none=True)
-        logits = model(context, candidate_only=True)
-        loss = F.cross_entropy(logits.float(), target)
+
+        stream_states: list[FractalExpertBatchStreamState] = []
+        for expert_index, expert in enumerate(model.experts):
+            expert_device = next(expert.parameters()).device
+            local_context = (
+                context if expert_device == candidate_device
+                else context.to(device=expert_device, non_blocking=True)
+            )
+            if expert_index < model.active_count:
+                with torch.no_grad():
+                    state = FractalExpertBatchStreamState(expert, local_context)
+            else:
+                state = FractalExpertBatchStreamState(expert, local_context)
+            stream_states.append(state)
+
+        token_losses: list[torch.Tensor] = []
+        for token_index in range(targets.shape[1]):
+            logits: torch.Tensor | None = None
+            for expert_index, state in enumerate(stream_states):
+                if expert_index < model.active_count:
+                    with torch.no_grad():
+                        contribution = state.logits()
+                else:
+                    contribution = state.logits()
+                if contribution.device != candidate_device:
+                    contribution = contribution.to(
+                        device=candidate_device, non_blocking=True
+                    )
+                logits = contribution if logits is None else logits + contribution
+
+            if logits is None:
+                raise RuntimeError("Training batch has no fractal expert logits")
+            token_loss = F.cross_entropy(
+                logits.float(), targets[:, token_index]
+            )
+            token_losses.append(token_loss)
+
+            if token_index + 1 < targets.shape[1]:
+                next_bytes = targets[:, token_index]
+                for expert_index, state in enumerate(stream_states):
+                    if expert_index < model.active_count:
+                        with torch.no_grad():
+                            state.append(next_bytes)
+                    else:
+                        state.append(next_bytes)
+
+        loss = torch.stack(token_losses).mean()
         if not bool(torch.isfinite(loss.detach())):
-            raise FloatingPointError(f"Non-finite loss at global step {global_step}")
+            raise FloatingPointError(f"Non-finite sequence loss at global step {global_step}")
         loss.backward()
         rate = learning_rate_at(base_lr, local_step, steps)
         grad_norm = momentum.step(candidate, rate, max_grad_norm)
         global_step += 1
-        bytes_seen += batch_size * (context_length + 1)
+        bytes_seen += batch_size * (context_length + targets.shape[1])
 
         should_checkpoint = (
             (local_step + 1) % checkpoint_interval == 0
@@ -443,7 +490,7 @@ def train_candidate(model: HELDynamicFractalModel,
             print(
                 f"round={round_index} step={local_step + 1}/{steps} "
                 f"global={global_step} lang={language} context={context_length} "
-                f"loss={float(loss.detach().cpu()):.4f} grad={grad_norm:.3f} "
+                f"targets={targets.shape[1]} loss={float(loss.detach().cpu()):.4f} grad={grad_norm:.3f} "
                 f"lr={rate:.5f} input_rate={rate_bps:,.0f} B/s "
                 f"elapsed={elapsed:.1f}s",
                 flush=True,
