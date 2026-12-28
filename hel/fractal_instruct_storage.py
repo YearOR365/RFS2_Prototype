@@ -59,7 +59,8 @@ def load_instruction_dataset(
         raw_ranges = reader.read_tensor("dataset.answer_ranges")
         raw_splits = reader.read_tensor("dataset.split")
 
-    tokens = torch.frombuffer(bytearray(raw_tokens), dtype=torch.uint16).long()
+    # Keep the corpus compact in RAM; batches cast only selected windows to int64.
+    tokens = torch.frombuffer(bytearray(raw_tokens), dtype=torch.uint16)
     offsets = torch.frombuffer(bytearray(raw_offsets), dtype=torch.uint64).long()
     answer_ranges = torch.frombuffer(bytearray(raw_ranges), dtype=torch.uint64).long().reshape(-1, 2)
     split_ids = torch.frombuffer(bytearray(raw_splits), dtype=torch.uint8)
