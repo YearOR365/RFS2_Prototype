@@ -257,6 +257,11 @@ def run_document_batch(
             input_paths.append(input_path)
             database_paths.append(worker_db)
 
+        process_commit_mib = (
+            "unknown"
+            if resource_plan.process_private_commit_bytes is None
+            else str(resource_plan.process_private_commit_bytes // (1024 * 1024))
+        )
         _log(
             f"resource_plan epoch={epoch} batch={batch_index} "
             f"cpu_allowed={resource_plan.cpu_logical_allowed} "
@@ -268,7 +273,7 @@ def run_document_batch(
             f"commit_total_mib={resource_plan.commit_total_bytes // (1024*1024)} "
             f"commit_free_mib={resource_plan.commit_available_bytes // (1024*1024)} "
             f"commit_budget_mib={resource_plan.commit_budget_bytes // (1024*1024)} "
-            f"process_commit_mib={resource_plan.process_private_commit_bytes // (1024*1024)} "
+            f"process_commit_mib={process_commit_mib} "
             f"job_memory_cap_mib={resource_plan.job_memory_cap_bytes // (1024*1024)} "
             f"worker_estimate_mib={resource_plan.ram_estimated_per_worker_bytes // (1024*1024)} "
             f"sqlite_cache_mib={resource_plan.sqlite_worker_cache_mib} "
