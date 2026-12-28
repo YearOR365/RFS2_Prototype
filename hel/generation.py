@@ -462,7 +462,7 @@ class HELElasticGenerationExecutor:
         ]
         if gpu_experts:
             estimated_gpu_bytes = (
-                max(expert.width for expert in gpu_experts)
+                sum(expert.width for expert in gpu_experts)
                 * len(initial_context) * 4 * 4
             )
             try:
@@ -481,7 +481,7 @@ class HELElasticGenerationExecutor:
         ]
         if cpu_experts:
             estimated_cpu_bytes = (
-                max(expert.width for expert in cpu_experts)
+                sum(expert.width for expert in cpu_experts)
                 * len(initial_context) * 4 * 4
             )
             available_cpu = available_host_memory_bytes()
