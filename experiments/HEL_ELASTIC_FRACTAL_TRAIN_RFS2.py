@@ -907,6 +907,13 @@ def main() -> None:
             )
         else:
             branch_catalog[catalog_index]["status"] = "rejected"
+            # Retain the rejection metrics in growth_history, but remove the
+            # rejected checkpoint pointer from the current architecture. The
+            # bounded RFS2 history compactor will prune its orphan artifact
+            # once no retained revision refers to it.
+            branch_catalog[catalog_index]["artifact"] = None
+            branch_catalog[catalog_index]["sha256"] = None
+            branch_catalog[catalog_index]["artifact_history"] = []
             model.discard_candidate()
             final_state = make_training_state(
                 "idle", None, 0, 0, global_step, bytes_seen, current_round,
