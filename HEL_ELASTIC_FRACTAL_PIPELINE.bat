@@ -31,6 +31,7 @@ echo 1. Train a new compact generator and allow validated growth
 echo 2. Resume training / continue growing from latest RFS2 revision
 echo 3. Generate text using the best published RFS2 model
 echo 4. Show resource and architecture profile
+echo 5. Compact old model-owned RFS2 history (explicit confirmation)
 echo 0. Exit
 echo.
 set "ACTION="
@@ -40,6 +41,7 @@ if "%ACTION%"=="1" goto TRAIN_NEW
 if "%ACTION%"=="2" goto RESUME
 if "%ACTION%"=="3" goto GENERATE
 if "%ACTION%"=="4" goto INFO
+if "%ACTION%"=="5" goto COMPACT
 if "%ACTION%"=="0" goto EXIT_OK
 echo Invalid selection.
 goto MENU
@@ -112,6 +114,22 @@ if exist "%GRAPH_STORE%\*.rfs2" set GRAPH_ARGS=--graph-dir "%GRAPH_STORE%" --lan
 if errorlevel 1 goto STEP_FAILED
 goto STEP_DONE
 
+:COMPACT
+if not exist "%OUT%\\latest.rfs2" (
+  echo [ERROR] No HEL Elastic Fractal RFS2 model found in:
+  echo %OUT%
+  goto STEP_DONE
+)
+set "CONFIRM="
+set /p "CONFIRM=Type YES to compact only this model's old RFS2 history: "
+if /I not "%CONFIRM%"=="YES" (
+  echo No files were deleted.
+  goto STEP_DONE
+)
+"%PY%" -u -m experiments.HEL_ELASTIC_FRACTAL_COMPACT_RFS2 --output-dir "%OUT%" --keep-last-revisions 8 --confirm
+if errorlevel 1 goto STEP_FAILED
+goto STEP_DONE
+
 :INFO
 echo.
 echo Initial expert: width=256, rank=64, approximately 165,377 trainable parameters.
@@ -120,6 +138,7 @@ echo Context: variable byte length from 32 to 1024 during training.
 echo Model growth: universal core plus language specialists accepted by held-out validation.
 echo Router: generation uses the universal core plus the requested language's experts.
 echo No SQLite, no torch.save, no pickle, no fixed total parameter ceiling.
+echo Previous RFS2 history is never auto-deleted; cleanup requires option 5 and YES.
 echo CPU: all logical cores unless overridden with --cpu-threads.
 echo GPU: CUDA auto-detection with conservative batch sizing for low VRAM.
 echo.
