@@ -445,7 +445,7 @@ def _merge_one_worker(
         # Merge additive support deltas against the common epoch snapshot.
         for row in worker.execute(domain_query):
             local_id = int(row["domain_id"])
-            if str(row["kind"]).startswith("context.")
+            if str(row["kind"]).startswith("context."):
                 continue
             mapped_id = domain_map[local_id]
             delta = int(row["support_count"]) - base_support_counts.get(local_id, 0)
