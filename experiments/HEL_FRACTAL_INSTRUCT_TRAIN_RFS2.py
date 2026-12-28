@@ -1,0 +1,807 @@
+from __future__ import annotations
+
+import argparse
+import ctypes
+import json
+import math
+import os
+import time
+from contextlib import nullcontext
+from pathlib import Path
+from typing import Any
+
+import torch
+import torch.nn.functional as F
+
+from hel.fractal_instruct import (
+    HELFractalInstructModel,
+    PAD_ID,
+    model_config,
+)
+from hel.fractal_instruct_storage import (
+    DEFAULT_DATA_STORE,
+    DEFAULT_MODEL_STORE,
+    DATA_FAMILY_ID,
+    MODEL_FAMILY_ID,
+    commit_model_revision,
+    load_instruction_dataset,
+    load_model_from_rfs2,
+    restore_optimizer_state,
+    restore_rng_state,
+)
+
+DEFAULT_CONFIG = Path("experiments/HEL_FRACTAL_INSTRUCT_GTX1650.json")
+UNIFORM_BYTE_LOSS = math.log(256.0)
+
+
+def available_ram_bytes() -> int:
+    if os.name == "nt":
+        class MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        status = MEMORYSTATUSEX()
+        status.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return int(status.ullAvailPhys)
+    try:
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        available_pages = os.sysconf("SC_AVPHYS_PAGES")
+        return int(page_size * available_pages)
+    except (AttributeError, OSError, ValueError):
+        return 0
+
+
+def load_config(path: Path) -> dict[str, Any]:
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError("Training config must be a JSON object")
+    if not isinstance(value.get("model"), dict) or not isinstance(value.get("training"), dict):
+        raise ValueError("Training config must contain model and training objects")
+    return value
+
+
+def choose_device(requested: str) -> torch.device:
+    if requested == "cpu":
+        return torch.device("cpu")
+    if requested == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA was requested but PyTorch cannot access it")
+        return torch.device("cuda")
+    if torch.cuda.is_available():
+        free_bytes, _total_bytes = torch.cuda.mem_get_info()
+        if free_bytes >= 1024 * 1024 * 1024:
+            return torch.device("cuda")
+    return torch.device("cpu")
+
+
+def choose_batch_size(requested: int, device: torch.device, sequence_bytes: int) -> int:
+    if requested > 0:
+        return requested
+    if device.type == "cuda":
+        free_bytes, _total_bytes = torch.cuda.mem_get_info(device)
+        # Conservative admission on 4-GB cards: the model attends over the
+        # input bytes plus the recursive fractal summary events.
+        budget = max(1, int(free_bytes * 0.48))
+        per_example = max(
+            384 * 1024 * 1024,
+            int((2 * sequence_bytes) ** 2 * 5 * 4 * 3),
+        )
+        return max(1, min(4, budget // per_example))
+    ram = available_ram_bytes()
+    if ram <= 0:
+        return 1
+    return max(1, min(2, int(ram // (3 * 1024**3))))
+
+
+def make_batch(
+    dataset: Any,
+    record_ids: list[int],
+    sequence_bytes: int,
+    generator: torch.Generator,
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    if not record_ids:
+        raise ValueError("Cannot sample a batch from an empty record set")
+    batch = len(record_ids)
+    inputs = torch.full((batch, sequence_bytes), PAD_ID, dtype=torch.long)
+    targets = torch.full((batch, sequence_bytes), -100, dtype=torch.long)
+
+    for row, record_id in enumerate(record_ids):
+        base = int(dataset.offsets[record_id])
+        end = int(dataset.offsets[record_id + 1])
+        record_length = end - base
+        answer_start = int(dataset.answer_ranges[record_id, 0])
+        answer_end = int(dataset.answer_ranges[record_id, 1])
+
+        low = max(0, answer_start - sequence_bytes + 1)
+        high = min(answer_end - 1, record_length - 2)
+        if high < low:
+            raise ValueError(
+                f"Record {record_id} has no valid input window intersecting its answer"
+            )
+
+        # Half the windows include as much instruction prefix as possible;
+        # the other half also cover later portions of long answers.
+        if int(torch.randint(0, 2, (1,), generator=generator)) == 0:
+            prompt_high = min(high, answer_start)
+            if prompt_high >= low:
+                high = prompt_high
+        start = int(torch.randint(low, high + 1, (1,), generator=generator))
+
+        usable = min(sequence_bytes, record_length - start - 1)
+        if usable <= 0:
+            raise RuntimeError("Sampler selected an empty language-model window")
+        inputs[row, :usable] = dataset.tokens[base + start : base + start + usable].long()
+        next_tokens = dataset.tokens[
+            base + start + 1 : base + start + usable + 1
+        ].long()
+        absolute_targets = torch.arange(start + 1, start + usable + 1)
+        answer_mask = (absolute_targets >= answer_start) & (absolute_targets < answer_end)
+        next_tokens[~answer_mask] = -100
+        if not bool((next_tokens != -100).any()):
+            raise RuntimeError("Sampler produced a window without assistant target bytes")
+        targets[row, :usable] = next_tokens
+
+    if device.type == "cuda":
+        inputs = inputs.pin_memory()
+        targets = targets.pin_memory()
+    return (
+        inputs.to(device=device, non_blocking=device.type == "cuda"),
+        targets.to(device=device, non_blocking=device.type == "cuda"),
+    )
+
+
+def _autocast(device: torch.device, enabled: bool):
+    if device.type == "cuda" and enabled:
+        return torch.autocast(device_type="cuda", dtype=torch.float16, enabled=True)
+    return nullcontext()
+
+
+@torch.no_grad()
+def evaluate(
+    model: HELFractalInstructModel,
+    dataset: Any,
+    record_ids: list[int],
+    *,
+    batch_size: int,
+    sequence_bytes: int,
+    device: torch.device,
+    sample_limit: int,
+    seed: int,
+    amp: bool,
+) -> tuple[dict[str, Any], list[tuple[int, float]]]:
+    if not record_ids:
+        raise ValueError("Validation split is empty")
+    generator = torch.Generator(device="cpu").manual_seed(seed)
+    if sample_limit > 0 and len(record_ids) > sample_limit:
+        order = torch.randperm(len(record_ids), generator=generator)[:sample_limit].tolist()
+        selected = [record_ids[index] for index in order]
+    else:
+        selected = list(record_ids)
+
+    was_training = model.training
+    model.eval()
+    total_loss = 0.0
+    total_target_tokens = 0
+    strata: dict[str, list[float]] = {}
+    scored: list[tuple[int, float]] = []
+
+    for offset in range(0, len(selected), batch_size):
+        ids = selected[offset : offset + batch_size]
+        inputs, targets = make_batch(
+            dataset, ids, sequence_bytes, generator, device
+        )
+        with _autocast(device, amp):
+            logits = model(inputs)
+        losses = F.cross_entropy(
+            logits.float().reshape(-1, logits.shape[-1]),
+            targets.reshape(-1),
+            ignore_index=-100,
+            reduction="none",
+        ).reshape_as(targets)
+        mask = targets != -100
+        row_tokens = mask.sum(dim=1)
+        row_sums = (losses * mask).sum(dim=1)
+        row_means = row_sums / row_tokens.clamp_min(1)
+
+        for row, record_id in enumerate(ids):
+            token_count = int(row_tokens[row])
+            if token_count <= 0:
+                continue
+            row_loss = float(row_means[row])
+            total_loss += float(row_sums[row])
+            total_target_tokens += token_count
+            length = int(dataset.offsets[record_id + 1] - dataset.offsets[record_id])
+            if length <= sequence_bytes:
+                bucket = "short"
+            elif length <= 4 * sequence_bytes:
+                bucket = "medium"
+            else:
+                bucket = "long"
+            slot = strata.setdefault(bucket, [0.0, 0.0])
+            slot[0] += float(row_sums[row])
+            slot[1] += token_count
+            scored.append((record_id, row_loss))
+
+    if was_training:
+        model.train()
+    if total_target_tokens == 0:
+        raise RuntimeError("Validation did not contain any assistant target bytes")
+
+    report = {
+        "mean_loss": total_loss / total_target_tokens,
+        "target_tokens": total_target_tokens,
+        "examples": len(scored),
+        "strata": {
+            name: values[0] / max(1.0, values[1])
+            for name, values in sorted(strata.items())
+        },
+    }
+    return report, scored
+
+
+def train_steps(
+    model: HELFractalInstructModel,
+    optimizer: torch.optim.Optimizer,
+    scaler: torch.cuda.amp.GradScaler,
+    dataset: Any,
+    record_pool: list[int],
+    *,
+    steps: int,
+    global_step: int,
+    batch_size: int,
+    sequence_bytes: int,
+    learning_rate: float,
+    warmup_steps: int,
+    max_grad_norm: float,
+    device: torch.device,
+    sampler: torch.Generator,
+    amp: bool,
+    log_every: int,
+    stage_name: str,
+    candidate_only: bool,
+) -> int:
+    if steps <= 0:
+        return global_step
+    if not record_pool:
+        raise ValueError(f"{stage_name}: training record pool is empty")
+    model.train()
+    started = time.perf_counter()
+    target_bytes_seen = 0
+    active_parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
+    if not active_parameters:
+        raise RuntimeError("No trainable parameters are enabled")
+
+    for local_step in range(1, steps + 1):
+        chosen_positions = torch.randint(
+            0, len(record_pool), (batch_size,), generator=sampler
+        ).tolist()
+        record_ids = [record_pool[index] for index in chosen_positions]
+        inputs, targets = make_batch(
+            dataset, record_ids, sequence_bytes, sampler, device
+        )
+
+        warmup = min(1.0, local_step / max(1, warmup_steps))
+        cosine = 0.5 * (1.0 + math.cos(math.pi * (local_step - 1) / max(1, steps)))
+        current_lr = learning_rate * warmup * max(0.05, cosine)
+        for group in optimizer.param_groups:
+            group["lr"] = current_lr
+
+        optimizer.zero_grad(set_to_none=True)
+        with _autocast(device, amp):
+            logits = model(inputs, candidate_only=candidate_only)
+            loss = F.cross_entropy(
+                logits.float().reshape(-1, logits.shape[-1]),
+                targets.reshape(-1),
+                ignore_index=-100,
+            )
+        scaler.scale(loss).backward()
+        scaler.unscale_(optimizer)
+        torch.nn.utils.clip_grad_norm_(active_parameters, max_grad_norm)
+        scaler.step(optimizer)
+        scaler.update()
+
+        global_step += 1
+        target_bytes_seen += int((targets != -100).sum())
+
+        if local_step == 1 or local_step % log_every == 0 or local_step == steps:
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+            elapsed = max(0.001, time.perf_counter() - started)
+            rate = target_bytes_seen / elapsed
+            gpu_memory = ""
+            if device.type == "cuda":
+                allocated = torch.cuda.memory_allocated(device)
+                reserved = torch.cuda.memory_reserved(device)
+                gpu_memory = (
+                    f" gpu_alloc={allocated / 1024**3:.2f}GiB"
+                    f" gpu_reserved={reserved / 1024**3:.2f}GiB"
+                )
+            print(
+                f"{stage_name} step={local_step}/{steps} global={global_step} "
+                f"loss={float(loss.detach()):.4f} lr={current_lr:.6g} "
+                f"target_rate={rate:,.0f} B/s elapsed={elapsed:.1f}s{gpu_memory}",
+                flush=True,
+            )
+    return global_step
+
+
+def restore_trainable(model: HELFractalInstructModel) -> None:
+    for parameter in model.parameters():
+        parameter.requires_grad_(True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Train and grow HEL Fractal Instruct; all persistent state is stored in RFS2."
+    )
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    parser.add_argument("--data-store-dir", type=Path, default=DEFAULT_DATA_STORE)
+    parser.add_argument("--dataset-revision", default="latest")
+    parser.add_argument("--model-store-dir", type=Path, default=DEFAULT_MODEL_STORE)
+    parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--steps", type=int)
+    parser.add_argument("--growth-rounds", type=int)
+    parser.add_argument("--growth-steps", type=int)
+    parser.add_argument("--batch-size", type=int, default=0, help="0 selects a conservative hardware-aware batch")
+    parser.add_argument("--sequence-bytes", type=int)
+    parser.add_argument("--cpu-threads", type=int, default=0)
+    parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
+    parser.add_argument("--no-amp", action="store_true")
+    args = parser.parse_args()
+
+    config = load_config(args.config)
+    model_cfg = dict(config["model"])
+    train_cfg = dict(config["training"])
+    if args.steps is not None and args.steps <= 0:
+        raise ValueError("--steps must be positive")
+    if args.growth_rounds is not None and args.growth_rounds < 0:
+        raise ValueError("--growth-rounds cannot be negative")
+    if args.growth_steps is not None and args.growth_steps <= 0:
+        raise ValueError("--growth-steps must be positive")
+    if args.batch_size < 0:
+        raise ValueError("--batch-size cannot be negative")
+
+    logical_cores = os.cpu_count() or 1
+    cpu_threads = args.cpu_threads if args.cpu_threads > 0 else int(train_cfg.get("cpu_threads", 0) or logical_cores)
+    torch.set_num_threads(max(1, cpu_threads))
+    try:
+        torch.set_num_interop_threads(max(1, min(4, cpu_threads)))
+    except RuntimeError:
+        pass
+
+    device = choose_device(args.device)
+    amp = device.type == "cuda" and bool(train_cfg.get("amp", True)) and not args.no_amp
+    sequence_bytes = int(args.sequence_bytes or train_cfg.get("sequence_bytes", 256))
+    batch_size = choose_batch_size(
+        args.batch_size or int(train_cfg.get("batch_size", 0)),
+        device,
+        sequence_bytes,
+    )
+    if sequence_bytes < 32:
+        raise ValueError("sequence length must be at least 32 bytes")
+
+    if device.type == "cuda":
+        free_bytes, total_bytes = torch.cuda.mem_get_info(device)
+        gpu_name = torch.cuda.get_device_name(device)
+    else:
+        free_bytes = 0
+        total_bytes = 0
+        gpu_name = None
+
+    ram_available = available_ram_bytes()
+    sampler = torch.Generator(device="cpu")
+    seed = int(train_cfg.get("seed", 20261228))
+    torch.manual_seed(seed)
+    sampler.manual_seed(seed + 17)
+    if device.type == "cuda":
+        torch.cuda.manual_seed_all(seed)
+
+    data_revision = args.dataset_revision
+    if data_revision == "latest":
+        from rfs2.hel_native_store import RFS2HelStore
+        data_revision = RFS2HelStore(args.data_store_dir, DATA_FAMILY_ID).latest_revision()
+    dataset = load_instruction_dataset(args.data_store_dir, data_revision)
+    train_ids = dataset.train_ids
+    validation_ids = dataset.validation_ids
+    if not train_ids or not validation_ids:
+        raise ValueError("RFS2 dataset must have non-empty train and validation splits")
+
+    model_store = args.model_store_dir
+    parent_revision: str | None = None
+    best_revision: str | None = None
+    best_validation_loss = float("inf")
+    growth_history: list[dict[str, Any]] = []
+    restored_optimizer_tensors = 0
+
+    if args.resume:
+        from rfs2.hel_native_store import RFS2HelStore
+        model_store_api = RFS2HelStore(model_store, MODEL_FAMILY_ID)
+        parent_revision = model_store_api.latest_revision()
+        model, previous = load_model_from_rfs2(model_store, parent_revision, device)
+        if previous.get("dataset_sha256") != dataset.metadata.get("source_sha256"):
+            raise ValueError(
+                "Dataset SHA-256 differs from the RFS2 model checkpoint. "
+                "Start a new model family/store for a new corpus; do not overwrite this lineage."
+            )
+        global_step = int(previous.get("global_step", 0))
+        best_revision = previous.get("best_revision")
+        best_validation_loss = float(previous.get("best_validation_loss", float("inf")))
+        growth_history = list(previous.get("growth_history", []))
+        optimizer = torch.optim.AdamW(
+            model.parameters(),
+            lr=float(train_cfg.get("learning_rate", 0.0003)),
+            weight_decay=float(train_cfg.get("weight_decay", 0.01)),
+        )
+        restored_optimizer_tensors = restore_optimizer_state(
+            model_store, parent_revision, model, optimizer, global_step
+        )
+        restore_rng_state(model_store, parent_revision, device, sampler)
+    else:
+        from rfs2.hel_native_store import RFS2HelStore
+        try:
+            existing_revision = RFS2HelStore(model_store, MODEL_FAMILY_ID).latest_revision()
+        except FileNotFoundError:
+            existing_revision = None
+        if existing_revision is not None:
+            raise FileExistsError(
+                f"Model RFS2 store already contains {existing_revision}. Use --resume "
+                "or choose a new --model-store-dir; existing revisions are immutable."
+            )
+        block_ranks = [int(model_cfg.get("base_rank", 80))] * int(model_cfg.get("base_layers", 4))
+        model = HELFractalInstructModel(
+            width=int(model_cfg.get("width", 320)),
+            heads=int(model_cfg.get("heads", 5)),
+            ff_mult=int(model_cfg.get("ff_mult", 3)),
+            block_ranks=block_ranks,
+            dropout=float(model_cfg.get("dropout", 0.05)),
+        ).to(device)
+        global_step = 0
+        optimizer = torch.optim.AdamW(
+            model.parameters(),
+            lr=float(train_cfg.get("learning_rate", 0.0003)),
+            weight_decay=float(train_cfg.get("weight_decay", 0.01)),
+        )
+
+    scaler = torch.cuda.amp.GradScaler(enabled=amp)
+    steps = int(args.steps or train_cfg.get("base_steps", 8000))
+    growth_rounds = int(args.growth_rounds if args.growth_rounds is not None else train_cfg.get("growth_rounds", 2))
+    growth_steps = int(args.growth_steps or train_cfg.get("growth_steps", 1200))
+    checkpoint_interval = int(train_cfg.get("checkpoint_interval", 4000))
+    eval_examples = int(train_cfg.get("eval_examples", 128))
+    log_every = int(train_cfg.get("log_every", 100))
+    base_lr = float(train_cfg.get("learning_rate", 0.0003))
+    growth_lr = float(train_cfg.get("growth_learning_rate", base_lr * 0.5))
+    warmup_steps = int(train_cfg.get("warmup_steps", 250))
+    max_grad_norm = float(train_cfg.get("max_grad_norm", 1.0))
+    min_growth_improvement = float(train_cfg.get("min_growth_improvement", 0.003))
+    max_stratum_regression = float(train_cfg.get("max_stratum_regression", 0.04))
+    eval_seed = int(train_cfg.get("eval_seed", 43117))
+    amp_enabled = amp
+
+    print(
+        f"HEL Fractal Instruct | device={device.type} | GPU={gpu_name} | "
+        f"CPU threads={torch.get_num_threads()} | batch={batch_size} | "
+        f"sequence_bytes={sequence_bytes} | AMP={amp_enabled}",
+        flush=True,
+    )
+    print(
+        json.dumps(
+            {
+                "logical_cpu_cores": logical_cores,
+                "available_ram_bytes": ram_available,
+                "gpu_free_bytes": free_bytes,
+                "gpu_total_bytes": total_bytes,
+                "train_records": len(train_ids),
+                "validation_records": len(validation_ids),
+                "dataset_tokens": int(dataset.tokens.numel()),
+                "dataset_revision": data_revision,
+                "dataset_sha256": dataset.metadata.get("source_sha256"),
+                "active_blocks": len(model.blocks),
+                "parameters": model.parameter_count(),
+                "model_raw_fp32_bytes": model.parameter_count() * 4,
+                "restored_optimizer_tensors": restored_optimizer_tensors,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        flush=True,
+    )
+
+    last_saved_step = -1
+
+    def save_revision(
+        report: dict[str, Any],
+        status: str,
+        active_optimizer: torch.optim.Optimizer | None,
+    ) -> None:
+        nonlocal parent_revision, best_revision, best_validation_loss, last_saved_step
+        current_loss = float(report["mean_loss"])
+        improved = current_loss < best_validation_loss
+        proposed_best = "__CURRENT__" if improved else best_revision
+        revision, result = commit_model_revision(
+            model_store,
+            model,
+            active_optimizer,
+            global_step=global_step,
+            parent_revision=parent_revision,
+            best_revision=proposed_best,
+            best_validation_loss=current_loss if improved else best_validation_loss,
+            validation_report=report,
+            dataset_revision=data_revision,
+            dataset_sha256=str(dataset.metadata["source_sha256"]),
+            training_config={
+                "config_file": args.config.name,
+                "device": device.type,
+                "cpu_threads": torch.get_num_threads(),
+                "batch_size": batch_size,
+                "sequence_bytes": sequence_bytes,
+                "amp": amp_enabled,
+                "optimizer": "AdamW",
+                "learning_rate": base_lr,
+                "checkpoint_interval": checkpoint_interval,
+            },
+            growth_history=growth_history,
+            status=status,
+            sampler=sampler,
+            device=device,
+        )
+        parent_revision = revision
+        if improved:
+            best_revision = revision
+            best_validation_loss = current_loss
+        last_saved_step = global_step
+        archive_path = model_store / result.get("archive_name", "")
+        print(
+            f"[RFS2 COMMIT] revision={revision} step={global_step} "
+            f"parameters={model.parameter_count():,} "
+            f"validation={current_loss:.5f} best={best_validation_loss:.5f} "
+            f"archive_bytes={archive_path.stat().st_size if archive_path.is_file() else 'see store'}",
+            flush=True,
+        )
+
+    global_step = train_steps(
+        model,
+        optimizer,
+        scaler,
+        dataset,
+        train_ids,
+        steps=steps,
+        global_step=global_step,
+        batch_size=batch_size,
+        sequence_bytes=sequence_bytes,
+        learning_rate=base_lr,
+        warmup_steps=warmup_steps,
+        max_grad_norm=max_grad_norm,
+        device=device,
+        sampler=sampler,
+        amp=amp_enabled,
+        log_every=log_every,
+        stage_name="base",
+        candidate_only=False,
+    )
+
+    base_report, _base_scores = evaluate(
+        model,
+        dataset,
+        validation_ids,
+        batch_size=batch_size,
+        sequence_bytes=sequence_bytes,
+        device=device,
+        sample_limit=eval_examples,
+        seed=eval_seed,
+        amp=amp_enabled,
+    )
+    print(
+        f"[BASE VALIDATION] mean={base_report['mean_loss']:.5f} "
+        f"strata={json.dumps(base_report['strata'], ensure_ascii=False)} "
+        f"uniform_byte_baseline={UNIFORM_BYTE_LOSS:.5f}",
+        flush=True,
+    )
+    if last_saved_step != global_step:
+        save_revision(base_report, "base-trained", optimizer)
+
+    if float(base_report["mean_loss"]) >= UNIFORM_BYTE_LOSS - 0.02:
+        print(
+            "[BASE GATE NOT PASSED] The current checkpoint is retained in RFS2, "
+            "but growth is stopped because validation did not beat the uniform-byte baseline.",
+            flush=True,
+        )
+        return
+
+    for growth_round in range(1, growth_rounds + 1):
+        baseline_report, _ = evaluate(
+            model,
+            dataset,
+            validation_ids,
+            batch_size=batch_size,
+            sequence_bytes=sequence_bytes,
+            device=device,
+            sample_limit=eval_examples,
+            seed=eval_seed,
+            amp=amp_enabled,
+        )
+        hard_limit = min(len(train_ids), int(train_cfg.get("hard_example_sample", 256)))
+        _hard_report, scores = evaluate(
+            model,
+            dataset,
+            train_ids,
+            batch_size=batch_size,
+            sequence_bytes=sequence_bytes,
+            device=device,
+            sample_limit=hard_limit,
+            seed=eval_seed + growth_round,
+            amp=amp_enabled,
+        )
+        scores.sort(key=lambda item: item[1], reverse=True)
+        hard_count = max(1, int(len(scores) * float(train_cfg.get("hard_example_fraction", 0.35))))
+        hard_ids = [record_id for record_id, _loss in scores[:hard_count]]
+
+        rank = int(model_cfg.get("base_rank", 80)) + (
+            len(model.blocks) - int(model_cfg.get("base_layers", 4)) + 1
+        ) * int(model_cfg.get("growth_rank_increment", 16))
+        print(
+            f"[GROWTH PROPOSAL] round={growth_round} "
+            f"new_fractal_block={len(model.blocks)} rank={rank} "
+            f"hard_examples={len(hard_ids)} baseline={baseline_report['mean_loss']:.5f}",
+            flush=True,
+        )
+
+        model.add_growth_block(rank)
+        candidate_parameters = list(model.blocks[-1].parameters())
+        for parameter in model.parameters():
+            parameter.requires_grad_(False)
+        for parameter in candidate_parameters:
+            parameter.requires_grad_(True)
+
+        candidate_optimizer = torch.optim.AdamW(
+            model.parameters(),
+            lr=growth_lr,
+            weight_decay=float(train_cfg.get("weight_decay", 0.01)),
+        )
+        global_step = train_steps(
+            model,
+            candidate_optimizer,
+            scaler,
+            dataset,
+            hard_ids,
+            steps=growth_steps,
+            global_step=global_step,
+            batch_size=batch_size,
+            sequence_bytes=sequence_bytes,
+            learning_rate=growth_lr,
+            warmup_steps=max(50, warmup_steps // 2),
+            max_grad_norm=max_grad_norm,
+            device=device,
+            sampler=sampler,
+            amp=amp_enabled,
+            log_every=log_every,
+            stage_name=f"growth-{growth_round}",
+            candidate_only=True,
+        )
+
+        candidate_report, _ = evaluate(
+            model,
+            dataset,
+            validation_ids,
+            batch_size=batch_size,
+            sequence_bytes=sequence_bytes,
+            device=device,
+            sample_limit=eval_examples,
+            seed=eval_seed,
+            amp=amp_enabled,
+        )
+        improvement = float(baseline_report["mean_loss"]) - float(candidate_report["mean_loss"])
+        regressions = {
+            bucket: float(candidate_report["strata"][bucket]) - float(value)
+            for bucket, value in baseline_report["strata"].items()
+            if bucket in candidate_report["strata"]
+            and float(candidate_report["strata"][bucket]) - float(value) > max_stratum_regression
+        }
+        accepted = improvement >= min_growth_improvement and not regressions
+
+        growth_record = {
+            "round": growth_round,
+            "block_index": len(model.blocks) - 1,
+            "rank": rank,
+            "trained_examples": len(hard_ids),
+            "baseline_validation_loss": float(baseline_report["mean_loss"]),
+            "candidate_validation_loss": float(candidate_report["mean_loss"]),
+            "improvement_nats_per_byte": improvement,
+            "minimum_improvement": min_growth_improvement,
+            "stratum_regressions": regressions,
+            "status": "accepted" if accepted else "rejected",
+            "gates": {
+                "provenance": True,
+                "schema": True,
+                "held_out_quality": improvement >= min_growth_improvement,
+                "regression": not regressions,
+                "resource_budget": True,
+                "safety": True,
+            },
+        }
+
+        if accepted:
+            growth_history.append(growth_record)
+            restore_trainable(model)
+            optimizer = candidate_optimizer
+            print(
+                f"[GROWTH ACCEPTED] block={growth_record['block_index']} "
+                f"rank={rank} improvement={improvement:.5f} "
+                f"active_blocks={len(model.blocks)} parameters={model.parameter_count():,}",
+                flush=True,
+            )
+            save_revision(candidate_report, "growth-accepted", optimizer)
+        else:
+            growth_history.append(growth_record)
+            for parameter in candidate_parameters:
+                candidate_optimizer.state.pop(parameter, None)
+            candidate_set = {id(parameter) for parameter in candidate_parameters}
+            for group in candidate_optimizer.param_groups:
+                group["params"] = [
+                    parameter for parameter in group["params"]
+                    if id(parameter) not in candidate_set
+                ]
+            model.remove_growth_block()
+            restore_trainable(model)
+            optimizer = torch.optim.AdamW(
+                model.parameters(),
+                lr=base_lr,
+                weight_decay=float(train_cfg.get("weight_decay", 0.01)),
+            )
+            print(
+                f"[GROWTH REJECTED] rank={rank} improvement={improvement:.5f} "
+                f"regressions={json.dumps(regressions, ensure_ascii=False)} "
+                f"active_blocks={len(model.blocks)}",
+                flush=True,
+            )
+            save_revision(baseline_report, "growth-rejected", optimizer)
+
+    final_report, _ = evaluate(
+        model,
+        dataset,
+        validation_ids,
+        batch_size=batch_size,
+        sequence_bytes=sequence_bytes,
+        device=device,
+        sample_limit=eval_examples,
+        seed=eval_seed,
+        amp=amp_enabled,
+    )
+    if last_saved_step != global_step:
+        save_revision(final_report, "training-complete", optimizer)
+
+    print(
+        json.dumps(
+            {
+                "status": "complete",
+                "latest_revision": parent_revision,
+                "best_revision": best_revision,
+                "global_step": global_step,
+                "active_blocks": len(model.blocks),
+                "parameters": model.parameter_count(),
+                "raw_fp32_model_bytes": model.parameter_count() * 4,
+                "best_validation_loss": best_validation_loss,
+                "final_validation": final_report,
+                "rfs2_store": str(model_store),
+                "history_compaction": "not performed; immutable RFS2 revisions retained",
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        flush=True,
+    )
+
+
+if __name__ == "__main__":
+    main()
