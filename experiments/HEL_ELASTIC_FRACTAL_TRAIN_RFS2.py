@@ -858,6 +858,7 @@ def main() -> None:
             "branch_id": candidate_id,
             "round_index": current_round,
             "stage": candidate_stage,
+            "language_scope": model.expert_language_scopes[model.active_count],
             "baseline_validation_loss": (
                 float(baseline) if math.isfinite(float(baseline)) else None
             ),
@@ -1053,7 +1054,9 @@ def main() -> None:
             key=lambda language: baseline_report[language],
         )
         expert = FractalExpert(width, rank, gain=0.10).to(candidate_device)
-        model.add_expert(expert, active=False)
+        model.add_expert(
+            expert, active=False, language_scope=growth_language
+        )
         branch_catalog.append({
             "branch_id": branch_id, "status": "candidate",
             "width": width, "rank": rank,
