@@ -146,7 +146,9 @@ class FractalKVCache:
     def __init__(self, key: torch.Tensor, value: torch.Tensor, max_bytes: int | None = None) -> None:
         self.batch, self.heads, self.length, self.head_width = key.shape
         self.max_bytes = max_bytes
+        self.element_size = key.element_size()
         initial_capacity = max(16, self.length)
+        self._check_budget(initial_capacity)
         self.capacity = initial_capacity
         self.key = torch.empty(
             (self.batch, self.heads, self.capacity, self.head_width),
@@ -156,7 +158,6 @@ class FractalKVCache:
         self.value = torch.empty_like(self.key)
         self.key[:, :, : self.length].copy_(key)
         self.value[:, :, : self.length].copy_(value)
-        self._check_budget(self.capacity)
 
     def _check_budget(self, capacity: int) -> None:
         if self.max_bytes is None:
@@ -167,7 +168,7 @@ class FractalKVCache:
             * self.heads
             * capacity
             * self.head_width
-            * torch.empty((), dtype=self.key.dtype).element_size()
+            * self.element_size
         )
         if required > self.max_bytes:
             raise MemoryError(
@@ -210,6 +211,7 @@ class FractalCausalBlock(nn.Module):
 
     def __init__(
         self,
+        input_width: int,
         width: int,
         heads: int,
         ff_mult: int,
@@ -219,10 +221,22 @@ class FractalCausalBlock(nn.Module):
     ) -> None:
         super().__init__()
         if width % heads:
-            raise ValueError("model width must be divisible by attention heads")
-        self.width = width
+            raise ValueError("each fractal block width must be divisible by attention heads")
+        self.input_width = int(input_width)
+        self.width = int(width)
         self.heads = heads
         self.head_width = width // heads
+        if input_width == width:
+            self.input_projection = nn.Identity()
+        else:
+            self.input_projection = nn.Linear(input_width, width)
+            nn.init.zeros_(self.input_projection.weight)
+            nn.init.zeros_(self.input_projection.bias)
+            with torch.no_grad():
+                common = min(input_width, width)
+                self.input_projection.weight[:common, :common].copy_(
+                    torch.eye(common, dtype=self.input_projection.weight.dtype)
+                )
         self.fractal = FractalMerge(width, fractal_rank)
         self.norm_attention = nn.LayerNorm(width)
         self.qkv = nn.Linear(width, 3 * width)
@@ -259,6 +273,7 @@ class FractalCausalBlock(nn.Module):
         return_state: bool = False,
         cache_budget_bytes: int | None = None,
     ) -> Any:
+        tokens = self.input_projection(tokens)
         events, times, levels, values_by_level, token_positions = _build_fractal_events(
             tokens, self.fractal
         )
@@ -287,6 +302,7 @@ class FractalCausalBlock(nn.Module):
         stack: FractalStreamStack,
         cache: FractalKVCache,
     ) -> tuple[torch.Tensor, FractalKVCache]:
+        token_state = self.input_projection(token_state)
         new_events, event_levels = stack.append(token_state, self.fractal)
         count = new_events.shape[1]
         times = torch.full((count,), int(position), dtype=torch.long, device=token_state.device)
@@ -303,9 +319,8 @@ class FractalCausalBlock(nn.Module):
 class HELFractalInstructModel(nn.Module):
     """Growing byte-level instruction LM with a causal fractal context pyramid.
 
-    Vocabulary is the reversible UTF-8 byte alphabet plus BOS/EOS/PAD. There is
-    no BPE vocabulary cap and no positional-table/context-length cap. Runtime
-    limits are imposed by the caller's compute and KV-cache budgets.
+    Each added block may increase width and fractal rank. There is no global
+    architecture depth/width cap; operation size is limited by per-run budgets.
     """
 
     def __init__(
@@ -315,52 +330,119 @@ class HELFractalInstructModel(nn.Module):
         heads: int = 5,
         ff_mult: int = 3,
         block_ranks: list[int] | tuple[int, ...] = (80, 80, 80, 80),
+        block_widths: list[int] | tuple[int, ...] | None = None,
         dropout: float = 0.05,
     ) -> None:
         super().__init__()
         if width < 64 or width % 2 or width % heads:
-            raise ValueError("width must be even, >=64, and divisible by heads")
+            raise ValueError("base width must be even, >=64, and divisible by heads")
         if not block_ranks:
             raise ValueError("at least one fractal block is required")
+        widths = list(block_widths) if block_widths is not None else [int(width)] * len(block_ranks)
+        ranks = [int(value) for value in block_ranks]
+        if len(widths) != len(ranks):
+            raise ValueError("block_widths and block_ranks must have equal lengths")
+        if widths[0] != int(width):
+            raise ValueError("the first block width must equal the base embedding width")
+        for value, rank in zip(widths, ranks):
+            if value < 64 or value % 2 or value % heads or rank < 8 or rank > value:
+                raise ValueError("invalid width/head/rank in block catalogue")
+
         self.width = int(width)
         self.heads = int(heads)
         self.ff_mult = int(ff_mult)
         self.dropout_rate = float(dropout)
-        self.embedding = nn.Embedding(BYTE_VOCAB_SIZE, width)
-        self.blocks = nn.ModuleList(
-            [
-                FractalCausalBlock(width, heads, ff_mult, int(rank), dropout)
-                for rank in block_ranks
-            ]
-        )
-        self.final_norm = nn.LayerNorm(width)
+        self.embedding = nn.Embedding(BYTE_VOCAB_SIZE, self.width)
+        self.blocks = nn.ModuleList()
+        input_width = self.width
+        for output_width, rank in zip(widths, ranks):
+            self.blocks.append(
+                FractalCausalBlock(
+                    input_width,
+                    output_width,
+                    self.heads,
+                    self.ff_mult,
+                    rank,
+                    self.dropout_rate,
+                )
+            )
+            input_width = output_width
+        self.final_norm = nn.LayerNorm(input_width)
+        self.lm_head = nn.Linear(input_width, BYTE_VOCAB_SIZE, bias=False)
+        self._growth_previous: tuple[nn.Module, nn.Module] | None = None
         self.reset_output_parameters()
 
     def reset_output_parameters(self) -> None:
         nn.init.normal_(self.embedding.weight, mean=0.0, std=0.02)
+        nn.init.normal_(self.lm_head.weight, mean=0.0, std=0.02)
+
+    @property
+    def current_width(self) -> int:
+        return int(self.blocks[-1].width)
 
     @property
     def block_ranks(self) -> list[int]:
         return [int(block.fractal.rank) for block in self.blocks]
 
+    @property
+    def block_widths(self) -> list[int]:
+        return [int(block.width) for block in self.blocks]
+
     def parameter_count(self) -> int:
         return sum(parameter.numel() for parameter in self.parameters())
 
-    def add_growth_block(self, rank: int) -> None:
-        block = FractalCausalBlock(
-            self.width,
+    def add_growth_block(self, rank: int, width_increment: int = 40) -> None:
+        if self._growth_previous is not None:
+            raise RuntimeError("a growth candidate is already open")
+        previous_width = self.current_width
+        new_width = previous_width + int(width_increment)
+        if width_increment <= 0 or new_width % 2 or new_width % self.heads:
+            raise ValueError("growth width increment must keep width even and divisible by heads")
+        if rank < 8 or rank > new_width:
+            raise ValueError("growth rank must be in [8, new_width]")
+
+        candidate = FractalCausalBlock(
+            previous_width,
+            new_width,
             self.heads,
             self.ff_mult,
             int(rank),
             self.dropout_rate,
             initial_scale=0.02,
         ).to(device=self.embedding.weight.device, dtype=self.embedding.weight.dtype)
-        self.blocks.append(block)
+        new_norm = nn.LayerNorm(new_width).to(
+            device=self.embedding.weight.device,
+            dtype=self.embedding.weight.dtype,
+        )
+        new_head = nn.Linear(new_width, BYTE_VOCAB_SIZE, bias=False).to(
+            device=self.embedding.weight.device,
+            dtype=self.embedding.weight.dtype,
+        )
+        with torch.no_grad():
+            new_norm.weight[:previous_width].copy_(self.final_norm.weight)
+            new_norm.bias[:previous_width].copy_(self.final_norm.bias)
+            if new_width > previous_width:
+                new_norm.weight[previous_width:].fill_(1.0)
+                new_norm.bias[previous_width:].zero_()
+            new_head.weight.zero_()
+            new_head.weight[:, :previous_width].copy_(self.lm_head.weight)
+
+        self._growth_previous = (self.final_norm, self.lm_head)
+        self.blocks.append(candidate)
+        self.final_norm = new_norm
+        self.lm_head = new_head
+
+    def accept_growth_block(self) -> None:
+        if self._growth_previous is None:
+            raise RuntimeError("no growth candidate is awaiting publication")
+        self._growth_previous = None
 
     def remove_growth_block(self) -> None:
-        if len(self.blocks) <= 1:
-            raise RuntimeError("cannot remove the only model block")
+        if len(self.blocks) <= 1 or self._growth_previous is None:
+            raise RuntimeError("no removable growth candidate is open")
         del self.blocks[-1]
+        self.final_norm, self.lm_head = self._growth_previous
+        self._growth_previous = None
 
     def forward(self, input_ids: torch.Tensor, *, candidate_only: bool = False) -> torch.Tensor:
         if input_ids.ndim != 2 or input_ids.shape[1] < 1:
@@ -377,7 +459,7 @@ class HELFractalInstructModel(nn.Module):
             hidden = self.embedding(input_ids)
             for block in self.blocks:
                 hidden = block(hidden)
-        return F.linear(self.final_norm(hidden), self.embedding.weight)
+        return self.lm_head(self.final_norm(hidden))
 
     @torch.no_grad()
     def prefill(
@@ -403,7 +485,7 @@ class HELFractalInstructModel(nn.Module):
             )
             caches.append(cache)
             stacks.append(stack)
-        logits = F.linear(self.final_norm(hidden[:, -1, :]), self.embedding.weight)
+        logits = self.lm_head(self.final_norm(hidden[:, -1, :]))
         return logits, FractalGenerationState(caches, stacks, int(input_ids.shape[1]))
 
     @torch.no_grad()
@@ -424,9 +506,8 @@ class HELFractalInstructModel(nn.Module):
                 state.caches[index],
             )
             caches.append(cache)
-        logits = F.linear(self.final_norm(hidden), self.embedding.weight)
+        logits = self.lm_head(self.final_norm(hidden))
         return logits, FractalGenerationState(caches, state.stacks, state.position + 1)
-
 
 def model_config(model: HELFractalInstructModel) -> dict[str, Any]:
     return {
@@ -434,10 +515,13 @@ def model_config(model: HELFractalInstructModel) -> dict[str, Any]:
         "tokenizer": "UTF8-BYTE-ALPHABET-v1",
         "vocab_size": BYTE_VOCAB_SIZE,
         "width": model.width,
+        "current_width": model.current_width,
         "heads": model.heads,
         "ff_mult": model.ff_mult,
         "block_ranks": model.block_ranks,
+        "block_widths": model.block_widths,
         "dropout": model.dropout_rate,
         "context_policy": "unbounded-by-architecture; per-run resource budget",
+        "growth_policy": "append-only fractal causal blocks; width and rank can grow",
         "fractal_policy": "binary-aligned-subtrees; shared-merge-law-per-block",
     }
