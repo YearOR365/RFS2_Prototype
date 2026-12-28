@@ -622,4 +622,674 @@ class RFS2LegacyGraphView:
         self.close()
 
 
-__all__ = ["RFS2LegacyGraphView"]
+class _RFS2DeltaSegment:
+    """Lazy column reader for one immutable HEL delta/snapshot archive."""
+
+    def __init__(
+        self,
+        repository: Any,
+        revision: str,
+        metadata: Mapping[str, Any],
+        cache: _ChunkCache,
+    ) -> None:
+        self.revision = str(revision)
+        self.archive_path = repository.store._archive_path(self.revision)
+        self.reader = RFS2Reader(self.archive_path)
+        tables_meta = metadata.get("hel_graph_tables", {})
+        if not isinstance(tables_meta, dict):
+            raise ValueError(f"Revision {revision!r} has no HEL table directory")
+        self.tables = {
+            str(name): _LegacyTable(
+                self.reader,
+                cache,
+                name=str(name),
+                metadata=table_meta,
+            )
+            for name, table_meta in tables_meta.items()
+        }
+        self.revision_type = str(metadata.get("hel_graph_revision_type", "delta"))
+        self.progress = dict(metadata.get("hel_graph_progress", {}))
+        self.config = dict(metadata.get("hel_graph_config", {}))
+        self._closed = False
+
+    def close(self) -> None:
+        if not self._closed:
+            self.reader.close()
+            self._closed = True
+
+
+class RFS2GraphView:
+    """Bounded-memory logical view over an entire HEL RFS2 revision lineage.
+
+    The view keeps only table descriptors, binary-search indexes and a bounded
+    decompressed chunk cache. It never materializes the complete semantic graph.
+    A legacy SQLite import is treated as an immutable base segment; later HEL
+    revisions are read as typed columnar RFS2 deltas. Entity updates use
+    last-write-wins semantics, relation edges use additive deltas.
+    """
+
+    def __init__(
+        self,
+        repository: Any,
+        revision: str,
+        *,
+        cache_bytes: int = 32 * 1024 * 1024,
+    ) -> None:
+        self.repository = repository
+        self.store = repository.store
+        self.revision = str(revision)
+        self.cache = _ChunkCache(cache_bytes)
+        self.legacy: RFS2LegacyGraphView | None = None
+        self.segments: list[_RFS2DeltaSegment] = []
+        self._closed = False
+
+        lineage = self.store.revision_chain(self.revision)
+        if not lineage:
+            raise ValueError("HEL RFS2 family has an empty revision lineage")
+
+        latest_metadata: dict[str, Any] = {}
+        try:
+            for item_revision in lineage:
+                graph = self.store.load_family_graph(item_revision)
+                metadata = graph.metadata
+                if metadata.get("hel_graph_format") != "HEL-DYNAMIC-GRAPH-RFS2":
+                    raise ValueError(f"Revision {item_revision!r} is not a HEL graph")
+                if int(metadata.get("hel_graph_schema_version", -1)) != 2:
+                    raise ValueError(f"Unsupported HEL graph schema in {item_revision}")
+                kind = str(metadata.get("hel_graph_revision_type", ""))
+                if kind == "legacy_import":
+                    if self.legacy is not None:
+                        raise ValueError("A HEL lineage may contain only one legacy base")
+                    self.legacy = RFS2LegacyGraphView(
+                        repository, item_revision, cache_bytes=cache_bytes
+                    )
+                elif kind in {"delta", "snapshot"}:
+                    self.segments.append(
+                        _RFS2DeltaSegment(repository, item_revision, metadata, self.cache)
+                    )
+                else:
+                    raise ValueError(
+                        f"Unknown HEL graph revision type {kind!r} in {item_revision}"
+                    )
+                if item_revision == self.revision:
+                    latest_metadata = dict(metadata)
+        except Exception:
+            self.close()
+            raise
+
+        base_progress = {} if self.legacy is None else self.legacy.progress
+        self.progress = dict(
+            latest_metadata.get("hel_graph_progress", base_progress)
+        )
+        self.checkpoint = {} if self.legacy is None else self.legacy.checkpoint
+        base_config: dict[str, Any] = {}
+        if self.legacy is not None:
+            legacy_config = self.checkpoint.get("training_config", {})
+            if isinstance(legacy_config, dict):
+                base_config = dict(legacy_config.get("training", legacy_config))
+        self.config = dict(base_config)
+        self.config.update(latest_metadata.get("hel_graph_config", {}))
+
+        base_stats = (
+            {
+                "domains": 0, "surface_domains": 0, "sense_domains": 0,
+                "composites": 0, "context_domains": 0, "semantic_edges": 0,
+                "relation_parameters": 0, "pair_observations": 0,
+                "training_sources": 0,
+            }
+            if self.legacy is None else self.legacy.statistics()
+        )
+        base_max_domain = 0 if self.legacy is None else self.legacy.max_domain_id
+        base_max_candidate = 0 if self.legacy is None else self.legacy.max_candidate_id
+        self.max_domain_id = int(base_max_domain)
+        self.max_candidate_id = int(base_max_candidate)
+        for segment in self.segments:
+            domains = segment.tables.get("domains")
+            if domains is not None and domains.row_count:
+                self.max_domain_id = max(
+                    self.max_domain_id,
+                    int(domains.value("domain_id", domains.row_count - 1)),
+                )
+            candidates = segment.tables.get("sense_candidates")
+            if candidates is not None and candidates.row_count:
+                self.max_candidate_id = max(
+                    self.max_candidate_id,
+                    int(candidates.value("candidate_id", candidates.row_count - 1)),
+                )
+        self.active_epoch = int(self.progress.get("epoch", 0) or 0)
+        self._base_statistics = base_stats
+        self._base_max_domain_id = int(base_max_domain)
+
+    def _segment_tables(self, table_name: str):
+        for segment in reversed(self.segments):
+            table = segment.tables.get(table_name)
+            if table is not None:
+                yield table
+
+    @staticmethod
+    def _latest_row(
+        tables: Iterable[_LegacyTable],
+        columns: Sequence[str],
+        key: Sequence[Any],
+    ) -> dict[str, Any] | None:
+        for table in tables:
+            row = table.find_exact(columns, key)
+            if row is not None:
+                return row
+        return None
+
+    def domain(self, domain_id: int) -> dict[str, Any] | None:
+        row = self._latest_row(
+            self._segment_tables("domains"), ("domain_id",), (int(domain_id),)
+        )
+        if row is not None:
+            return row
+        return None if self.legacy is None else self.legacy.domain(domain_id)
+
+    def domain_by_identity(
+        self,
+        kind: str,
+        label: str,
+        language: str,
+    ) -> int | None:
+        row = self._latest_row(
+            self._segment_tables("domain_identity_index"),
+            ("kind", "label", "language"),
+            (str(kind), str(label), str(language or "")),
+        )
+        if row is not None:
+            return int(row["domain_id"])
+        if self.legacy is not None and kind == "boundary":
+            return self.legacy.boundary_domain(language, label)
+        return None
+
+    def surface_domain(self, language: str, normalized: str) -> int | None:
+        row = self._latest_row(
+            self._segment_tables("surface_index"),
+            ("language", "normalized"),
+            (str(language), str(normalized)),
+        )
+        if row is not None:
+            return int(row["surface_domain_id"])
+        return (
+            None if self.legacy is None
+            else self.legacy.surface_domain(language, normalized)
+        )
+
+    def boundary_domain(self, language: str, role: str) -> int | None:
+        return self.domain_by_identity("boundary", role, language)
+
+    def context(self, context_id: int) -> dict[str, Any] | None:
+        row = self._latest_row(
+            self._segment_tables("contexts"),
+            ("context_domain_id",),
+            (int(context_id),),
+        )
+        if row is not None:
+            return row
+        return None if self.legacy is None else self.legacy.context(context_id)
+
+    def context_by_region(
+        self,
+        source_id: str,
+        source_sha256: str,
+        kind: str,
+        byte_start: int,
+        byte_end: int,
+    ) -> int | None:
+        key = (
+            str(source_id), str(source_sha256), str(kind),
+            int(byte_start), int(byte_end),
+        )
+        row = self._latest_row(
+            self._segment_tables("context_source_index"),
+            ("source_id", "source_sha256", "kind", "byte_start", "byte_end"),
+            key,
+        )
+        if row is not None:
+            return int(row["context_domain_id"])
+        if self.legacy is not None:
+            index = self.legacy.indexes.get("context_source_index")
+            if index is not None:
+                row = index.find_exact(
+                    ("source_id", "source_sha256", "kind", "byte_start", "byte_end"),
+                    key,
+                )
+                if row is not None:
+                    return int(row["context_domain_id"])
+        return None
+
+    def training_source(self, source_id: str) -> dict[str, Any] | None:
+        row = self._latest_row(
+            self._segment_tables("training_sources"),
+            ("source_id",), (str(source_id),)
+        )
+        if row is not None:
+            return row
+        return None if self.legacy is None else self.legacy.training_source(source_id)
+
+    def composite(self, left_domain_id: int, right_domain_id: int) -> dict[str, Any] | None:
+        key = (int(left_domain_id), int(right_domain_id))
+        row = self._latest_row(
+            self._segment_tables("composites"),
+            ("left_domain_id", "right_domain_id"),
+            key,
+        )
+        if row is not None:
+            return row
+        return None if self.legacy is None else self.legacy.composite(*key)
+
+    def domain_depth(self, domain_id: int) -> int:
+        domain = self.domain(domain_id)
+        if domain is None or domain["kind"] != "composite":
+            return 0
+        label = str(domain["label"])
+        if not label.startswith("compose:"):
+            return 0
+        parts = label.split(":")
+        if len(parts) != 3:
+            return 0
+        try:
+            pair = (int(parts[1]), int(parts[2]))
+        except ValueError:
+            return 0
+        composite = self.composite(*pair)
+        return 0 if composite is None else int(composite["depth"])
+
+    def senses_for_surface(self, surface_id: int) -> list[dict[str, Any]]:
+        rows: dict[int, dict[str, Any]] = {}
+        if self.legacy is not None:
+            for row in self.legacy.senses_for_surface(surface_id):
+                rows[int(row["sense_id"])] = dict(row)
+        for table in self._segment_tables("senses"):
+            for row in table.iter_prefix(
+                ("surface_domain_id",), (int(surface_id),)
+            ):
+                rows[int(row["sense_id"])] = row
+        return sorted(
+            rows.values(),
+            key=lambda row: (int(row["ordinal"]), int(row["sense_id"])),
+        )
+
+    def sense_candidate_by_key(
+        self,
+        surface_id: int,
+        left_id: int,
+        right_id: int,
+        context_signature: str,
+    ) -> dict[str, Any] | None:
+        key = (int(surface_id), int(left_id), int(right_id), str(context_signature))
+        row = self._latest_row(
+            self._segment_tables("sense_candidate_index"),
+            (
+                "surface_domain_id", "left_domain_id", "right_domain_id",
+                "context_signature",
+            ),
+            key,
+        )
+        if row is not None:
+            candidate_id = int(row["candidate_id"])
+            for table in self._segment_tables("sense_candidates"):
+                candidate = table.find_exact(("candidate_id",), (candidate_id,))
+                if candidate is not None:
+                    return candidate
+        return (
+            None if self.legacy is None
+            else self.legacy.sense_candidate_by_key(*key)
+        )
+
+    def sense_candidate_sources(self, candidate_id: int) -> set[str]:
+        sources: set[str] = set()
+        if self.legacy is not None:
+            sources.update(self.legacy.sense_candidate_sources(candidate_id))
+        for table in self._segment_tables("sense_occurrences"):
+            for row in table.iter_prefix(("candidate_id",), (int(candidate_id),)):
+                sources.add(str(row["source_id"]))
+        return sources
+
+    def sense_occurrence(
+        self,
+        candidate_id: int,
+        source_id: str,
+        byte_start: int,
+    ) -> dict[str, Any] | None:
+        key = (int(candidate_id), str(source_id), int(byte_start))
+        row = self._latest_row(
+            self._segment_tables("sense_occurrences"),
+            ("candidate_id", "source_id", "byte_start"),
+            key,
+        )
+        if row is not None:
+            return row
+        return None if self.legacy is None else self.legacy.sense_occurrence(*key)
+
+    def sense_occurrences(self, candidate_id: int) -> list[dict[str, Any]]:
+        rows: dict[tuple[int, str, int], dict[str, Any]] = {}
+        if self.legacy is not None:
+            for row in self.legacy.sense_occurrences(candidate_id):
+                key = (
+                    int(row["candidate_id"]), str(row["source_id"]),
+                    int(row["byte_start"]),
+                )
+                rows[key] = dict(row)
+        for table in self._segment_tables("sense_occurrences"):
+            for row in table.iter_prefix(("candidate_id",), (int(candidate_id),)):
+                key = (
+                    int(row["candidate_id"]), str(row["source_id"]),
+                    int(row["byte_start"]),
+                )
+                rows[key] = row
+        return list(rows.values())
+
+    def pair_candidate(
+        self,
+        left_domain_id: int,
+        right_domain_id: int,
+    ) -> dict[str, Any] | None:
+        pair = (int(left_domain_id), int(right_domain_id))
+        base = None if self.legacy is None else self.legacy.pair_candidate(*pair)
+        support_count = self.pair_support_for_pair(*pair)
+        if support_count <= 0 and base is None:
+            return None
+        if base is not None:
+            return {
+                **base,
+                "support_count": support_count,
+            }
+        return {
+            "candidate_id": -1,
+            "left_domain_id": pair[0],
+            "right_domain_id": pair[1],
+            "support_count": support_count,
+        }
+
+    def _new_pair_rows(self, left_id: int, right_id: int):
+        pair = (int(left_id), int(right_id))
+        for table in self._segment_tables("pair_observations"):
+            yield from table.iter_prefix(
+                ("left_domain_id", "right_domain_id"), pair
+            )
+
+    def pair_support_for_pair(self, left_domain_id: int, right_domain_id: int) -> int:
+        pair = (int(left_domain_id), int(right_domain_id))
+        base = None if self.legacy is None else self.legacy.pair_candidate(*pair)
+        return (0 if base is None else int(base["support_count"])) + sum(
+            1 for _ in self._new_pair_rows(*pair)
+        )
+
+    def pair_source_count_for_pair(self, left_domain_id: int, right_domain_id: int) -> int:
+        pair = (int(left_domain_id), int(right_domain_id))
+        base = None if self.legacy is None else self.legacy.pair_candidate(*pair)
+        base_count = (
+            0 if base is None
+            else self.legacy.pair_source_count(int(base["candidate_id"]))
+        )
+        base_sources = set()
+        if base is not None:
+            base_sources = self.legacy.pair_candidate_source_ids(
+                int(base["candidate_id"])
+            )
+        new_sources = {
+            str(row["source_id"])
+            for row in self._new_pair_rows(*pair)
+            if str(row["source_id"]) not in base_sources
+        }
+        return base_count + len(new_sources)
+
+    def pair_has_source_for_pair(
+        self,
+        left_domain_id: int,
+        right_domain_id: int,
+        source_id: str,
+    ) -> bool:
+        pair = (int(left_domain_id), int(right_domain_id))
+        if self.legacy is not None:
+            base = self.legacy.pair_candidate(*pair)
+            if base is not None and self.legacy.pair_has_source(
+                int(base["candidate_id"]), source_id
+            ):
+                return True
+        return any(
+            str(row["source_id"]) == str(source_id)
+            for row in self._new_pair_rows(*pair)
+        )
+
+    def pair_observation_exists_for_pair(
+        self,
+        left_domain_id: int,
+        right_domain_id: int,
+        source_id: str,
+        byte_start: int,
+    ) -> bool:
+        pair = (int(left_domain_id), int(right_domain_id))
+        if self.legacy is not None:
+            base = self.legacy.pair_candidate(*pair)
+            if base is not None and self.legacy.pair_observation_exists(
+                int(base["candidate_id"]), source_id, byte_start
+            ):
+                return True
+        return any(
+            str(row["source_id"]) == str(source_id)
+            and int(row["byte_start"]) == int(byte_start)
+            for row in self._new_pair_rows(*pair)
+        )
+
+    def feature_weight(
+        self,
+        domain_id: int,
+        role: str,
+        feature_domain_id: int,
+    ) -> dict[str, Any] | None:
+        key = (int(domain_id), str(role), int(feature_domain_id))
+        row = self._latest_row(
+            self._segment_tables("feature_weights"),
+            ("domain_id", "role", "feature_domain_id"),
+            key,
+        )
+        if row is not None:
+            return row
+        return None if self.legacy is None else self.legacy.feature_weight(*key)
+
+    def features_for_domain(self, domain_id: int) -> list[dict[str, Any]]:
+        rows: dict[tuple[int, str, int], dict[str, Any]] = {}
+        if self.legacy is not None:
+            for row in self.legacy.features_for_domain(domain_id):
+                key = (
+                    int(row["domain_id"]), str(row["role"]),
+                    int(row["feature_domain_id"]),
+                )
+                rows[key] = dict(row)
+        for table in self._segment_tables("feature_weights"):
+            for row in table.iter_prefix(("domain_id",), (int(domain_id),)):
+                key = (
+                    int(row["domain_id"]), str(row["role"]),
+                    int(row["feature_domain_id"]),
+                )
+                rows[key] = row
+        return list(rows.values())
+
+    def edge(
+        self,
+        source_domain_id: int,
+        target_domain_id: int,
+        edge_type: str,
+        role: str = "",
+        ordinal: int = -1,
+    ) -> dict[str, Any] | None:
+        key = (
+            int(source_domain_id), int(target_domain_id), str(edge_type),
+            str(role), int(ordinal),
+        )
+        result = None if self.legacy is None else self.legacy.edge(*key)
+        total_count = 0.0 if result is None else float(result["count"])
+        total_weight = 0.0 if result is None else float(result["weight"])
+        found = result is not None
+        for table in self._segment_tables("edge_deltas"):
+            row = table.find_exact(
+                (
+                    "source_domain_id", "target_domain_id", "edge_type",
+                    "role", "ordinal",
+                ),
+                key,
+            )
+            if row is None:
+                continue
+            found = True
+            total_count += float(row["count_delta"])
+            total_weight += float(row["weight_delta"])
+        if not found:
+            return None
+        return {
+            "source_domain_id": key[0],
+            "target_domain_id": key[1],
+            "edge_type": key[2],
+            "role": key[3],
+            "ordinal": key[4],
+            "count": total_count,
+            "weight": total_weight,
+        }
+
+    def edges_from(self, source_domain_id: int) -> list[dict[str, Any]]:
+        key_id = int(source_domain_id)
+        edges: dict[tuple[int, int, str, str, int], dict[str, Any]] = {}
+        if self.legacy is not None:
+            for row in self.legacy.edges_from(key_id):
+                key = (
+                    int(row["source_domain_id"]), int(row["target_domain_id"]),
+                    str(row["edge_type"]), str(row["role"]), int(row["ordinal"]),
+                )
+                edges[key] = dict(row)
+        for table in self._segment_tables("edge_deltas"):
+            for row in table.iter_prefix(("source_domain_id",), (key_id,)):
+                key = (
+                    int(row["source_domain_id"]), int(row["target_domain_id"]),
+                    str(row["edge_type"]), str(row["role"]), int(row["ordinal"]),
+                )
+                current = edges.get(key)
+                if current is None:
+                    current = {
+                        "source_domain_id": key[0], "target_domain_id": key[1],
+                        "edge_type": key[2], "role": key[3], "ordinal": key[4],
+                        "count": 0.0, "weight": 0.0,
+                    }
+                    edges[key] = current
+                current["count"] += float(row["count_delta"])
+                current["weight"] += float(row["weight_delta"])
+        return list(edges.values())
+
+    def context_member_hits(
+        self,
+        domain_ids: Iterable[int],
+        *,
+        max_per_domain: int = 4096,
+        max_total: int = 32768,
+    ) -> dict[int, set[int]]:
+        result: dict[int, set[int]] = {}
+        total = 0
+        if self.legacy is not None:
+            result.update(self.legacy.context_member_hits(
+                domain_ids,
+                max_per_domain=max_per_domain,
+                max_total=max_total,
+            ))
+            total = sum(len(values) for values in result.values())
+        index_specs = (
+            ("domain_context_index", "domain_id"),
+            ("surface_context_index", "surface_id"),
+        )
+        for domain_id in sorted(set(int(value) for value in domain_ids)):
+            for table_name, key_field in index_specs:
+                remaining = max_total - total
+                if remaining <= 0:
+                    return result
+                for table in self._segment_tables(table_name):
+                    already = len(result)
+                    for row in table.iter_prefix(
+                        (key_field,), (domain_id,),
+                        limit=min(max_per_domain, remaining),
+                    ):
+                        context_id = int(row["context_id"])
+                        result.setdefault(context_id, set()).add(domain_id)
+                        total += 1
+                        remaining -= 1
+                        if remaining <= 0:
+                            return result
+        return result
+
+    def paragraph_sentences(
+        self,
+        parent_context_id: int,
+        *,
+        limit: int = 256,
+    ) -> list[dict[str, Any]]:
+        rows: dict[int, dict[str, Any]] = {}
+        if self.legacy is not None:
+            for row in self.legacy.paragraph_sentences(parent_context_id, limit=limit):
+                rows[int(row["context_domain_id"])] = row
+        for table in self._segment_tables("paragraph_sentence_index"):
+            for item in table.iter_prefix(
+                ("parent_context_id",), (int(parent_context_id),), limit=limit
+            ):
+                context = self.context(int(item["context_domain_id"]))
+                if context is not None:
+                    rows[int(context["context_domain_id"])] = context
+        result = sorted(rows.values(), key=lambda row: int(row["byte_start"]))
+        return result[:max(0, int(limit))]
+
+    def statistics(self) -> dict[str, int]:
+        stats = dict(self._base_statistics)
+        new_domain_ids: set[int] = set()
+        for table in self._segment_tables("domains"):
+            for row in table.iter_prefix(("domain_id",), ()):
+                new_domain_ids.add(int(row["domain_id"]))
+        stats["domains"] = max(
+            int(stats["domains"]) + len(
+                domain_id for domain_id in new_domain_ids
+                if domain_id > self._base_max_domain_id
+            ),
+            self.max_domain_id,
+        )
+        stats["surface_domains"] += sum(
+            table.row_count for table in self._segment_tables("surface_index")
+        )
+        stats["sense_domains"] += sum(
+            table.row_count for table in self._segment_tables("senses")
+        )
+        stats["composites"] += sum(
+            table.row_count for table in self._segment_tables("composites")
+        )
+        stats["context_domains"] += sum(
+            table.row_count for table in self._segment_tables("contexts")
+        )
+        stats["semantic_edges"] += sum(
+            table.row_count for table in self._segment_tables("edge_deltas")
+        )
+        stats["relation_parameters"] += sum(
+            table.row_count for table in self._segment_tables("feature_weights")
+        )
+        stats["pair_observations"] += sum(
+            table.row_count for table in self._segment_tables("pair_observations")
+        )
+        stats["training_sources"] += sum(
+            table.row_count for table in self._segment_tables("training_sources")
+        )
+        return stats
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        for segment in self.segments:
+            segment.close()
+        if self.legacy is not None:
+            self.legacy.close()
+        self.cache.clear()
+        self._closed = True
+
+    def __enter__(self) -> "RFS2GraphView":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+
+__all__ = ["RFS2LegacyGraphView", "RFS2GraphView"]
