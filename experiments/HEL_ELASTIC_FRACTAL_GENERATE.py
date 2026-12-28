@@ -45,6 +45,14 @@ def main() -> None:
     parser.add_argument("--cpu-threads", type=int, default=0,
                         help="0 uses all available logical CPU cores")
     parser.add_argument("--seed", type=int, default=20261228)
+    parser.add_argument("--graph-dir", type=Path,
+                        help="Optional RFS2 DG05 semantic-memory store")
+    parser.add_argument("--graph-family-id", type=str, default="hel.dynamic-growth")
+    parser.add_argument("--graph-revision", type=str)
+    parser.add_argument("--language", type=str, default="ru")
+    parser.add_argument("--evidence-limit", type=int, default=8)
+    parser.add_argument("--expansion-depth", type=int, default=1)
+    parser.add_argument("--graph-cache-mib", type=int, default=32)
     parser.add_argument("--save-text", type=Path)
     parser.add_argument("--save-bytes", type=Path)
     args = parser.parse_args()
@@ -82,6 +90,64 @@ def main() -> None:
     model.eval()
     generator = torch.Generator(device=device)
     generator.manual_seed(args.seed)
+
+    memory_report: dict[str, Any] | None = None
+    if args.graph_dir is not None:
+        from hel.rfs2_graph import RFS2GraphRepository
+
+        repository = RFS2GraphRepository(
+            str(args.graph_dir.expanduser().resolve(strict=True)),
+            args.graph_family_id,
+        )
+        graph_revision = (
+            repository.store.latest_revision()
+            if args.graph_revision is None
+            else args.graph_revision
+        )
+        graph = repository.load_state(
+            graph_revision,
+            legacy_cache_bytes=args.graph_cache_mib * 1024 * 1024,
+        )
+        try:
+            memory = graph.query(
+                prompt_text,
+                args.language,
+                evidence_limit=args.evidence_limit,
+                expansion_depth=args.expansion_depth,
+            )
+        finally:
+            graph.close()
+
+        evidence = list(memory.get("evidence", []))
+        evidence_lines = []
+        for item in evidence:
+            sentence = str(item.get("sentence", "")).strip()
+            if sentence:
+                evidence_lines.append(f"- {sentence}")
+        if evidence_lines:
+            augmented = (
+                "Контекст памяти HEL (проверяемые фрагменты):\\n"
+                + "\\n".join(evidence_lines)
+                + "\\n\\nЗапрос:\\n"
+                + prompt_text
+                + "\\nОтвет:"
+            )
+            raw_prompt = augmented.encode("utf-8")
+        memory_report = {
+            "graph_revision": graph_revision,
+            "evidence_count": len(evidence),
+            "evidence": [
+                {
+                    "source_id": item.get("source_id"),
+                    "source_sha256": item.get("source_sha256"),
+                    "byte_start": item.get("byte_start"),
+                    "byte_end": item.get("byte_end"),
+                    "matched_domains": item.get("matched_domains"),
+                }
+                for item in evidence
+            ],
+            "interpretation": memory.get("interpretation"),
+        }
 
     output = bytearray(raw_prompt)
     generated = bytearray()
@@ -136,6 +202,7 @@ def main() -> None:
         "cpu_threads": threads,
         "context_budget_bytes": args.context_budget_bytes,
         "generated_bytes": len(generated),
+        "memory": memory_report,
     }, ensure_ascii=False, indent=2))
 
 
