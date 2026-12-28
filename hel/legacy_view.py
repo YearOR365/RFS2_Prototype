@@ -357,6 +357,20 @@ class _LegacyTable:
         for index in range(begin, end):
             yield self.get(index)
 
+    def iter_prefix_reverse(
+        self,
+        column_names: Sequence[str],
+        key: Sequence[Any],
+        *,
+        limit: int | None = None,
+    ):
+        """Yield the newest rows in a sorted prefix range without materializing it."""
+        begin, end = self.range_for_prefix(column_names, key)
+        if limit is not None:
+            begin = max(begin, end - max(0, int(limit)))
+        for index in range(end - 1, begin - 1, -1):
+            yield self.get(index)
+
 
 class RFS2LegacyGraphView:
     """Read-only lazy view over a DG4 graph already imported into typed RFS2.
@@ -989,14 +1003,22 @@ class RFS2GraphView:
             if table is not None:
                 yield table
 
+    def _segment_tables_reverse(self, table_name: str):
+        # Exact lookups visit the newest immutable revision first.
+        for segment in reversed(self.segments):
+            table = segment.tables.get(table_name)
+            if table is not None:
+                yield table
+
     @staticmethod
     def _latest_row(
         tables: Iterable[_LegacyTable],
         columns: Sequence[str],
         key: Sequence[Any],
     ) -> dict[str, Any] | None:
-        ordered = list(tables)
-        for table in reversed(ordered):
+        # The input is a lazy newest-to-oldest iterator. Do not materialize
+        # every table descriptor in a long revision lineage.
+        for table in tables:
             row = table.find_exact(columns, key)
             if row is not None:
                 return row
@@ -1005,7 +1027,7 @@ class RFS2GraphView:
     def domain(self, domain_id: int) -> dict[str, Any] | None:
         domain_id = int(domain_id)
         row = self._latest_row(
-            self._segment_tables("domains"), ("domain_id",), (domain_id,)
+            self._segment_tables_reverse("domains"), ("domain_id",), (domain_id,)
         )
         if row is None:
             row = None if self.legacy is None else self.legacy.domain(domain_id)
@@ -1032,7 +1054,7 @@ class RFS2GraphView:
         language: str,
     ) -> int | None:
         row = self._latest_row(
-            self._segment_tables("domain_identity_index"),
+            self._segment_tables_reverse("domain_identity_index"),
             ("kind", "label", "language"),
             (str(kind), str(label), str(language or "")),
         )
@@ -1044,7 +1066,7 @@ class RFS2GraphView:
 
     def surface_domain(self, language: str, normalized: str) -> int | None:
         row = self._latest_row(
-            self._segment_tables("surface_index"),
+            self._segment_tables_reverse("surface_index"),
             ("language", "normalized"),
             (str(language), str(normalized)),
         )
@@ -1060,7 +1082,7 @@ class RFS2GraphView:
 
     def context(self, context_id: int) -> dict[str, Any] | None:
         row = self._latest_row(
-            self._segment_tables("contexts"),
+            self._segment_tables_reverse("contexts"),
             ("context_domain_id",),
             (int(context_id),),
         )
@@ -1076,7 +1098,7 @@ class RFS2GraphView:
     ) -> dict[str, Any] | None:
         key = (int(context_id), int(position), str(role))
         row = self._latest_row(
-            self._segment_tables("members"),
+            self._segment_tables_reverse("members"),
             ("context_id", "position", "role"),
             key,
         )
@@ -1097,7 +1119,7 @@ class RFS2GraphView:
             int(byte_start), int(byte_end),
         )
         row = self._latest_row(
-            self._segment_tables("context_source_index"),
+            self._segment_tables_reverse("context_source_index"),
             ("source_id", "source_sha256", "kind", "byte_start", "byte_end"),
             key,
         )
@@ -1116,7 +1138,7 @@ class RFS2GraphView:
 
     def training_source(self, source_id: str) -> dict[str, Any] | None:
         row = self._latest_row(
-            self._segment_tables("training_sources"),
+            self._segment_tables_reverse("training_sources"),
             ("source_id",), (str(source_id),)
         )
         if row is not None:
@@ -1126,7 +1148,7 @@ class RFS2GraphView:
     def composite(self, left_domain_id: int, right_domain_id: int) -> dict[str, Any] | None:
         key = (int(left_domain_id), int(right_domain_id))
         row = self._latest_row(
-            self._segment_tables("composites"),
+            self._segment_tables_reverse("composites"),
             ("left_domain_id", "right_domain_id"),
             key,
         )
@@ -1175,7 +1197,7 @@ class RFS2GraphView:
     ) -> dict[str, Any] | None:
         key = (int(surface_id), int(left_id), int(right_id), str(context_signature))
         row = self._latest_row(
-            self._segment_tables("sense_candidate_index"),
+            self._segment_tables_reverse("sense_candidate_index"),
             (
                 "surface_domain_id", "left_domain_id", "right_domain_id",
                 "context_signature",
@@ -1185,7 +1207,7 @@ class RFS2GraphView:
         if row is not None:
             candidate_id = int(row["candidate_id"])
             candidate = self._latest_row(
-                self._segment_tables("sense_candidates"),
+                self._segment_tables_reverse("sense_candidates"),
                 ("candidate_id",),
                 (candidate_id,),
             )
@@ -1213,7 +1235,7 @@ class RFS2GraphView:
     ) -> dict[str, Any] | None:
         key = (int(candidate_id), str(source_id), int(byte_start))
         row = self._latest_row(
-            self._segment_tables("sense_occurrences"),
+            self._segment_tables_reverse("sense_occurrences"),
             ("candidate_id", "source_id", "byte_start"),
             key,
         )
@@ -1340,7 +1362,7 @@ class RFS2GraphView:
     ) -> dict[str, Any] | None:
         key = (int(domain_id), str(role), int(feature_domain_id))
         row = self._latest_row(
-            self._segment_tables("feature_weights"),
+            self._segment_tables_reverse("feature_weights"),
             ("domain_id", "role", "feature_domain_id"),
             key,
         )
@@ -1536,7 +1558,7 @@ class RFS2GraphView:
         version: str,
     ) -> dict[str, Any] | None:
         return self._latest_row(
-            self._segment_tables("agent_versions"),
+            self._segment_tables_reverse("agent_versions"),
             ("agent_id", "version"),
             (str(agent_id), str(version)),
         )
@@ -1550,7 +1572,7 @@ class RFS2GraphView:
 
     def active_agent_version_row(self, agent_id: str) -> dict[str, Any] | None:
         return self._latest_row(
-            self._segment_tables("agent_active"),
+            self._segment_tables_reverse("agent_active"),
             ("agent_id",),
             (str(agent_id),),
         )
@@ -1563,15 +1585,17 @@ class RFS2GraphView:
     ) -> list[dict[str, Any]]:
         if limit <= 0:
             return []
-        rows: dict[str, dict[str, Any]] = {}
-        for table in self._segment_tables("agent_lifecycle_events"):
-            for row in table.iter_prefix(("agent_id",), (str(agent_id),)):
-                rows[str(row["event_id"])] = row
-        ordered = sorted(
-            rows.values(),
-            key=lambda row: (str(row["occurred_at"]), str(row["event_id"])),
-        )
-        return ordered[-limit:]
+        newest_first: list[dict[str, Any]] = []
+        for table in self._segment_tables_reverse("agent_lifecycle_events"):
+            remaining = limit - len(newest_first)
+            if remaining <= 0:
+                break
+            newest_first.extend(
+                table.iter_prefix_reverse(
+                    ("agent_id",), (str(agent_id),), limit=remaining
+                )
+            )
+        return list(reversed(newest_first))
 
     def statistics(self) -> dict[str, int]:
         stats = dict(self._base_statistics)
