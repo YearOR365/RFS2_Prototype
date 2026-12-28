@@ -124,6 +124,7 @@ def load_model_from_rfs2(
         heads=int(config["heads"]),
         ff_mult=int(config["ff_mult"]),
         block_ranks=[int(value) for value in config["block_ranks"]],
+        block_widths=[int(value) for value in config["block_widths"]],
         dropout=float(config["dropout"]),
     )
     state_dict: dict[str, torch.Tensor] = {}
