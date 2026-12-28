@@ -165,9 +165,9 @@ class FractalExpertStreamState:
             block_size = 1 << level
             if count & block_size:
                 block = context[offset:offset + block_size]
-                byte_ids = torch.tensor(
-                    list(block), dtype=torch.long, device=device
-                ).unsqueeze(0)
+                byte_ids = torch.frombuffer(
+                    bytearray(block), dtype=torch.uint8
+                ).unsqueeze(0).to(device=device, non_blocking=True)
                 self.stack[level] = expert.encode(byte_ids)[0]
                 offset += block_size
         if offset != count:
