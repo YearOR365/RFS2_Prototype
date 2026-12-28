@@ -298,14 +298,14 @@ class FractalCausalBlock(nn.Module):
         token_events = events.index_select(1, token_positions)
         key_positions = torch.arange(event_count, device=events.device)
         dropout_p = self.dropout.p if self.training else 0.0
-        # A dense mask is only token_count x event_count. Keep it as one SDPA
-        # call for the standard window; longer contexts use bounded query chunks.
-        allowed = key_positions.unsqueeze(0) <= token_positions.unsqueeze(1)
+        # The short-window fast path uses one dense mask. For large contexts,
+        # construct only the current 128-query mask so peak memory stays bounded.
         score_workspace = (
             int(query.shape[0]) * int(query.shape[1])
             * int(token_count) * int(event_count) * 4
         )
         if score_workspace <= 32 * 1024 * 1024:
+            allowed = key_positions.unsqueeze(0) <= token_positions.unsqueeze(1)
             attended = F.scaled_dot_product_attention(
                 query, key, value,
                 attn_mask=allowed.unsqueeze(0).unsqueeze(0),
@@ -317,7 +317,10 @@ class FractalCausalBlock(nn.Module):
             output_chunks: list[torch.Tensor] = []
             for query_start in range(0, token_count, chunk_size):
                 query_end = min(token_count, query_start + chunk_size)
-                allowed_chunk = allowed[query_start:query_end]
+                query_positions = token_positions[query_start:query_end]
+                allowed_chunk = (
+                    key_positions.unsqueeze(0) <= query_positions.unsqueeze(1)
+                )
                 attended_chunk = F.scaled_dot_product_attention(
                     query[:, :, query_start:query_end, :],
                     key,
