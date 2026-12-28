@@ -262,6 +262,7 @@ def run_document_batch(
             f"workers={worker_count} "
             f"ram_free_mib={resource_plan.ram_available_bytes // (1024*1024)} "
             f"ram_budget_mib={resource_plan.ram_budget_bytes // (1024*1024)} "
+            f"commit_total_mib={resource_plan.commit_total_bytes // (1024*1024)} "
             f"commit_free_mib={resource_plan.commit_available_bytes // (1024*1024)} "
             f"commit_budget_mib={resource_plan.commit_budget_bytes // (1024*1024)} "
             f"job_memory_cap_mib={resource_plan.job_memory_cap_bytes // (1024*1024)} "
