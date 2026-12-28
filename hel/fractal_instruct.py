@@ -159,7 +159,7 @@ class FractalKVCache:
         self.key[:, :, : self.length].copy_(key)
         self.value[:, :, : self.length].copy_(value)
 
-    def _check_budget(self, capacity: int) -> None:
+    def _check_budget(self, capacity: int, *, include_current: bool = False) -> None:
         if self.max_bytes is None:
             return
         required = (
@@ -170,6 +170,15 @@ class FractalKVCache:
             * self.head_width
             * self.element_size
         )
+        if include_current:
+            required += (
+                2
+                * self.batch
+                * self.heads
+                * self.capacity
+                * self.head_width
+                * self.element_size
+            )
         if required > self.max_bytes:
             raise MemoryError(
                 f"KV cache needs {required:,} bytes in this layer; "
@@ -181,7 +190,7 @@ class FractalKVCache:
         needed = self.length + count
         if needed > self.capacity:
             capacity = max(needed, self.capacity * 2)
-            self._check_budget(capacity)
+            self._check_budget(capacity, include_current=True)
             new_key = torch.empty(
                 (self.batch, self.heads, capacity, self.head_width),
                 dtype=self.key.dtype,
@@ -279,22 +288,35 @@ class FractalCausalBlock(nn.Module):
         )
         events = self._add_position(events, times, levels)
         query, key, value = self._project_qkv(events)
-        # Event order is stable by right-edge position, with the raw token
-        # before all same-position summaries. A triangular mask prevents a
-        # token from seeing summaries that are formed from that very token.
-        allowed = torch.ones(
-            (events.shape[1], events.shape[1]),
-            dtype=torch.bool,
-            device=events.device,
-        ).tril_()
-        attended = F.scaled_dot_product_attention(
-            query,
-            key,
-            value,
-            attn_mask=allowed.unsqueeze(0).unsqueeze(0),
-            dropout_p=self.dropout.p if self.training else 0.0,
-        )
-        output = self._finish(events, attended)
+        # Process query rows in bounded chunks. This keeps attention working
+        # memory proportional to chunk_size * context_length, not context^2.
+        # The stable event order places each raw token before summaries that
+        # share its right edge, so the lower-triangular mask is strictly causal.
+        event_count = events.shape[1]
+        key_positions = torch.arange(event_count, device=events.device)
+        chunk_size = 128
+        output_chunks: list[torch.Tensor] = []
+        dropout_p = self.dropout.p if self.training else 0.0
+        for query_start in range(0, event_count, chunk_size):
+            query_end = min(event_count, query_start + chunk_size)
+            query_positions = torch.arange(
+                query_start, query_end, device=events.device
+            )
+            allowed = key_positions.unsqueeze(0) <= query_positions.unsqueeze(1)
+            attended_chunk = F.scaled_dot_product_attention(
+                query[:, :, query_start:query_end, :],
+                key,
+                value,
+                attn_mask=allowed.unsqueeze(0).unsqueeze(0),
+                dropout_p=dropout_p,
+            )
+            output_chunks.append(
+                self._finish(
+                    events[:, query_start:query_end, :],
+                    attended_chunk,
+                )
+            )
+        output = torch.cat(output_chunks, dim=1)
         token_output = output.index_select(1, token_positions)
         if not return_state:
             return token_output
