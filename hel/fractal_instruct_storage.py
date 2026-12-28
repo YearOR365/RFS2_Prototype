@@ -433,6 +433,7 @@ def commit_model_revision(
         "best_validation_loss": float(best_validation_loss),
         "base_quality_gate_passed": (
             int(global_step) >= int(training_config.get("min_quality_steps", 4000))
+            and bool(validation_report.get("full_split", False))
             and float(validation_report.get("mean_loss", float("inf")))
             < math.log(256.0) - 0.02
         ),
