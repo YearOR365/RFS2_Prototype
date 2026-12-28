@@ -471,7 +471,15 @@ def resolve_model_revision(store_root: str | Path, requested: str) -> str:
         selected = requested
 
     selected_metadata = store.load_family_graph(selected).metadata
-    if not bool(selected_metadata.get("base_quality_gate_passed", False)):
+    quality_config = selected_metadata.get("training_config", {})
+    minimum_steps = int(
+        quality_config.get("min_quality_steps", 4000)
+        if isinstance(quality_config, dict) else 4000
+    )
+    if (
+        int(selected_metadata.get("global_step", 0)) < minimum_steps
+        or not bool(selected_metadata.get("base_quality_gate_passed", False))
+    ):
         raise RuntimeError(
             "This RFS2 revision has not passed the base held-out quality gate "
             "(it must beat the uniform-byte baseline). The checkpoint is retained "
