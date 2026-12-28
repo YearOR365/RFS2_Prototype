@@ -574,8 +574,12 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
     if len(expected_sha) != 64:
         raise ValueError("Pointer contains an invalid manifest SHA-256")
     manifest_path = checkpoint.parent / manifest_name
-    if not manifest_path.is_file() or sha256_file(manifest_path) != expected_sha:
-        raise ValueError("Pointer target is missing or its SHA-256 differs")
+    if (
+        manifest_path.is_symlink()
+        or not manifest_path.is_file()
+        or sha256_file(manifest_path) != expected_sha
+    ):
+        raise ValueError("Pointer target is missing, unsafe or has a different SHA-256")
 
     with RFS2Reader(manifest_path) as reader:
         reader.verify_integrity()
@@ -585,6 +589,12 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
         architecture = _read_json_tensor(reader, "architecture")
     if architecture.get("format") != ARCH_FORMAT or architecture.get("schema_version") != 1:
         raise ValueError("Unsupported HEL Elastic Fractal architecture schema")
+    revision_id = metadata.get("revision_id")
+    if (
+        pointer_data.get("revision_id") != revision_id
+        or architecture.get("revision_id") != revision_id
+    ):
+        raise ValueError("RFS2 pointer, revision and architecture identities differ")
 
     catalog = architecture.get("branch_catalog")
     if not isinstance(catalog, list):
@@ -600,17 +610,22 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
         status = entry.get("status")
         if status not in {"active", "candidate", "rejected"}:
             raise ValueError("Invalid branch status")
-        if status == "rejected" or (status == "candidate" and not include_candidate):
-            continue
         branch_id = str(entry.get("branch_id", ""))
         if not branch_id or branch_id in seen:
             raise ValueError("Missing or duplicate branch identity")
         seen.add(branch_id)
+        if status == "rejected" or (status == "candidate" and not include_candidate):
+            continue
         artifact_name = _safe_name(entry.get("artifact"), "branch artifact")
         artifact_sha = str(entry.get("sha256", ""))
         artifact = checkpoint.parent / artifact_name
-        if len(artifact_sha) != 64 or not artifact.is_file() or sha256_file(artifact) != artifact_sha:
-            raise ValueError(f"Branch artifact missing or corrupted: {branch_id}")
+        if (
+            len(artifact_sha) != 64
+            or artifact.is_symlink()
+            or not artifact.is_file()
+            or sha256_file(artifact) != artifact_sha
+        ):
+            raise ValueError(f"Branch artifact missing, unsafe or corrupted: {branch_id}")
         # Keep published experts in host RAM. During training only the isolated
         # candidate occupies the accelerator; generation may place the first
         # active expert on the accelerator and offload the remaining branches.
