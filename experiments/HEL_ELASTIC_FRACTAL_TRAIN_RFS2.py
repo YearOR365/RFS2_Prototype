@@ -93,7 +93,7 @@ def ensure_candidate_host_budget(
         return
     # Account for weights, gradients, momentum, fractal-tree activations and
     # optimizer temporaries. This is a per-run reserve, not a model-size cap.
-    estimated_working_set = expert_parameter_count(width, rank) * 4 * 32
+    estimated_working_set = expert_parameter_count(width, rank) * 4 * 128
     safe_budget = int(available * 0.65)
     if estimated_working_set > safe_budget:
         raise MemoryError(
