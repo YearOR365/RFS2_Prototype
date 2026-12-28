@@ -10,7 +10,6 @@ import sqlite3
 import tempfile
 import time
 import unicodedata
-from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
@@ -199,13 +198,6 @@ class HELDynamicGraph:
         self.pair_min_occurrences = int(pair_min_occurrences)
         self.pair_min_documents = int(pair_min_documents)
         self.negative_samples = int(negative_samples)
-        # Keep only recently used composite lookups. A full Python dict of every
-        # composite can itself consume hundreds of MiB in each spawned worker.
-        # The SQLite composite primary key supports bounded point lookups.
-        self._composite_lookup_cache: OrderedDict[
-            tuple[int, int], tuple[int, int] | None
-        ] = OrderedDict()
-        self._composite_lookup_cache_limit = 16_384
 
         for name, value in (
             ("learning_rate", self.learning_rate),
@@ -569,33 +561,21 @@ class HELDynamicGraph:
             (source_id, target_id, edge_type, role, ordinal, amount, weight_delta),
         )
 
-    def _lookup_composite(
-        self, left_domain_id: int, right_domain_id: int
-    ) -> tuple[int, int] | None:
-        key = (int(left_domain_id), int(right_domain_id))
-        cache = self._composite_lookup_cache
-        if key in cache:
-            value = cache.pop(key)
-            cache[key] = value
-            return value
-
-        row = self.connection.execute(
-            "SELECT composite_domain_id,depth FROM composites "
-            "WHERE left_domain_id=? AND right_domain_id=?",
-            key,
-        ).fetchone()
-        value = (
-            None
-            if row is None
-            else (int(row["composite_domain_id"]), int(row["depth"]))
+    def _known_composites(self) -> dict[tuple[int, int], tuple[int, int]]:
+        rows = self.connection.execute(
+            "SELECT left_domain_id,right_domain_id,composite_domain_id,depth FROM composites"
         )
-        cache[key] = value
-        if len(cache) > self._composite_lookup_cache_limit:
-            cache.popitem(last=False)
-        return value
+        return {
+            (int(row["left_domain_id"]), int(row["right_domain_id"])): (
+                int(row["composite_domain_id"]),
+                int(row["depth"]),
+            )
+            for row in rows
+        }
 
     def _compose_units(self, base_units: list[Unit]) -> list[Unit]:
         """Apply learned pair compositions recursively until no known pair remains."""
+        composites = self._known_composites()
         units = base_units
         while len(units) > 1:
             changed = False
@@ -604,7 +584,7 @@ class HELDynamicGraph:
             while index < len(units):
                 if index + 1 < len(units):
                     left, right = units[index], units[index + 1]
-                    entry = self._lookup_composite(left.domain_id, right.domain_id)
+                    entry = composites.get((left.domain_id, right.domain_id))
                     if entry is not None:
                         composite_id, depth = entry
                         output.append(
@@ -719,9 +699,6 @@ class HELDynamicGraph:
             self._add_edge(composite_id, right_id, "COMPOSES", role="right", ordinal=1)
             created += 1
 
-        if created:
-            # The next sentence/batch must see the newly published compositions.
-            self._composite_lookup_cache.clear()
         if commit:
             self.connection.commit()
         return created
