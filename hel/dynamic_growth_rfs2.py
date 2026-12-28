@@ -950,17 +950,10 @@ class HELDynamicGraphState:
             if composite is not None:
                 updated = dict(composite)
                 updated["support_count"] = int(updated["support_count"]) + 1
-                if not base_has_source:
-                    # For post-migration composites, the base pair source set
-                    # is reconstructed from all RFS2 pair observations.
-                    already_seen_source = (
-                        self.legacy_view is not None
-                        and self.legacy_view.pair_has_source_for_pair(
-                            pair[0], pair[1], source_id
-                        )
-                    )
-                    if not already_seen_source:
-                        updated["source_count"] = int(updated["source_count"]) + 1
+                current_batch_sources = self.pair_sources.setdefault(pair, set())
+                if not base_has_source and source_id not in current_batch_sources:
+                    updated["source_count"] = int(updated["source_count"]) + 1
+                    current_batch_sources.add(source_id)
                 self.composites[pair] = updated
                 self._emit("composites", updated)
         self._emit("pair_observations", {
