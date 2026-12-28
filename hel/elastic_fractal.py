@@ -539,6 +539,24 @@ def save_model_revision(output_dir: Path, branch_catalog: list[dict[str, Any]],
     return catalog, revision_id, revision_sha
 
 
+def choose_expert_device(preferred: torch.device, width: int, rank: int,
+                        *, training_candidate: bool) -> torch.device:
+    """Keep model branches on the accelerator only when current free VRAM allows."""
+    if preferred.type != "cuda" or not torch.cuda.is_available():
+        return preferred
+    try:
+        free_bytes, _ = torch.cuda.mem_get_info(preferred)
+    except Exception:
+        return torch.device("cpu")
+    parameter_bytes = expert_parameter_count(width, rank) * 4
+    multiplier = 24 if training_candidate else 8
+    reserve_bytes = 768 * 1024 * 1024
+    estimated_bytes = parameter_bytes * multiplier
+    if free_bytes >= reserve_bytes + estimated_bytes:
+        return preferred
+    return torch.device("cpu")
+
+
 def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
                       device: torch.device | str = "cpu",
                       include_candidate: bool = False
@@ -596,13 +614,19 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
         # Keep published experts in host RAM. During training only the isolated
         # candidate occupies the accelerator; generation may place the first
         # active expert on the accelerator and offload the remaining branches.
+        width = int(entry.get("width", 0))
+        rank = int(entry.get("rank", 0))
         if status == "candidate":
-            expert_device = target_device
+            expert_device = choose_expert_device(
+                target_device, width, rank, training_candidate=True
+            )
         elif include_candidate:
             expert_device = torch.device("cpu")
         else:
             expert_device = (
-                target_device
+                choose_expert_device(
+                    target_device, width, rank, training_candidate=False
+                )
                 if model.active_count == 0
                 else torch.device("cpu")
             )
