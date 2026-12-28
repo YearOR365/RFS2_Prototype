@@ -350,7 +350,7 @@ class MappingLike(dict):
     """Pickle-friendly type alias for JSON-like document records."""
 
 
-def read_observation_shard(path: str | Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def read_observation_shard(path: str | Path) -> dict[str, Any]:
     """Read one worker shard into one-document observation records."""
     with RFS2Reader(path) as reader:
         reader.verify_integrity()
