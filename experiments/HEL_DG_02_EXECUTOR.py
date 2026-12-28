@@ -11,6 +11,8 @@ The HEL graph remains variable-sized and recursively compositional; no global
 embedding width, fixed layer count, vocabulary, or context window is introduced.
 """
 
+from __future__ import annotations
+
 import json
 import os
 import sqlite3
