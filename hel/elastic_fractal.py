@@ -334,9 +334,15 @@ def save_model_revision(output_dir: Path, branch_catalog: list[dict[str, Any]],
     if current_branch_id is not None:
         index = next((i for i, item in enumerate(catalog)
                       if item.get("branch_id") == current_branch_id), None)
-        if index is None or index >= len(model.experts):
+        if index is None:
             raise ValueError("Current candidate branch is not present in the model catalog")
-        expert = model.experts[index]
+        model_index = sum(
+            1 for item in catalog[:index]
+            if item.get("status") in {"active", "candidate"}
+        )
+        if model_index >= len(model.experts):
+            raise ValueError("Current candidate branch is not loaded in the executor")
+        expert = model.experts[model_index]
         artifact_name = (
             f"{current_branch_id}-revision-{revision_number:08d}-"
             f"step-{int(training_state.get('global_step', 0)):012d}.rfs2"
