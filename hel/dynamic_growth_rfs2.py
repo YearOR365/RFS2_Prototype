@@ -429,6 +429,27 @@ class HELDynamicGraphState:
             "byte_start": int(byte_start),
             "byte_end": int(byte_end),
         }
+        existing = self.members.get(key)
+        if existing is None and self.legacy_view is not None:
+            existing = self.legacy_view.member(*key)
+        if existing is not None:
+            comparable = dict(existing)
+            comparable["surface_id"] = (
+                -1 if comparable.get("surface_id") is None
+                else int(comparable["surface_id"])
+            )
+            comparable["sense_id"] = (
+                -1 if comparable.get("sense_id") is None
+                else int(comparable["sense_id"])
+            )
+            for field in (
+                "context_id", "position", "domain_id",
+                "byte_start", "byte_end",
+            ):
+                if comparable.get(field) is not None:
+                    comparable[field] = int(comparable[field])
+            if all(comparable.get(field) == value for field, value in row.items()):
+                return
         self.members[key] = row
         self._emit("members", row)
 
