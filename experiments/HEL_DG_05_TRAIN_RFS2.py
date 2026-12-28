@@ -376,6 +376,11 @@ def main() -> None:
                 parent_revision=parent_revision,
             )
             parent_revision = completion_revision
+            state.refresh_after_commit(
+                repository,
+                parent_revision,
+                cache_bytes=args.legacy_cache_mib * 1024 * 1024,
+            )
             state.progress = progress
             print(
                 f"epoch_complete epoch={epoch} elapsed={time.time() - epoch_started:.1f}s "
