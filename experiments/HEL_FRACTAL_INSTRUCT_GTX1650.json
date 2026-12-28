@@ -20,6 +20,7 @@
     "growth_rounds": 2,
     "checkpoint_interval": 4000,
     "eval_examples": 0,
+    "checkpoint_eval_windows": 1024,
     "min_quality_steps": 4000,
     "hard_example_sample": 256,
     "hard_example_fraction": 0.35,
