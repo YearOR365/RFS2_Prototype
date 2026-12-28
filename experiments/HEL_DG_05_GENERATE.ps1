@@ -42,8 +42,8 @@ if (-not (Test-Path $DatabasePath -PathType Leaf)) {
 
 Set-Location $Repo
 
-$TemperatureText = $Temperature.ToString([Globalization.CultureInfo]::InvariantCulture)
-$ContextStrengthText = $ContextStrength.ToString([Globalization.CultureInfo]::InvariantCulture)
+$TemperatureText = $Temperature.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+$ContextStrengthText = $ContextStrength.ToString([System.Globalization.CultureInfo]::InvariantCulture)
 
 $Arguments = @(
     "-u",
