@@ -328,6 +328,45 @@ class ReadOnlySQLiteMigrator:
                 spool.cleanup()
             raise
 
+    def _spool_query(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        table: str,
+        query: str,
+        columns: list[ColumnDescriptor],
+        row_count: int,
+        temp_dir: Path,
+        chunk_rows: int,
+    ) -> list[_ColumnSpool]:
+        spools = [
+            _ColumnSpool(temp_dir, table, column, row_count)
+            for column in columns
+        ]
+        cursor = connection.execute(query)
+        observed = 0
+        try:
+            while True:
+                batch = cursor.fetchmany(chunk_rows)
+                if not batch:
+                    break
+                for row in batch:
+                    for index, spool in enumerate(spools):
+                        spool.append(row[index])
+                    observed += 1
+            if observed != row_count:
+                raise ValueError(
+                    f"Derived RFS2 index row count changed for {table}: "
+                    f"{observed} != {row_count}"
+                )
+            for spool in spools:
+                spool.close()
+            return spools
+        except Exception:
+            for spool in spools:
+                spool.cleanup()
+            raise
+
     def migrate(
         self,
         *,
@@ -411,6 +450,88 @@ class ReadOnlySQLiteMigrator:
                     "ordering": "primary-key" if any(c.primary_key_ordinal for c in columns) else "rowid",
                 }
 
+            # Secondary indexes are exported as their own typed RFS2 tables.
+            # They keep the old graph queryable without materializing millions
+            # of context-member records into Python dictionaries.
+            derived_specs = {
+                "domain_context_index": (
+                    "SELECT domain_id,context_id,position,role FROM context_members "
+                    "ORDER BY domain_id,context_id,position,role",
+                    [
+                        ColumnDescriptor("domain_id", "INTEGER", "numeric", "I64", False, 1),
+                        ColumnDescriptor("context_id", "INTEGER", "numeric", "I64", False, 2),
+                        ColumnDescriptor("position", "INTEGER", "numeric", "I64", False, 3),
+                        ColumnDescriptor("role", "TEXT", "text", None, False, 4),
+                    ],
+                    "SELECT COUNT(*) FROM context_members",
+                ),
+                "surface_context_index": (
+                    "SELECT surface_id,context_id,position,role FROM context_members "
+                    "WHERE surface_id IS NOT NULL "
+                    "ORDER BY surface_id,context_id,position,role",
+                    [
+                        ColumnDescriptor("surface_id", "INTEGER", "numeric", "I64", False, 1),
+                        ColumnDescriptor("context_id", "INTEGER", "numeric", "I64", False, 2),
+                        ColumnDescriptor("position", "INTEGER", "numeric", "I64", False, 3),
+                        ColumnDescriptor("role", "TEXT", "text", None, False, 4),
+                    ],
+                    "SELECT COUNT(*) FROM context_members WHERE surface_id IS NOT NULL",
+                ),
+                "paragraph_sentence_index": (
+                    "SELECT parent_context_id,byte_start,context_domain_id,source_id "
+                    "FROM context_records WHERE kind='sentence' "
+                    "ORDER BY parent_context_id,byte_start,context_domain_id",
+                    [
+                        ColumnDescriptor("parent_context_id", "INTEGER", "numeric", "I64", True, 1),
+                        ColumnDescriptor("byte_start", "INTEGER", "numeric", "I64", False, 2),
+                        ColumnDescriptor("context_domain_id", "INTEGER", "numeric", "I64", False, 3),
+                        ColumnDescriptor("source_id", "TEXT", "text", None, False, 4),
+                    ],
+                    "SELECT COUNT(*) FROM context_records WHERE kind='sentence'",
+                ),
+            }
+            derived_meta: dict[str, Any] = {}
+            for index_name, (query, columns, count_sql) in derived_specs.items():
+                row_count = int(connection.execute(count_sql).fetchone()[0])
+                spools = self._spool_query(
+                    connection,
+                    table=index_name,
+                    query=query,
+                    columns=columns,
+                    row_count=row_count,
+                    temp_dir=spool_root,
+                    chunk_rows=chunk_rows,
+                )
+                all_spools.extend(spools)
+                column_descriptors = []
+                for spool in spools:
+                    payloads.extend(spool.tensor_payloads("hel/legacy_index"))
+                    column_descriptors.append({
+                        "name": spool.column.name,
+                        "declared_type": spool.column.declared_type,
+                        "storage": spool.column.storage,
+                        "dtype": spool.column.dtype,
+                        "nullable": spool.column.nullable,
+                        "primary_key_ordinal": spool.column.primary_key_ordinal,
+                    })
+                derived_meta[index_name] = {
+                    "row_count": row_count,
+                    "columns": column_descriptors,
+                    "ordering": "secondary-index",
+                }
+
+            boundary_domains = [
+                {
+                    "domain_id": int(row["domain_id"]),
+                    "language": str(row["language"] or ""),
+                    "label": str(row["label"]),
+                }
+                for row in connection.execute(
+                    "SELECT domain_id,language,label FROM domains "
+                    "WHERE kind='boundary' ORDER BY language,label"
+                ).fetchall()
+            ]
+
             result = store.commit(
                 revision,
                 payloads,
@@ -449,6 +570,8 @@ class ReadOnlySQLiteMigrator:
                         if checkpoint_path is not None else {}
                     ),
                     "legacy_tables": tables_meta,
+                    "legacy_indexes": derived_meta,
+                    "legacy_boundary_domains": boundary_domains,
                 },
             )
             result["source_sha256"] = source_sha256
