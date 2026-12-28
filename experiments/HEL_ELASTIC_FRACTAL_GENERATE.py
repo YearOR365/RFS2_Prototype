@@ -28,6 +28,58 @@ def select_device(value: str) -> torch.device:
     return device
 
 
+def utf8_next_range(remaining: int, minimum: int, maximum: int) -> tuple[int, int]:
+    if remaining > 0:
+        return minimum, maximum
+    # ASCII, valid 2-byte leads, valid 3-byte leads, valid 4-byte leads.
+    # Continuation bytes, overlong leads and code points above U+10FFFF
+    # cannot begin a new character.
+    return -1, -1
+
+
+def utf8_allowed_mask(
+    remaining: int,
+    minimum: int,
+    maximum: int,
+    device: torch.device,
+) -> torch.Tensor:
+    mask = torch.zeros(256, dtype=torch.bool, device=device)
+    if remaining > 0:
+        mask[minimum:maximum + 1] = True
+    else:
+        mask[0:0x80] = True
+        mask[0xC2:0xE0] = True
+        mask[0xE0:0xF0] = True
+        mask[0xF0:0xF5] = True
+    return mask
+
+
+def advance_utf8_state(
+    byte_value: int,
+    remaining: int,
+    minimum: int,
+    maximum: int,
+) -> tuple[int, int, int]:
+    if remaining > 0:
+        return remaining - 1, 0x80, 0xBF
+
+    if 0xC2 <= byte_value <= 0xDF:
+        return 1, 0x80, 0xBF
+    if byte_value == 0xE0:
+        return 2, 0xA0, 0xBF
+    if 0xE1 <= byte_value <= 0xEC or 0xEE <= byte_value <= 0xEF:
+        return 2, 0x80, 0xBF
+    if byte_value == 0xED:
+        return 2, 0x80, 0x9F
+    if byte_value == 0xF0:
+        return 3, 0x90, 0xBF
+    if 0xF1 <= byte_value <= 0xF3:
+        return 3, 0x80, 0xBF
+    if byte_value == 0xF4:
+        return 3, 0x80, 0x8F
+    return 0, 0x80, 0xBF
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Generate UTF-8 byte continuations with HEL Elastic Fractal."
@@ -157,6 +209,9 @@ def main() -> None:
 
     output = bytearray(raw_prompt)
     generated = bytearray()
+    utf8_remaining = 0
+    utf8_minimum = 0x80
+    utf8_maximum = 0xBF
     with torch.inference_mode():
         initial_context = (
             bytes(output[-args.context_budget_bytes:])
@@ -180,6 +235,10 @@ def main() -> None:
             if logits is None:
                 raise RuntimeError("No active fractal expert is available for generation")
             logits = logits.float()
+            allowed_bytes = utf8_allowed_mask(
+                utf8_remaining, utf8_minimum, utf8_maximum, device
+            )
+            logits = logits.masked_fill(~allowed_bytes, float("-inf"))
 
             if args.greedy:
                 next_byte = int(torch.argmax(logits).item())
@@ -196,6 +255,13 @@ def main() -> None:
                 ).item())
             output.append(next_byte)
             generated.append(next_byte)
+            (
+                utf8_remaining,
+                utf8_minimum,
+                utf8_maximum,
+            ) = advance_utf8_state(
+                next_byte, utf8_remaining, utf8_minimum, utf8_maximum
+            )
 
             if args.context_budget_bytes and len(output) > args.context_budget_bytes:
                 # A rolling window changes the left boundary. Rebuild only in
