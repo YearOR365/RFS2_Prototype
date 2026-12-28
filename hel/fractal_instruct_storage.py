@@ -477,8 +477,14 @@ def resolve_model_revision(store_root: str | Path, requested: str) -> str:
         quality_config.get("min_quality_steps", 4000)
         if isinstance(quality_config, dict) else 4000
     )
+    validation_report = selected_metadata.get("validation_report", {})
+    full_validation = (
+        isinstance(validation_report, dict)
+        and bool(validation_report.get("full_split", False))
+    )
     if (
         int(selected_metadata.get("global_step", 0)) < minimum_steps
+        or not full_validation
         or not bool(selected_metadata.get("base_quality_gate_passed", False))
     ):
         raise RuntimeError(
