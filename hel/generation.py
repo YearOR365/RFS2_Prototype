@@ -1,4 +1,5 @@
-"""Retrieval-grounded generation using HEL graph memory + Fractal 0.2."""
+"""RFS2-backed retrieval-grounded generation executors for HEL."""
+
 from __future__ import annotations
 
 import hashlib
@@ -36,7 +37,7 @@ class HELGenerationExecutor:
         graph_family_id: str = "hel.dynamic-growth",
         graph_revision: str | None = None,
         device: str = "auto",
-        legacy_cache_bytes: int = 32 * 1024 * 1024,
+        graph_cache_bytes: int = 32 * 1024 * 1024,
         registered_agent_id: str | None = None,
         registered_agent_version: str | None = None,
     ) -> None:
@@ -323,8 +324,8 @@ class HELElasticGenerationExecutor:
         self.sampling_generator = torch.Generator(device=target)
         self.sampling_generator.manual_seed(int(sampling_seed))
 
-        if legacy_cache_bytes <= 0:
-            raise ValueError("legacy_cache_bytes must be positive")
+        if graph_cache_bytes <= 0:
+            raise ValueError("graph_cache_bytes must be positive")
         self.repository = None
         self.graph = None
         self.graph_revision = None
@@ -340,7 +341,7 @@ class HELElasticGenerationExecutor:
             )
             self.graph = self.repository.load_state(
                 self.graph_revision,
-                legacy_cache_bytes=legacy_cache_bytes,
+                legacy_cache_bytes=graph_cache_bytes,
             )
 
     def close(self) -> None:
