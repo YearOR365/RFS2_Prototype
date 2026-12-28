@@ -130,7 +130,7 @@ def main() -> None:
         description="Generate text with HEL Fractal Instruct using an RFS2 checkpoint."
     )
     parser.add_argument("--model-store-dir", type=Path, default=DEFAULT_MODEL_STORE)
-    parser.add_argument("--revision", choices=("best", "latest"), default="best")
+    parser.add_argument("--revision", default="best")
     prompt_group = parser.add_mutually_exclusive_group(required=True)
     prompt_group.add_argument("--prompt")
     prompt_group.add_argument("--prompt-file", type=Path)
