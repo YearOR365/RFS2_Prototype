@@ -536,7 +536,7 @@ class ResourcePlanner:
         # Arrays are processed in bounded chunks; the cap is conservative for
         # both CUDA tensors and host-side sqlite row materialization.
         gpu_rows = (
-            max(16_384, min(524_288, gpu_budget // 128))
+            max(16_384, min(1_048_576, gpu_budget // 64))
             if gpu_enabled else 0
         )
 
@@ -582,7 +582,26 @@ class ResourcePlanner:
         return plan
 
     def refresh_memory(self, plan: ResourcePlan) -> ResourcePlan:
-        """Refresh RAM/VRAM admission budgets without changing the active worker count."""
+        """Refresh CPU, RAM and VRAM budgets without changing this batch's worker count."""
+        utilization = cpu_utilization()
+        plan.cpu_utilization = round(utilization, 4)
+        plan.cpu_available_equivalents = round(
+            max(0.25, plan.cpu_logical_allowed * (1.0 - utilization)), 3
+        )
+        plan.cpu_budget_equivalents = round(
+            max(
+                1,
+                min(
+                    plan.cpu_logical_allowed,
+                    int(round(plan.cpu_available_equivalents * self.cpu_fraction)),
+                ),
+            ),
+            3,
+        )
+        plan.cpu_rate_percent = round(
+            min(75.0, max(0.01, 100.0 * self.cpu_fraction * (1.0 - utilization))),
+            2,
+        )
         ram_total, ram_available = physical_memory()
         plan.ram_total_bytes = ram_total
         plan.ram_available_bytes = ram_available
@@ -605,7 +624,7 @@ class ResourcePlanner:
         plan.gpu_free_bytes = gpu_free
         plan.gpu_budget_bytes = gpu_budget if gpu_enabled else 0
         plan.gpu_batch_rows = (
-            max(16_384, min(524_288, gpu_budget // 128))
+            max(16_384, min(1_048_576, gpu_budget // 64))
             if gpu_enabled else 0
         )
         warnings = [item for item in plan.warnings if not item.startswith("CUDA")]
@@ -930,11 +949,13 @@ def apply_relation_events_resource_aware(
     )
     connection.execute("DELETE FROM temp.dg04_event_batch")
 
-    ram_chunk_rows = max(16_384, min(131_072, plan.ram_budget_bytes // 1024))
+    # The upper bound reflects Python sqlite-row + NumPy materialization,
+    # not VRAM alone; GPU arrays remain chunked well below their free-memory cap.
+    ram_chunk_rows = max(16_384, min(524_288, plan.ram_budget_bytes // 512))
     batch_rows = (
         min(ram_chunk_rows, max(16_384, int(plan.gpu_batch_rows)))
         if plan.gpu_available
-        else max(16_384, min(131_072, ram_chunk_rows))
+        else ram_chunk_rows
     )
     backend = "cpu_numpy"
     torch = None
