@@ -457,14 +457,24 @@ class RFS2GraphRepository:
         prefix: str,
         tables: Mapping[str, Sequence[Mapping[str, Any]]],
     ) -> dict[str, Any]:
-        return {
-            table: {
+        result: dict[str, Any] = {}
+        for table, rows in tables.items():
+            sort_fields = TABLE_SORT_KEYS.get(table, ())
+            descriptor: dict[str, Any] = {
                 "prefix": prefix,
                 "row_count": len(rows),
                 "schema": [[field, dtype] for field, dtype in TABLE_SCHEMAS[table]],
             }
-            for table, rows in tables.items()
-        }
+            if sort_fields and rows:
+                descriptor["sort_fields"] = list(sort_fields)
+                descriptor["sort_min"] = [
+                    rows[0][field] for field in sort_fields
+                ]
+                descriptor["sort_max"] = [
+                    rows[-1][field] for field in sort_fields
+                ]
+            result[table] = descriptor
+        return result
 
     def commit_delta(
         self,
