@@ -96,11 +96,9 @@ TABLE_SCHEMAS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "domain_context_index": (
         ("domain_id", "U64"), ("context_id", "U64"),
-        ("position", "U64"), ("role", "TEXT"),
     ),
     "surface_context_index": (
         ("surface_id", "U64"), ("context_id", "U64"),
-        ("position", "U64"), ("role", "TEXT"),
     ),
     "paragraph_sentence_index": (
         ("parent_context_id", "U64"), ("byte_start", "U64"),
@@ -150,8 +148,8 @@ TABLE_SORT_KEYS: dict[str, tuple[str, ...]] = {
     "training_sources": ("source_id",),
     "domain_support_deltas": ("domain_id",),
     "graph_meta": ("key",),
-    "domain_context_index": ("domain_id", "context_id", "position", "role"),
-    "surface_context_index": ("surface_id", "context_id", "position", "role"),
+    "domain_context_index": ("domain_id", "context_id"),
+    "surface_context_index": ("surface_id", "context_id"),
     "paragraph_sentence_index": ("parent_context_id", "byte_start", "context_domain_id"),
     "domain_identity_index": ("kind", "label", "language", "domain_id"),
     "context_source_index": ("source_id", "source_sha256", "kind", "byte_start", "byte_end", "context_domain_id"),
