@@ -1821,9 +1821,14 @@ class HELDynamicGraph:
                     "worker_count": int(config.get("workers", 1)),
                 },
                 resources={
-                    "preferred_backend": "cpu",
+                    "preferred_backend": "cpu_with_optional_cuda_sparse_gradient",
                     "gpu_required": False,
-                    "memory_policy": "bounded_active_subgraph",
+                    "memory_policy": "bounded_active_subgraph_and_adaptive_75_percent_budget",
+                    "resource_policy": dict(config.get("resource_policy", {})),
+                    "gpu_scope": (
+                        "optional sparse relation-gradient chunks only; "
+                        "SQLite graph mutation and provenance remain CPU"
+                    ),
                 },
                 provenance={"archive_sha256": archive_sha256},
             )
