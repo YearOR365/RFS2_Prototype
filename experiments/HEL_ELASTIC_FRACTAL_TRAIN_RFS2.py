@@ -15,6 +15,7 @@ import torch.nn.functional as F
 
 from hel.elastic_fractal import (
     FractalExpert,
+    FractalExpertBatchStreamState,
     FractalMomentum,
     HELDynamicFractalModel,
     choose_expert_device,
@@ -167,6 +168,33 @@ def sample_batch(stream: torch.Tensor, batch_size: int, context_length: int,
     return context, target
 
 
+def sample_sequence_batch(
+    stream: torch.Tensor,
+    batch_size: int,
+    context_length: int,
+    prediction_steps: int,
+    device: torch.device,
+    generator: torch.Generator | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Sample batched prefixes plus a contiguous teacher-forced target sequence."""
+    target_length = min(int(prediction_steps), int(stream.numel()) - context_length)
+    if target_length < 1:
+        raise ValueError("The byte stream has no target after the chosen context")
+    max_start = int(stream.numel()) - context_length - target_length
+    starts = torch.randint(
+        0, max_start + 1, (batch_size,), device="cpu", generator=generator
+    )
+    offsets = torch.arange(context_length + target_length, device="cpu")
+    windows = stream[starts[:, None] + offsets[None, :]]
+    context = windows[:, :context_length].to(
+        device=device, dtype=torch.long, non_blocking=True
+    )
+    targets = windows[:, context_length:].to(
+        device=device, dtype=torch.long, non_blocking=True
+    )
+    return context, targets
+
+
 @torch.no_grad()
 def evaluate(model: HELDynamicFractalModel,
              streams: dict[str, torch.Tensor],
@@ -174,35 +202,65 @@ def evaluate(model: HELDynamicFractalModel,
              device: torch.device,
              batch_size: int,
              eval_batches: int,
+             prediction_steps: int,
              candidate_only: bool) -> dict[str, float]:
     was_training = model.training
     model.eval()
     report: dict[str, float] = {}
     validation_rng = torch.Generator(device="cpu").manual_seed(7319)
+
     for language, stream in streams.items():
-        values: list[float] = []
+        total_loss = 0.0
+        total_tokens = 0
         local_sizes = sizes[language]
         selected_sizes = local_sizes if len(local_sizes) <= 3 else [
             local_sizes[0], local_sizes[len(local_sizes) // 2], local_sizes[-1]
         ]
         for context_length in selected_sizes:
             for _ in range(eval_batches):
-                context, target = sample_batch(
-                    stream, batch_size, context_length, device, generator=validation_rng
+                context, targets = sample_sequence_batch(
+                    stream, batch_size, context_length, prediction_steps,
+                    device, generator=validation_rng,
                 )
-                logits = model(context, candidate_only=candidate_only)
-                loss = F.cross_entropy(logits.float(), target)
-                value = float(loss.detach().cpu())
-                if not math.isfinite(value):
-                    raise FloatingPointError(
-                        f"Non-finite held-out loss for {language}, context={context_length}"
+                states: list[FractalExpertBatchStreamState] = []
+                for expert in model.experts:
+                    expert_device = next(expert.parameters()).device
+                    local_context = (
+                        context if expert_device == device
+                        else context.to(device=expert_device, non_blocking=True)
                     )
-                values.append(value)
-        report[language] = sum(values) / len(values)
+                    states.append(FractalExpertBatchStreamState(expert, local_context))
+
+                for token_index in range(targets.shape[1]):
+                    logits: torch.Tensor | None = None
+                    for state in states:
+                        contribution = state.logits()
+                        if contribution.device != device:
+                            contribution = contribution.to(device=device, non_blocking=True)
+                        logits = contribution if logits is None else logits + contribution
+                    if logits is None:
+                        raise RuntimeError("Validation has no active fractal expert")
+                    token_loss = F.cross_entropy(logits.float(), targets[:, token_index])
+                    value = float(token_loss.detach().cpu())
+                    if not math.isfinite(value):
+                        raise FloatingPointError(
+                            f"Non-finite held-out loss for {language}, context={context_length}"
+                        )
+                    total_loss += value * int(targets.shape[0])
+                    total_tokens += int(targets.shape[0])
+
+                    if token_index + 1 < targets.shape[1]:
+                        next_bytes = targets[:, token_index]
+                        for state in states:
+                            state.append(next_bytes)
+
+        if total_tokens <= 0:
+            raise RuntimeError(f"No held-out target tokens were evaluated for {language}")
+        report[language] = total_loss / total_tokens
+
     report["mean"] = sum(report.values()) / len(streams)
     model.train(was_training)
     return report
-
 
 def learning_rate_at(base: float, step: int, total: int) -> float:
     warmup = min(100, max(10, total // 10))
