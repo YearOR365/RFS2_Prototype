@@ -484,27 +484,24 @@ class ReadOnlySQLiteMigrator:
             # of context-member records into Python dictionaries.
             derived_specs = {
                 "domain_context_index": (
-                    "SELECT domain_id,context_id,position,role FROM context_members "
-                    "ORDER BY domain_id,context_id,position,role",
+                    "SELECT DISTINCT domain_id,context_id FROM context_members "
+                    "ORDER BY domain_id,context_id",
                     [
                         ColumnDescriptor("domain_id", "INTEGER", "numeric", "I64", False, 1),
                         ColumnDescriptor("context_id", "INTEGER", "numeric", "I64", False, 2),
-                        ColumnDescriptor("position", "INTEGER", "numeric", "I64", False, 3),
-                        ColumnDescriptor("role", "TEXT", "text", None, False, 4),
                     ],
-                    "SELECT COUNT(*) FROM context_members",
+                    "SELECT COUNT(*) FROM (SELECT DISTINCT domain_id,context_id FROM context_members)",
                 ),
                 "surface_context_index": (
-                    "SELECT surface_id,context_id,position,role FROM context_members "
+                    "SELECT DISTINCT surface_id,context_id FROM context_members "
                     "WHERE surface_id IS NOT NULL "
-                    "ORDER BY surface_id,context_id,position,role",
+                    "ORDER BY surface_id,context_id",
                     [
                         ColumnDescriptor("surface_id", "INTEGER", "numeric", "I64", False, 1),
                         ColumnDescriptor("context_id", "INTEGER", "numeric", "I64", False, 2),
-                        ColumnDescriptor("position", "INTEGER", "numeric", "I64", False, 3),
-                        ColumnDescriptor("role", "TEXT", "text", None, False, 4),
                     ],
-                    "SELECT COUNT(*) FROM context_members WHERE surface_id IS NOT NULL",
+                    "SELECT COUNT(*) FROM (SELECT DISTINCT surface_id,context_id "
+                    "FROM context_members WHERE surface_id IS NOT NULL)",
                 ),
                 "paragraph_sentence_index": (
                     "SELECT parent_context_id,byte_start,context_domain_id,source_id "
