@@ -160,6 +160,45 @@ class HELDynamicGraphState:
             self.legacy_view.close()
             self.legacy_view = None
 
+    def refresh_after_commit(
+        self,
+        repository: RFS2GraphRepository,
+        revision: str,
+        *,
+        cache_bytes: int = 32 * 1024 * 1024,
+    ) -> None:
+        """Release batch dictionaries and continue from committed RFS2 columns."""
+        from hel.legacy_view import RFS2GraphView
+
+        previous_next_domain = self.next_domain_id
+        previous_next_candidate = self.next_candidate_id
+        view = self.legacy_view
+        if isinstance(view, RFS2GraphView):
+            view.advance_to_revision(revision)
+        else:
+            if view is not None:
+                view.close()
+            view = RFS2GraphView(
+                repository,
+                revision,
+                cache_bytes=cache_bytes,
+            )
+
+        # _reset_state releases every per-batch Python graph dictionary and
+        # pending write buffer. The immutable RFS2 view becomes the read base.
+        self._reset_state()
+        self.legacy_view = view
+        self.next_domain_id = max(
+            previous_next_domain, int(view.max_domain_id) + 1
+        )
+        self.next_candidate_id = max(
+            previous_next_candidate, int(view.max_candidate_id) + 1
+        )
+        self.active_epoch = int(view.active_epoch)
+        self.progress = dict(view.progress)
+        self.config.update(view.config)
+        self.revision = str(revision)
+
     def _domain_row(self, domain_id: int) -> dict[str, Any] | None:
         row = self.domains.get(int(domain_id))
         if row is not None:
