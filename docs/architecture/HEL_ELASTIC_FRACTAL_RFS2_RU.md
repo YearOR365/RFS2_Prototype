@@ -36,18 +36,18 @@ The trainer memory-maps the prepared byte streams from disk and samples only sma
 
 Weights are computed in F32 and stored in RFS2 as F16 tensors with Deflate compression. The active experts do not retain optimizer moments. Only an in-progress candidate stores its small SGD-momentum state, which is also persisted as F16 in RFS2. The trainer records Python and PyTorch RNG state in the RFS2 revision so a resumed candidate continues from its persisted training position.
 
-The auto resource policy is a conservative default, not a benchmark-derived optimum for every CPU, memory configuration, or GTX 1650 variant. Batch size, threads, context range and training steps can be overridden.
+The auto resource policy is a conservative default, not a benchmark-derived optimum for every CPU, memory configuration, or GTX 1650 variant. The loader checks estimated resident expert memory against a per-run fraction of currently available host RAM and refuses to overcommit; this is not a global parameter cap. Batch size, threads, context range and training steps can be overridden.
 
 ## Durable storage contract
 
 All persistent model state is RFS2:
 
 - Each expert's weights are an immutable RFS2 archive.
-- An immutable model-revision RFS2 archive contains the architecture manifest, branch catalogue, training cursor, data hashes, validation/growth history and RNG state.
+- An immutable model-revision RFS2 archive contains the architecture manifest, branch catalogue, a typed RFS2 FamilyGraph (model executor, expert nodes, artifact references and READS/CALLS edges), training cursor, data hashes, validation/growth history and RNG state.
 - latest.rfs2 and best.rfs2 are small RFS2 pointer archives that refer to an immutable model revision and validate its SHA-256.
 - A revision is committed only after the referenced expert archive and revision manifest have been written and verified.
 
-This path does not open SQLite, does not call torch.save, and does not use Python pickle. The dataset files and the JSON training profile are inputs/configuration, not an alternate persistent model store. The old DG4 SQLite checkpoint is not migrated or accessed by this trainer.
+The loader validates that the architecture catalogue, typed FamilyGraph, branch artifact hashes and active executor edges agree. This path does not open SQLite, does not call torch.save, and does not use Python pickle. The dataset files and the JSON training profile are inputs/configuration, not an alternate persistent model store. The old DG4 SQLite checkpoint is not migrated or accessed by this trainer.
 
 The RFS2 archives are immutable. Candidate snapshots and prior revisions are retained for audit/resume; therefore disk usage grows with the number of checkpoints and training rounds. The model weights themselves grow with accepted experts rather than with the source corpus byte count. There is no automatic garbage collection or revision compactor in this first implementation.
 
