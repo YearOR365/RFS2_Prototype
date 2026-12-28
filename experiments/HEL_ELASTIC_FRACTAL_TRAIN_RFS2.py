@@ -933,8 +933,12 @@ def main() -> None:
     def model_without_candidate() -> HELDynamicFractalModel:
         # A shallow inference-only view with the exact currently published experts.
         view = HELDynamicFractalModel()
-        for expert in list(model.experts)[:model.active_count]:
-            view.add_expert(expert, active=True)
+        for expert_index, expert in enumerate(list(model.experts)[:model.active_count]):
+            view.add_expert(
+                expert,
+                active=True,
+                language_scope=model.expert_language_scopes[expert_index],
+            )
         return view
 
     # Complete a partially trained branch before starting another growth round.
@@ -998,6 +1002,7 @@ def main() -> None:
         branch_catalog.append({
             "branch_id": branch_id, "status": "candidate",
             "width": base_width, "rank": base_rank,
+            "language_scope": None,
             "parameter_count": expert_parameter_count(base_width, base_rank),
             "artifact": None, "sha256": None, "artifact_history": [],
         })
@@ -1043,11 +1048,16 @@ def main() -> None:
             eval_batch_size, eval_batches, prediction_steps,
         )
         baseline_validation = float(baseline_report["mean"])
+        growth_language = max(
+            sorted(validation_streams),
+            key=lambda language: baseline_report[language],
+        )
         expert = FractalExpert(width, rank, gain=0.10).to(candidate_device)
         model.add_expert(expert, active=False)
         branch_catalog.append({
             "branch_id": branch_id, "status": "candidate",
             "width": width, "rank": rank,
+            "language_scope": growth_language,
             "parameter_count": expert_parameter_count(width, rank),
             "artifact": None, "sha256": None, "artifact_history": [],
         })
@@ -1058,6 +1068,7 @@ def main() -> None:
         step_in_round = 0
         print(
             f"[GROWTH PROPOSAL] {branch_id} | width={width} rank={rank} "
+            f"| language_scope={growth_language} "
             f"| baseline_validation={baseline_validation:.4f}",
             flush=True,
         )
