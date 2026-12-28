@@ -314,7 +314,10 @@ class HELDynamicGraphState:
             domain = dict(domain)
             self.domains[domain_id] = domain
             domain["support_count"] = int(domain["support_count"]) + amount
-            self._emit("domains", domain)
+            self._emit("domain_support_deltas", {
+                "domain_id": domain_id,
+                "increment": amount,
+            })
             return
         domain["support_count"] = int(domain["support_count"]) + amount
         self._emit("domain_support_deltas", {
