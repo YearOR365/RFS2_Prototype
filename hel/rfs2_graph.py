@@ -462,10 +462,20 @@ class RFS2GraphRepository:
             if not rows:
                 continue
             sort_fields = TABLE_SORT_KEYS.get(table)
-            ordered_rows = (
-                sorted(rows, key=lambda row: tuple(row[field] for field in sort_fields))
-                if sort_fields else list(rows)
-            )
+            if isinstance(rows, list):
+                ordered_rows = rows
+                if sort_fields:
+                    ordered_rows.sort(
+                        key=lambda row: tuple(row[field] for field in sort_fields)
+                    )
+            else:
+                ordered_rows = (
+                    sorted(
+                        rows,
+                        key=lambda row: tuple(row[field] for field in sort_fields),
+                    )
+                    if sort_fields else list(rows)
+                )
             payloads.extend(_encode_table(table, ordered_rows, prefix))
             nonempty[table] = ordered_rows
         metadata = {
@@ -506,10 +516,20 @@ class RFS2GraphRepository:
             if not rows:
                 continue
             sort_fields = TABLE_SORT_KEYS.get(table)
-            ordered_rows = (
-                sorted(rows, key=lambda row: tuple(row[field] for field in sort_fields))
-                if sort_fields else list(rows)
-            )
+            if isinstance(rows, list):
+                ordered_rows = rows
+                if sort_fields:
+                    ordered_rows.sort(
+                        key=lambda row: tuple(row[field] for field in sort_fields)
+                    )
+            else:
+                ordered_rows = (
+                    sorted(
+                        rows,
+                        key=lambda row: tuple(row[field] for field in sort_fields),
+                    )
+                    if sort_fields else list(rows)
+                )
             payloads.extend(_encode_table(table, ordered_rows, prefix))
             nonempty[table] = ordered_rows
         metadata = {
