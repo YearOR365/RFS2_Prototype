@@ -55,7 +55,9 @@ HEL здесь — не фиксированный Transformer и не прос�
 
 Локальные tensor heads каждой ревизии не копируют все старые refs. Reader ищет логический тензор по revision lineage. Это предотвращает рост текущего FamilyGraph от повторного копирования всей карты тензоров на каждом batch.
 
-Reducer после commit очищает временные Python-словари batch и продолжает работу поверх lazy RFS2GraphView. Reader использует общий bounded decompressed chunk cache (по умолчанию 32 MiB). Legacy-основа и новые delta-сегменты читаются одним интерфейсом.
+Reducer после commit очищает временные Python-словари batch и продолжает работу поверх lazy RFS2GraphView. Reader использует общий bounded decompressed chunk cache (по умолчанию 32 MiB). Legacy-основа и новые delta-сегменты читаются одним интерфейсом. Каждая прочитанная chunk-порция проверяется по SHA-256 и CRC; полная проверка всего архива и tensor lineage вынесена в read-only Inspector, чтобы рабочее открытие графа не сканировало повторно все предыдущие архивы.
+
+Полный typed snapshot содержит тот же набор вторичных индексов, что и delta: domain/surface-to-context, paragraph-to-sentence, sense-candidate, domain identity и source-region. Это сохраняет одинаковый query contract после смены lineage root на snapshot.
 
 **Streaming compaction пока не включён в training CLI.** Старые delta revisions сохраняются как immutable lineage. Для длительных многолетних обучающих потоков следующим отдельным этапом нужен streaming snapshot compactor, который будет читать lineage по блокам и публиковать новый typed snapshot без материализации всего графа. Текущая state.compact() намеренно отклоняет попытку уплотнить lazy legacy base через RAM.
 
@@ -108,6 +110,8 @@ experiments/HEL_DG_04_MIGRATE_TO_RFS2.py открывает SQLite только 
 3. Подобранный контекст подготавливается для byte-level HEL Fractal 0.2.
 4. Генератор продолжает autoregressive byte stream.
 5. Ответ возвращает ID graph revision, generator checkpoint/step и источники evidence.
+
+Executor предоставляет close/context-manager lifecycle и CLI закрывает Reader в finally, чтобы долгоживущий процесс не удерживал file handles после генерации.
 
 Ветвь содержит RFS2-native HEL Fractal 0.2 model/trainer/generator и профиль experiments/HEL_FRACTAL_02_200M_GTX1650.json. Это примерно 200M параметров, 256-byte local context, FP32 RFS2 checkpoint. **256 bytes — локальная настройка данного генеративного эксперта, а не глобальный лимит HEL.** Генератор является отдельным Executor; граф памяти не превращается в byte-генератор сам по себе.
 
@@ -269,6 +273,8 @@ $GenerateArgs = @(
 ## 8. Статус и что не следует считать готовым
 
 В этой ветке **добавлен код** миграции, typed graph store, lazy Reader, observation workers, reducer, RFS2 revision lineage и retrieval-grounded generation.
+
+Статическая ревизия дополнительно закрыла дедупликацию уникальных context hits, повторный учёт source при росте composite, поддержку secondary indexes в typed snapshot и корректное закрытие генеративного Reader.
 
 В этой работе не запускались тесты, обучение или локальная миграция. Поэтому сейчас не подтверждены:
 - точное совпадение всех legacy row counts после физической миграции локальной DG4 базы;
