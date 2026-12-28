@@ -533,6 +533,7 @@ def main() -> None:
     raw_config = load_config(args.config)
     model_config = dict(raw_config["model"])
     train_config = dict(raw_config["training"])
+    train_config["_model_config"] = dict(model_config)
     if args.device is not None:
         train_config["device"] = args.device
     if args.cpu_threads is not None:
@@ -619,12 +620,36 @@ def main() -> None:
             raise ValueError("Resume model belongs to a different dataset metadata revision")
         stage = str(training_state.get("stage", "idle"))
         saved_training_config = training_state.get("training_config", {})
-        if stage in {"train_base", "train_growth"} and int(
-            saved_training_config.get("prediction_steps", prediction_steps)
-        ) != prediction_steps:
-            raise ValueError(
-                "Cannot change prediction_steps while resuming an in-progress candidate"
+        if stage in {"train_base", "train_growth"}:
+            if int(saved_training_config.get("prediction_steps", prediction_steps)) != prediction_steps:
+                raise ValueError(
+                    "Cannot change prediction_steps while resuming an in-progress candidate"
+                )
+            if saved_training_config.get("_model_config", model_config) != model_config:
+                raise ValueError(
+                    "Cannot change the model/context curriculum while resuming an in-progress candidate"
+                )
+            immutable_keys = (
+                "learning_rate",
+                "momentum",
+                "weight_decay",
+                "max_grad_norm",
+                "eval_batches",
+                "eval_batch_size",
+                "min_growth_improvement",
+                "min_base_improvement_vs_uniform",
+                "max_language_regression",
             )
+            changed = [
+                key for key in immutable_keys
+                if saved_training_config.get(key, train_config.get(key))
+                != train_config.get(key)
+            ]
+            if changed:
+                raise ValueError(
+                    "Cannot change candidate training/validation settings while resuming: "
+                    + ", ".join(changed)
+                )
         saved_hashes = training_state.get("dataset_split_hashes", {})
         for language in train_streams:
             if saved_hashes.get(language, {}).get("train") != train_hashes[language]:
@@ -895,7 +920,8 @@ def main() -> None:
             model, current_branch_id, branch_catalog, momentum, momentum_config,
             train_streams, train_sizes, device, batch_size, prediction_steps,
             steps_for_current, step_in_round, global_step, bytes_seen,
-            base_lr, max_grad_norm, progress_interval, checkpoint_interval,
+            (base_lr if stage == "train_base" else base_lr * 0.7),
+            max_grad_norm, progress_interval, checkpoint_interval,
             baseline_validation, best_validation, dataset_sha,
             {lang: {"train": train_hashes[lang],
                     "validation": validation_hashes[lang]} for lang in train_streams},
