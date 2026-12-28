@@ -118,7 +118,8 @@ echo.
 echo Initial expert: width=256, rank=64, approximately 165,377 trainable parameters.
 echo Weight storage: F16 RFS2 tensors; execution: F32.
 echo Context: variable byte length from 32 to 1024 during training.
-echo Model growth: new independent experts, accepted only after held-out validation.
+echo Model growth: universal core plus language specialists accepted by held-out validation.
+echo Router: generation uses the universal core plus the requested language's experts.
 echo No SQLite, no torch.save, no pickle, no fixed total parameter ceiling.
 echo CPU: all logical cores unless overridden with --cpu-threads.
 echo GPU: CUDA auto-detection with conservative batch sizing for low VRAM.
