@@ -95,6 +95,7 @@ Menu:
 2. Resume from latest.rfs2 and continue growth.
 3. Generate using best.rfs2. If the DG05 graph store exists in the configured path, the launcher enables optional evidence retrieval.
 4. Print the compact architecture/resource profile.
+5. Compact model-owned RFS2 history only after explicit confirmation; only matching HEL Elastic Fractal archive types inside the dedicated output directory are eligible.
 
 A new run refuses to overwrite an existing latest.rfs2; use the resume option or a different output directory.
 
@@ -118,7 +119,7 @@ python -u -m experiments.HEL_ELASTIC_FRACTAL_COMPACT_RFS2 --output-dir experimen
 
 Generate without graph retrieval:
 
-python -u -m experiments.HEL_ELASTIC_FRACTAL_GENERATE --checkpoint experiments/hel_elastic_fractal/checkpoints_rfs2/best.rfs2 --prompt "Привет. Расскажи о себе."
+python -u -m experiments.HEL_ELASTIC_FRACTAL_GENERATE --checkpoint experiments/hel_elastic_fractal/checkpoints_rfs2/best.rfs2 --prompt "Привет. Расскажи о себе." --language ru
 
 Generate with DG05 RFS2 evidence:
 
