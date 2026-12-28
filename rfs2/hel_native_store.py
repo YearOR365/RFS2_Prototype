@@ -144,6 +144,10 @@ class RFS2HelStore:
     def _archive_path(self, revision: str) -> Path:
         return self.root / self._archive_name(revision)
 
+    def archive_path(self, revision: str) -> Path:
+        """Return the deterministic path of an immutable revision archive."""
+        return self._archive_path(revision)
+
     def _resolve_archive_uri(self, uri: str) -> Path:
         expected_prefix = f"hel-{self._family_file_key()}__rev-"
         if (
