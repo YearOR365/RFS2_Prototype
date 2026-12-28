@@ -644,7 +644,7 @@ class RFS2HelStore:
 
         revisions: set[str] = set()
         parents: set[str] = set()
-        inheritance: dict[str, tuple[str | None, bool]] = {}
+        required_parents: set[str] = set()
         for path in archives:
             graph = self._load_family_graph_from_path(path)
             if path.name != self._archive_name(graph.revision):
@@ -656,18 +656,12 @@ class RFS2HelStore:
             revisions.add(graph.revision)
             if graph.parent_revision is not None:
                 parents.add(graph.parent_revision)
-            inheritance[graph.revision] = (
-                graph.parent_revision,
-                bool(graph.metadata.get("inherit_existing", True)),
-            )
+                if bool(graph.metadata.get("inherit_existing", True)):
+                    required_parents.add(graph.parent_revision)
             # Do not keep full FamilyGraph objects alive across iterations.
             del graph
 
-        missing_parents = sorted({
-            parent
-            for parent, inherits in inheritance.values()
-            if inherits and parent is not None and parent not in revisions
-        })
+        missing_parents = sorted(required_parents - revisions)
         if missing_parents:
             raise ValueError(
                 "RFS2 revision lineage is missing required parent archives: "
