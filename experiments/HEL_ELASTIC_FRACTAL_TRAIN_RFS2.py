@@ -18,6 +18,7 @@ from hel.elastic_fractal import (
     FractalExpertBatchStreamState,
     FractalMomentum,
     HELDynamicFractalModel,
+    available_host_memory_bytes,
     choose_expert_device,
     expert_parameter_count,
     load_elastic_rfs2,
@@ -36,11 +37,7 @@ def sha256_file(path: Path) -> str:
 
 
 def available_ram_bytes() -> int | None:
-    try:
-        import psutil
-        return int(psutil.virtual_memory().available)
-    except Exception:
-        return None
+    return available_host_memory_bytes()
 
 
 def configure_resources(requested_device: str, requested_threads: int) -> tuple[torch.device, int, int | None]:
