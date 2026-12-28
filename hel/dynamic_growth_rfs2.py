@@ -901,11 +901,14 @@ class HELDynamicGraphState:
                 raise ValueError(
                     f"Source ID {source_id!r} already exists with a different SHA-256"
                 )
-            return {
-                "documents": 0, "paragraphs": 0, "sentences": 0,
-                "surface_occurrences": 0, "composite_units": 0,
-                "skipped_duplicate": 1,
-            }
+            # One source contributes evidence once, but its context-conditioned
+            # relation weights may be revisited in later epochs.
+            if int(existing_source["last_epoch"]) >= int(epoch):
+                return {
+                    "documents": 0, "paragraphs": 0, "sentences": 0,
+                    "surface_occurrences": 0, "composite_units": 0,
+                    "skipped_duplicate": 1,
+                }
 
         document_id = self._create_context(
             "document",
