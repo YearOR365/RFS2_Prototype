@@ -20,6 +20,10 @@ def main() -> None:
                         help="Directory holding HEL RFS2 graph revision archives")
     parser.add_argument("--family-id", type=str, default="hel.dynamic-growth")
     parser.add_argument("--graph-revision", type=str)
+    parser.add_argument("--agent-id", type=str,
+                        help="Require an active published RFS2 agent registry entry")
+    parser.add_argument("--agent-version", type=str,
+                        help="Optional exact version; it must still be the active published version")
     parser.add_argument("--prompt", type=str, required=True)
     parser.add_argument("--language", type=str, required=True)
     parser.add_argument("--max-new-bytes", type=int, default=256)
@@ -40,6 +44,8 @@ def main() -> None:
         graph_revision=args.graph_revision,
         device=args.device,
         legacy_cache_bytes=args.legacy_cache_mib * 1024 * 1024,
+        registered_agent_id=args.agent_id,
+        registered_agent_version=args.agent_version,
     )
     try:
         result = executor.generate(
@@ -60,6 +66,7 @@ def main() -> None:
                     "generator_checkpoint": result["generator_checkpoint"],
                     "generator_step": result["generator_step"],
                     "device": result["device"],
+                    "registered_agent": result["registered_agent"],
                     "memory": result["memory"],
                 },
                 ensure_ascii=False,
