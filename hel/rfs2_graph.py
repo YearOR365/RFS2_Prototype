@@ -94,6 +94,26 @@ TABLE_SCHEMAS: dict[str, tuple[tuple[str, str], ...]] = {
     "graph_meta": (
         ("key", "TEXT"), ("value", "TEXT"),
     ),
+    "agent_versions": (
+        ("agent_id", "TEXT"), ("version", "TEXT"),
+        ("executor_id", "TEXT"), ("artifact_uri", "TEXT"),
+        ("artifact_sha256", "TEXT"), ("capabilities_json", "TEXT"),
+        ("status", "TEXT"), ("quality_score", "F64"),
+        ("resources_json", "TEXT"), ("provenance_json", "TEXT"),
+        ("validation_evidence_json", "TEXT"),
+        ("created_at", "TEXT"), ("updated_at", "TEXT"),
+    ),
+    "agent_active": (
+        ("agent_id", "TEXT"), ("version", "TEXT"),
+        ("previous_version", "TEXT"),
+    ),
+    "agent_lifecycle_events": (
+        ("event_id", "TEXT"), ("agent_id", "TEXT"),
+        ("version", "TEXT"), ("action", "TEXT"),
+        ("from_status", "TEXT"), ("to_status", "TEXT"),
+        ("actor_id", "TEXT"), ("occurred_at", "TEXT"),
+        ("evidence_sha256", "TEXT"), ("details_json", "TEXT"),
+    ),
     "domain_context_index": (
         ("domain_id", "U64"), ("context_id", "U64"),
     ),
@@ -119,7 +139,8 @@ DELTA_TABLES = frozenset({
     "domains", "surface_index", "contexts", "members", "edge_deltas",
     "composites", "pair_observations", "senses", "sense_candidates",
     "sense_occurrences", "sense_candidate_index", "feature_weights", "training_sources",
-    "domain_support_deltas", "graph_meta", "domain_context_index",
+    "domain_support_deltas", "graph_meta", "agent_versions",
+    "agent_active", "agent_lifecycle_events", "domain_context_index",
     "surface_context_index", "paragraph_sentence_index",
     "domain_identity_index", "context_source_index",
 })
@@ -127,6 +148,7 @@ SNAPSHOT_TABLES = frozenset({
     "domains", "surface_index", "contexts", "members", "edges",
     "composites", "pair_observations", "senses", "sense_candidates",
     "sense_occurrences", "sense_candidate_index", "feature_weights", "training_sources", "graph_meta",
+    "agent_versions", "agent_active", "agent_lifecycle_events",
     "domain_context_index", "surface_context_index", "paragraph_sentence_index",
     "domain_identity_index", "context_source_index",
 })
@@ -148,6 +170,9 @@ TABLE_SORT_KEYS: dict[str, tuple[str, ...]] = {
     "training_sources": ("source_id",),
     "domain_support_deltas": ("domain_id",),
     "graph_meta": ("key",),
+    "agent_versions": ("agent_id", "version"),
+    "agent_active": ("agent_id",),
+    "agent_lifecycle_events": ("event_id",),
     "domain_context_index": ("domain_id", "context_id"),
     "surface_context_index": ("surface_id", "context_id"),
     "paragraph_sentence_index": ("parent_context_id", "byte_start", "context_domain_id"),
