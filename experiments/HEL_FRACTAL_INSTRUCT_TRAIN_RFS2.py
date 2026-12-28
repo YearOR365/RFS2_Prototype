@@ -272,8 +272,10 @@ def train_steps(
     candidate_only: bool,
     checkpoint_interval: int = 0,
     on_checkpoint: Any = None,
+    start_local_step: int = 0,
 ) -> int:
-    if steps <= 0:
+    start_local_step = max(0, int(start_local_step))
+    if steps <= start_local_step:
         return global_step
     if not record_pool:
         raise ValueError(f"{stage_name}: training record pool is empty")
@@ -284,7 +286,7 @@ def train_steps(
     if not active_parameters:
         raise RuntimeError("No trainable parameters are enabled")
 
-    for local_step in range(1, steps + 1):
+    for local_step in range(start_local_step + 1, steps + 1):
         chosen_positions = torch.randint(
             0, len(record_pool), (batch_size,), generator=sampler
         ).tolist()
@@ -321,9 +323,9 @@ def train_steps(
             and on_checkpoint is not None
             and local_step % checkpoint_interval == 0
         ):
-            on_checkpoint(global_step)
+            on_checkpoint(global_step, local_step)
 
-        if local_step == 1 or local_step % log_every == 0 or local_step == steps:
+        if local_step == start_local_step + 1 or local_step % log_every == 0 or local_step == steps:
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
             elapsed = max(0.001, time.perf_counter() - started)
@@ -339,7 +341,7 @@ def train_steps(
             print(
                 f"{stage_name} step={local_step}/{steps} global={global_step} "
                 f"loss={float(loss.detach()):.4f} lr={current_lr:.6g} "
-                f"target_rate={rate:,.0f} B/s elapsed={elapsed:.1f}s{gpu_memory}",
+                f"input_rate={rate:,.0f} B/s elapsed={elapsed:.1f}s{gpu_memory}",
                 flush=True,
             )
     return global_step
