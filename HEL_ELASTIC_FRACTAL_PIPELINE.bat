@@ -21,12 +21,6 @@ if not exist "%CONFIG%" (
   echo [ERROR] Model profile not found: %CONFIG%
   goto FAIL
 )
-if not exist "%DATA%\metadata.json" (
-  echo [ERROR] Prepared byte dataset not found: %DATA%\metadata.json
-  echo Expected HEL-FRACTAL-BYTE-DATA-v1 with train and validation streams.
-  goto FAIL
-)
-
 :MENU
 echo.
 echo ============================================================
@@ -76,6 +70,11 @@ if errorlevel 1 goto STEP_FAILED
 goto STEP_DONE
 
 :RESUME
+if not exist "%DATA%\metadata.json" (
+  echo [ERROR] Prepared byte dataset not found: %DATA%\metadata.json
+  echo Expected HEL-FRACTAL-BYTE-DATA-v1 with train and validation streams.
+  goto STEP_DONE
+)
 if not exist "%OUT%\latest.rfs2" (
   echo [ERROR] No RFS2 latest pointer found. Start option 1 first.
   goto STEP_DONE
