@@ -163,19 +163,27 @@ def _encode_table(
             ))
         else:
             normalized: list[Any] = []
+            validity = bytearray()
             for value in values:
-                if value is None:
-                    raise ValueError(f"{table}.{field} is null but schema requires {dtype}")
+                valid = value is not None
+                validity.append(1 if valid else 0)
                 if dtype.startswith("F"):
-                    normalized.append(float(value))
+                    normalized.append(0.0 if not valid else float(value))
                 else:
-                    normalized.append(int(value))
+                    normalized.append(0 if not valid else int(value))
             payloads.append(TensorPayload(
                 name=logical_name,
                 dtype=dtype,
                 shape=(row_count,),
                 blocks=(_pack_numeric(normalized, dtype),),
                 metadata={"table": table, "column": field, "role": "values"},
+            ))
+            payloads.append(TensorPayload(
+                name=logical_name + ".valid",
+                dtype="U8",
+                shape=(row_count,),
+                blocks=(bytes(validity),),
+                metadata={"table": table, "column": field, "role": "null-mask"},
             ))
     return payloads
 
@@ -222,6 +230,15 @@ def _decode_table(
             values = _unpack_numeric(
                 store.read_tensor(logical_name, revision=logical_revision), dtype
             )
+            valid = store.read_tensor(
+                logical_name + ".valid", revision=logical_revision
+            )
+            if len(valid) != len(values):
+                raise ValueError(f"Invalid numeric null mask in HEL graph column {logical_name}")
+            values = [
+                value if valid[index] else None
+                for index, value in enumerate(values)
+            ]
         if row_count is None:
             row_count = len(values)
         elif len(values) != row_count:
