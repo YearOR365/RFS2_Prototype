@@ -12,6 +12,7 @@ from typing import Any, Mapping
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from rfs2.reader import RFS2Reader
 from rfs2.writer import RFS2Writer
@@ -39,7 +40,7 @@ def sha256_file(path: Path) -> str:
 def expert_parameter_count(width: int, rank: int) -> int:
     if width < 32 or rank < 8 or rank > width:
         raise ValueError("Invalid fractal expert width/rank")
-    return 256 * width + 8 * width * rank + 4 * width + 256 * width + 257
+    return 256 * width + 2 * width * rank + 4 * width + 256 * width + 257
 
 
 class FractalExpert(nn.Module):
@@ -51,17 +52,19 @@ class FractalExpert(nn.Module):
         self.width = int(width)
         self.rank = int(rank)
         self.embedding = nn.Embedding(256, width)
-        self.left_factors = nn.Parameter(torch.empty(4, width, rank))
-        self.right_factors = nn.Parameter(torch.empty(4, rank, width))
-        self.relation_bias = nn.Parameter(torch.zeros(4, width))
+        self.left_factor = nn.Parameter(torch.empty(rank, width))
+        self.right_factor = nn.Parameter(torch.empty(width, rank))
+        self.relation_coefficients = nn.Parameter(torch.ones(4, width))
+        self.relation_bias = nn.Parameter(torch.zeros(width))
         self.readout = nn.Linear(width, 256)
         self.mix_gain = nn.Parameter(torch.tensor(float(gain)))
         self.reset_parameters()
 
     def reset_parameters(self) -> None:
         nn.init.normal_(self.embedding.weight, std=0.035)
-        nn.init.normal_(self.left_factors, std=0.075)
-        nn.init.normal_(self.right_factors, std=0.075)
+        nn.init.xavier_uniform_(self.left_factor)
+        nn.init.xavier_uniform_(self.right_factor)
+        nn.init.ones_(self.relation_coefficients)
         nn.init.zeros_(self.relation_bias)
         nn.init.normal_(self.readout.weight, std=0.025)
         nn.init.zeros_(self.readout.bias)
@@ -69,11 +72,17 @@ class FractalExpert(nn.Module):
     def compose(self, left: torch.Tensor, right: torch.Tensor, level: int) -> torch.Tensor:
         if left.shape != right.shape or left.shape[-1] != self.width:
             raise ValueError("Fractal child states have incompatible shapes")
-        relations = torch.stack((left, right, left * right, left + right), dim=-2)
-        projected = torch.einsum("...kd,kdr->...kr", relations, self.left_factors)
-        transformed = torch.einsum("...kr,krd->...kd", projected, self.right_factors)
-        merged = transformed.sum(dim=-2) * 0.5
-        merged = merged + self.relation_bias.sum(dim=0) * 0.5
+        # Four ordered fractal relations are mixed before one shared low-rank
+        # transform. This keeps the recursive rule expressive but avoids four
+        # independent matrix multiplications at every node.
+        combined = (
+            left * self.relation_coefficients[0]
+            + right * self.relation_coefficients[1]
+            + (left * right) * self.relation_coefficients[2]
+            + (left + right) * self.relation_coefficients[3]
+        )
+        projected = F.linear(combined, self.left_factor)
+        merged = F.linear(projected, self.right_factor, self.relation_bias)
         return torch.tanh(merged) / math.sqrt(1.0 + 0.05 * float(level))
 
     def encode(self, byte_ids: torch.Tensor) -> torch.Tensor:
