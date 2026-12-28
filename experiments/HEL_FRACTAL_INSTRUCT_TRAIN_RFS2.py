@@ -692,19 +692,27 @@ def main() -> None:
             + list(model.final_norm.parameters())
             + list(model.lm_head.parameters())
         )
+        retired_output_parameters = (
+            list(model._growth_previous[0].parameters())
+            + list(model._growth_previous[1].parameters())
+        )
         for parameter in model.parameters():
             parameter.requires_grad_(False)
         for parameter in candidate_parameters:
             parameter.requires_grad_(True)
 
-        candidate_optimizer = torch.optim.AdamW(
-            model.parameters(),
-            lr=growth_lr,
-            weight_decay=float(train_cfg.get("weight_decay", 0.01)),
+        # Keep the existing AdamW instance and all historical moments for the
+        # published backbone. Add only the isolated candidate's new parameters.
+        optimizer.add_param_group(
+            {
+                "params": candidate_parameters,
+                "lr": growth_lr,
+                "weight_decay": float(train_cfg.get("weight_decay", 0.01)),
+            }
         )
         global_step = train_steps(
             model,
-            candidate_optimizer,
+            optimizer,
             scaler,
             dataset,
             hard_ids,
@@ -747,7 +755,7 @@ def main() -> None:
             "round": growth_round,
             "block_index": len(model.blocks) - 1,
             "rank": rank,
-            "width": model.block_widths[-1] if accepted else int(model.block_widths[-1]),
+            "width": model.block_widths[-1],
             "width_increment": width_increment,
             "trained_examples": len(hard_ids),
             "baseline_validation_loss": float(baseline_report["mean_loss"]),
@@ -769,11 +777,20 @@ def main() -> None:
         if accepted:
             growth_history.append(growth_record)
             model.accept_growth_block()
+            retired_ids = {id(parameter) for parameter in retired_output_parameters}
+            for parameter in retired_output_parameters:
+                optimizer.state.pop(parameter, None)
+            for group in optimizer.param_groups:
+                group["params"] = [
+                    parameter
+                    for parameter in group["params"]
+                    if id(parameter) not in retired_ids
+                ]
             restore_trainable(model)
-            optimizer = candidate_optimizer
             print(
                 f"[GROWTH ACCEPTED] block={growth_record['block_index']} "
-                f"rank={rank} improvement={improvement:.5f} "
+                f"width={growth_record['width']} rank={rank} "
+                f"improvement={improvement:.5f} "
                 f"active_blocks={len(model.blocks)} parameters={model.parameter_count():,}",
                 flush=True,
             )
@@ -781,22 +798,15 @@ def main() -> None:
         else:
             growth_history.append(growth_record)
             for parameter in candidate_parameters:
-                candidate_optimizer.state.pop(parameter, None)
-            candidate_set = {id(parameter) for parameter in candidate_parameters}
-            for group in candidate_optimizer.param_groups:
-                group["params"] = [
-                    parameter for parameter in group["params"]
-                    if id(parameter) not in candidate_set
-                ]
+                optimizer.state.pop(parameter, None)
+            if not optimizer.param_groups:
+                raise RuntimeError("Candidate optimizer group unexpectedly disappeared")
+            optimizer.param_groups.pop()
             model.remove_growth_block()
             restore_trainable(model)
-            optimizer = torch.optim.AdamW(
-                model.parameters(),
-                lr=base_lr,
-                weight_decay=float(train_cfg.get("weight_decay", 0.01)),
-            )
             print(
-                f"[GROWTH REJECTED] rank={rank} improvement={improvement:.5f} "
+                f"[GROWTH REJECTED] width={growth_record['width']} rank={rank} "
+                f"improvement={improvement:.5f} "
                 f"regressions={json.dumps(regressions, ensure_ascii=False)} "
                 f"active_blocks={len(model.blocks)}",
                 flush=True,
