@@ -254,6 +254,15 @@ def _decode_legacy_table(
             values = _unpack_numeric(
                 store.read_tensor(prefix, revision=logical_revision), str(dtype)
             )
+            valid = store.read_tensor(
+                prefix + ".valid", revision=logical_revision
+            )
+            if len(valid) != row_count:
+                raise ValueError(f"Invalid legacy numeric null mask for {table}.{name}")
+            values = [
+                value if valid[index] else None
+                for index, value in enumerate(values)
+            ]
         else:
             offsets = _unpack_numeric(
                 store.read_tensor(prefix + ".offsets", revision=logical_revision),
