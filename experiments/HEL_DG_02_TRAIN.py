@@ -315,7 +315,7 @@ def main() -> None:
                 f"composite_units_used={totals['composite_units']} "
                 f"new_sense_domains={new_senses} "
                 f"new_composite_domains={new_composites} "
-                f"batch_relation_batch_updates={relation_batch_updates} "
+                f"relation_batch_updates={relation_batch_updates} "
                 f"domains={stats['domains']} "
                 f"trainable_relation_parameters={stats['relation_parameters']} "
                 f"elapsed={elapsed:.1f}s",
