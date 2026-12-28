@@ -447,6 +447,7 @@ class WindowsResourceJob:
             ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32
         ]
         kernel32.SetInformationJobObject.restype = ctypes.c_int
+        failures: list[str] = []
 
         try:
             cpu_info = _JOBOBJECT_CPU_RATE_CONTROL_INFORMATION()
@@ -458,7 +459,7 @@ class WindowsResourceJob:
             ):
                 raise OSError(ctypes.get_last_error(), "Update CPU job limit failed")
         except Exception as exc:
-            self.status = f"cpu_limit_update_failed ({type(exc).__name__}: {exc})"
+            failures.append(f"cpu_limit_update_failed ({type(exc).__name__}: {exc})")
 
         try:
             if int(memory_budget_bytes) < 64 * MiB:
@@ -475,7 +476,14 @@ class WindowsResourceJob:
                 raise OSError(ctypes.get_last_error(), "Update job memory limit failed")
             self.memory_limit_bytes = int(memory_info.JobMemoryLimit)
         except Exception as exc:
-            self.status += f"; memory_limit_update_failed ({type(exc).__name__}: {exc})"
+            failures.append(f"memory_limit_update_failed ({type(exc).__name__}: {exc})")
+
+        if failures:
+            self.status = "; ".join(failures)
+        elif self.memory_limit_bytes > 0:
+            self.status = "windows_job_cpu_and_memory_hard_caps"
+        else:
+            self.status = "windows_job_cpu_hard_cap_memory_not_set"
 
     def close(self) -> None:
         if self._handle is not None:
