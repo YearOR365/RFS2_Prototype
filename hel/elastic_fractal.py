@@ -388,6 +388,19 @@ class FractalMomentum:
                     self.velocity[name] = velocity
                 velocity.mul_(self.momentum).add_(gradient)
                 parameter.add_(velocity, alpha=-float(learning_rate))
+
+            finite_checks = [
+                torch.isfinite(parameter).all()
+                for parameter in expert.parameters()
+            ]
+            finite_checks.extend(
+                torch.isfinite(value).all()
+                for value in self.velocity.values()
+            )
+            if not bool(torch.stack(finite_checks).all()):
+                raise FloatingPointError(
+                    "Fractal optimizer produced non-finite parameters or momentum"
+                )
         return float(grad_norm.detach().cpu())
 
     def state_dict(self) -> dict[str, torch.Tensor]:
@@ -430,6 +443,10 @@ def _add_f16_tensor(writer: RFS2Writer, name: str, tensor: torch.Tensor,
             cpu_block = source[start:start + elements_per_block].to(
                 device="cpu", dtype=torch.float16
             ).contiguous()
+            if not bool(torch.isfinite(cpu_block).all()):
+                raise FloatingPointError(
+                    f"F16 conversion produced non-finite values in tensor {name}"
+                )
             yield memoryview(cpu_block.numpy()).cast("B")
 
     writer.add_tensor_stream(
