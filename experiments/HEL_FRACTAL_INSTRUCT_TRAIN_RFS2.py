@@ -714,7 +714,8 @@ def main() -> None:
         )
         return
 
-    for growth_round in range(1, growth_rounds + 1):
+    growth_round_start = len(growth_history) + 1
+    for growth_round in range(growth_round_start, growth_rounds + 1):
         baseline_report, _ = evaluate(
             model,
             dataset,
@@ -861,7 +862,19 @@ def main() -> None:
                 f"active_blocks={len(model.blocks)} parameters={model.parameter_count():,}",
                 flush=True,
             )
-            save_revision(candidate_report, "growth-accepted", optimizer, global_step)
+            save_revision(
+                candidate_report,
+                "growth-accepted",
+                optimizer,
+                global_step,
+                {
+                    "stage": "growth",
+                    "stage_step": len(growth_history),
+                    "stage_target_steps": growth_rounds,
+                    "growth_rounds_completed": len(growth_history),
+                    "growth_rounds_target": growth_rounds,
+                },
+            )
         else:
             growth_history.append(growth_record)
             for parameter in candidate_parameters:
@@ -878,7 +891,19 @@ def main() -> None:
                 f"active_blocks={len(model.blocks)}",
                 flush=True,
             )
-            save_revision(baseline_report, "growth-rejected", optimizer, global_step)
+            save_revision(
+                baseline_report,
+                "growth-rejected",
+                optimizer,
+                global_step,
+                {
+                    "stage": "growth",
+                    "stage_step": len(growth_history),
+                    "stage_target_steps": growth_rounds,
+                    "growth_rounds_completed": len(growth_history),
+                    "growth_rounds_target": growth_rounds,
+                },
+            )
 
     final_report, _ = evaluate(
         model,
@@ -891,8 +916,23 @@ def main() -> None:
         seed=eval_seed,
         amp=amp_enabled,
     )
-    if last_saved_step != global_step:
-        save_revision(final_report, "training-complete", optimizer, global_step)
+    if (
+        len(growth_history) >= growth_rounds
+        and last_saved_status != "training-complete"
+    ):
+        save_revision(
+            final_report,
+            "training-complete",
+            optimizer,
+            global_step,
+            {
+                "stage": "complete",
+                "stage_step": len(growth_history),
+                "stage_target_steps": growth_rounds,
+                "growth_rounds_completed": len(growth_history),
+                "growth_rounds_target": growth_rounds,
+            },
+        )
 
     print(
         json.dumps(
