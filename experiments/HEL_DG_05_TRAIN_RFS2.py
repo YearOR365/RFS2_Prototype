@@ -105,8 +105,6 @@ def main() -> None:
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--batch-documents", type=int, default=4)
     parser.add_argument("--workers", type=int, default=1)
-    parser.add_argument("--compact-every", type=int, default=0,
-                        help="Create a full typed RFS2 snapshot every N committed batches; 0 disables")
     parser.add_argument("--legacy-cache-mib", type=int, default=32,
                         help="Maximum decompressed legacy RFS2 chunk cache per reducer process")
     parser.add_argument("--learning-rate", type=float, default=0.08)
@@ -127,8 +125,6 @@ def main() -> None:
         raise ValueError("--batch-documents must be positive")
     if args.workers < 1:
         raise ValueError("--workers must be at least one")
-    if args.compact_every < 0:
-        raise ValueError("--compact-every must be non-negative")
     if args.legacy_cache_mib <= 0:
         raise ValueError("--legacy-cache-mib must be positive")
 
@@ -331,21 +327,11 @@ def main() -> None:
                 )
                 parent_revision = revision
                 committed_batches += 1
-
-                if args.compact_every and committed_batches % args.compact_every == 0:
-                    compact_revision = (
-                        f"epoch-{epoch:08d}-batch-{next_batch_index:06d}-compact"
-                    )
-                    compact_result = state.compact(
-                        repository,
-                        compact_revision,
-                        progress=progress,
-                    )
-                    parent_revision = compact_revision
-                    print(
-                        f"snapshot_committed revision={compact_revision} "
-                        f"bytes={compact_result['archive_bytes']}"
-                    )
+                state.refresh_after_commit(
+                    repository,
+                    parent_revision,
+                    cache_bytes=args.legacy_cache_mib * 1024 * 1024,
+                )
 
                 next_document_index = next_index
                 next_batch_index += 1
