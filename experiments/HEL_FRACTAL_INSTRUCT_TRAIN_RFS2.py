@@ -418,6 +418,8 @@ def evaluate(
         "target_tokens": total_target_tokens,
         "examples": len({record_id for record_id, _ in scored}),
         "windows": len(scored),
+        "total_windows": len(record_ids),
+        "full_split": len(scored) == len(record_ids),
         "strata": {
             name: values[0] / max(1.0, values[1])
             for name, values in sorted(strata.items())
@@ -529,10 +531,14 @@ def train_steps(
         global_step += 1
         target_bytes_seen += len(record_ids) * sequence_bytes
 
+        epoch_boundary = data_progress is not None and cursor == 0
         if (
             checkpoint_interval > 0
             and on_checkpoint is not None
-            and global_step % checkpoint_interval == 0
+            and (
+                global_step % checkpoint_interval == 0
+                or epoch_boundary
+            )
         ):
             on_checkpoint(global_step, local_step)
 
@@ -681,6 +687,11 @@ def main() -> None:
         global_step = int(previous.get("global_step", 0))
         best_revision = previous.get("best_revision")
         best_validation_loss = float(previous.get("best_validation_loss", float("inf")))
+        # Legacy scores were based on random crops/small samples and are not
+        # comparable with the new complete assistant-byte validation metric.
+        if "data_order_policy" not in resume_training_config:
+            best_revision = None
+            best_validation_loss = float("inf")
         growth_history = list(previous.get("growth_history", []))
         resume_status = str(previous.get("training_status", ""))
         resume_progress = dict(previous.get("training_progress", {}))
@@ -754,10 +765,13 @@ def main() -> None:
     growth_rounds = int(args.growth_rounds if args.growth_rounds is not None else train_cfg.get("growth_rounds", 2))
     growth_steps = int(args.growth_steps or train_cfg.get("growth_steps", 1200))
     checkpoint_interval = int(train_cfg.get("checkpoint_interval", 4000))
-    eval_examples = int(train_cfg.get("eval_examples", 128))
+    eval_examples = int(train_cfg.get("eval_examples", 0))
     min_quality_steps = int(train_cfg.get("min_quality_steps", 4000))
+    checkpoint_eval_windows = int(train_cfg.get("checkpoint_eval_windows", 1024))
     if min_quality_steps < 1:
         raise ValueError("min_quality_steps must be positive")
+    if checkpoint_eval_windows < 1:
+        raise ValueError("checkpoint_eval_windows must be positive")
     log_every = int(train_cfg.get("log_every", 100))
     base_lr = float(train_cfg.get("learning_rate", 0.0003))
     growth_lr = float(train_cfg.get("growth_learning_rate", base_lr * 0.5))
@@ -818,7 +832,10 @@ def main() -> None:
     ) -> None:
         nonlocal parent_revision, best_revision, best_validation_loss, last_saved_step, last_saved_status
         current_loss = float(report["mean_loss"])
-        improved = current_loss < best_validation_loss
+        improved = (
+            bool(report.get("full_split", False))
+            and current_loss < best_validation_loss
+        )
         proposed_best = "__CURRENT__" if improved else best_revision
         revision, result = commit_model_revision(
             model_store,
@@ -845,6 +862,7 @@ def main() -> None:
                 "steps_per_epoch": steps_per_epoch,
                 "data_order_policy": "seeded-permutation-all-assistant-target-windows-once-per-epoch-v1",
                 "min_quality_steps": min_quality_steps,
+                "checkpoint_eval_windows": checkpoint_eval_windows,
                 "data_order_seed": seed + 1_000_003,
                 "grad_scaler_state": scaler.state_dict(),
             },
@@ -889,7 +907,7 @@ def main() -> None:
             batch_size=batch_size,
             sequence_bytes=sequence_bytes,
             device=device,
-            sample_limit=eval_examples,
+            sample_limit=checkpoint_eval_windows,
             seed=eval_seed,
             amp=amp_enabled,
         )
@@ -964,6 +982,7 @@ def main() -> None:
 
     if not base_completed:
         def save_base_checkpoint(checkpoint_step: int, local_step: int) -> None:
+            epoch_complete = int(base_data_progress["cursor"]) == 0
             report, _ = evaluate(
                 model,
                 dataset,
@@ -971,7 +990,7 @@ def main() -> None:
                 batch_size=batch_size,
                 sequence_bytes=sequence_bytes,
                 device=device,
-                sample_limit=eval_examples,
+                sample_limit=0 if epoch_complete else checkpoint_eval_windows,
                 seed=eval_seed,
                 amp=amp_enabled,
             )
