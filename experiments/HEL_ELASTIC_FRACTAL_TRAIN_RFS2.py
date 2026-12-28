@@ -737,6 +737,25 @@ def main() -> None:
     weight_decay = float(train_config.get("weight_decay", 0.0001))
     momentum_config = {"momentum": momentum_value, "weight_decay": weight_decay}
 
+    positive_values = {
+        "learning_rate": base_lr,
+        "max_grad_norm": max_grad_norm,
+        "min_growth_improvement": min_improvement,
+        "eval_batch_size": eval_batch_size,
+    }
+    for key, value in positive_values.items():
+        if not math.isfinite(float(value)) or float(value) <= 0:
+            raise ValueError(f"{key} must be finite and positive")
+    if not math.isfinite(weight_decay) or weight_decay < 0:
+        raise ValueError("weight_decay must be finite and non-negative")
+    if not math.isfinite(momentum_value) or not 0.0 <= momentum_value < 1.0:
+        raise ValueError("momentum must be finite and in [0, 1)")
+    if (
+        not math.isfinite(max_language_regression)
+        or max_language_regression < 0
+    ):
+        raise ValueError("max_language_regression must be finite and non-negative")
+
     if min(base_steps, growth_steps, checkpoint_interval, progress_interval,
            eval_batches, eval_batch_size, prediction_steps,
            growth_rounds if growth_rounds else 1) <= 0:
