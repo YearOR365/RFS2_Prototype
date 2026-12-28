@@ -848,12 +848,27 @@ class RFS2GraphView:
         return None
 
     def domain(self, domain_id: int) -> dict[str, Any] | None:
+        domain_id = int(domain_id)
         row = self._latest_row(
-            self._segment_tables("domains"), ("domain_id",), (int(domain_id),)
+            self._segment_tables("domains"), ("domain_id",), (domain_id,)
         )
-        if row is not None:
+        if row is None:
+            row = None if self.legacy is None else self.legacy.domain(domain_id)
+        if row is None:
+            return None
+
+        # Support counts are additive delta tensors and must be folded into
+        # the immutable base row on every lazy read. Domain identity rows
+        # remain last-write-wins; support is never rewritten in-place.
+        support_count = int(row["support_count"])
+        for table in self._segment_tables("domain_support_deltas"):
+            for delta in table.iter_prefix(("domain_id",), (domain_id,)):
+                support_count += int(delta["increment"])
+        if support_count == int(row["support_count"]):
             return row
-        return None if self.legacy is None else self.legacy.domain(domain_id)
+        result = dict(row)
+        result["support_count"] = support_count
+        return result
 
     def domain_by_identity(
         self,
