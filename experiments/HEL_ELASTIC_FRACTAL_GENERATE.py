@@ -60,7 +60,7 @@ def main() -> None:
         graph_revision=args.graph_revision,
         device=args.device,
         cpu_threads=args.cpu_threads,
-        legacy_cache_bytes=args.graph_cache_mib * 1024 * 1024,
+        graph_cache_bytes=args.graph_cache_mib * 1024 * 1024,
         sampling_seed=args.seed,
     ) as executor:
         result = executor.generate(
