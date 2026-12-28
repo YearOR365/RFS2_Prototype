@@ -728,6 +728,46 @@ class RFS2LegacyGraphView:
         self.close()
 
 
+class _RevisionMetadataCache:
+    """Small LRU for table directories; old segments retain only revision IDs."""
+
+    def __init__(self, repository: Any, maximum_entries: int = 4) -> None:
+        if maximum_entries <= 0:
+            raise ValueError("maximum_entries must be positive")
+        self.repository = repository
+        self.maximum_entries = int(maximum_entries)
+        self.entries: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+    def put(self, revision: str, metadata: Mapping[str, Any]) -> None:
+        tables = metadata.get("hel_graph_tables", {})
+        if not isinstance(tables, dict):
+            raise ValueError(f"Revision {revision!r} has no HEL table directory")
+        value = {
+            "tables": dict(tables),
+            "progress": dict(metadata.get("hel_graph_progress", {})),
+            "config": dict(metadata.get("hel_graph_config", {})),
+            "revision_type": str(metadata.get("hel_graph_revision_type", "delta")),
+        }
+        key = str(revision)
+        self.entries.pop(key, None)
+        self.entries[key] = value
+        while len(self.entries) > self.maximum_entries:
+            self.entries.popitem(last=False)
+
+    def get(self, revision: str) -> dict[str, Any]:
+        key = str(revision)
+        value = self.entries.pop(key, None)
+        if value is None:
+            graph = self.repository.store.load_family_graph(key)
+            self.put(key, graph.metadata)
+            value = self.entries.pop(key)
+        self.entries[key] = value
+        return value
+
+    def clear(self) -> None:
+        self.entries.clear()
+
+
 class _TableDescriptorCache:
     """Bounded LRU for materialized table/column descriptors across revisions."""
 
@@ -764,22 +804,25 @@ class _TableDescriptorCache:
 
 
 class _LazyTableMap:
-    """Dictionary-like table directory backed by a shared descriptor LRU."""
+    """Lazy table directory backed by bounded revision and descriptor LRUs."""
 
     def __init__(
         self,
         reader: _ReaderHandle,
         cache: _ChunkCache,
-        descriptors: Mapping[str, Any],
+        revision: str,
+        metadata_cache: _RevisionMetadataCache,
         table_cache: _TableDescriptorCache,
     ) -> None:
         self.reader = reader
         self.cache = cache
-        self.descriptors = dict(descriptors)
+        self.revision = str(revision)
+        self.metadata_cache = metadata_cache
         self.table_cache = table_cache
 
     def get(self, name: str, default: Any = None) -> _LegacyTable | Any:
-        descriptor = self.descriptors.get(str(name))
+        metadata = self.metadata_cache.get(self.revision)
+        descriptor = metadata["tables"].get(str(name))
         if descriptor is None:
             return default
         return self.table_cache.get(
@@ -803,9 +846,9 @@ class _RFS2DeltaSegment:
         self,
         repository: Any,
         revision: str,
-        metadata: Mapping[str, Any],
         cache: _ChunkCache,
         reader_pool: _ReaderPool,
+        metadata_cache: _RevisionMetadataCache,
         table_cache: _TableDescriptorCache,
     ) -> None:
         self.revision = str(revision)
@@ -813,18 +856,17 @@ class _RFS2DeltaSegment:
         # Chunks are verified on first read; a full-container scan is
         # deliberately reserved for the explicit revision inspector.
         self.reader = reader_pool.handle(self.archive_path)
-        tables_meta = metadata.get("hel_graph_tables", {})
-        if not isinstance(tables_meta, dict):
-            raise ValueError(f"Revision {revision!r} has no HEL table directory")
+        metadata = metadata_cache.get(self.revision)
         self.tables = _LazyTableMap(
             self.reader,
             cache,
-            tables_meta,
+            self.revision,
+            metadata_cache,
             table_cache,
         )
-        self.revision_type = str(metadata.get("hel_graph_revision_type", "delta"))
-        self.progress = dict(metadata.get("hel_graph_progress", {}))
-        self.config = dict(metadata.get("hel_graph_config", {}))
+        self.revision_type = str(metadata["revision_type"])
+        self.progress = dict(metadata["progress"])
+        self.config = dict(metadata["config"])
         self._closed = False
 
     def close(self) -> None:
@@ -855,7 +897,8 @@ class RFS2GraphView:
         self.revision = str(revision)
         self.cache = _ChunkCache(cache_bytes)
         self.reader_pool = _ReaderPool(maximum_open=16)
-        self.table_cache = _TableDescriptorCache(maximum_entries=64)
+        self.metadata_cache = _RevisionMetadataCache(repository, maximum_entries=4)
+        self.table_cache = _TableDescriptorCache(maximum_entries=16)
         self._domain_support_cache: OrderedDict[int, int] = OrderedDict()
         self._domain_support_cache_limit = 8192
         self._pair_support_cache: OrderedDict[tuple[int, int], int] = OrderedDict()
@@ -887,6 +930,7 @@ class RFS2GraphView:
             for item_revision in lineage:
                 graph = self.store.load_family_graph(item_revision)
                 metadata = graph.metadata
+                self.metadata_cache.put(item_revision, metadata)
                 if metadata.get("hel_graph_format") != "HEL-DYNAMIC-GRAPH-RFS2":
                     raise ValueError(f"Revision {item_revision!r} is not a HEL graph")
                 if int(metadata.get("hel_graph_schema_version", -1)) != 2:
@@ -907,9 +951,9 @@ class RFS2GraphView:
                         _RFS2DeltaSegment(
                             repository,
                             item_revision,
-                            metadata,
                             self.cache,
                             self.reader_pool,
+                            self.metadata_cache,
                             self.table_cache,
                         )
                     )
@@ -983,6 +1027,7 @@ class RFS2GraphView:
                 f"revision {revision!r}"
             )
         metadata = graph.metadata
+        self.metadata_cache.put(revision, metadata)
         if metadata.get("hel_graph_format") != "HEL-DYNAMIC-GRAPH-RFS2":
             raise ValueError(f"Revision {revision!r} is not a HEL graph")
         if int(metadata.get("hel_graph_schema_version", -1)) != 2:
@@ -995,9 +1040,9 @@ class RFS2GraphView:
         segment = _RFS2DeltaSegment(
             self.repository,
             revision,
-            metadata,
             self.cache,
             self.reader_pool,
+            self.metadata_cache,
             self.table_cache,
         )
         self.segments.append(segment)
@@ -1845,6 +1890,7 @@ class RFS2GraphView:
             self.legacy.close()
         self.cache.clear()
         self.table_cache.clear()
+        self.metadata_cache.clear()
         self._domain_support_cache.clear()
         self._pair_support_cache.clear()
         self._pair_source_count_cache.clear()
