@@ -624,6 +624,7 @@ def build_model_family_graph(
                 "width": int(item["width"]),
                 "rank": int(item["rank"]),
                 "parameter_count": int(item["parameter_count"]),
+                "language_scope": item.get("language_scope"),
             },
             provenance={"revision_id": revision_id},
         )
@@ -637,6 +638,7 @@ def build_model_family_graph(
                 "width": int(item["width"]),
                 "rank": int(item["rank"]),
                 "parameter_count": int(item["parameter_count"]),
+                "language_scope": item.get("language_scope"),
             },
             resources={
                 "estimated_memory_bytes": int(item["parameter_count"]) * 4,
@@ -915,6 +917,8 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
                 or expert_node.spec.get("config", {}).get("rank") != int(entry.get("rank", -1))
                 or expert_node.spec.get("config", {}).get("parameter_count")
                     != int(entry.get("parameter_count", -1))
+                or expert_node.spec.get("config", {}).get("language_scope")
+                    != entry.get("language_scope")
                 or artifact_node.node_type != "artifact_ref"
                 or artifact_node.spec.get("uri") != entry.get("artifact")
                 or artifact_node.spec.get("sha256") != entry.get("sha256")
@@ -922,6 +926,8 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
                 or artifact_node.spec.get("metadata", {}).get("rank") != int(entry.get("rank", -1))
                 or artifact_node.spec.get("metadata", {}).get("parameter_count")
                     != int(entry.get("parameter_count", -1))
+                or artifact_node.spec.get("metadata", {}).get("language_scope")
+                    != entry.get("language_scope")
                 or ("READS", f"expert.{branch_id}", f"artifact.{branch_id}")
                     not in graph_edges
             ):
@@ -1034,7 +1040,11 @@ def load_elastic_rfs2(checkpoint_path: str | os.PathLike[str],
         )
         if expert.width != int(entry.get("width", -1)) or expert.rank != int(entry.get("rank", -1)):
             raise ValueError(f"Branch architecture mismatch: {branch_id}")
-        model.add_expert(expert, active=(status == "active"))
+        model.add_expert(
+            expert,
+            active=(status == "active"),
+            language_scope=entry.get("language_scope"),
+        )
         if status == "candidate":
             restored_momentum = momentum
 
