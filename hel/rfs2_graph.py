@@ -484,6 +484,18 @@ class RFS2GraphRepository:
                     max_materialized_bytes=max_legacy_materialized_bytes,
                 )
                 state.load_legacy_tables(legacy_tables)
+                legacy_progress = metadata.get("legacy_training_progress", {})
+                if isinstance(legacy_progress, dict) and legacy_progress:
+                    state.progress = dict(legacy_progress)
+                legacy_checkpoint = metadata.get("legacy_checkpoint", {})
+                if isinstance(legacy_checkpoint, dict):
+                    legacy_config = legacy_checkpoint.get("training_config", {})
+                    if isinstance(legacy_config, dict):
+                        training_config = legacy_config.get("training", legacy_config)
+                        if isinstance(training_config, dict):
+                            for key in state.config:
+                                if key in training_config:
+                                    state.config[key] = training_config[key]
             elif revision_type in {"snapshot", "delta"}:
                 tables_meta = metadata.get("hel_graph_tables", {})
                 tables = self.read_delta_tables(
