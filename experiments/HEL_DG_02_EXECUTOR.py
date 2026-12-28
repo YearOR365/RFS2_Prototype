@@ -713,8 +713,8 @@ def apply_relation_events(model: HELDynamicGraph) -> int:
         feature_id = int(row["feature_domain_id"])
         positive_mass = float(row["positive_mass"])
         negative_mass = float(row["negative_mass"])
-        total_mass = positive_mass + negative_mass
-        if total_mass <= 0:
+        total_examples = int(row["positive_count"]) + int(row["negative_count"])
+        if total_examples <= 0:
             continue
         current = model.connection.execute(
             "SELECT weight FROM feature_weights "
@@ -726,7 +726,7 @@ def apply_relation_events(model: HELDynamicGraph) -> int:
         gradient = (
             positive_mass * (1.0 - probability)
             - negative_mass * probability
-        ) / total_mass - model.l2 * weight
+        ) / total_examples - model.l2 * weight
         new_weight = max(-8.0, min(8.0, weight + model.learning_rate * gradient))
         positive_count = int(row["positive_count"])
         negative_count = int(row["negative_count"])
