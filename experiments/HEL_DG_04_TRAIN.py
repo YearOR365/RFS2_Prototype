@@ -24,6 +24,7 @@ from experiments.HEL_DG_04_RESOURCE_EXECUTOR import (
     merge_worker_shards_with_progress,
     process_worker_document,
     seed_worker_pool,
+    terminate_process_pool,
 )
 from rfs2.reader import RFS2Reader
 
@@ -307,10 +308,11 @@ def run_document_batch(
             f"canonical_next_document={next_document_index}/{total_documents}"
         )
         worker_started = time.perf_counter()
-        with ProcessPoolExecutor(
+        executor = ProcessPoolExecutor(
             max_workers=worker_count,
             mp_context=get_context("spawn"),
-        ) as executor:
+        )
+        try:
             for worker_index, (input_path, database_path) in enumerate(
                 zip(input_paths, database_paths)
             ):
@@ -337,6 +339,15 @@ def run_document_batch(
                     f"surfaces={result['surface_occurrences']} "
                     f"elapsed={result['elapsed_seconds']:.1f}s"
                 )
+        except BaseException:
+            _log(
+                f"worker_pool_interrupted_or_failed epoch={epoch} batch={batch_index}; "
+                "terminating remaining workers; canonical graph remains unchanged"
+            )
+            terminate_process_pool(executor)
+            raise
+        else:
+            executor.shutdown(wait=True)
 
         _log(
             f"incremental_workers_complete workers={worker_count} "
