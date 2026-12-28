@@ -129,7 +129,9 @@ Get-Content "$Repo\experiments\hel_dynamic_growth_04\resources.latest.json"
 Обрати особое внимание на:
 
 - cpu_logical_allowed, cpu_utilization, workers, cpu_rate_percent;
-- ram_available_bytes, ram_budget_bytes;
+- ram_available_bytes, ram_budget_bytes — физическая RAM для admission workers;
+- commit_total_bytes, commit_available_bytes, commit_budget_bytes — системный commit;
+- job_memory_cap_bytes — лимит Job Object, не выше обоих рассчитанных бюджетов;
 - gpu_available, gpu_name, gpu_free_bytes, gpu_budget_bytes;
 - enforcement.
 
