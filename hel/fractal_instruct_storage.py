@@ -393,6 +393,7 @@ def commit_model_revision(
     growth_history: list[dict[str, Any]],
     training_progress: dict[str, Any],
     status: str,
+    changed_parameter_names: set[str] | None = None,
     sampler: torch.Generator,
     device: torch.device,
 ) -> tuple[str, dict[str, Any]]:
@@ -413,6 +414,7 @@ def commit_model_revision(
         cpu_rng=cpu_rng,
         sampler_rng=sampler_rng,
         cuda_rng=cuda_rng,
+        changed_parameter_names=changed_parameter_names,
     )
     if best_revision == "__CURRENT__":
         best_revision = revision
@@ -440,7 +442,7 @@ def commit_model_revision(
         parent_revision=parent_revision,
         metadata=metadata,
         executor_id="hel.fractal-instruct.causal-executor",
-        inherit_existing=False,
+        inherit_existing=True,
     )
     return revision, result
 
