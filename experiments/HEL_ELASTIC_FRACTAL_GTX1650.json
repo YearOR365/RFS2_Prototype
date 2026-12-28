@@ -1,7 +1,7 @@
 {
   "model": {
-    "initial_width": 128,
-    "initial_rank": 32,
+    "initial_width": 256,
+    "initial_rank": 64,
     "min_context_bytes": 32,
     "max_context_bytes": 1024
   },
