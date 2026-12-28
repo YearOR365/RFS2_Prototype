@@ -205,7 +205,7 @@ class TrainingSource:
             raise HELLearningError(
                 f"Training source {self.source_id} is not permitted for training"
             )
-        if not self.provenance:
+        if not isinstance(self.provenance, Mapping) or not self.provenance:
             raise HELLearningError(f"Training source {self.source_id} lacks provenance")
         _jsonable(dict(self.provenance), f"training_source[{self.source_id}].provenance")
 
@@ -244,7 +244,7 @@ class EvaluationSource:
             raise HELLearningError(
                 f"Evaluation source {self.source_id} is not permitted for evaluation"
             )
-        if not self.provenance:
+        if not isinstance(self.provenance, Mapping) or not self.provenance:
             raise HELLearningError(f"Evaluation source {self.source_id} lacks provenance")
         _jsonable(dict(self.provenance), f"evaluation_source[{self.source_id}].provenance")
 
@@ -1028,6 +1028,21 @@ class RFS2LearningPipeline:
             source.validate_for_training()
         for source in evaluation:
             source.validate_for_evaluation()
+        if spec.trainer_id == spec.evaluator_id:
+            raise HELLearningError(
+                "Trainer and evaluator must have distinct registered identities"
+            )
+        if spec.parent_agent_id is not None:
+            parent = self.catalog.get(
+                spec.parent_agent_id,
+                str(spec.parent_agent_version),
+            )
+            if parent.status != "published" or not self.catalog.is_published(
+                parent.agent_id, parent.version
+            ):
+                raise HELLearningError(
+                    "A mutation candidate must reference the parent's active published version"
+                )
         train_ids = [source.source_id for source in train]
         evaluation_ids = [source.source_id for source in evaluation]
         if len(set(train_ids)) != len(train_ids):
