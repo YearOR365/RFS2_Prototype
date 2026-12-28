@@ -24,7 +24,7 @@ class HELGenerationExecutor:
         graph_family_id: str = "hel.dynamic-growth",
         graph_revision: str | None = None,
         device: str = "auto",
-        max_legacy_materialized_bytes: int = 2 * 1024 * 1024 * 1024,
+        legacy_cache_bytes: int = 32 * 1024 * 1024,
     ) -> None:
         import torch
 
@@ -42,6 +42,15 @@ class HELGenerationExecutor:
         )
         self.model.eval()
         self.device = target
+        self.sampling_generator = torch.Generator(device=target)
+        cuda_rng = runtime_state.get("state.rng.cuda.0")
+        cpu_rng = runtime_state.get("state.rng.cpu")
+        if target.type == "cuda" and cuda_rng is not None:
+            self.sampling_generator.set_state(cuda_rng.cpu())
+        elif target.type == "cpu" and cpu_rng is not None:
+            self.sampling_generator.set_state(cpu_rng.cpu())
+        else:
+            self.sampling_generator.manual_seed(20261228)
         self.repository = RFS2GraphRepository(str(graph_root), graph_family_id)
         self.graph_revision = (
             self.repository.store.latest_revision()
@@ -50,7 +59,7 @@ class HELGenerationExecutor:
         )
         self.graph = self.repository.load_state(
             self.graph_revision,
-            max_legacy_materialized_bytes=max_legacy_materialized_bytes,
+            legacy_cache_bytes=legacy_cache_bytes,
         )
 
     @staticmethod
@@ -148,7 +157,9 @@ class HELGenerationExecutor:
                     probabilities = torch.softmax(logits, dim=-1)
                     if not torch.isfinite(probabilities).all():
                         raise RuntimeError("Generator produced non-finite byte probabilities")
-                    next_byte = int(torch.multinomial(probabilities, 1).item())
+                    next_byte = int(torch.multinomial(
+                        probabilities, 1, generator=self.sampling_generator
+                    ).item())
                 output.append(next_byte)
                 generated.append(next_byte)
 
