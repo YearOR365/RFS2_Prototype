@@ -107,8 +107,8 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--compact-every", type=int, default=0,
                         help="Create a full typed RFS2 snapshot every N committed batches; 0 disables")
-    parser.add_argument("--max-legacy-mib", type=int, default=2048,
-                        help="Maximum raw legacy tensor bytes materialized during resume; 0 removes the guard")
+    parser.add_argument("--legacy-cache-mib", type=int, default=32,
+                        help="Maximum decompressed legacy RFS2 chunk cache per reducer process")
     parser.add_argument("--learning-rate", type=float, default=0.08)
     parser.add_argument("--l2", type=float, default=0.015)
     parser.add_argument("--min-sense-fit", type=float, default=-0.12)
@@ -129,8 +129,8 @@ def main() -> None:
         raise ValueError("--workers must be at least one")
     if args.compact_every < 0:
         raise ValueError("--compact-every must be non-negative")
-    if args.max_legacy_mib < 0:
-        raise ValueError("--max-legacy-mib must be non-negative")
+    if args.legacy_cache_mib <= 0:
+        raise ValueError("--legacy-cache-mib must be positive")
 
     output_dir.mkdir(parents=True, exist_ok=True)
     queue_sha256 = sha256_file(queue_path)
@@ -161,7 +161,7 @@ def main() -> None:
     if args.resume_revision:
         state = repository.load_state(
             args.resume_revision,
-            max_legacy_materialized_bytes=args.max_legacy_mib * 1024 * 1024,
+            legacy_cache_bytes=args.legacy_cache_mib * 1024 * 1024,
         )
         parent_revision = args.resume_revision
         saved_progress = dict(state.progress)
