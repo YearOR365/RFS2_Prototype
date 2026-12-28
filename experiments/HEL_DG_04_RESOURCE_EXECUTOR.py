@@ -56,7 +56,9 @@ class ResourcePlan:
     warnings: tuple[str, ...]
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        payload = asdict(self)
+        payload["warnings"] = list(self.warnings)
+        return payload
 
 
 def _windows_cpu_count() -> int | None:
@@ -64,6 +66,13 @@ def _windows_cpu_count() -> int | None:
         return None
     try:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel32.GetProcessAffinityMask.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.POINTER(ctypes.c_size_t),
+        ]
+        kernel32.GetProcessAffinityMask.restype = ctypes.c_int
         process_mask = ctypes.c_size_t()
         system_mask = ctypes.c_size_t()
         ok = kernel32.GetProcessAffinityMask(
@@ -106,6 +115,12 @@ def _filetime_value(value: _FILETIME) -> int:
 def _windows_cpu_sample(interval_seconds: float) -> float | None:
     try:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetSystemTimes.argtypes = [
+            ctypes.POINTER(_FILETIME),
+            ctypes.POINTER(_FILETIME),
+            ctypes.POINTER(_FILETIME),
+        ]
+        kernel32.GetSystemTimes.restype = ctypes.c_int
         idle_a, kernel_a, user_a = _FILETIME(), _FILETIME(), _FILETIME()
         idle_b, kernel_b, user_b = _FILETIME(), _FILETIME(), _FILETIME()
         if not kernel32.GetSystemTimes(
@@ -184,6 +199,8 @@ def physical_memory() -> tuple[int, int]:
         status = _MEMORYSTATUSEX()
         status.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(_MEMORYSTATUSEX)]
+        kernel32.GlobalMemoryStatusEx.restype = ctypes.c_int
         if kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
             return int(status.ullTotalPhys), int(status.ullAvailPhys)
 
@@ -307,7 +324,18 @@ class WindowsResourceJob:
         try:
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
             create_job = kernel32.CreateJobObjectW
+            create_job.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
             create_job.restype = ctypes.c_void_p
+            kernel32.SetInformationJobObject.argtypes = [
+                ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32
+            ]
+            kernel32.SetInformationJobObject.restype = ctypes.c_int
+            kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+            kernel32.AssignProcessToJobObject.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p
+            ]
+            kernel32.AssignProcessToJobObject.restype = ctypes.c_int
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
             handle = create_job(None, None)
             if not handle:
                 raise OSError(ctypes.get_last_error(), "CreateJobObjectW failed")
@@ -328,8 +356,6 @@ class WindowsResourceJob:
             ):
                 raise OSError(ctypes.get_last_error(), "Set memory job limit failed")
 
-            kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-            kernel32.AssignProcessToJobObject.restype = ctypes.c_int
             if not kernel32.AssignProcessToJobObject(handle, kernel32.GetCurrentProcess()):
                 raise OSError(
                     ctypes.get_last_error(),
@@ -352,6 +378,10 @@ class WindowsResourceJob:
             return
         try:
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.SetInformationJobObject.argtypes = [
+                ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32
+            ]
+            kernel32.SetInformationJobObject.restype = ctypes.c_int
             cpu_info = _JOBOBJECT_CPU_RATE_CONTROL_INFORMATION()
             cpu_info.ControlFlags = 0x1 | 0x4  # ENABLE | HARD_CAP
             cpu_info.CpuRate = int(max(1, min(10000, round(cpu_rate_percent * 100.0))))
@@ -402,7 +432,9 @@ class ResourcePlanner:
         logical = allowed_cpu_count()
         utilization = cpu_utilization()
         available_equivalents = max(0.25, logical * (1.0 - utilization))
-        cpu_total_budget = max(1, min(logical, int(round(available_equivalents * self.cpu_fraction))))
+        cpu_total_budget = max(
+            1, min(logical, int(math.ceil(available_equivalents * self.cpu_fraction)))
+        )
         # One logical slot is held for the coordinator/canonical SQLite writer.
         cpu_worker_budget = max(1, cpu_total_budget - (1 if cpu_total_budget > 1 else 0))
         cpu_rate_percent = min(
