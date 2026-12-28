@@ -85,6 +85,8 @@ experiments/HEL_DG_05_TRAIN_RFS2.py:
 
 Параллельность относится к наблюдению документов; общий граф изменяет один coordinator. Это устраняет восемь копий seed SQLite graph и сериализованный SQLite reducer как долговременный путь.
 
+При повторной эпохе уже известный source с тем же SHA-256 проходит relation-learning заново, но не создаёт повторные source/byte-span occurrences и не увеличивает повторно domain support или уже существующие структурные edge counts. Новые sense/composite узлы и действительно новые для графа связи фиксируются один раз; sparse feature weights при этом обновляются на каждом разрешённом обучающем проходе. Таким образом, число эпох не подменяет число независимых источников evidence.
+
 ## 5. Миграция DG4
 
 experiments/HEL_DG_04_MIGRATE_TO_RFS2.py открывает SQLite только через mode=ro, query_only=ON, проверяет integrity_check, фиксирует read transaction и экспортирует все постоянные DG4 graph tables колонками. Также создаёт сортированные RFS2 secondary-index tensors. Исходная SQLite не изменяется.
