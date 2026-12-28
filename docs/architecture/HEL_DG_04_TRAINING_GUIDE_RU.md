@@ -136,7 +136,7 @@ Get-Content "$Repo\experiments\hel_dynamic_growth_04\resources.latest.json"
 - gpu_available, gpu_name, gpu_free_bytes, gpu_budget_bytes;
 - enforcement.
 
-Значение windows_job_cpu_and_memory_hard_caps означает, что Windows приняла CPU и committed-memory Job Object limits. Если enforcement содержит memory_limit_update_failed, новый лимит памяти не принят и следующая порция не продолжится, если прежний commit cap превышает новый бюджет. soft_admission_only означает, что Windows не разрешила назначить процесс в Job Object; тогда остаются CPU worker-count fallback и admission по физической RAM/cache, но жёсткие process-tree caps не подтверждены.
+Значение windows_job_cpu_and_memory_hard_caps означает, что Windows приняла CPU и committed-memory Job Object limits. windows_job_cpu_hard_cap_memory_not_set или windows_job_cpu_hard_cap_memory_baseline_unknown означает, что CPU hard cap активен, но hard commit cap не подтверждён; остаётся physical-RAM worker admission. Если enforcement содержит memory_limit_update_failed, новый лимит памяти не принят; при невозможности безопасно сохранить старый лимит следующая порция не продолжится. soft_admission_only означает, что Windows не разрешила назначить процесс в Job Object; тогда остаются CPU worker-count fallback и admission по физической RAM/cache, но жёсткие process-tree caps не подтверждены.
 
 На GPU не следует ожидать постоянные 75% utilization: CUDA используется только для числовых sparse relation updates, а токенизация, контексты и SQLite graph mutation выполняются на CPU.
 
