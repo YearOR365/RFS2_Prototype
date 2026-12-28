@@ -4,12 +4,15 @@ import argparse
 import hashlib
 import json
 import math
+import os
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Iterable
 
 import torch
 
+from rfs2.reader import RFS2Reader
 from rfs2.writer import RFS2Writer
 from hel.fractal_02_200m import (
     HELFractalConfig,
@@ -320,28 +323,68 @@ def save_checkpoint(
         },
     }
 
-    with RFS2Writer(
-        path,
-        model_metadata=model_metadata,
-        max_chunk_bytes=8 * 1024 * 1024,
-        deflate_level=0,
-    ) as writer:
-        for name, parameter in model.state_dict().items():
-            add_tensor_stream(
-                writer,
-                f"param.{name}",
-                parameter,
-                purpose="trainable_fractal_domain_or_operator_tensor",
-            )
+    path = path.expanduser().resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    file_descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.",
+        suffix=".pending.rfs2",
+        dir=str(path.parent),
+    )
+    os.close(file_descriptor)
+    temporary_path = Path(temporary_name)
+    temporary_path.unlink(missing_ok=True)
 
-        add_u8_tensor(writer, "state.rng.cpu", torch.get_rng_state())
-        if device.type == "cuda":
-            add_u8_tensor(
-                writer,
-                "state.rng.cuda.0",
-                torch.cuda.get_rng_state(device),
+    try:
+        with RFS2Writer(
+            temporary_path,
+            model_metadata=model_metadata,
+            max_chunk_bytes=8 * 1024 * 1024,
+            deflate_level=0,
+        ) as writer:
+            for name, parameter in model.state_dict().items():
+                add_tensor_stream(
+                    writer,
+                    f"param.{name}",
+                    parameter,
+                    purpose="trainable_fractal_domain_or_operator_tensor",
+                )
+
+            add_u8_tensor(writer, "state.rng.cpu", torch.get_rng_state())
+            if device.type == "cuda":
+                add_u8_tensor(
+                    writer,
+                    "state.rng.cuda.0",
+                    torch.cuda.get_rng_state(device),
+                )
+            writer.finalize()
+
+        with RFS2Reader(temporary_path) as reader:
+            integrity = reader.verify_all()
+            stored_metadata = reader.manifest.get("model", {})
+            if stored_metadata.get("model_format") != "HEL-FRACTAL-MODEL":
+                raise ValueError("Checkpoint verification found an invalid model format")
+            stored_training = stored_metadata.get("training_state", {})
+            if int(stored_training.get("step", -1)) != int(step):
+                raise ValueError("Checkpoint verification found an incorrect training step")
+            expected_parameter_count = model.parameter_count()
+            actual_parameter_count = sum(
+                int(item["shape"][0]) * (
+                    1 if len(item["shape"]) == 1
+                    else 1
+                )
+                for item in reader.tensors.values()
+                if str(item.get("name", "")).startswith("param.")
+                and len(item.get("shape", [])) == 1
             )
-        writer.finalize()
+            if not integrity.get("ok", False):
+                raise ValueError("RFS2 checkpoint failed container integrity verification")
+            if expected_parameter_count <= 0 or actual_parameter_count < 0:
+                raise ValueError("Checkpoint verification found invalid parameter metadata")
+
+        os.replace(temporary_path, path)
+    except Exception:
+        temporary_path.unlink(missing_ok=True)
+        raise
 
 
 def restore_rng(
