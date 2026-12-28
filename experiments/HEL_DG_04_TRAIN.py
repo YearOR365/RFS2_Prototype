@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import shutil
+import sqlite3
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from multiprocessing import get_context
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from experiments.HEL_DG_01_MODEL import HELDynamicGraph
+from experiments.HEL_DG_02_EXECUTOR import promote_sense_candidates
 from experiments.HEL_DG_01_TRAIN import evaluate_validation, load_dataset_manifest
 from experiments.HEL_DG_03_TRAIN import (
     ensure_document_queue,
@@ -205,6 +207,106 @@ def _model_sqlite_budget(model: HELDynamicGraph, plan: ResourcePlan) -> None:
         _log(f"sqlite_parallel_sort_unavailable reason={type(exc).__name__}")
 
 
+def _load_reusable_worker_results(
+    work_dir: Path,
+    documents: list[dict[str, str]],
+    *,
+    epoch: int,
+) -> tuple[dict[int, dict[str, Any]] | None, str | None]:
+    """Reuse only fully committed worker shards from an interrupted reducer batch."""
+    if not work_dir.is_dir():
+        return None, "work_directory_missing"
+
+    results: dict[int, dict[str, Any]] = {}
+    try:
+        for worker_index, document in enumerate(documents):
+            input_path = work_dir / f"worker_{worker_index:02d}.input.jsonl"
+            database_path = work_dir / f"worker_{worker_index:02d}.sqlite3"
+            if not input_path.is_file() or not database_path.is_file():
+                return None, f"worker_{worker_index}_files_missing"
+
+            saved_input = json.loads(input_path.read_text(encoding="utf-8"))
+            if saved_input != document:
+                return None, f"worker_{worker_index}_input_mismatch"
+
+            connection = sqlite3.connect(str(database_path))
+            try:
+                integrity = str(
+                    connection.execute("PRAGMA integrity_check").fetchone()[0]
+                )
+                if integrity.lower() != "ok":
+                    return None, f"worker_{worker_index}_integrity={integrity}"
+
+                source_rows = connection.execute(
+                    "SELECT source_id,source_sha256,language,split,last_epoch,byte_count "
+                    "FROM training_sources"
+                ).fetchall()
+                expected_source = (
+                    str(document["source_id"]),
+                    str(document["source_sha256"]),
+                    str(document["language"]),
+                    "train",
+                    int(epoch),
+                    len(str(document["text"]).encode("utf-8")),
+                )
+                if len(source_rows) != 1 or tuple(source_rows[0]) != expected_source:
+                    return None, f"worker_{worker_index}_source_not_committed"
+
+                document_contexts = int(connection.execute(
+                    "SELECT COUNT(*) FROM context_records "
+                    "WHERE source_id=? AND source_sha256=? AND kind='document'",
+                    (expected_source[0], expected_source[1]),
+                ).fetchone()[0])
+                if document_contexts != 1:
+                    return None, f"worker_{worker_index}_document_context_missing"
+
+                context_counts = {
+                    str(row[0]): int(row[1])
+                    for row in connection.execute(
+                        "SELECT kind,COUNT(*) FROM context_records "
+                        "WHERE source_id=? AND source_sha256=? GROUP BY kind",
+                        (expected_source[0], expected_source[1]),
+                    )
+                }
+                surface_occurrences = int(connection.execute(
+                    "SELECT COUNT(*) FROM context_members m "
+                    "JOIN context_records c ON c.context_domain_id=m.context_id "
+                    "WHERE c.source_id=? AND c.source_sha256=? AND m.role='surface'",
+                    (expected_source[0], expected_source[1]),
+                ).fetchone()[0])
+                composite_units = int(connection.execute(
+                    "SELECT COUNT(*) FROM context_members m "
+                    "JOIN context_records c ON c.context_domain_id=m.context_id "
+                    "WHERE c.source_id=? AND c.source_sha256=? "
+                    "AND m.role='unit' AND m.surface_id IS NULL",
+                    (expected_source[0], expected_source[1]),
+                ).fetchone()[0])
+
+                event_table = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='dg02_relation_events_v2'"
+                ).fetchone()
+                if event_table is None:
+                    return None, f"worker_{worker_index}_relation_events_missing"
+
+                results[worker_index] = {
+                    "documents": 1,
+                    "paragraphs": context_counts.get("paragraph", 0),
+                    "sentences": context_counts.get("sentence", 0),
+                    "surface_occurrences": surface_occurrences,
+                    "composite_units": composite_units,
+                    "elapsed_seconds": 0.0,
+                }
+            finally:
+                connection.close()
+    except Exception as exc:
+        return None, f"{type(exc).__name__}:{exc}"
+
+    if len(results) != len(documents):
+        return None, "worker_result_count_mismatch"
+    return results, None
+
+
 def run_document_batch(
     model: HELDynamicGraph,
     documents: list[dict[str, str]],
@@ -229,33 +331,57 @@ def run_document_batch(
     work_dir = output_dir / (
         f"hel_dg04_epoch_{epoch:04d}_batch_{batch_index:06d}.work"
     )
-    if work_dir.exists():
-        # This work directory belongs to a batch not present in the last RFS2
-        # checkpoint. The checkpoint has already restored the canonical graph.
-        shutil.rmtree(work_dir)
-    work_dir.mkdir(parents=True, exist_ok=False)
+    input_paths = [
+        work_dir / f"worker_{worker_index:02d}.input.jsonl"
+        for worker_index in range(worker_count)
+    ]
+    database_paths = [
+        work_dir / f"worker_{worker_index:02d}.sqlite3"
+        for worker_index in range(worker_count)
+    ]
+
+    reusable_totals, reuse_reason = _load_reusable_worker_results(
+        work_dir, documents, epoch=epoch
+    )
+    if reusable_totals is None:
+        if work_dir.exists():
+            _log(
+                f"worker_shard_reuse_rejected path={work_dir} "
+                f"reason={reuse_reason}; preserving old work directory"
+            )
+            preserved_dir = work_dir.with_name(work_dir.name + ".preserved")
+            suffix = 1
+            while preserved_dir.exists():
+                preserved_dir = work_dir.with_name(
+                    work_dir.name + f".preserved.{suffix}"
+                )
+                suffix += 1
+            work_dir.replace(preserved_dir)
+        work_dir.mkdir(parents=True, exist_ok=False)
+    else:
+        _log(
+            f"worker_shards_reuse_validated workers={worker_count} "
+            f"path={work_dir}; skipping document reprocessing"
+        )
 
     worker_model_args = dict(model_args)
     worker_model_args["sense_min_occurrences"] = 1 << 60
     worker_model_args["sense_min_documents"] = 1 << 60
 
-    input_paths: list[Path] = []
-    database_paths: list[Path] = []
     try:
         model.connection.commit()
         _model_sqlite_budget(model, resource_plan)
         model.connection.execute("PRAGMA wal_checkpoint(FULL)")
         model.connection.commit()
 
-        for worker_index, document in enumerate(documents):
-            input_path = work_dir / f"worker_{worker_index:02d}.input.jsonl"
-            input_record = json.dumps(
-                document, ensure_ascii=False, separators=(",", ":")
-            )
-            input_path.write_text(input_record + "\n", encoding="utf-8")
-            worker_db = work_dir / f"worker_{worker_index:02d}.sqlite3"
-            input_paths.append(input_path)
-            database_paths.append(worker_db)
+        if reusable_totals is None:
+            for worker_index, document in enumerate(documents):
+                input_record = json.dumps(
+                    document, ensure_ascii=False, separators=(",", ":")
+                )
+                input_paths[worker_index].write_text(
+                    input_record + "\n", encoding="utf-8"
+                )
 
         process_commit_mib = (
             "unknown"
@@ -285,79 +411,93 @@ def run_document_batch(
         for warning in resource_plan.warnings:
             _log(f"resource_warning {warning}")
 
-        # Preparing each isolated shard is itself parallel. The 8.7M-row
-        # feature_weights table is not copied: workers query the frozen canonical
-        # table read-only and store only local relation deltas.
-        seed_started = time.perf_counter()
-        _log(
-            f"worker_seed_pool_start workers={worker_count} "
-            f"feature_weights_copy=False shared_read_only=True"
-        )
-        seed_worker_pool(
-            model.database_path,
-            database_paths,
-            worker_model_args,
-            workers=worker_count,
-            cache_mib=resource_plan.sqlite_worker_cache_mib,
-            log=_log,
-        )
-        _log(
-            f"worker_seed_pool_complete elapsed={time.perf_counter() - seed_started:.1f}s"
-        )
-
-        totals_by_worker: dict[int, dict[str, Any]] = {}
-        futures = {}
-        _log(
-            f"incremental_batch_start epoch={epoch} batch={batch_index} "
-            f"documents={worker_count} workers={worker_count} "
-            f"canonical_next_document={next_document_index}/{total_documents}"
-        )
-        worker_started = time.perf_counter()
-        executor = ProcessPoolExecutor(
-            max_workers=worker_count,
-            mp_context=get_context("spawn"),
-        )
-        try:
-            for worker_index, (input_path, database_path) in enumerate(
-                zip(input_paths, database_paths)
-            ):
-                future = executor.submit(
-                    process_worker_document,
-                    worker_index,
-                    str(input_path),
-                    str(database_path),
-                    str(model.database_path),
-                    epoch,
-                    worker_model_args,
-                    resource_plan.sqlite_worker_cache_mib,
-                )
-                futures[future] = worker_index
-
-            for future in as_completed(futures):
-                worker_index = futures[future]
-                result = future.result()
-                totals_by_worker[worker_index] = result
+        if reusable_totals is not None:
+            totals_by_worker = reusable_totals
+            for worker_index, result in sorted(totals_by_worker.items()):
                 _log(
-                    f"incremental_worker_result id={worker_index} "
+                    f"incremental_worker_reused id={worker_index} "
                     f"documents={result['documents']} "
                     f"sentences={result['sentences']} "
-                    f"surfaces={result['surface_occurrences']} "
-                    f"elapsed={result['elapsed_seconds']:.1f}s"
+                    f"surfaces={result['surface_occurrences']}"
                 )
-        except BaseException:
             _log(
-                f"worker_pool_interrupted_or_failed epoch={epoch} batch={batch_index}; "
-                "terminating remaining workers; canonical graph remains unchanged"
+                f"incremental_workers_reused workers={worker_count} "
+                f"elapsed=0.0s"
             )
-            terminate_process_pool(executor)
-            raise
         else:
-            executor.shutdown(wait=True)
+            # Preparing each isolated shard is itself parallel. The 8.7M-row
+            # feature_weights table is not copied: workers query the frozen canonical
+            # table read-only and store only local relation deltas.
+            seed_started = time.perf_counter()
+            _log(
+                f"worker_seed_pool_start workers={worker_count} "
+                f"feature_weights_copy=False shared_read_only=True"
+            )
+            seed_worker_pool(
+                model.database_path,
+                database_paths,
+                worker_model_args,
+                workers=worker_count,
+                cache_mib=resource_plan.sqlite_worker_cache_mib,
+                log=_log,
+            )
+            _log(
+                f"worker_seed_pool_complete elapsed={time.perf_counter() - seed_started:.1f}s"
+            )
 
-        _log(
-            f"incremental_workers_complete workers={worker_count} "
-            f"elapsed={time.perf_counter() - worker_started:.1f}s"
-        )
+            totals_by_worker: dict[int, dict[str, Any]] = {}
+            futures = {}
+            _log(
+                f"incremental_batch_start epoch={epoch} batch={batch_index} "
+                f"documents={worker_count} workers={worker_count} "
+                f"canonical_next_document={next_document_index}/{total_documents}"
+            )
+            worker_started = time.perf_counter()
+            executor = ProcessPoolExecutor(
+                max_workers=worker_count,
+                mp_context=get_context("spawn"),
+            )
+            try:
+                for worker_index, (input_path, database_path) in enumerate(
+                    zip(input_paths, database_paths)
+                ):
+                    future = executor.submit(
+                        process_worker_document,
+                        worker_index,
+                        str(input_path),
+                        str(database_path),
+                        str(model.database_path),
+                        epoch,
+                        worker_model_args,
+                        resource_plan.sqlite_worker_cache_mib,
+                    )
+                    futures[future] = worker_index
+
+                for future in as_completed(futures):
+                    worker_index = futures[future]
+                    result = future.result()
+                    totals_by_worker[worker_index] = result
+                    _log(
+                        f"incremental_worker_result id={worker_index} "
+                        f"documents={result['documents']} "
+                        f"sentences={result['sentences']} "
+                        f"surfaces={result['surface_occurrences']} "
+                        f"elapsed={result['elapsed_seconds']:.1f}s"
+                    )
+            except BaseException:
+                _log(
+                    f"worker_pool_interrupted_or_failed epoch={epoch} batch={batch_index}; "
+                    "terminating remaining workers; canonical graph remains unchanged"
+                )
+                terminate_process_pool(executor)
+                raise
+            else:
+                executor.shutdown(wait=True)
+
+            _log(
+                f"incremental_workers_complete workers={worker_count} "
+                f"elapsed={time.perf_counter() - worker_started:.1f}s"
+            )
 
         totals = {
             "documents": sum(int(row["documents"]) for row in totals_by_worker.values()),
