@@ -115,6 +115,7 @@ class HELDynamicGraphState:
         self.next_candidate_id = 1
         self.active_epoch = 0
         self.pending: dict[str, list[dict[str, Any]]] = {}
+        self._pending_index: dict[str, dict[tuple[Any, ...], dict[str, Any]]] = {}
         self.legacy_view: Any | None = None
 
     def attach_legacy_view(self, view: Any) -> None:
@@ -166,7 +167,67 @@ class HELDynamicGraphState:
         )
 
     def _emit(self, table: str, row: Mapping[str, Any]) -> None:
-        self.pending.setdefault(table, []).append(dict(row))
+        """Coalesce same-key writes inside the current reducer batch.
+
+        Additive observations are summed. Entity/index rows are last-write
+        wins. This prevents repeated token/context updates from bloating a
+        delta segment with redundant copies of the same logical row.
+        """
+        value = dict(row)
+        additive_keys = {
+            "domain_support_deltas": ("domain_id",),
+            "edge_deltas": (
+                "source_domain_id", "target_domain_id", "edge_type", "role", "ordinal"
+            ),
+        }
+        key_fields = additive_keys.get(table)
+        if key_fields is not None:
+            key = tuple(value[field] for field in key_fields)
+            index = self._pending_index.setdefault(table, {})
+            existing = index.get(key)
+            if existing is None:
+                index[key] = value
+                self.pending.setdefault(table, []).append(value)
+            elif table == "domain_support_deltas":
+                existing["increment"] = int(existing["increment"]) + int(value["increment"])
+            else:
+                existing["count_delta"] = (
+                    float(existing["count_delta"]) + float(value["count_delta"])
+                )
+                existing["weight_delta"] = (
+                    float(existing["weight_delta"]) + float(value["weight_delta"])
+                )
+            return
+
+        entity_keys = {
+            "domains": ("domain_id",),
+            "surface_index": ("language", "normalized"),
+            "contexts": ("context_domain_id",),
+            "members": ("context_id", "position", "role"),
+            "composites": ("left_domain_id", "right_domain_id"),
+            "pair_observations": (
+                "left_domain_id", "right_domain_id", "source_id", "byte_start"
+            ),
+            "senses": ("sense_id",),
+            "sense_candidates": ("candidate_id",),
+            "sense_occurrences": ("candidate_id", "source_id", "byte_start"),
+            "feature_weights": ("domain_id", "role", "feature_domain_id"),
+            "training_sources": ("source_id",),
+            "graph_meta": ("key",),
+        }
+        key_fields = entity_keys.get(table)
+        if key_fields is None:
+            self.pending.setdefault(table, []).append(value)
+            return
+        key = tuple(value[field] for field in key_fields)
+        index = self._pending_index.setdefault(table, {})
+        existing = index.get(key)
+        if existing is None:
+            index[key] = value
+            self.pending.setdefault(table, []).append(value)
+        else:
+            existing.clear()
+            existing.update(value)
 
     @staticmethod
     def _domain_key(kind: str, label: str, language: str | None) -> tuple[str, str, str]:
@@ -1524,6 +1585,7 @@ class HELDynamicGraphState:
 
     def clear_pending(self) -> None:
         self.pending.clear()
+        self._pending_index.clear()
 
     def _rebuild_indexes(self) -> None:
         self.domain_lookup = {}
