@@ -209,11 +209,14 @@ def make_checkpoint_payloads(
     cpu_rng: torch.Tensor,
     sampler_rng: torch.Tensor,
     cuda_rng: torch.Tensor | None,
+    changed_parameter_names: set[str] | None = None,
 ) -> list[Any]:
     from rfs2.hel_native_store import TensorPayload
 
     payloads: list[TensorPayload] = []
     for name, tensor in model.state_dict().items():
+        if changed_parameter_names is not None and name not in changed_parameter_names:
+            continue
         view, shape, dtype = _tensor_bytes(tensor)
         payloads.append(
             TensorPayload(
@@ -226,26 +229,35 @@ def make_checkpoint_payloads(
         )
 
     if optimizer is not None:
-        names = {id(parameter): name for name, parameter in model.named_parameters()}
-        for parameter, state in optimizer.state.items():
-            name = names.get(id(parameter))
-            if name is None:
+        for name, parameter in model.named_parameters():
+            if changed_parameter_names is not None and name not in changed_parameter_names:
                 continue
+            state = optimizer.state.get(parameter, {})
             for key in ("step", "exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
                 value = state.get(key)
-                if value is not None:
-                    if not isinstance(value, torch.Tensor):
-                        value = torch.tensor(float(value), dtype=torch.float32)
-                    view, shape, dtype = _tensor_bytes(value.to(dtype=torch.float32))
-                    payloads.append(
-                        TensorPayload(
-                            f"optimizer.{key}.{name}",
-                            dtype,
-                            shape,
-                            _blocks(view),
-                            metadata={"state_role": "optimizer_state"},
+                if value is None:
+                    if key == "step":
+                        value = torch.tensor(0.0, dtype=torch.float32)
+                    elif key in ("exp_avg", "exp_avg_sq"):
+                        value = torch.zeros(
+                            tuple(parameter.shape),
+                            dtype=torch.float32,
+                            device="cpu",
                         )
+                    else:
+                        continue
+                if not isinstance(value, torch.Tensor):
+                    value = torch.tensor(float(value), dtype=torch.float32)
+                view, shape, dtype = _tensor_bytes(value.to(dtype=torch.float32))
+                payloads.append(
+                    TensorPayload(
+                        f"optimizer.{key}.{name}",
+                        dtype,
+                        shape,
+                        _blocks(view),
+                        metadata={"state_role": "optimizer_state"},
                     )
+                )
 
     for name, value in (
         ("state.rng.cpu", cpu_rng),
@@ -266,6 +278,7 @@ def make_checkpoint_payloads(
             )
         )
     return payloads
+
 
 
 def restore_optimizer_state(
