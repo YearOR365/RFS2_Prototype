@@ -120,11 +120,13 @@ def make_adamw(
 ) -> torch.optim.AdamW:
     """Use foreach AdamW to reduce per-parameter CUDA/CPU launch overhead."""
     kwargs = {"lr": float(learning_rate), "weight_decay": float(weight_decay)}
-    try:
-        return torch.optim.AdamW(parameters, foreach=True, **kwargs)
-    except (TypeError, RuntimeError):
-        # Older PyTorch builds may not expose foreach for this backend.
-        return torch.optim.AdamW(parameters, **kwargs)
+    if device.type == "cuda":
+        try:
+            return torch.optim.AdamW(parameters, foreach=True, **kwargs)
+        except (TypeError, RuntimeError):
+            # Keep compatibility with CUDA builds lacking foreach support.
+            return torch.optim.AdamW(parameters, **kwargs)
+    return torch.optim.AdamW(parameters, **kwargs)
 
 
 def growth_candidate_parameter_count(
@@ -761,6 +763,7 @@ def main() -> None:
                 "steps_per_epoch": steps_per_epoch,
                 "data_order_policy": "seeded-permutation-all-train-records-once-per-epoch-v1",
                 "min_quality_steps": min_quality_steps,
+                "data_order_seed": seed + 1_000_003,
                 "grad_scaler_state": scaler.state_dict(),
             },
             growth_history=growth_history,
@@ -915,7 +918,9 @@ def main() -> None:
             on_checkpoint=save_base_checkpoint,
             start_local_step=base_start_step,
             data_progress=base_data_progress,
-            data_order_seed=seed + 1_000_003,
+            data_order_seed=int(
+                resume_training_config.get("data_order_seed", seed + 1_000_003)
+            ),
         )
 
     base_report, _base_scores = evaluate(
