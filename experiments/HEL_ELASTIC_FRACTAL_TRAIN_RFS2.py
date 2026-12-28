@@ -907,7 +907,7 @@ def main() -> None:
             )
         else:
             branch_catalog[catalog_index]["status"] = "rejected"
-            del model.experts[-1]
+            model.discard_candidate()
             final_state = make_training_state(
                 "idle", None, 0, 0, global_step, bytes_seen, current_round,
                 baseline, best_validation, dataset_sha,
