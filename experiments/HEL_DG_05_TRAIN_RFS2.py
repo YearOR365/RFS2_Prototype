@@ -154,12 +154,15 @@ def main() -> None:
             raise ValueError("Unsupported training queue metadata format")
 
     repository = RFS2GraphRepository(str(output_dir), args.family_id)
-    if args.resume_revision:
+    resume_revision = args.resume_revision
+    if resume_revision == "latest":
+        resume_revision = repository.store.latest_revision()
+    if resume_revision:
         state = repository.load_state(
-            args.resume_revision,
+            resume_revision,
             legacy_cache_bytes=args.legacy_cache_mib * 1024 * 1024,
         )
-        parent_revision = args.resume_revision
+        parent_revision = resume_revision
         saved_progress = dict(state.progress)
         saved_queue_sha = saved_progress.get("queue_sha256")
         if saved_queue_sha and saved_queue_sha != queue_sha256:
@@ -308,7 +311,7 @@ def main() -> None:
                     "dataset_manifest_sha256": (
                         queue_metadata.get("dataset_manifest_sha256")
                         or saved_progress.get("dataset_manifest_sha256")
-                        if args.resume_revision else
+                        if resume_revision else
                         queue_metadata.get("dataset_manifest_sha256")
                     ),
                     "last_batch_documents": totals["documents"],
