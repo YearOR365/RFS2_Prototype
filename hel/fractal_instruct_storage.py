@@ -129,6 +129,11 @@ def _read_visible_rfs2_tensors(
         for logical_name in logical_names:
             descriptor = descriptors[logical_name]
             owner = str(descriptor["owner_revision"])
+            expected_uri = store.archive_path(owner).name
+            if str(descriptor["uri"]) != expected_uri:
+                raise ValueError(
+                    f"RFS2 FamilyGraph URI mismatch for {logical_name!r}"
+                )
             reader = readers.get(owner)
             if reader is None:
                 reader = stack.enter_context(RFS2Reader(store.archive_path(owner)))
