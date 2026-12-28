@@ -1,0 +1,769 @@
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import random
+import time
+from pathlib import Path
+from typing import Any
+
+import torch
+import torch.nn.functional as F
+
+from hel.elastic_fractal import (
+    FractalExpert,
+    FractalMomentum,
+    HELDynamicFractalModel,
+    load_elastic_rfs2,
+    save_model_revision,
+)
+
+DATA_FORMAT = "HEL-FRACTAL-BYTE-DATA-v1"
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(4 * 1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def available_ram_bytes() -> int | None:
+    try:
+        import psutil
+        return int(psutil.virtual_memory().available)
+    except Exception:
+        return None
+
+
+def configure_resources(requested_device: str, requested_threads: int) -> tuple[torch.device, int, int | None]:
+    cpu_count = max(1, os.cpu_count() or 1)
+    threads = cpu_count if requested_threads <= 0 else min(cpu_count, requested_threads)
+    torch.set_num_threads(threads)
+    try:
+        torch.set_num_interop_threads(max(1, min(4, threads)))
+    except RuntimeError:
+        pass
+
+    if requested_device == "auto":
+        use_cuda = False
+        if torch.cuda.is_available():
+            try:
+                free_bytes, _ = torch.cuda.mem_get_info(0)
+                use_cuda = free_bytes >= 768 * 1024 * 1024
+            except Exception:
+                use_cuda = True
+        device = torch.device("cuda" if use_cuda else "cpu")
+    else:
+        device = torch.device(requested_device)
+    if device.type == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("CUDA requested but PyTorch cannot access a CUDA device")
+    if device.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.benchmark = True
+    return device, threads, available_ram_bytes()
+
+
+def choose_batch_size(configured: int, device: torch.device) -> int:
+    if configured > 0:
+        return configured
+    if device.type == "cuda":
+        try:
+            free_bytes, _ = torch.cuda.mem_get_info(device)
+            return max(8, min(32, int(free_bytes // (192 * 1024 * 1024))))
+        except Exception:
+            return 8
+    return max(4, min(16, torch.get_num_threads()))
+
+
+def load_config(path: Path) -> dict[str, Any]:
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict) or not isinstance(value.get("model"), dict) or not isinstance(value.get("training"), dict):
+        raise ValueError("Config must contain model and training objects")
+    return value
+
+
+def load_byte_streams(data_dir: Path, split: str,
+                      expected_metadata_sha: str | None = None
+                      ) -> tuple[dict[str, torch.Tensor], str, dict[str, str]]:
+    metadata_path = data_dir / "metadata.json"
+    if metadata_path.is_symlink() or not metadata_path.is_file():
+        raise FileNotFoundError(f"Dataset metadata is missing or unsafe: {metadata_path}")
+    metadata_sha = sha256_file(metadata_path)
+    if expected_metadata_sha and metadata_sha != expected_metadata_sha:
+        raise ValueError("Dataset metadata SHA-256 differs from the RFS2 checkpoint")
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    if metadata.get("format") != DATA_FORMAT:
+        raise ValueError(f"Expected byte dataset format {DATA_FORMAT}")
+    languages = metadata.get("languages")
+    if not isinstance(languages, dict) or not languages:
+        raise ValueError("Dataset metadata has no language streams")
+
+    root = data_dir.resolve(strict=True)
+    streams: dict[str, torch.Tensor] = {}
+    hashes: dict[str, str] = {}
+    for language in sorted(languages):
+        info = languages[language].get(split)
+        if not isinstance(info, dict):
+            raise ValueError(f"Dataset split {language}/{split} is missing")
+        relative = Path(str(info.get("file", "")))
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError(f"Unsafe dataset file reference for {language}/{split}")
+        candidate = root / relative
+        if candidate.is_symlink():
+            raise ValueError(f"Dataset stream must not be a symlink: {candidate}")
+        path = candidate.resolve(strict=True)
+        if root not in path.parents or not path.is_file():
+            raise FileNotFoundError(f"Dataset stream is missing or outside dataset root: {candidate}")
+        expected_size = int(info.get("bytes", -1))
+        if path.stat().st_size != expected_size:
+            raise ValueError(f"Byte stream size mismatch: {path}")
+        digest = sha256_file(path)
+        if digest != str(info.get("sha256", "")):
+            raise ValueError(f"Byte stream SHA-256 mismatch: {path}")
+        if expected_size < 2:
+            raise ValueError(f"Byte stream is too short for next-byte training: {path}")
+        streams[language] = torch.from_file(
+            str(path), shared=False, size=expected_size, dtype=torch.uint8
+        )
+        hashes[language] = digest
+    return streams, metadata_sha, hashes
+
+
+def context_sizes(stream_length: int, minimum: int, maximum: int) -> list[int]:
+    upper = min(int(maximum), int(stream_length) - 1)
+    lower = max(1, min(int(minimum), upper))
+    if upper < 1:
+        raise ValueError("A byte stream needs at least two bytes")
+    sizes: list[int] = []
+    current = 1 << max(0, int(math.ceil(math.log2(lower))))
+    while current <= upper:
+        sizes.append(current)
+        current *= 2
+    if not sizes:
+        sizes = [upper]
+    if sizes[-1] != upper and upper >= lower:
+        sizes.append(upper)
+    return sorted(set(sizes))
+
+
+def sample_batch(stream: torch.Tensor, batch_size: int, context_length: int,
+                 device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+    max_start = int(stream.numel()) - context_length - 1
+    if max_start < 0:
+        raise ValueError("Chosen context length exceeds the source byte stream")
+    starts = torch.randint(0, max_start + 1, (batch_size,), device="cpu")
+    offsets = torch.arange(context_length + 1, device="cpu")
+    windows = stream[starts[:, None] + offsets[None, :]]
+    context = windows[:, :-1].to(device=device, dtype=torch.long, non_blocking=True)
+    target = windows[:, -1].to(device=device, dtype=torch.long, non_blocking=True)
+    return context, target
+
+
+@torch.no_grad()
+def evaluate(model: HELDynamicFractalModel,
+             streams: dict[str, torch.Tensor],
+             sizes: dict[str, list[int]],
+             device: torch.device,
+             batch_size: int,
+             eval_batches: int,
+             candidate_only: bool) -> dict[str, float]:
+    was_training = model.training
+    model.eval()
+    report: dict[str, float] = {}
+    for language, stream in streams.items():
+        values: list[float] = []
+        local_sizes = sizes[language]
+        selected_sizes = local_sizes if len(local_sizes) <= 3 else [
+            local_sizes[0], local_sizes[len(local_sizes) // 2], local_sizes[-1]
+        ]
+        for context_length in selected_sizes:
+            for _ in range(eval_batches):
+                context, target = sample_batch(stream, batch_size, context_length, device)
+                logits = model(context, candidate_only=candidate_only)
+                loss = F.cross_entropy(logits.float(), target)
+                values.append(float(loss.detach().cpu()))
+        report[language] = sum(values) / len(values)
+    report["mean"] = sum(report.values()) / len(streams)
+    model.train(was_training)
+    return report
+
+
+def learning_rate_at(base: float, step: int, total: int) -> float:
+    warmup = min(100, max(10, total // 10))
+    warmup_scale = min(1.0, float(step + 1) / float(warmup))
+    progress = min(1.0, float(step + 1) / float(max(1, total)))
+    cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+    return base * warmup_scale * (0.20 + 0.80 * cosine)
+
+
+def next_branch_id(catalog: list[dict[str, Any]]) -> str:
+    maximum = 0
+    for entry in catalog:
+        branch_id = str(entry.get("branch_id", ""))
+        if branch_id.startswith("branch-"):
+            try:
+                maximum = max(maximum, int(branch_id.split("-", 1)[1]))
+            except ValueError:
+                pass
+    return f"branch-{maximum + 1:06d}"
+
+
+def candidate_width(initial_width: int, accepted_count: int) -> int:
+    # Each new branch owns its own width; later branches gradually specialize
+    # at higher capacity. No global width or total-parameter ceiling is imposed.
+    multiplier = 1.0 + 0.125 * max(0, accepted_count)
+    return max(32, int(round((initial_width * multiplier) / 8.0) * 8))
+
+
+def make_training_state(stage: str, branch_id: str | None, step_in_round: int,
+                        steps_in_round: int, global_step: int, bytes_seen: int,
+                        round_index: int, baseline: float,
+                        best_validation: float, dataset_sha: str,
+                        split_hashes: dict[str, dict[str, str]],
+                        training_config: dict[str, Any],
+                        resource_report: dict[str, Any],
+                        parent_revision: str | None) -> dict[str, Any]:
+    return {
+        "stage": stage,
+        "current_branch_id": branch_id,
+        "step_in_round": int(step_in_round),
+        "steps_in_round": int(steps_in_round),
+        "global_step": int(global_step),
+        "bytes_seen": int(bytes_seen),
+        "round_index": int(round_index),
+        "baseline_validation_loss": float(baseline),
+        "best_validation_loss": float(best_validation),
+        "dataset_metadata_sha256": dataset_sha,
+        "dataset_split_hashes": split_hashes,
+        "training_config": training_config,
+        "resources": resource_report,
+        "parent_revision": parent_revision,
+    }
+
+
+def train_candidate(model: HELDynamicFractalModel,
+                    candidate_id: str,
+                    catalog: list[dict[str, Any]],
+                    momentum: FractalMomentum,
+                    momentum_config: dict[str, float],
+                    streams: dict[str, torch.Tensor],
+                    sizes: dict[str, list[int]],
+                    device: torch.device,
+                    batch_size: int,
+                    steps: int,
+                    start_step: int,
+                    global_step: int,
+                    bytes_seen: int,
+                    base_lr: float,
+                    max_grad_norm: float,
+                    progress_interval: int,
+                    checkpoint_interval: int,
+                    eval_baseline: float,
+                    best_validation: float,
+                    dataset_sha: str,
+                    split_hashes: dict[str, dict[str, str]],
+                    train_config: dict[str, Any],
+                    resources: dict[str, Any],
+                    output_dir: Path,
+                    growth_history: list[dict[str, Any]],
+                    parent_revision: str | None,
+                    stage: str,
+                    round_index: int) -> tuple[list[dict[str, Any]], int, int, int, str | None]:
+    candidate = model.candidate
+    if candidate is None:
+        raise RuntimeError("Training checkpoint has no candidate expert")
+    language_names = sorted(streams)
+    model.train()
+    started = time.time()
+    last_revision = parent_revision
+
+    for local_step in range(start_step, steps):
+        language = language_names[global_step % len(language_names)]
+        context_length = random.choice(sizes[language])
+        context, target = sample_batch(
+            streams[language], batch_size, context_length, device
+        )
+        candidate.zero_grad(set_to_none=True)
+        logits = model(context, candidate_only=True)
+        loss = F.cross_entropy(logits.float(), target)
+        if not bool(torch.isfinite(loss.detach())):
+            raise FloatingPointError(f"Non-finite loss at global step {global_step}")
+        loss.backward()
+        rate = learning_rate_at(base_lr, local_step, steps)
+        grad_norm = momentum.step(candidate, rate, max_grad_norm)
+        global_step += 1
+        bytes_seen += batch_size * (context_length + 1)
+
+        should_checkpoint = (
+            (local_step + 1) % checkpoint_interval == 0
+            or local_step + 1 == steps
+        )
+        if should_checkpoint:
+            state = make_training_state(
+                stage, candidate_id, local_step + 1, steps, global_step,
+                bytes_seen, round_index, eval_baseline, best_validation,
+                dataset_sha, split_hashes, train_config, resources, last_revision,
+            )
+            catalog, revision_id, _ = save_model_revision(
+                output_dir, catalog, model, state, growth_history,
+                candidate_id, momentum, momentum_config, update_best=False,
+            )
+            last_revision = revision_id
+
+        if (local_step + 1) % progress_interval == 0 or local_step == start_step:
+            elapsed = max(0.001, time.time() - started)
+            rate_bps = (bytes_seen / max(0.001, elapsed))
+            print(
+                f"round={round_index} step={local_step + 1}/{steps} "
+                f"global={global_step} lang={language} context={context_length} "
+                f"loss={float(loss.detach().cpu()):.4f} grad={grad_norm:.3f} "
+                f"lr={rate:.5f} input_rate={rate_bps:,.0f} B/s "
+                f"elapsed={elapsed:.1f}s",
+                flush=True,
+            )
+
+    return catalog, global_step, bytes_seen, steps, last_revision
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Train and grow HEL Elastic Fractal; all durable model state is RFS2."
+    )
+    parser.add_argument("--config", type=Path,
+                        default=Path("experiments/HEL_ELASTIC_FRACTAL_GTX1650.json"))
+    parser.add_argument("--data-dir", type=Path,
+                        default=Path("experiments/hel_fractal_01/data"))
+    parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default=None)
+    parser.add_argument("--cpu-threads", type=int, default=None,
+                        help="0 means use all logical CPU cores")
+    parser.add_argument("--batch-size", type=int, default=None,
+                        help="0 means choose from currently available device memory")
+    parser.add_argument("--steps", type=int, default=None,
+                        help="Override base-branch steps for this run")
+    parser.add_argument("--growth-steps", type=int, default=None)
+    parser.add_argument("--growth-rounds", type=int, default=None,
+                        help="Per-invocation budget; resume can grow the architecture further")
+    parser.add_argument("--checkpoint-interval", type=int, default=None)
+    parser.add_argument("--resume", action="store_true",
+                        help="Resume from output-dir/latest.rfs2")
+    args = parser.parse_args()
+
+    raw_config = load_config(args.config)
+    model_config = dict(raw_config["model"])
+    train_config = dict(raw_config["training"])
+    if args.device is not None:
+        train_config["device"] = args.device
+    if args.cpu_threads is not None:
+        train_config["cpu_threads"] = args.cpu_threads
+    if args.batch_size is not None:
+        train_config["batch_size"] = args.batch_size
+
+    device, cpu_threads, available_ram = configure_resources(
+        str(train_config.get("device", "auto")),
+        int(train_config.get("cpu_threads", 0)),
+    )
+    batch_size = choose_batch_size(int(train_config.get("batch_size", 0)), device)
+    seed = int(train_config.get("seed", 20261228))
+    random.seed(seed)
+    torch.manual_seed(seed)
+    if device.type == "cuda":
+        torch.cuda.manual_seed_all(seed)
+
+    data_dir = args.data_dir.expanduser().resolve(strict=True)
+    train_streams, dataset_sha, train_hashes = load_byte_streams(data_dir, "train")
+    validation_streams, validation_sha, validation_hashes = load_byte_streams(
+        data_dir, "validation", dataset_sha
+    )
+    if dataset_sha != validation_sha:
+        raise ValueError("Dataset metadata changed while loading the two splits")
+    overlap = set(train_hashes.values()).intersection(validation_hashes.values())
+    if overlap:
+        raise ValueError("Training and validation source streams are not content-disjoint")
+
+    minimum_context = int(model_config.get("min_context_bytes", 32))
+    maximum_context = int(model_config.get("max_context_bytes", 2048))
+    train_sizes = {
+        language: context_sizes(int(stream.numel()), minimum_context, maximum_context)
+        for language, stream in train_streams.items()
+    }
+    validation_sizes = {
+        language: context_sizes(int(stream.numel()), minimum_context, maximum_context)
+        for language, stream in validation_streams.items()
+    }
+    if set(train_streams) != set(validation_streams):
+        raise ValueError("Training and validation language sets differ")
+
+    output_dir = Path(
+        args.output_dir or train_config.get(
+            "output_dir", "experiments/hel_elastic_fractal/checkpoints_rfs2"
+        )
+    ).expanduser().resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    latest_path = output_dir / "latest.rfs2"
+
+    if latest_path.exists() and not args.resume:
+        raise FileExistsError(
+            f"{latest_path} already exists. Use --resume or choose a new output directory."
+        )
+    if args.resume and not latest_path.is_file():
+        raise FileNotFoundError("--resume was requested but latest.rfs2 does not exist")
+
+    best_validation = float("inf")
+    bytes_seen = 0
+    global_step = 0
+    round_index = 0
+    parent_revision: str | None = None
+    growth_history: list[dict[str, Any]] = []
+    branch_catalog: list[dict[str, Any]] = []
+    restored_momentum: dict[str, torch.Tensor] = {}
+    stage = "idle"
+    current_branch_id: str | None = None
+    step_in_round = 0
+    baseline_validation = float("inf")
+
+    if args.resume:
+        model, checkpoint_metadata, restored_momentum = load_elastic_rfs2(
+            latest_path, device=device, include_candidate=True
+        )
+        architecture = checkpoint_metadata["architecture"]
+        branch_catalog = [dict(x) for x in architecture["branch_catalog"]]
+        growth_history = list(architecture.get("growth_history", []))
+        training_state = checkpoint_metadata.get("training_state", {})
+        if training_state.get("dataset_metadata_sha256") != dataset_sha:
+            raise ValueError("Resume model belongs to a different dataset metadata revision")
+        saved_hashes = training_state.get("dataset_split_hashes", {})
+        for language in train_streams:
+            if saved_hashes.get(language, {}).get("train") != train_hashes[language]:
+                raise ValueError(f"Resume training split changed for language {language}")
+            if saved_hashes.get(language, {}).get("validation") != validation_hashes[language]:
+                raise ValueError(f"Resume validation split changed for language {language}")
+        stage = str(training_state.get("stage", "idle"))
+        current_branch_id = training_state.get("current_branch_id")
+        step_in_round = int(training_state.get("step_in_round", 0))
+        global_step = int(training_state.get("global_step", 0))
+        bytes_seen = int(training_state.get("bytes_seen", 0))
+        round_index = int(training_state.get("round_index", 0))
+        best_validation = float(training_state.get("best_validation_loss", float("inf")))
+        baseline_validation = float(training_state.get("baseline_validation_loss", float("inf")))
+        parent_revision = str(checkpoint_metadata.get("revision_id"))
+        print(
+            f"resume={latest_path} revision={parent_revision} stage={stage} "
+            f"global_step={global_step} active_branches={model.active_count} "
+            f"candidate={current_branch_id}",
+            flush=True,
+        )
+        if stage != "idle":
+            if model.candidate is None or not current_branch_id:
+                raise ValueError("Training checkpoint says candidate is active but no candidate exists")
+    else:
+        model = HELDynamicFractalModel()
+
+    free_gpu = None
+    total_gpu = None
+    if device.type == "cuda":
+        free_gpu, total_gpu = torch.cuda.mem_get_info(device)
+    resources = {
+        "device": str(device),
+        "gpu_name": torch.cuda.get_device_name(device) if device.type == "cuda" else None,
+        "gpu_free_bytes_at_start": int(free_gpu) if free_gpu is not None else None,
+        "gpu_total_bytes": int(total_gpu) if total_gpu is not None else None,
+        "available_ram_bytes": available_ram,
+        "logical_cpu_cores": os.cpu_count(),
+        "torch_cpu_threads": cpu_threads,
+        "batch_size": batch_size,
+        "dataset_memory_mode": "CPU memory-mapped; batches are transferred on demand",
+    }
+    print(
+        f"HEL Elastic Fractal | device={device} | CPU threads={cpu_threads} "
+        f"| batch={batch_size} | active branches={model.active_count} "
+        f"| parameters={model.parameter_count():,}",
+        flush=True,
+    )
+    print(f"resources={json.dumps(resources, ensure_ascii=False)}", flush=True)
+    print(
+        f"data={sum(int(x.numel()) for x in train_streams.values()):,} train bytes "
+        f"| languages={','.join(sorted(train_streams))} "
+        f"| context sizes={minimum_context}..{maximum_context}",
+        flush=True,
+    )
+
+    base_steps = int(args.steps or train_config.get("base_steps", 2500))
+    growth_steps = int(args.growth_steps or train_config.get("growth_steps", 1000))
+    growth_rounds = int(args.growth_rounds if args.growth_rounds is not None
+                        else train_config.get("growth_rounds", 3))
+    checkpoint_interval = int(
+        args.checkpoint_interval or train_config.get("checkpoint_interval", 500)
+    )
+    progress_interval = int(train_config.get("progress_interval", 50))
+    eval_batches = int(train_config.get("eval_batches", 3))
+    eval_batch_size = int(train_config.get("eval_batch_size", max(4, batch_size // 2)))
+    base_width = int(model_config.get("initial_width", 128))
+    base_rank = int(model_config.get("initial_rank", max(8, base_width // 4)))
+    min_improvement = float(train_config.get("min_growth_improvement", 0.003))
+    max_language_regression = float(train_config.get("max_language_regression", 0.08))
+    max_failed_growth = int(train_config.get("max_failed_growth", 2))
+    base_lr = float(train_config.get("learning_rate", 0.035))
+    max_grad_norm = float(train_config.get("max_grad_norm", 1.0))
+    momentum_value = float(train_config.get("momentum", 0.85))
+    weight_decay = float(train_config.get("weight_decay", 0.0001))
+    momentum_config = {"momentum": momentum_value, "weight_decay": weight_decay}
+
+    if min(base_steps, growth_steps, checkpoint_interval, progress_interval,
+           eval_batches, eval_batch_size, growth_rounds if growth_rounds else 1) <= 0:
+        raise ValueError("Training steps, intervals, batch sizes and growth rounds must be positive")
+
+    growth_attempts_this_run = 0
+    failed_growth = 0
+
+    def finish_candidate(candidate_stage: str, candidate_id: str,
+                         baseline: float, current_round: int,
+                         momentum: FractalMomentum) -> tuple[bool, float, str | None]:
+        nonlocal model, branch_catalog, growth_history, best_validation, parent_revision
+        nonlocal current_branch_id, stage, step_in_round
+        report = evaluate(
+            model, validation_streams, validation_sizes, device,
+            eval_batch_size, eval_batches, candidate_only=False,
+        )
+        after = float(report["mean"])
+        print(
+            "validation | " + " ".join(f"{key}={value:.4f}" for key, value in report.items()),
+            flush=True,
+        )
+        before_report = None
+        if candidate_stage == "train_growth":
+            before_report = evaluate(
+                model_without_candidate(), validation_streams, validation_sizes,
+                device, eval_batch_size, eval_batches, candidate_only=False,
+            )
+        accepted = (
+            candidate_stage == "train_base"
+            or (
+                math.isfinite(after)
+                and math.isfinite(baseline)
+                and baseline - after >= min_improvement
+            )
+        )
+        regression_report: dict[str, float] = {}
+        if candidate_stage == "train_growth" and before_report is not None:
+            for language in validation_streams:
+                delta = report[language] - before_report[language]
+                regression_report[language] = delta
+                if delta > max_language_regression:
+                    accepted = False
+        if not math.isfinite(after):
+            accepted = False
+
+        event = {
+            "branch_id": candidate_id,
+            "round_index": current_round,
+            "stage": candidate_stage,
+            "baseline_validation_loss": baseline,
+            "candidate_validation": report,
+            "mean_improvement": baseline - after if math.isfinite(baseline) else None,
+            "per_language_regression": regression_report,
+            "min_required_improvement": min_improvement,
+            "max_allowed_language_regression": max_language_regression,
+            "decision": "accepted" if accepted else "rejected",
+            "global_step": global_step,
+        }
+        growth_history.append(event)
+        catalog_index = next(i for i, x in enumerate(branch_catalog)
+                             if x["branch_id"] == candidate_id)
+
+        if accepted:
+            branch_catalog[catalog_index]["status"] = "active"
+            model.active_count += 1
+            if after < best_validation:
+                best_validation = after
+            final_state = make_training_state(
+                "idle", None, 0, 0, global_step, bytes_seen, current_round,
+                after, best_validation, dataset_sha,
+                {lang: {"train": train_hashes[lang],
+                        "validation": validation_hashes[lang]} for lang in train_streams},
+                train_config, resources, parent_revision,
+            )
+            branch_catalog, revision_id, _ = save_model_revision(
+                output_dir, branch_catalog, model, final_state, growth_history,
+                candidate_id, momentum, momentum_config,
+                update_best=(after <= best_validation),
+            )
+            parent_revision = revision_id
+            print(
+                f"[GROWTH ACCEPTED] {candidate_id} | width={branch_catalog[catalog_index]['width']} "
+                f"| active branches={model.active_count} "
+                f"| parameters={model.active_parameter_count():,}",
+                flush=True,
+            )
+        else:
+            branch_catalog[catalog_index]["status"] = "rejected"
+            del model.experts[-1]
+            final_state = make_training_state(
+                "idle", None, 0, 0, global_step, bytes_seen, current_round,
+                baseline, best_validation, dataset_sha,
+                {lang: {"train": train_hashes[lang],
+                        "validation": validation_hashes[lang]} for lang in train_streams},
+                train_config, resources, parent_revision,
+            )
+            branch_catalog, revision_id, _ = save_model_revision(
+                output_dir, branch_catalog, model, final_state, growth_history,
+                None, None, momentum_config, update_best=False,
+            )
+            parent_revision = revision_id
+            print(
+                f"[GROWTH REJECTED] {candidate_id} | improvement="
+                f"{(baseline - after):.5f} | active branches unchanged",
+                flush=True,
+            )
+
+        current_branch_id = None
+        stage = "idle"
+        step_in_round = 0
+        return accepted, after, parent_revision
+
+    def model_without_candidate() -> HELDynamicFractalModel:
+        # A shallow inference-only view with the exact currently published experts.
+        view = HELDynamicFractalModel()
+        for expert in list(model.experts)[:model.active_count]:
+            view.add_expert(expert, active=True)
+        return view
+
+    # Complete a partially trained branch before starting another growth round.
+    if stage in {"train_base", "train_growth"}:
+        if model.candidate is None or not current_branch_id:
+            raise ValueError("Resume checkpoint is missing its in-progress branch")
+        steps_for_current = base_steps if stage == "train_base" else growth_steps
+        momentum = FractalMomentum(momentum_value, weight_decay)
+        momentum.velocity = restored_momentum
+        catalog_index = next(i for i, x in enumerate(branch_catalog)
+                             if x["branch_id"] == current_branch_id)
+        state = make_training_state(
+            stage, current_branch_id, step_in_round, steps_for_current,
+            global_step, bytes_seen, round_index, baseline_validation,
+            best_validation, dataset_sha,
+            {lang: {"train": train_hashes[lang],
+                    "validation": validation_hashes[lang]} for lang in train_streams},
+            train_config, resources, parent_revision,
+        )
+        branch_catalog, global_step, bytes_seen, _, parent_revision = train_candidate(
+            model, current_branch_id, branch_catalog, momentum, momentum_config,
+            train_streams, train_sizes, device, batch_size,
+            steps_for_current, step_in_round, global_step, bytes_seen,
+            base_lr, max_grad_norm, progress_interval, checkpoint_interval,
+            baseline_validation, best_validation, dataset_sha,
+            {lang: {"train": train_hashes[lang],
+                    "validation": validation_hashes[lang]} for lang in train_streams},
+            train_config, resources, output_dir, growth_history,
+            parent_revision, stage, round_index,
+        )
+        accepted, _, parent_revision = finish_candidate(
+            stage, current_branch_id, baseline_validation, round_index, momentum
+        )
+        if stage == "train_growth":
+            growth_attempts_this_run += 1
+            if not accepted:
+                failed_growth += 1
+
+    # Train the first generator from scratch when no published expert exists.
+    if model.active_count == 0:
+        branch_id = next_branch_id(branch_catalog)
+        expert = FractalExpert(base_width, base_rank, gain=1.0).to(device)
+        model.add_expert(expert, active=False)
+        branch_catalog.append({
+            "branch_id": branch_id, "status": "candidate",
+            "width": base_width, "rank": base_rank,
+            "parameter_count": expert_parameter_count(base_width, base_rank),
+            "artifact": None, "sha256": None, "artifact_history": [],
+        })
+        momentum = FractalMomentum(momentum_value, weight_decay)
+        stage = "train_base"
+        round_index += 1
+        baseline_validation = float("inf")
+        current_branch_id = branch_id
+        branch_catalog, global_step, bytes_seen, _, parent_revision = train_candidate(
+            model, branch_id, branch_catalog, momentum, momentum_config,
+            train_streams, train_sizes, device, batch_size,
+            base_steps, 0, global_step, bytes_seen,
+            base_lr, max_grad_norm, progress_interval, checkpoint_interval,
+            baseline_validation, best_validation, dataset_sha,
+            {lang: {"train": train_hashes[lang],
+                    "validation": validation_hashes[lang]} for lang in train_streams},
+            train_config, resources, output_dir, growth_history,
+            parent_revision, stage, round_index,
+        )
+        accepted, _, parent_revision = finish_candidate(
+            stage, branch_id, baseline_validation, round_index, momentum
+        )
+        if not accepted:
+            raise RuntimeError("Initial HEL Fractal expert failed validation; no generator was published")
+
+    # Grow a variable number of branches per invocation. Resume with another
+    # invocation to continue growth; there is no global architecture-size cap.
+    while growth_attempts_this_run < growth_rounds and failed_growth < max_failed_growth:
+        baseline_report = evaluate(
+            model, validation_streams, validation_sizes, device,
+            eval_batch_size, eval_batches, candidate_only=False,
+        )
+        baseline_validation = float(baseline_report["mean"])
+        accepted_count = model.active_count
+        branch_id = next_branch_id(branch_catalog)
+        width = candidate_width(base_width, accepted_count)
+        rank = max(8, width // 4)
+        expert = FractalExpert(width, rank, gain=0.10).to(device)
+        model.add_expert(expert, active=False)
+        branch_catalog.append({
+            "branch_id": branch_id, "status": "candidate",
+            "width": width, "rank": rank,
+            "parameter_count": expert_parameter_count(width, rank),
+            "artifact": None, "sha256": None, "artifact_history": [],
+        })
+        momentum = FractalMomentum(momentum_value, weight_decay)
+        round_index += 1
+        stage = "train_growth"
+        current_branch_id = branch_id
+        step_in_round = 0
+        print(
+            f"[GROWTH PROPOSAL] {branch_id} | width={width} rank={rank} "
+            f"| baseline_validation={baseline_validation:.4f}",
+            flush=True,
+        )
+        branch_catalog, global_step, bytes_seen, _, parent_revision = train_candidate(
+            model, branch_id, branch_catalog, momentum, momentum_config,
+            train_streams, train_sizes, device, batch_size,
+            growth_steps, 0, global_step, bytes_seen,
+            base_lr * 0.7, max_grad_norm, progress_interval, checkpoint_interval,
+            baseline_validation, best_validation, dataset_sha,
+            {lang: {"train": train_hashes[lang],
+                    "validation": validation_hashes[lang]} for lang in train_streams},
+            train_config, resources, output_dir, growth_history,
+            parent_revision, stage, round_index,
+        )
+        accepted, _, parent_revision = finish_candidate(
+            stage, branch_id, baseline_validation, round_index, momentum
+        )
+        growth_attempts_this_run += 1
+        if not accepted:
+            failed_growth += 1
+        else:
+            failed_growth = 0
+
+    if not latest_path.is_file():
+        raise RuntimeError("Training ended without an RFS2 latest checkpoint")
+    print(
+        f"HEL Elastic Fractal complete | global_step={global_step} "
+        f"| active_branches={model.active_count} "
+        f"| active_parameters={model.active_parameter_count():,} "
+        f"| best_validation_loss={best_validation:.5f}",
+        flush=True,
+    )
+    print(f"latest_rfs2={latest_path}", flush=True)
+    print(f"best_rfs2={output_dir / 'best.rfs2'}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
