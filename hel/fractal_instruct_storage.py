@@ -308,6 +308,8 @@ def commit_model_revision(
         sampler_rng=sampler_rng,
         cuda_rng=cuda_rng,
     )
+    if best_revision == "__CURRENT__":
+        best_revision = revision
     metadata = {
         "model_format": "HEL-FRACTAL-INSTRUCT-CAUSAL-v1",
         "model_config": config,
@@ -325,8 +327,6 @@ def commit_model_revision(
         "revision_counter": revision_counter,
         "checkpoint_contract": "all durable model and optimizer tensors are inside this immutable RFS2 archive",
     }
-    if best_revision == "__CURRENT__":
-        best_revision = revision
     result = store.commit(
         revision,
         payloads,
