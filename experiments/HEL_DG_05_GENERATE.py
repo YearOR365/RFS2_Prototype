@@ -41,30 +41,33 @@ def main() -> None:
         device=args.device,
         legacy_cache_bytes=args.legacy_cache_mib * 1024 * 1024,
     )
-    result = executor.generate(
-        args.prompt,
-        language=args.language,
-        max_new_bytes=args.max_new_bytes,
-        temperature=args.temperature,
-        top_k=args.top_k,
-        greedy=args.greedy,
-        evidence_limit=args.evidence_limit,
-        expansion_depth=args.expansion_depth,
-    )
-    print(result["text"])
-    print(
-        json.dumps(
-            {
-                "graph_revision": result["graph_revision"],
-                "generator_checkpoint": result["generator_checkpoint"],
-                "generator_step": result["generator_step"],
-                "device": result["device"],
-                "memory": result["memory"],
-            },
-            ensure_ascii=False,
-            indent=2,
+    try:
+        result = executor.generate(
+            args.prompt,
+            language=args.language,
+            max_new_bytes=args.max_new_bytes,
+            temperature=args.temperature,
+            top_k=args.top_k,
+            greedy=args.greedy,
+            evidence_limit=args.evidence_limit,
+            expansion_depth=args.expansion_depth,
         )
-    )
+        print(result["text"])
+        print(
+            json.dumps(
+                {
+                    "graph_revision": result["graph_revision"],
+                    "generator_checkpoint": result["generator_checkpoint"],
+                    "generator_step": result["generator_step"],
+                    "device": result["device"],
+                    "memory": result["memory"],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    finally:
+        executor.close()
 
 
 if __name__ == "__main__":
