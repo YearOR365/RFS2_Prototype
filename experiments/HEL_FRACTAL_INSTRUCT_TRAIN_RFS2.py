@@ -111,6 +111,55 @@ def choose_batch_size(
     return max(1, min(2, int(ram // (3 * 1024**3))))
 
 
+def candidate_resource_budget(
+    candidate_parameters: list[torch.nn.Parameter],
+    *,
+    sequence_bytes: int,
+    batch_size: int,
+    device: torch.device,
+) -> dict[str, Any]:
+    parameter_count = sum(parameter.numel() for parameter in candidate_parameters)
+    # FP32 weights + gradients + two Adam moments. The activation estimate
+    # covers QKV, attention output and feed-forward intermediates for one layer.
+    persistent_bytes = parameter_count * 16
+    candidate_width = max(
+        (int(parameter.shape[-1]) for parameter in candidate_parameters if parameter.ndim >= 2),
+        default=384,
+    )
+    event_count = 2 * sequence_bytes
+    activation_factor = 96 if device.type == "cuda" else 256
+    activation_bytes = batch_size * event_count * candidate_width * activation_factor
+    required_bytes = persistent_bytes + activation_bytes
+    if device.type == "cuda":
+        available_bytes, total_bytes = torch.cuda.mem_get_info(device)
+        safe_budget = int(available_bytes * 0.60)
+        fits = required_bytes <= safe_budget
+        return {
+            "fits": fits,
+            "required_bytes": required_bytes,
+            "available_bytes": available_bytes,
+            "safe_budget_bytes": safe_budget,
+            "device": "cuda",
+            "parameter_count": parameter_count,
+            "persistent_bytes_estimate": persistent_bytes,
+            "activation_bytes_estimate": activation_bytes,
+            "gpu_total_bytes": total_bytes,
+        }
+    available_bytes = available_ram_bytes()
+    safe_budget = int(available_bytes * 0.50)
+    fits = available_bytes > 0 and required_bytes <= safe_budget
+    return {
+        "fits": fits,
+        "required_bytes": required_bytes,
+        "available_bytes": available_bytes,
+        "safe_budget_bytes": safe_budget,
+        "device": "cpu",
+        "parameter_count": parameter_count,
+        "persistent_bytes_estimate": persistent_bytes,
+        "activation_bytes_estimate": activation_bytes,
+    }
+
+
 def make_batch(
     dataset: Any,
     record_ids: list[int],
