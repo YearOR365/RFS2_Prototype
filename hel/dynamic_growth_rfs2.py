@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import math
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -114,6 +115,8 @@ class HELDynamicGraphState:
         self.domains: dict[int, dict[str, Any]] = {}
         self.domain_lookup: dict[tuple[str, str, str], int] = {}
         self.surface_index: dict[tuple[str, str], int] = {}
+        self._surface_lookup_cache: OrderedDict[tuple[str, str], int] = OrderedDict()
+        self._surface_lookup_cache_limit = 32768
         self.contexts: dict[int, dict[str, Any]] = {}
         self.context_lookup: dict[tuple[str, str, str, int, int], int] = {}
         self.members: dict[tuple[int, int, str], dict[str, Any]] = {}
@@ -208,12 +211,23 @@ class HELDynamicGraphState:
         return None
 
     def _surface_domain(self, language: str, normalized: str) -> int | None:
-        domain_id = self.surface_index.get((language, normalized))
+        key = (str(language), str(normalized))
+        domain_id = self.surface_index.get(key)
         if domain_id is not None:
             return int(domain_id)
-        if self.legacy_view is not None:
-            return self.legacy_view.surface_domain(language, normalized)
-        return None
+        cached = self._surface_lookup_cache.pop(key, None)
+        if cached is not None:
+            self._surface_lookup_cache[key] = cached
+            return int(cached)
+        if self.legacy_view is None:
+            return None
+        domain_id = self.legacy_view.surface_domain(*key)
+        if domain_id is None:
+            return None
+        self._surface_lookup_cache[key] = int(domain_id)
+        if len(self._surface_lookup_cache) > self._surface_lookup_cache_limit:
+            self._surface_lookup_cache.popitem(last=False)
+        return int(domain_id)
 
     def _senses_for_surface(self, surface_id: int) -> list[dict[str, Any]]:
         senses: dict[int, dict[str, Any]] = {}
@@ -327,13 +341,9 @@ class HELDynamicGraphState:
 
     def _get_surface(self, language: str, normalized: str, epoch: int) -> int:
         key = (language, normalized)
-        existing = self.surface_index.get(key)
+        existing = self._surface_domain(language, normalized)
         if existing is not None:
             return existing
-        if self.legacy_view is not None:
-            existing = self.legacy_view.surface_domain(language, normalized)
-            if existing is not None:
-                return int(existing)
         domain_id = self._new_domain(
             "surface",
             normalized,
@@ -342,6 +352,9 @@ class HELDynamicGraphState:
             epoch=epoch,
         )
         self.surface_index[key] = domain_id
+        self._surface_lookup_cache[key] = domain_id
+        if len(self._surface_lookup_cache) > self._surface_lookup_cache_limit:
+            self._surface_lookup_cache.popitem(last=False)
         self._emit("surface_index", {
             "language": language,
             "normalized": normalized,
