@@ -198,6 +198,11 @@ class HELDynamicGraph:
         self.pair_min_occurrences = int(pair_min_occurrences)
         self.pair_min_documents = int(pair_min_documents)
         self.negative_samples = int(negative_samples)
+        # Compositions are read once per graph revision, not once per sentence.
+        # The cache is invalidated whenever promote_composites() births a domain.
+        self._known_composites_cache: dict[
+            tuple[int, int], tuple[int, int]
+        ] | None = None
 
         for name, value in (
             ("learning_rate", self.learning_rate),
@@ -562,16 +567,21 @@ class HELDynamicGraph:
         )
 
     def _known_composites(self) -> dict[tuple[int, int], tuple[int, int]]:
-        rows = self.connection.execute(
-            "SELECT left_domain_id,right_domain_id,composite_domain_id,depth FROM composites"
-        )
-        return {
-            (int(row["left_domain_id"]), int(row["right_domain_id"])): (
-                int(row["composite_domain_id"]),
-                int(row["depth"]),
+        cached = self._known_composites_cache
+        if cached is None:
+            rows = self.connection.execute(
+                "SELECT left_domain_id,right_domain_id,composite_domain_id,depth "
+                "FROM composites"
             )
-            for row in rows
-        }
+            cached = {
+                (int(row["left_domain_id"]), int(row["right_domain_id"])): (
+                    int(row["composite_domain_id"]),
+                    int(row["depth"]),
+                )
+                for row in rows
+            }
+            self._known_composites_cache = cached
+        return cached
 
     def _compose_units(self, base_units: list[Unit]) -> list[Unit]:
         """Apply learned pair compositions recursively until no known pair remains."""
@@ -699,6 +709,9 @@ class HELDynamicGraph:
             self._add_edge(composite_id, right_id, "COMPOSES", role="right", ordinal=1)
             created += 1
 
+        if created:
+            # The next sentence/batch must see the newly published compositions.
+            self._known_composites_cache = None
         if commit:
             self.connection.commit()
         return created
