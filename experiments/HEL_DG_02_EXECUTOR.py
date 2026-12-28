@@ -688,15 +688,14 @@ def merge_worker_shards(
         model.database_path
     )
     _ensure_event_table(model.connection)
-    with model.connection:
-        for path in worker_databases:
-            _merge_one_worker(
-                model,
-                Path(path),
-                epoch=epoch,
-                base_domain_ids=base_domain_ids,
-                base_support_counts=base_support_counts,
-            )
+    for path in worker_databases:
+        _merge_one_worker(
+            model,
+            Path(path),
+            epoch=epoch,
+            base_domain_ids=base_domain_ids,
+            base_support_counts=base_support_counts,
+        )
 
 
 def apply_relation_events(model: HELDynamicGraph) -> int:
@@ -752,7 +751,6 @@ def apply_relation_events(model: HELDynamicGraph) -> int:
             )
         updated += 1
     model.connection.execute(f"DELETE FROM {EVENT_TABLE}")
-    model.connection.commit()
     return updated
 
 
@@ -774,5 +772,4 @@ def promote_sense_candidates(model: HELDynamicGraph, *, epoch: int) -> int:
             continue
         model._promote_sense_candidate(int(row["candidate_id"]), epoch)
         promoted += 1
-    model.connection.commit()
     return promoted
