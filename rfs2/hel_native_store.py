@@ -488,25 +488,33 @@ class RFS2HelStore:
             f"Tensor {logical_name!r} is not present in revision lineage {revision!r}"
         )
 
-    def list_tensors(self, revision: str) -> list[dict[str, Any]]:
-        """List the visible logical tensor set by replaying sparse revision heads."""
-        visible: dict[str, tuple[FamilyGraph, GraphNode, str]] = {}
-        for owner_revision in self.revision_chain(revision):
+    def _iter_tensor_refs(
+        self,
+        revision: str,
+    ) -> Iterator[tuple[str, GraphNode, str]]:
+        """Yield visible tensor heads while retaining only one FamilyGraph at a time."""
+        seen: set[str] = set()
+        for owner_revision in reversed(self.revision_chain(revision)):
             graph = self.load_family_graph(owner_revision)
             heads = graph.metadata.get("tensor_heads")
             if not isinstance(heads, dict):
                 raise ValueError(f"Revision {owner_revision!r} has no tensor-head map")
             for logical_name, node_id in heads.items():
+                logical_name = str(logical_name)
+                if logical_name in seen:
+                    continue
                 node = graph.nodes.get(str(node_id))
                 if node is None or node.node_type != "tensor_ref":
                     raise ValueError(
                         f"Revision {owner_revision!r} has an invalid tensor head"
                     )
-                visible[str(logical_name)] = (graph, node, owner_revision)
+                seen.add(logical_name)
+                yield logical_name, node, owner_revision
 
-        result: list[dict[str, Any]] = []
-        for logical_name, (graph, node, owner_revision) in sorted(visible.items()):
-            result.append({
+    def iter_tensors(self, revision: str) -> Iterator[dict[str, Any]]:
+        """Stream visible logical tensor descriptors in stable name order."""
+        for logical_name, node, owner_revision in self._iter_tensor_refs(revision):
+            yield {
                 "name": logical_name,
                 "node_id": node.node_id,
                 "owner_revision": owner_revision,
@@ -519,8 +527,12 @@ class RFS2HelStore:
                     * DTYPE_SIZES[str(node.spec["dtype"]).upper()]
                 ),
                 "sha256": node.spec.get("sha256"),
-            })
-        return result
+            }
+
+    def list_tensors(self, revision: str) -> list[dict[str, Any]]:
+        """Materialize descriptors only when a caller explicitly requests a list."""
+        return list(self.iter_tensors(revision))
+
 
     def iter_tensor_chunks(
         self,
@@ -578,36 +590,37 @@ class RFS2HelStore:
         return raw
 
     def verify_revision(self, revision: str) -> dict[str, Any]:
-        """Verify archive integrity, all tensor chunks, and embedded FamilyGraph."""
+        """Verify one revision and its visible tensors without retaining the full lineage."""
         path = self._archive_path(revision)
         graph = self.load_family_graph(revision)
         with RFS2Reader(path) as reader:
             result = reader.verify_all()
-        visible = self.list_tensors(revision)
+
         verified_archives = {path.resolve()}
-        for item in visible:
-            owner_graph = self.load_family_graph(str(item["owner_revision"]))
-            node = owner_graph.nodes[item["node_id"]]
-            if item["uri"] != self._archive_name(str(node.spec["version"])):
+        logical_tensor_count = 0
+        for logical_name, node, _owner_revision in self._iter_tensor_refs(revision):
+            logical_tensor_count += 1
+            if str(node.spec["uri"]) != self._archive_name(str(node.spec["version"])):
                 raise ValueError(
-                    f"Tensor URI does not match owning revision: {item['name']!r}"
+                    f"Tensor URI does not match owning revision: {logical_name!r}"
                 )
-            source_path = self._resolve_archive_uri(item["uri"])
+            source_path = self._resolve_archive_uri(str(node.spec["uri"]))
             if source_path.resolve() not in verified_archives:
                 with RFS2Reader(source_path) as reader:
                     reader.verify_all()
                 verified_archives.add(source_path.resolve())
             with RFS2Reader(source_path) as reader:
-                tensor = reader.tensors.get(item["key"])
+                tensor = reader.tensors.get(str(node.spec["key"]))
                 if tensor is None:
-                    raise ValueError(f"Missing logical tensor {item['name']!r}")
+                    raise ValueError(f"Missing logical tensor {logical_name!r}")
                 self._verify_tensor_descriptor(node, tensor)
+
         return {
             "ok": True,
             "family_id": self.family_id,
             "revision": revision,
             "archive": result,
-            "logical_tensor_count": len(visible),
+            "logical_tensor_count": logical_tensor_count,
             "family_graph": graph.validate(),
         }
 
