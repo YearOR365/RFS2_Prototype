@@ -314,6 +314,8 @@ class FractalMomentum:
         if not parameters:
             raise RuntimeError("Candidate expert has no gradients")
         grad_norm = torch.nn.utils.clip_grad_norm_(parameters, max_grad_norm)
+        if not bool(torch.isfinite(grad_norm.detach())):
+            raise FloatingPointError("Candidate expert produced non-finite gradients")
         with torch.no_grad():
             for name, parameter in expert.named_parameters():
                 gradient = parameter.grad
