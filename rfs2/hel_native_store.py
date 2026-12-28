@@ -227,7 +227,9 @@ class RFS2HelStore:
         parent_graph: FamilyGraph | None = None
         if parent_revision is not None:
             parent_graph = self.load_family_graph(parent_revision)
-        elif any(self.root.glob(f"{self.family_id}__*.rfs2")):
+        elif any(self.root.glob(
+            f"hel-{self._family_file_key()}__rev-*.rfs2"
+        )):
             raise ValueError(
                 "parent_revision is required after the first revision; "
                 "refusing to create an accidental second root"
@@ -342,6 +344,12 @@ class RFS2HelStore:
                             "tensor_metadata": tensor_metadata,
                         },
                     )
+                    previous_node_id = tensor_heads.get(payload.name)
+                    if previous_node_id is not None:
+                        # The previous archive remains immutable and reachable
+                        # through older revisions. The current revision only
+                        # needs the new head for this logical tensor.
+                        graph.nodes.pop(previous_node_id, None)
                     tensor_heads[payload.name] = node_id
                     changed.append(
                         {
