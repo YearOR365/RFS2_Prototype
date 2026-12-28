@@ -656,6 +656,17 @@ def compact_rfs2_history(
         raise ValueError("keep_last_revisions must be a positive integer")
     output_dir = output_dir.expanduser().resolve(strict=True)
 
+    def is_owned_archive(path: Path, expected_format: str) -> bool:
+        # Filenames alone are not authorization to delete. Only archives whose
+        # own RFS2 model metadata identifies them as HEL Elastic Fractal objects
+        # are eligible for pruning.
+        try:
+            with RFS2Reader(path) as reader:
+                metadata = reader.manifest.get("model", {})
+                return metadata.get("model_format") == expected_format
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+
     def read_pointer(pointer_path: Path) -> tuple[str | None, set[str]]:
         if not pointer_path.is_file():
             return None, set()
@@ -728,7 +739,9 @@ def compact_rfs2_history(
     revisions = sorted(
         (
             path for path in output_dir.glob("model-revision-*.rfs2")
-            if path.is_file() and not path.is_symlink()
+            if path.is_file()
+            and not path.is_symlink()
+            and is_owned_archive(path, MODEL_FORMAT)
         ),
         key=lambda path: path.name,
     )
@@ -771,13 +784,18 @@ def compact_rfs2_history(
 
     removed_manifests = 0
     for path in revisions:
-        if path.name not in keep_manifests:
+        if path.name not in keep_manifests and is_owned_archive(path, MODEL_FORMAT):
             path.unlink()
             removed_manifests += 1
 
     removed_artifacts = 0
     for path in output_dir.glob("branch-*.rfs2"):
-        if path.is_file() and not path.is_symlink() and path.name not in keep_artifacts:
+        if (
+            path.is_file()
+            and not path.is_symlink()
+            and path.name not in keep_artifacts
+            and is_owned_archive(path, EXPERT_FORMAT)
+        ):
             path.unlink()
             removed_artifacts += 1
 
