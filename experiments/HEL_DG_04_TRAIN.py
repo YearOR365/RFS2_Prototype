@@ -109,7 +109,9 @@ def _write_checkpoint_atomic(
     config = dict(base_config)
     config["workers"] = int(worker_count)
     config["workers_requested"] = (
-        int(requested_workers) if requested_workers != "auto" else int(worker_count)
+        int(requested_workers)
+        if requested_workers != "auto"
+        else int(base_config.get("maximum_workers", worker_count))
     )
     config["workers_requested_mode"] = requested_workers
     config["resource_policy"] = {
@@ -472,7 +474,7 @@ def main() -> None:
         "--data-dir", type=Path, default=Path("experiments/hel_fractal_01/data")
     )
     parser.add_argument(
-        "--output-dir", type=Path, default=Path("experiments/hel_dynamic_growth_03")
+        "--output-dir", type=Path, default=Path("experiments/hel_dynamic_growth_04")
     )
     parser.add_argument("--config", type=Path)
     parser.add_argument("--epochs", type=int)
@@ -606,7 +608,12 @@ def main() -> None:
         )
 
     model_args = _model_args(raw_config)
-    planner = ResourcePlanner(cpu_fraction=0.75, memory_fraction=0.75, gpu_fraction=0.75)
+    planner = ResourcePlanner(
+        cpu_fraction=0.75,
+        memory_fraction=0.75,
+        gpu_fraction=0.75,
+        maximum_workers=int(raw_config.get("maximum_workers", MAX_WORKERS)),
+    )
     _cleanup_dg04_workdirs(
         output_dir,
         current_epoch=start_epoch,
@@ -634,9 +641,8 @@ def main() -> None:
     try:
         with HELDynamicGraph(database_path, **model_args) as model:
             if not args.resume:
-                initial_documents = [{"text": ""}]
                 initial_plan = planner.plan_batch(
-                    initial_documents,
+                    [],
                     requested_workers=requested_workers,
                     base_database=database_path,
                 )
