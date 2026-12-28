@@ -966,7 +966,12 @@ class RFS2GraphView:
         self._base_statistics = base_stats
         self._base_max_domain_id = int(base_max_domain)
 
-    def advance_to_revision(self, revision: str) -> None:
+    def advance_to_revision(
+        self,
+        revision: str,
+        *,
+        delta_rows: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+    ) -> None:
         """Append one committed child delta without reopening the older lineage."""
         revision = str(revision)
         if revision == self.revision:
@@ -1012,109 +1017,93 @@ class RFS2GraphView:
                 self.max_candidate_id,
                 int(candidates.value("candidate_id", candidates.row_count - 1)),
             )
-        support_deltas = segment.tables.get("domain_support_deltas")
-        if support_deltas is not None:
-            for delta in support_deltas.iter_prefix((), ()):
-                domain_id = int(delta["domain_id"])
-                cached_support = self._domain_support_cache.get(domain_id)
-                if cached_support is not None:
-                    self._domain_support_cache[domain_id] = (
-                        int(cached_support) + int(delta["increment"])
-                    )
-        pair_observations = segment.tables.get("pair_observations")
-        if pair_observations is not None:
-            for row in pair_observations.iter_prefix((), ()):
-                pair = (
-                    int(row["left_domain_id"]),
-                    int(row["right_domain_id"]),
-                )
-                cached_support = self._pair_support_cache.get(pair)
-                if cached_support is not None:
-                    self._pair_support_cache[pair] = int(cached_support) + 1
-                self._pair_source_count_cache.pop(pair, None)
-                source_id = str(row["source_id"])
-                self._lru_put(
-                    self._pair_source_presence_cache,
-                    (pair, source_id),
-                    True,
-                    self._pair_source_presence_cache_limit,
-                )
-                self._lru_put(
-                    self._pair_observation_cache,
-                    (pair[0], pair[1], source_id, int(row["byte_start"])),
-                    True,
-                    self._pair_observation_cache_limit,
-                )
-        feature_rows = segment.tables.get("feature_weights")
-        if feature_rows is not None:
-            for row in feature_rows.iter_prefix((), ()):
-                key = (
-                    int(row["domain_id"]),
-                    str(row["role"]),
-                    int(row["feature_domain_id"]),
-                )
-                if key in self._feature_weight_cache:
-                    self._lru_put(
-                        self._feature_weight_cache,
-                        key,
-                        dict(row),
-                        self._feature_weight_cache_limit,
-                    )
+        def iter_new_rows(table_name: str):
+            if delta_rows is not None:
+                yield from delta_rows.get(table_name, ())
+                return
+            table = segment.tables.get(table_name)
+            if table is not None:
+                yield from table.iter_prefix((), ())
 
-        edge_snapshots = segment.tables.get("edges")
-        if edge_snapshots is not None:
-            for row in edge_snapshots.iter_prefix((), ()):
-                key = (
-                    int(row["source_domain_id"]),
-                    int(row["target_domain_id"]),
-                    str(row["edge_type"]),
-                    str(row["role"]),
-                    int(row["ordinal"]),
+        for delta in iter_new_rows("domain_support_deltas"):
+            domain_id = int(delta["domain_id"])
+            cached_support = self._domain_support_cache.get(domain_id)
+            if cached_support is not None:
+                self._domain_support_cache[domain_id] = (
+                    int(cached_support) + int(delta["increment"])
                 )
-                if key in self._edge_cache:
-                    self._lru_put(
-                        self._edge_cache,
-                        key,
-                        dict(row),
-                        self._edge_cache_limit,
-                    )
 
-        edge_deltas = segment.tables.get("edge_deltas")
-        if edge_deltas is not None:
-            for delta in edge_deltas.iter_prefix((), ()):
-                key = (
-                    int(delta["source_domain_id"]),
-                    int(delta["target_domain_id"]),
-                    str(delta["edge_type"]),
-                    str(delta["role"]),
-                    int(delta["ordinal"]),
-                )
-                if key not in self._edge_cache:
-                    continue
-                cached_edge = self._edge_cache.pop(key)
-                if cached_edge is None:
-                    cached_edge = {
-                        "source_domain_id": key[0],
-                        "target_domain_id": key[1],
-                        "edge_type": key[2],
-                        "role": key[3],
-                        "ordinal": key[4],
-                        "count": 0.0,
-                        "weight": 0.0,
-                    }
-                cached_edge = dict(cached_edge)
-                cached_edge["count"] = (
-                    float(cached_edge["count"]) + float(delta["count_delta"])
-                )
-                cached_edge["weight"] = (
-                    float(cached_edge["weight"]) + float(delta["weight_delta"])
-                )
+        for row in iter_new_rows("pair_observations"):
+            pair = (
+                int(row["left_domain_id"]),
+                int(row["right_domain_id"]),
+            )
+            cached_support = self._pair_support_cache.get(pair)
+            if cached_support is not None:
+                self._pair_support_cache[pair] = int(cached_support) + 1
+            self._pair_source_count_cache.pop(pair, None)
+            source_id = str(row["source_id"])
+            self._lru_put(
+                self._pair_source_presence_cache,
+                (pair, source_id),
+                True,
+                self._pair_source_presence_cache_limit,
+            )
+            self._lru_put(
+                self._pair_observation_cache,
+                (pair[0], pair[1], source_id, int(row["byte_start"])),
+                True,
+                self._pair_observation_cache_limit,
+            )
+
+        for row in iter_new_rows("feature_weights"):
+            key = (
+                int(row["domain_id"]),
+                str(row["role"]),
+                int(row["feature_domain_id"]),
+            )
+            if key in self._feature_weight_cache:
                 self._lru_put(
-                    self._edge_cache,
+                    self._feature_weight_cache,
                     key,
-                    cached_edge,
-                    self._edge_cache_limit,
+                    dict(row),
+                    self._feature_weight_cache_limit,
                 )
+
+        for delta in iter_new_rows("edge_deltas"):
+            key = (
+                int(delta["source_domain_id"]),
+                int(delta["target_domain_id"]),
+                str(delta["edge_type"]),
+                str(delta["role"]),
+                int(delta["ordinal"]),
+            )
+            if key not in self._edge_cache:
+                continue
+            cached_edge = self._edge_cache.pop(key)
+            if cached_edge is None:
+                cached_edge = {
+                    "source_domain_id": key[0],
+                    "target_domain_id": key[1],
+                    "edge_type": key[2],
+                    "role": key[3],
+                    "ordinal": key[4],
+                    "count": 0.0,
+                    "weight": 0.0,
+                }
+            cached_edge = dict(cached_edge)
+            cached_edge["count"] = (
+                float(cached_edge["count"]) + float(delta["count_delta"])
+            )
+            cached_edge["weight"] = (
+                float(cached_edge["weight"]) + float(delta["weight_delta"])
+            )
+            self._lru_put(
+                self._edge_cache,
+                key,
+                cached_edge,
+                self._edge_cache_limit,
+            )
 
     def _segment_tables(self, table_name: str):
         # Segments are stored oldest-to-newest. Merge callers can let newer
