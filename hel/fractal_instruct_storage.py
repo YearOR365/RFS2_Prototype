@@ -54,7 +54,7 @@ def load_instruction_dataset(
 
     # A single immutable RFS2 archive is opened once; all payloads are read
     # through the existing Reader so chunk SHA/CRC and tensor SHA are checked.
-    archive_path = store._archive_path(revision)
+    archive_path = store.archive_path(revision)
     with RFS2Reader(archive_path) as reader:
         raw_tokens = reader.read_tensor("dataset.tokens_u16")
         raw_offsets = reader.read_tensor("dataset.record_offsets")
@@ -131,7 +131,7 @@ def _read_visible_rfs2_tensors(
             owner = str(descriptor["owner_revision"])
             reader = readers.get(owner)
             if reader is None:
-                reader = stack.enter_context(RFS2Reader(store._archive_path(owner)))
+                reader = stack.enter_context(RFS2Reader(store.archive_path(owner)))
                 readers[owner] = reader
 
             key = str(descriptor["key"])
