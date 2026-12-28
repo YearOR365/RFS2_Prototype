@@ -37,7 +37,7 @@ class HELGenerationExecutor:
         graph_family_id: str = "hel.dynamic-growth",
         graph_revision: str | None = None,
         device: str = "auto",
-        graph_cache_bytes: int = 32 * 1024 * 1024,
+        legacy_cache_bytes: int = 32 * 1024 * 1024,
         registered_agent_id: str | None = None,
         registered_agent_version: str | None = None,
     ) -> None:
@@ -280,7 +280,7 @@ class HELElasticGenerationExecutor:
         graph_revision: str | None = None,
         device: str = "auto",
         cpu_threads: int = 0,
-        legacy_cache_bytes: int = 32 * 1024 * 1024,
+        graph_cache_bytes: int = 32 * 1024 * 1024,
         sampling_seed: int = 20261228,
         max_host_memory_bytes: int | None = None,
     ) -> None:
