@@ -834,6 +834,15 @@ class FractalCausalBlock(nn.Module):
         )
         state.advance_cutoff(cutoff, self)
 
+        # Earlier blocks return [batch, width] during incremental generation,
+        # while the first block receives the embedding shape [batch, 1, width].
+        # Normalize both forms to a one-token sequence before projection.
+        if token_state.ndim == 2:
+            token_state = token_state.unsqueeze(1)
+        elif token_state.ndim != 3 or token_state.shape[1] != 1:
+            raise ValueError(
+                "fractal-prefix step expects [batch, width] or [batch, 1, width]"
+            )
         token_state = self.input_projection(token_state)
         position_tensor = torch.tensor(
             [int(position)], dtype=torch.long, device=token_state.device
