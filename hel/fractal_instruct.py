@@ -768,35 +768,6 @@ class FractalCausalBlock(nn.Module):
         key, value = self._project_kv_from_normalized(key_input)
         return query, key, value
 
-    def _fractal_prefix_event_map(
-        self,
-        token_positions: torch.Tensor,
-        event_positions_by_level: list[torch.Tensor],
-        event_count: int,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        summary_events: list[torch.Tensor] = []
-        token_count = int(token_positions.numel())
-        for query_start in range(0, token_count, self.fractal_query_tile):
-            cutoff = max(0, query_start - self.fractal_local_window)
-            for _start, level, node_index in _canonical_prefix_cover(cutoff):
-                summary_events.append(
-                    event_positions_by_level[level][node_index]
-                )
-        if summary_events:
-            summaries = torch.stack(summary_events)
-            selected_events = torch.unique(
-                torch.cat((token_positions, summaries), dim=0),
-                sorted=True,
-            )
-        else:
-            selected_events = token_positions
-        event_to_kv = torch.full(
-            (int(event_count),), -1, dtype=torch.long, device=token_positions.device
-        )
-        event_to_kv[selected_events] = torch.arange(
-            selected_events.numel(), dtype=torch.long, device=token_positions.device
-        )
-        return selected_events, event_to_kv
 
     def _fractal_prefix_attention(
         self,
