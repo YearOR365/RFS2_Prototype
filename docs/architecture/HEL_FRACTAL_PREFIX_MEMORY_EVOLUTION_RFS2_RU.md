@@ -306,3 +306,14 @@ FPM не становится основной политикой по факт�
 До прохождения gates dense остаётся контрольной/безопасной политикой, а FPM — экспериментальной.
 
 **Главный принцип:** развивать собственную рекурсивную память HEL, не подменять её типовым Transformer; сохранять все подтверждённые состояния в RFS2; принимать только те ускорения и архитектурные изменения, которые выдерживают измерения, проверку причинности и сравнение качества.
+
+
+## 13. Runtime optimization continuation
+
+The first target-PC FPM implementation has now passed CPU and CUDA smoke tests, run a read-only GTX 1650 A/B benchmark, and completed an incremental CUDA generation call. That generation produced valid UTF-8 bytes but incoherent text; execution correctness must not be confused with language quality.
+
+The next optimization branch fuses the position-wise block completion after tile-specific attention and caches the deterministic event/index/mask geometry in a bounded eight-entry process-local LRU. The learned FractalMerge values, attention tiles, causal masks, model parameters and RFS2 persistence contract remain intact.
+
+The GTX 1650 experiment also found a substantially higher forward/backward benchmark with AMP disabled. The follow-on profile uses FP32 by default, pending confirmation through real optimizer updates and a complete held-out validation.
+
+Detailed implementation, measurements, limits and acceptance gates: [HEL Fractal Runtime Optimization — RFS2](HEL_FRACTAL_RUNTIME_OPTIMIZATION_RFS2_RU.md).
