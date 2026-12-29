@@ -43,6 +43,9 @@
     "batch_reference_size": 2,
     "batch_lr_scale_cap": 1,
     "batch_throughput_tolerance": 0.01,
-    "batch_probe_repeats": 5
+    "batch_probe_repeats": 5,
+    "growth_policy": "adaptive",
+    "max_growth_rounds": 8,
+    "adaptive_growth_minimum_pressure": 0.18
   }
 }
