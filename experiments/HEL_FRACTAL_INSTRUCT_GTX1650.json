@@ -35,7 +35,7 @@
     "min_growth_improvement": 0.003,
     "max_stratum_regression": 0.04,
     "log_every": 100,
-    "amp": true,
+    "amp": false,
     "seed": 20261228,
     "eval_seed": 43117,
     "auto_batch_max_size": 32,
