@@ -1,6 +1,6 @@
 # HEL Fractal Instruct — RFS2-native prototype
 
-**Branch:** feature/hel-fractal-instruct-full-data-fast-rfs2-2026-12-29
+**Branch:** feature/hel-fractal-instruct-adaptive-batch-rfs2-2026-12-29
 
 **Status:** implementation prototype; static source review only. The model has not yet been trained or run on the target Windows machine.
 
@@ -22,7 +22,9 @@ The model has no learned positional table or architecture-level maximum sequence
 
 ## 2. Why RFS2 is the persistence substrate
 
-The model uses the project's existing RFS2HelStore, not a new database layer.
+The model uses the project's existing RFS2HelStore as its only durable persistence substrate, not as a thin wrapper around another database.
+
+This is intentional: RFS2 gives HEL one typed, verifiable and versioned representation for the prepared corpus, model tensors, optimizer moments, RNG state, training cursor, validation reports and architectural growth history. The FamilyGraph records which immutable archive owns each logical tensor and how every revision descends from its parent. A checkpoint is therefore an auditable state transition, not a mutable file overwritten in place.
 
 | RFS2 part | HEL use |
 |---|---|
@@ -40,7 +42,9 @@ There are two independent RFS2 families:
 
 No SQLite, torch.save, pickle, mutable external checkpoint, JSON model-state sidecar, or separate optimizer checkpoint is used. The JSON config in experiments/ contains run hyperparameters only; it is not the source of truth for model weights or progress.
 
-On resume the loader resolves each logical tensor through the FamilyGraph and reads its owning immutable archive. Generation also loads the model from RFS2.
+On resume the loader resolves each logical tensor through the FamilyGraph and reads its owning immutable archive. The dataset archive is prepared once and reused; it is not embedded in model checkpoints. Generation also loads the model from RFS2.
+
+Base-training checkpoints contain current model tensors, AdamW first/second moments, RNG states and cursor so an interrupted run can resume without resetting optimizer history. This does mean immutable base checkpoints consume storage over time: parameters and optimizer moments change, so they cannot all be represented as references to one unchanged snapshot. The 4,000-step cadence is retained; a larger calibrated batch reduces the number of optimizer steps and therefore the number of checkpoint revisions needed for a fixed number of full-data passes. Accepted growth checkpoints can be sparse because unchanged backbone tensors are resolved from their RFS2 ancestors.
 
 **Important boundary:** the current neural executor loads the requested logical tensors into PyTorch CPU/GPU memory before computation. It does not yet execute GEMM directly against a compressed DOMAIN_REF/LOW_RANK/SPARSE RFS2 weight representation. That is a later RFS2 fractal-weight codec and native-operator milestone, not something this prototype should claim.
 
@@ -149,6 +153,10 @@ To use a longer training window, add --sequence-bytes 512 or another value to th
 ## 7. Known limitations / what is not claimed
 
 - This is a new small experimental language model, not a pretrained large language model. A 24 MB corpus does not guarantee high-quality general assistant behaviour; quality depends on record count, diversity, correctness and training.
+- Auto batch selection performs a no-optimizer-update forward/backward probe after loading the exact model and AdamW state. It tests batches 1, 2, 4, 6, 8 (configurable upper bound 8), accepts the largest that stays within 45% of currently free VRAM, and leaves the rest for allocator variation and later growth. This is a conservative throughput/stability compromise, not a claim that the largest possible batch is always best.
+- Target-window batches are assembled with vectorized CPU tensor indexing and pinned-memory transfers instead of a Python loop over each row. PyTorch uses all visible CPU logical cores by default (cpu_threads=0); the GPU performs model forward/backward and AdamW updates.
+- The base learning-rate schedule is keyed to consumed target windows, not the number of optimizer calls. Changing batch size therefore does not restart warmup or distort epoch/cosine progress. When the batch changes, the learning rate is adjusted by a capped quarter-power rule (maximum 1.25x), while AdamW moments and the exact next-window cursor are retained.
+- A saved full-data cursor counts consumed target windows, not batches. Resume may therefore change batch_size without repeating or skipping data. sequence_bytes cannot change mid-lineage because it defines the window partition.
 - The initial default run is a training schedule, not a promise of finishing in one hour. Actual wall time must be measured on the user's driver, GPU utilization, CPU, thermal and memory conditions.
 - The current model uses byte-level autoregressive language modelling. A later tokenizer/subword or hierarchical token layer may be justified by measured speed/quality, but is not assumed here.
 - Attention is causal over all previous fractal events. Query chunking bounds attention workspace, but arithmetic and KV-cache size still grow with context.
