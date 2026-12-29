@@ -935,6 +935,7 @@ def main() -> None:
     resume_validation_report: dict[str, Any] = {}
     resume_attention_changed = False
     resume_sequence_changed = False
+    resume_amp_changed = False
 
     if args.resume:
         from rfs2.hel_native_store import RFS2HelStore
@@ -985,6 +986,10 @@ def main() -> None:
             or int(target_local_window) != saved_local_window
             or int(target_query_tile) != saved_query_tile
         )
+        resume_amp_changed = (
+            "amp" in resume_training_config
+            and bool(resume_training_config.get("amp")) != bool(amp)
+        )
         model.set_attention_policy(
             target_mode, int(target_local_window), int(target_query_tile)
         )
@@ -1003,9 +1008,9 @@ def main() -> None:
                     )
                 resume_sequence_changed = True
 
-        if resume_attention_changed or resume_sequence_changed:
+        if resume_attention_changed or resume_sequence_changed or resume_amp_changed:
             # The prior full-split score was measured under a different attention
-            # graph and/or target-window geometry. Keep every old revision, but
+            # graph, target-window geometry, and/or numeric precision. Keep every old revision, but
             # establish a new full validation baseline before publishing a new best.
             resume_validation_report = {}
             best_revision = None
@@ -1013,7 +1018,8 @@ def main() -> None:
             print(
                 "[RESUME POLICY] "
                 f"attention_changed={str(resume_attention_changed).lower()} "
-                f"sequence_changed={str(resume_sequence_changed).lower()}; "
+                f"sequence_changed={str(resume_sequence_changed).lower()} "
+                f"amp_changed={str(resume_amp_changed).lower()}; "
                 "old RFS2 revisions remain immutable, a fresh full validation is required",
                 flush=True,
             )
