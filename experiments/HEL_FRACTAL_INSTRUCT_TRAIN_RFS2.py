@@ -689,7 +689,12 @@ def main() -> None:
         resume_training_config = dict(previous.get("training_config", {}))
         resume_validation_report = dict(previous.get("validation_report", {}))
         best_revision = previous.get("best_revision")
-        best_validation_loss = float(previous.get("best_validation_loss", float("inf")))
+        saved_best_validation_loss = previous.get("best_validation_loss")
+        best_validation_loss = (
+            float(saved_best_validation_loss)
+            if saved_best_validation_loss is not None
+            else float("inf")
+        )
         # Legacy scores were based on random crops/small samples and are not
         # comparable with the new complete assistant-byte validation metric.
         if "data_order_policy" not in resume_training_config:
