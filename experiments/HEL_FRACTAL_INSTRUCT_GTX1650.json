@@ -28,12 +28,16 @@
     "growth_learning_rate": 0.00015,
     "weight_decay": 0.01,
     "warmup_steps": 300,
-    "max_grad_norm": 1.0,
+    "max_grad_norm": 1,
     "min_growth_improvement": 0.003,
     "max_stratum_regression": 0.04,
     "log_every": 100,
     "amp": true,
     "seed": 20261228,
-    "eval_seed": 43117
+    "eval_seed": 43117,
+    "auto_batch_max_size": 8,
+    "batch_safety_free_fraction": 0.45,
+    "batch_reference_size": 2,
+    "batch_lr_scale_cap": 1.25
   }
 }
