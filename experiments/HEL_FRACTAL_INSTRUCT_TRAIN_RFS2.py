@@ -403,13 +403,16 @@ def calibrate_batch_size(
     amp: bool,
     max_batch_size: int = 8,
     safety_free_fraction: float = 0.45,
+    throughput_tolerance: float = 0.05,
+    timed_repeats: int = 3,
 ) -> int:
-    """Choose a conservative high-throughput batch by a no-update CUDA probe.
+    """Choose near-peak-throughput batch while reserving VRAM and preserving RNG.
 
-    Each candidate executes the same forward/backward path as training, but no
-    optimizer step is made. The largest fitting candidate is selected while
-    leaving most currently free VRAM unused for allocator variance and later
-    fractal growth. RNG state and model weights are restored exactly.
+    Each candidate is warmed up and measured through the actual input preparation,
+    CUDA transfer, forward and backward path. No optimizer step is made, so model
+    weights and AdamW moments remain unchanged. The smallest candidate within
+    throughput_tolerance of the fastest safe candidate is selected: this keeps
+    more optimizer updates than blindly taking the largest batch.
     """
     if device.type != "cuda":
         ram = available_ram_bytes()
@@ -420,15 +423,42 @@ def calibrate_batch_size(
         raise ValueError("batch_safety_free_fraction must be between 0.20 and 0.80")
     if max_batch_size < 1:
         raise ValueError("auto_batch_max_size must be positive")
+    if not 0.0 <= float(throughput_tolerance) < 0.25:
+        raise ValueError("batch_throughput_tolerance must be in [0, 0.25)")
+    if timed_repeats < 1:
+        raise ValueError("batch_probe_repeats must be positive")
 
-    candidates = [size for size in (1, 2, 4, 6, 8, 10, 12, 16)
-                  if size <= max_batch_size and size <= len(train_windows)]
+    candidates = [
+        size for size in (1, 2, 4, 6, 8, 10, 12, 16)
+        if size <= max_batch_size and size <= len(train_windows)
+    ]
     if not candidates or candidates[0] != 1:
         candidates.insert(0, 1)
+
     cpu_rng = torch.get_rng_state()
     cuda_rng = torch.cuda.get_rng_state(device)
     was_training = model.training
+    measurements: list[tuple[int, float]] = []
     selected = 1
+
+    def forward_backward(batch: int) -> None:
+        inputs, targets = make_batch(
+            dataset,
+            train_windows[:batch],
+            sequence_bytes,
+            torch.Generator(device="cpu"),
+            device,
+        )
+        with _autocast(device, amp):
+            logits = model(inputs)
+            loss = F.cross_entropy(
+                logits.float().reshape(-1, logits.shape[-1]),
+                targets.reshape(-1),
+                ignore_index=-100,
+            )
+        scaler.scale(loss).backward()
+        del inputs, targets, logits, loss
+
     try:
         model.train()
         for candidate in candidates:
@@ -440,21 +470,21 @@ def calibrate_batch_size(
             free_now, _total_now = torch.cuda.mem_get_info(device)
             allowed_now = int(free_now * float(safety_free_fraction))
             torch.cuda.reset_peak_memory_stats(device)
-            inputs = targets = logits = loss = None
+            fits = False
+            throughput = 0.0
             try:
-                inputs, targets = make_batch(
-                    dataset, train_windows[:candidate], sequence_bytes,
-                    torch.Generator(device="cpu"), device,
-                )
-                with _autocast(device, amp):
-                    logits = model(inputs)
-                    loss = F.cross_entropy(
-                        logits.float().reshape(-1, logits.shape[-1]),
-                        targets.reshape(-1),
-                        ignore_index=-100,
-                    )
-                scaler.scale(loss).backward()
+                # One untimed warmup captures lazy kernel/library allocations.
+                forward_backward(candidate)
+                optimizer.zero_grad(set_to_none=True)
                 torch.cuda.synchronize(device)
+
+                started = time.perf_counter()
+                for _ in range(timed_repeats):
+                    optimizer.zero_grad(set_to_none=True)
+                    forward_backward(candidate)
+                torch.cuda.synchronize(device)
+                elapsed = max(1e-6, time.perf_counter() - started)
+
                 peak_allocated = torch.cuda.max_memory_allocated(device)
                 peak_reserved = torch.cuda.max_memory_reserved(device)
                 extra = max(
@@ -463,8 +493,12 @@ def calibrate_batch_size(
                     peak_reserved - baseline_reserved,
                 )
                 fits = extra <= allowed_now
+                throughput = (
+                    candidate * sequence_bytes * timed_repeats / elapsed
+                )
                 print(
                     f"[BATCH PROBE] batch={candidate} "
+                    f"throughput={throughput:,.0f} input_B/s "
                     f"extra_peak={extra / 1024**2:.0f}MiB "
                     f"budget={allowed_now / 1024**2:.0f}MiB "
                     f"fits={str(fits).lower()}",
@@ -479,14 +513,20 @@ def calibrate_batch_size(
                     flush=True,
                 )
             finally:
-                del inputs, targets, logits, loss
                 optimizer.zero_grad(set_to_none=True)
                 torch.cuda.empty_cache()
                 torch.set_rng_state(cpu_rng)
                 torch.cuda.set_rng_state(cuda_rng, device)
             if not fits:
                 break
-            selected = candidate
+            measurements.append((candidate, throughput))
+
+        if measurements:
+            best_throughput = max(value for _batch, value in measurements)
+            threshold = best_throughput * (1.0 - float(throughput_tolerance))
+            selected = min(
+                batch for batch, value in measurements if value >= threshold
+            )
     finally:
         optimizer.zero_grad(set_to_none=True)
         model.train(was_training)
@@ -498,11 +538,11 @@ def calibrate_batch_size(
     print(
         f"[BATCH SELECTED] batch={selected} "
         f"max_auto_batch={max_batch_size} "
+        f"throughput_tolerance={throughput_tolerance:.1%} "
         f"reserved_vram_headroom={100 - int(safety_free_fraction * 100)}%",
         flush=True,
     )
     return selected
-
 
 def remaining_batch_steps(
     window_count: int,
@@ -976,6 +1016,8 @@ def main() -> None:
             amp=amp,
             max_batch_size=int(train_cfg.get("auto_batch_max_size", 8)),
             safety_free_fraction=float(train_cfg.get("batch_safety_free_fraction", 0.45)),
+            throughput_tolerance=float(train_cfg.get("batch_throughput_tolerance", 0.05)),
+            timed_repeats=int(train_cfg.get("batch_probe_repeats", 3)),
         )
     else:
         print(f"[BATCH SELECTED] explicit batch={batch_size}", flush=True)
