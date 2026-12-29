@@ -49,6 +49,60 @@ def build_model(device: torch.device) -> HELFractalInstructModel:
 
 
 
+def check_selected_event_geometry() -> None:
+    """Check that new tokens-first KV indices preserve every FPM prefix and mask."""
+    for local_window, query_tile, length in ((8, 16, 43), (64, 128, 384)):
+        summary_count = max(0, ((length - 1) // query_tile) * query_tile - local_window)
+        geometry = _get_fractal_event_geometry(
+            length, summary_count, device=torch.device("cpu"),
+            local_window=local_window, query_tile=query_tile, prefix_mode=True,
+        )
+        assert geometry.selected_events is not None
+        assert geometry.event_to_kv is not None
+        assert geometry.selected_summary_nodes is not None
+        assert geometry.selected_summary_times is not None
+        assert geometry.selected_summary_levels is not None
+
+        assert torch.equal(
+            geometry.event_to_kv.index_select(0, geometry.token_positions),
+            torch.arange(length, dtype=torch.long),
+        )
+        assert geometry.selected_events.numel() == (
+            length + len(geometry.selected_summary_nodes)
+        )
+
+        summary_event_positions = []
+        for summary_index, (level, node_index) in enumerate(geometry.selected_summary_nodes):
+            event_position = geometry.event_positions_by_level[level][node_index]
+            summary_event_positions.append(event_position)
+            assert int(geometry.event_to_kv[event_position]) == length + summary_index
+            assert int(geometry.selected_summary_times[summary_index]) == int(geometry.times[event_position])
+            assert int(geometry.selected_summary_levels[summary_index]) == int(geometry.levels[event_position])
+        expected_selected = torch.cat(
+            (geometry.token_positions, torch.stack(summary_event_positions))
+        ) if summary_event_positions else geometry.token_positions
+        assert torch.equal(geometry.selected_events, expected_selected)
+
+        for tile in geometry.tiles:
+            cutoff = max(0, tile.query_start - local_window)
+            cover = _canonical_prefix_cover(cutoff)
+            prefix_event_positions = torch.stack([
+                geometry.event_positions_by_level[level][node_index]
+                for _start, level, node_index in cover
+            ]) if cover else torch.empty((0,), dtype=torch.long)
+            prefix_kv = geometry.event_to_kv.index_select(0, prefix_event_positions) if cover else torch.empty((0,), dtype=torch.long)
+            raw_kv = torch.arange(cutoff, tile.query_end, dtype=torch.long)
+            assert torch.equal(tile.key_indices, torch.cat((prefix_kv, raw_kv)))
+
+            raw_positions = torch.arange(cutoff, tile.query_end, dtype=torch.long)
+            query_positions = torch.arange(tile.query_start, tile.query_end, dtype=torch.long)
+            prefix_allowed = torch.ones(
+                (tile.query_end - tile.query_start, len(cover)), dtype=torch.bool,
+            )
+            raw_allowed = raw_positions.unsqueeze(0) <= query_positions.unsqueeze(1)
+            assert torch.equal(tile.allowed, torch.cat((prefix_allowed, raw_allowed), dim=1))
+
+
 def _legacy_tiled_finish_selected(
     block,
     events: torch.Tensor,
@@ -376,6 +430,7 @@ def main() -> None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     check_prefix_cover()
+    check_selected_event_geometry()
     check_selected_event_projection_parity(device)
     model = build_model(device)
     check_fused_finish_parity(model, device)
