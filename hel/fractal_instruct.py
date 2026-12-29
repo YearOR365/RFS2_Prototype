@@ -84,6 +84,8 @@ class FractalStreamStack:
 def _build_fractal_events(
     tokens: torch.Tensor,
     merge: FractalMerge,
+    *,
+    summary_length: int | None = None,
 ) -> tuple[
     torch.Tensor,
     torch.Tensor,
@@ -96,6 +98,9 @@ def _build_fractal_events(
     batch, length, width = tokens.shape
     if length < 1:
         raise ValueError("at least one token is required")
+    summary_count = length if summary_length is None else int(summary_length)
+    if summary_count < 0 or summary_count > length:
+        raise ValueError("summary_length must be within the token sequence")
     times = torch.arange(length, device=tokens.device, dtype=torch.long)
     levels = torch.zeros(length, device=tokens.device, dtype=torch.long)
     values_by_level = [tokens]
@@ -103,8 +108,10 @@ def _build_fractal_events(
     event_times = [times]
     event_levels = [levels]
 
-    current = tokens
-    current_times = times
+    current_times = torch.arange(
+        summary_count, device=tokens.device, dtype=torch.long
+    )
+    current = tokens[:, :summary_count, :]
     level = 0
     while current.shape[1] >= 2:
         pairs = current.shape[1] // 2
@@ -709,7 +716,19 @@ class FractalCausalBlock(nn.Module):
             values_by_level,
             token_positions,
             event_positions_by_level,
-        ) = _build_fractal_events(tokens, self.fractal)
+        ) = _build_fractal_events(
+            tokens,
+            self.fractal,
+            summary_length=(
+                max(
+                    0,
+                    ((int(tokens.shape[1]) - 1) // self.fractal_query_tile)
+                    * self.fractal_query_tile - self.fractal_local_window,
+                )
+                if self.attention_mode == "fractal-prefix"
+                else int(tokens.shape[1])
+            ),
+        )
         events = self._add_position(events, times, levels)
         event_count = events.shape[1]
         token_count = int(token_positions.numel())

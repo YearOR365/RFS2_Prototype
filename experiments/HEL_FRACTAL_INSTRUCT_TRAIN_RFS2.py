@@ -837,7 +837,7 @@ def main() -> None:
     parser.add_argument("--additional-base-steps", type=int, default=0, help="Extra base-model fine-tuning steps when resuming a completed run")
     parser.add_argument("--growth-rounds", type=int, help="Total target number of accepted/rejected growth proposals")
     parser.add_argument("--growth-steps", type=int)
-    parser.add_argument("--batch-size", type=int, default=0, help="0 probes safe batches and selects the smallest within 5% of peak throughput")
+    parser.add_argument("--batch-size", type=int, default=0, help="0 probes safe batches and selects the smallest within the configured throughput tolerance")
     parser.add_argument("--sequence-bytes", type=int)
     parser.add_argument("--attention-mode", choices=("dense", "fractal-prefix"), help="Optional attention policy; omitted on resume keeps the checkpoint policy")
     parser.add_argument("--fractal-local-window", type=int, help="Raw-byte suffix retained beside the recursive prefix memory")
@@ -1164,7 +1164,10 @@ def main() -> None:
     print(
         f"HEL Fractal Instruct | device={device.type} | GPU={gpu_name} | "
         f"CPU threads={torch.get_num_threads()} | batch={batch_size} | "
-        f"sequence_bytes={sequence_bytes} | AMP={amp_enabled}",
+        f"sequence_bytes={sequence_bytes} | AMP={amp_enabled} | "
+        f"attention={model.attention_mode} | "
+        f"fractal_local_window={model.fractal_local_window} | "
+        f"fractal_query_tile={model.fractal_query_tile}",
         flush=True,
     )
     print(
@@ -1185,6 +1188,9 @@ def main() -> None:
                 "dataset_sha256": dataset.metadata.get("source_sha256"),
                 "active_blocks": len(model.blocks),
                 "parameters": model.parameter_count(),
+                "attention_mode": model.attention_mode,
+                "fractal_local_window": model.fractal_local_window,
+                "fractal_query_tile": model.fractal_query_tile,
                 "model_raw_fp32_bytes": model.parameter_count() * 4,
                 "restored_optimizer_tensors": restored_optimizer_tensors,
             },
