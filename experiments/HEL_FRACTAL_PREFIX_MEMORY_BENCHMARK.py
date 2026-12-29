@@ -17,11 +17,12 @@ from experiments.HEL_FRACTAL_INSTRUCT_TRAIN_RFS2 import (
 from hel.fractal_instruct_storage import (
     DEFAULT_DATA_STORE,
     DEFAULT_MODEL_STORE,
+    DATA_FAMILY_ID,
     load_instruction_dataset,
     load_model_from_rfs2,
     resolve_model_revision,
 )
-from rfs2.hel_native_store import DATA_FAMILY_ID, RFS2HelStore
+from rfs2.hel_native_store import RFS2HelStore
 
 
 def choose_device(name: str) -> torch.device:

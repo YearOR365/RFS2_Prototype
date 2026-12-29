@@ -21,7 +21,7 @@
     "base_epochs": 2,
     "growth_steps": 1200,
     "growth_rounds": 2,
-    "checkpoint_interval": 4000,
+    "checkpoint_interval": 1000,
     "eval_examples": 0,
     "checkpoint_eval_windows": 1024,
     "min_quality_steps": 4000,
