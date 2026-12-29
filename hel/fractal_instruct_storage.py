@@ -62,7 +62,11 @@ def load_instruction_dataset(
         raw_splits = reader.read_tensor("dataset.split")
 
     # Keep the corpus compact in RAM; batches cast only selected windows to int64.
-    tokens = torch.frombuffer(bytearray(raw_tokens), dtype=torch.uint16)
+    # RFS2 stores the byte-token IDs compactly as U16. All HEL IDs are
+    # currently in [0, 258], so a signed 16-bit in-memory view is lossless and
+    # has the same 2-byte footprint. PyTorch eager CPU kernels support int16
+    # indexing much more consistently than uint16 (which remains limited).
+    tokens = torch.frombuffer(bytearray(raw_tokens), dtype=torch.int16)
     offsets = torch.frombuffer(bytearray(raw_offsets), dtype=torch.uint64).long()
     answer_ranges = torch.frombuffer(bytearray(raw_ranges), dtype=torch.uint64).long().reshape(-1, 2)
     split_ids = torch.frombuffer(bytearray(raw_splits), dtype=torch.uint8)
