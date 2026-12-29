@@ -94,21 +94,14 @@ def choose_batch_size(
 ) -> int:
     if requested > 0:
         return requested
+    # Provisional value only. CUDA auto-selection is calibrated with the
+    # restored model and optimizer below, using a real no-update forward/backward.
     if device.type == "cuda":
-        free_bytes, _total_bytes = torch.cuda.mem_get_info(device)
-        budget = max(1, int(free_bytes * 0.40))
-        events = 2 * sequence_bytes
-        # The attention query dimension is chunked to 128; memory estimate
-        # therefore scales linearly with context for the attention workspace.
-        attention_workspace = (
-            128 * events * heads * 4 * max(1, estimated_layers) * 3
-        )
-        per_example = max(384 * 1024 * 1024, int(attention_workspace))
-        return max(1, min(2, budget // per_example))
+        return 2
     ram = available_ram_bytes()
     if ram <= 0:
         return 1
-    return max(1, min(2, int(ram // (3 * 1024**3))))
+    return max(1, min(4, int(ram // (2 * 1024**3))))
 
 
 def make_adamw(
@@ -209,6 +202,72 @@ def make_batch(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     if not record_ids:
         raise ValueError("Cannot build a batch from an empty record/window set")
+
+    # The base corpus is already partitioned into exact, non-overlapping target
+    # windows. Gather all rows in a few tensor operations instead of a Python
+    # loop per sample; this uses the configured CPU thread pool and feeds a
+    # pinned-memory transfer to CUDA. The integer-record path below remains for
+    # hard-example mining, where random crops are intentional.
+    if all(isinstance(item, tuple) for item in record_ids):
+        refs = torch.tensor(record_ids, dtype=torch.long)
+        record_index = refs[:, 0]
+        target_start = refs[:, 1]
+        target_end = refs[:, 2]
+        bases = dataset.offsets.index_select(0, record_index)
+        ends = dataset.offsets.index_select(0, record_index + 1)
+        record_lengths = ends - bases
+        answer_ranges = dataset.answer_ranges.index_select(0, record_index)
+        if bool(torch.any(target_start < answer_ranges[:, 0])) or bool(
+            torch.any(target_end > answer_ranges[:, 1])
+        ):
+            raise ValueError("A target window falls outside its assistant answer range")
+        if bool(torch.any(target_end <= target_start)) or bool(torch.any(target_start < 1)):
+            raise ValueError("A target window has an invalid or empty target range")
+
+        context_bytes = max(1, sequence_bytes // 2)
+        starts = (target_start - context_bytes).clamp_min(0)
+        usable = torch.minimum(
+            torch.full_like(starts, sequence_bytes),
+            record_lengths - starts - 1,
+        )
+        if bool(torch.any(usable <= 0)) or bool(
+            torch.any(target_end > starts + usable + 1)
+        ):
+            raise ValueError("A target window does not fit its model context")
+
+        columns = torch.arange(sequence_bytes, dtype=torch.long).unsqueeze(0)
+        valid = columns < usable.unsqueeze(1)
+        input_absolute = bases.unsqueeze(1) + starts.unsqueeze(1) + columns
+        token_count = int(dataset.tokens.numel())
+        safe_input = input_absolute.clamp(min=0, max=max(0, token_count - 1))
+        input_values = dataset.tokens.index_select(
+            0, safe_input.reshape(-1)
+        ).reshape(len(record_ids), sequence_bytes).long()
+        inputs = input_values.masked_fill(~valid, PAD_ID)
+
+        target_absolute = input_absolute + 1
+        safe_target = target_absolute.clamp(min=0, max=max(0, token_count - 1))
+        target_values = dataset.tokens.index_select(
+            0, safe_target.reshape(-1)
+        ).reshape(len(record_ids), sequence_bytes).long()
+        target_positions = starts.unsqueeze(1) + columns + 1
+        target_mask = (
+            valid
+            & (target_positions >= target_start.unsqueeze(1))
+            & (target_positions < target_end.unsqueeze(1))
+        )
+        targets = target_values.masked_fill(~target_mask, -100)
+        if bool(torch.any((targets != -100).sum(dim=1) == 0)):
+            raise RuntimeError("Vectorized sampler produced a row without assistant targets")
+
+        if device.type == "cuda":
+            inputs = inputs.pin_memory()
+            targets = targets.pin_memory()
+        return (
+            inputs.to(device=device, non_blocking=device.type == "cuda"),
+            targets.to(device=device, non_blocking=device.type == "cuda"),
+        )
+
     batch = len(record_ids)
     inputs = torch.full((batch, sequence_bytes), PAD_ID, dtype=torch.long)
     targets = torch.full((batch, sequence_bytes), -100, dtype=torch.long)
@@ -332,6 +391,142 @@ def _autocast(device: torch.device, enabled: bool):
     return nullcontext()
 
 
+def calibrate_batch_size(
+    model: HELFractalInstructModel,
+    optimizer: torch.optim.Optimizer,
+    scaler: torch.cuda.amp.GradScaler,
+    dataset: Any,
+    train_windows: list[tuple[int, int, int]],
+    *,
+    sequence_bytes: int,
+    device: torch.device,
+    amp: bool,
+    max_batch_size: int = 8,
+    safety_free_fraction: float = 0.45,
+) -> int:
+    """Choose a conservative high-throughput batch by a no-update CUDA probe.
+
+    Each candidate executes the same forward/backward path as training, but no
+    optimizer step is made. The largest fitting candidate is selected while
+    leaving most currently free VRAM unused for allocator variance and later
+    fractal growth. RNG state and model weights are restored exactly.
+    """
+    if device.type != "cuda":
+        return max(1, min(int(max_batch_size), choose_batch_size(
+            0, device, sequence_bytes, heads=model.heads,
+            estimated_layers=len(model.blocks),
+        )))
+    if not 0.20 <= float(safety_free_fraction) <= 0.80:
+        raise ValueError("batch_safety_free_fraction must be between 0.20 and 0.80")
+    if max_batch_size < 1:
+        raise ValueError("auto_batch_max_size must be positive")
+
+    candidates = [size for size in (1, 2, 4, 6, 8, 10, 12, 16)
+                  if size <= max_batch_size and size <= len(train_windows)]
+    if not candidates or candidates[0] != 1:
+        candidates.insert(0, 1)
+    cpu_rng = torch.get_rng_state()
+    cuda_rng = torch.cuda.get_rng_state(device)
+    was_training = model.training
+    selected = 1
+    free_before, _total = torch.cuda.mem_get_info(device)
+    safe_extra_bytes = int(free_before * float(safety_free_fraction))
+
+    try:
+        model.train()
+        for candidate in candidates:
+            optimizer.zero_grad(set_to_none=True)
+            torch.cuda.empty_cache()
+            torch.cuda.synchronize(device)
+            baseline_allocated = torch.cuda.memory_allocated(device)
+            baseline_reserved = torch.cuda.memory_reserved(device)
+            free_now, _total_now = torch.cuda.mem_get_info(device)
+            allowed_now = int(free_now * float(safety_free_fraction))
+            torch.cuda.reset_peak_memory_stats(device)
+            inputs = targets = logits = loss = None
+            try:
+                inputs, targets = make_batch(
+                    dataset, train_windows[:candidate], sequence_bytes,
+                    torch.Generator(device="cpu"), device,
+                )
+                with _autocast(device, amp):
+                    logits = model(inputs)
+                    loss = F.cross_entropy(
+                        logits.float().reshape(-1, logits.shape[-1]),
+                        targets.reshape(-1),
+                        ignore_index=-100,
+                    )
+                scaler.scale(loss).backward()
+                torch.cuda.synchronize(device)
+                peak_allocated = torch.cuda.max_memory_allocated(device)
+                peak_reserved = torch.cuda.max_memory_reserved(device)
+                extra = max(
+                    0,
+                    peak_allocated - baseline_allocated,
+                    peak_reserved - baseline_reserved,
+                )
+                fits = extra <= allowed_now
+                print(
+                    f"[BATCH PROBE] batch={candidate} "
+                    f"extra_peak={extra / 1024**2:.0f}MiB "
+                    f"budget={allowed_now / 1024**2:.0f}MiB "
+                    f"fits={str(fits).lower()}",
+                    flush=True,
+                )
+            except RuntimeError as exc:
+                if "out of memory" not in str(exc).lower():
+                    raise
+                fits = False
+                print(
+                    f"[BATCH PROBE] batch={candidate} CUDA OOM; trying a smaller batch",
+                    flush=True,
+                )
+            finally:
+                del inputs, targets, logits, loss
+                optimizer.zero_grad(set_to_none=True)
+                torch.cuda.empty_cache()
+                torch.set_rng_state(cpu_rng)
+                torch.cuda.set_rng_state(cuda_rng, device)
+            if not fits:
+                break
+            selected = candidate
+    finally:
+        optimizer.zero_grad(set_to_none=True)
+        model.train(was_training)
+        torch.set_rng_state(cpu_rng)
+        torch.cuda.set_rng_state(cuda_rng, device)
+        torch.cuda.empty_cache()
+
+    print(
+        f"[BATCH SELECTED] batch={selected} "
+        f"max_auto_batch={max_batch_size} "
+        f"reserved_vram_headroom={100 - int(safety_free_fraction * 100)}%",
+        flush=True,
+    )
+    return selected
+
+
+def remaining_batch_steps(
+    window_count: int,
+    batch_size: int,
+    epoch: int,
+    cursor: int,
+    target_epochs: int,
+) -> int:
+    """Optimizer updates needed to finish target_epochs from a window cursor."""
+    if window_count <= 0 or batch_size <= 0 or target_epochs < 0:
+        raise ValueError("Invalid full-data schedule dimensions")
+    if epoch >= target_epochs:
+        return 0
+    if epoch < 0 or cursor < 0 or cursor >= window_count:
+        raise ValueError("Saved data epoch/cursor is outside the training split")
+    current_epoch_steps = math.ceil((window_count - cursor) / batch_size)
+    later_epoch_steps = max(0, target_epochs - epoch - 1) * math.ceil(
+        window_count / batch_size
+    )
+    return current_epoch_steps + later_epoch_steps
+
+
 @torch.no_grad()
 def evaluate(
     model: HELFractalInstructModel,
@@ -453,6 +648,8 @@ def train_steps(
     start_local_step: int = 0,
     data_progress: dict[str, int] | None = None,
     data_order_seed: int = 20261228,
+    schedule_total_windows: int | None = None,
+    warmup_total_windows: int | None = None,
 ) -> int:
     start_local_step = max(0, int(start_local_step))
     if steps <= start_local_step:
@@ -508,8 +705,21 @@ def train_steps(
             dataset, record_ids, sequence_bytes, sampler, device
         )
 
-        warmup = min(1.0, local_step / max(1, warmup_steps))
-        cosine = 0.5 * (1.0 + math.cos(math.pi * (local_step - 1) / max(1, steps)))
+        if data_progress is not None and schedule_total_windows is not None:
+            completed_windows = epoch * len(record_pool) + cursor
+            progress_fraction = min(
+                1.0, completed_windows / max(1, schedule_total_windows)
+            )
+            warmup = min(
+                1.0,
+                completed_windows / max(1, warmup_total_windows or warmup_steps),
+            )
+            cosine = 0.5 * (1.0 + math.cos(math.pi * progress_fraction))
+        else:
+            warmup = min(1.0, local_step / max(1, warmup_steps))
+            cosine = 0.5 * (
+                1.0 + math.cos(math.pi * (local_step - 1) / max(1, steps))
+            )
         current_lr = learning_rate * warmup * max(0.05, cosine)
         for group in optimizer.param_groups:
             group["lr"] = current_lr
@@ -705,12 +915,11 @@ def main() -> None:
         resume_progress = dict(previous.get("training_progress", {}))
         if "data_epoch" in resume_progress and "data_cursor" in resume_progress:
             saved_sequence_bytes = int(resume_training_config.get("sequence_bytes", sequence_bytes))
-            saved_batch_size = int(resume_training_config.get("batch_size", batch_size))
-            if saved_sequence_bytes != sequence_bytes or saved_batch_size != batch_size:
+            if saved_sequence_bytes != sequence_bytes:
                 raise ValueError(
-                    "Cannot resume the full-dataset cursor with a different sequence_bytes "
-                    "or batch_size. Keep the saved training geometry, or start a new model "
-                    "RFS2 family to intentionally change it."
+                    "Cannot resume the full-dataset cursor with different sequence_bytes. "
+                    "Keep the saved window geometry; batch_size may change safely because "
+                    "the RFS2 cursor counts consumed target windows, not optimizer batches."
                 )
         optimizer = make_adamw(
             model.parameters(),
@@ -754,7 +963,27 @@ def main() -> None:
         saved_scaler_state = resume_training_config.get("grad_scaler_state")
         if isinstance(saved_scaler_state, dict) and saved_scaler_state:
             scaler.load_state_dict(saved_scaler_state)
-    base_epochs = int(train_cfg.get("base_epochs", 0))
+    auto_batch_requested = args.batch_size == 0 and int(train_cfg.get("batch_size", 0)) == 0
+    if auto_batch_requested:
+        batch_size = calibrate_batch_size(
+            model,
+            optimizer,
+            scaler,
+            dataset,
+            train_windows,
+            sequence_bytes=sequence_bytes,
+            device=device,
+            amp=amp,
+            max_batch_size=int(train_cfg.get("auto_batch_max_size", 8)),
+            safety_free_fraction=float(train_cfg.get("batch_safety_free_fraction", 0.45)),
+        )
+    else:
+        print(f"[BATCH SELECTED] explicit batch={batch_size}", flush=True)
+
+    base_epochs = int(
+        resume_training_config.get("base_epochs", train_cfg.get("base_epochs", 0))
+        if args.resume else train_cfg.get("base_epochs", 0)
+    )
     if base_epochs < 0:
         raise ValueError("base_epochs cannot be negative")
     steps_per_epoch = math.ceil(len(train_windows) / batch_size)
@@ -785,18 +1014,42 @@ def main() -> None:
         if args.resume else train_cfg.get("learning_rate", 0.0003)
     )
     if args.resume and "data_order_policy" not in resume_training_config:
-        # The previous sampler used replacement and its cosine schedule may
-        # have been halfway complete. Continue legacy weights conservatively
-        # while beginning full-data coverage instead of jumping back to peak LR.
+        # Legacy checkpoints sampled with replacement; continue conservatively
+        # while switching to exact full-data coverage.
         base_lr *= 0.5
-    growth_lr = float(train_cfg.get("growth_learning_rate", base_lr * 0.5))
+    reference_batch_size = max(
+        1,
+        int(
+            resume_training_config.get(
+                "batch_size",
+                train_cfg.get("batch_reference_size", 2),
+            )
+            if args.resume else train_cfg.get("batch_reference_size", 2)
+        ),
+    )
+    batch_lr_scale_cap = float(train_cfg.get("batch_lr_scale_cap", 1.25))
+    if batch_lr_scale_cap < 1.0:
+        raise ValueError("batch_lr_scale_cap must be at least 1.0")
+    batch_lr_scale = min(
+        batch_lr_scale_cap,
+        max(0.80, (batch_size / reference_batch_size) ** 0.25),
+    )
+    base_lr *= batch_lr_scale
+    growth_lr = float(train_cfg.get("growth_learning_rate", base_lr * 0.5)) * batch_lr_scale
     warmup_steps = int(train_cfg.get("warmup_steps", 250))
+    warmup_total_windows = warmup_steps * reference_batch_size
     max_grad_norm = float(train_cfg.get("max_grad_norm", 1.0))
     min_growth_improvement = float(train_cfg.get("min_growth_improvement", 0.003))
     max_stratum_regression = float(train_cfg.get("max_stratum_regression", 0.04))
     eval_seed = int(train_cfg.get("eval_seed", 43117))
     amp_enabled = amp
 
+    if args.resume and reference_batch_size != batch_size:
+        print(
+            f"[BATCH RESUME] previous={reference_batch_size} new={batch_size}; "
+            "RFS2 target-window cursor and AdamW moments are retained",
+            flush=True,
+        )
     print(
         f"HEL Fractal Instruct | device={device.type} | GPU={gpu_name} | "
         f"CPU threads={torch.get_num_threads()} | batch={batch_size} | "
@@ -881,6 +1134,9 @@ def main() -> None:
                 "device": device.type,
                 "cpu_threads": torch.get_num_threads(),
                 "batch_size": batch_size,
+                "batch_reference_size": batch_size,
+                "batch_lr_scale": batch_lr_scale,
+                "batch_selection": "runtime-forward-backward-vram-probe" if auto_batch_requested else "explicit",
                 "sequence_bytes": sequence_bytes,
                 "amp": amp_enabled,
                 "optimizer": "AdamW",
@@ -974,7 +1230,25 @@ def main() -> None:
             if args.steps is not None:
                 base_target_steps = int(args.steps)
             elif has_data_cursor:
-                base_target_steps = saved_target
+                target_epochs = int(
+                    resume_training_config.get("base_epochs", base_epochs)
+                )
+                remaining_updates = remaining_batch_steps(
+                    len(train_windows),
+                    batch_size,
+                    int(base_data_progress["epoch"]),
+                    int(base_data_progress["cursor"]),
+                    target_epochs,
+                )
+                base_target_steps = base_start_step + remaining_updates
+                if reference_batch_size != batch_size:
+                    print(
+                        f"[BATCH SCHEDULE] recomputed remaining updates={remaining_updates} "
+                        f"from epoch={base_data_progress['epoch']} "
+                        f"cursor={base_data_progress['cursor']}/{len(train_windows)} "
+                        f"target_epochs={target_epochs}",
+                        flush=True,
+                    )
             else:
                 # Legacy checkpoints used sampling with replacement and did not
                 # persist a record cursor. Start two configured full passes from
@@ -1066,6 +1340,12 @@ def main() -> None:
             start_local_step=base_start_step,
             data_progress=base_data_progress,
             data_order_seed=data_order_seed,
+            schedule_total_windows=(
+                base_epochs * len(train_windows)
+                if base_epochs > 0 and base_mode != "additional"
+                else None
+            ),
+            warmup_total_windows=warmup_total_windows,
         )
 
     if (
