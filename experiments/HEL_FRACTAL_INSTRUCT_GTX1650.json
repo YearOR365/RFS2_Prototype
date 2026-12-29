@@ -38,6 +38,6 @@
     "auto_batch_max_size": 8,
     "batch_safety_free_fraction": 0.45,
     "batch_reference_size": 2,
-    "batch_lr_scale_cap": 1.25
+    "batch_lr_scale_cap": 1
   }
 }
