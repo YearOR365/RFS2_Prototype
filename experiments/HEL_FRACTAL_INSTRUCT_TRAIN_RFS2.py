@@ -1700,7 +1700,7 @@ def main() -> None:
                 heads=int(model.heads),
                 base_width_increment=int(model_cfg.get("growth_width_increment", 48)),
                 base_rank_increment=int(model_cfg.get("growth_rank_increment", 16)),
-                minimum_pressure=float(train_cfg.get("adaptive_growth_minimum_pressure", 0.18)),
+                minimum_pressure=float(train_cfg.get("adaptive_growth_minimum_pressure", 0.08)),
             )
             capacity_plan["growth_history_start"] = len(growth_history)
             capacity_plan["dataset_revision"] = data_revision
