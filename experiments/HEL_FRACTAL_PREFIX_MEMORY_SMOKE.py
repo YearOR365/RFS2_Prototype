@@ -123,7 +123,7 @@ def check_fused_finish_parity(
                 tiled_grad,
                 rtol=3e-4,
                 atol=3e-5,
-                msg=lambda message, name=name: f"{name}: {message}",
+                msg=f"gradient mismatch for {name}",
             )
 
 def check_forward_backward(model: HELFractalInstructModel, device: torch.device) -> None:
