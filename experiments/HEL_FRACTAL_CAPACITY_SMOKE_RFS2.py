@@ -74,8 +74,8 @@ def main() -> None:
         with RFS2Reader(store.archive_path(revision)) as reader:
             source_indices = reader.read_tensor("dataset.record_source_index")
             source_lines = reader.read_tensor("dataset.record_source_line")
-        check(len(source_indices) == 35, "source-index tensor length mismatch")
-        check(len(source_lines) == 35, "source-line tensor length mismatch")
+        check(len(source_indices) == 35 * 2, "source-index tensor byte length mismatch")
+        check(len(source_lines) == 35 * 8, "source-line tensor byte length mismatch")
 
         profile = build_dataset_capacity_profile(metadata)
         check(profile["profile_confidence"] == "measured", "new profile not recognized")
