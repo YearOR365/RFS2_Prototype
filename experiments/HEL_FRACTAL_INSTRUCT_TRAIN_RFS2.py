@@ -1223,6 +1223,41 @@ def main() -> None:
             flush=True,
         )
 
+    # Before changing the effective batch on resume, establish a full held-out
+    # quality baseline for the exact restored weights. This revision inherits
+    # all model/optimizer tensors from its parent (empty changed-name set) and
+    # stores only new RFS2 metadata/RNG tensors. The previous checkpoint remains
+    # immutable and --revision best can always select the strongest full report.
+    if args.resume and not bool(resume_validation_report.get("full_split", False)):
+        print(
+            "[RESUME BASELINE] evaluating the restored checkpoint on the complete held-out split",
+            flush=True,
+        )
+        resume_baseline_report, _ = evaluate(
+            model,
+            dataset,
+            validation_windows,
+            batch_size=batch_size,
+            sequence_bytes=sequence_bytes,
+            device=device,
+            sample_limit=0,
+            seed=eval_seed,
+            amp=amp_enabled,
+        )
+        print(
+            f"[RESUME BASELINE VALIDATION] mean={resume_baseline_report['mean_loss']:.5f} "
+            f"strata={json.dumps(resume_baseline_report['strata'], ensure_ascii=False)}",
+            flush=True,
+        )
+        save_revision(
+            resume_baseline_report,
+            resume_status or "base-training",
+            optimizer,
+            global_step,
+            resume_progress,
+            changed_parameter_names=set(),
+        )
+
     base_target_steps = steps
     base_start_step = 0
     base_completed = False
