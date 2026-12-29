@@ -194,6 +194,12 @@ class StepProfiler:
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
 
+    def reset_measurements(self) -> None:
+        """Exclude warm-up activity from the reported measurements."""
+        self.host_ms.clear()
+        self.gpu_events.clear()
+        self.total_examples = 0
+
     def report(self, *, measured_steps: int, elapsed_seconds: float) -> dict[str, Any]:
         steps = max(1, int(measured_steps))
         gpu_ms: dict[str, float] = {}
@@ -441,6 +447,7 @@ def main() -> None:
     for _ in range(args.warmup_steps):
         profile.step()
     profile.synchronize()
+    profile.reset_measurements()
 
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
@@ -451,7 +458,6 @@ def main() -> None:
         baseline_allocated = baseline_reserved = 0
         gpu_name = None
 
-    measured_examples = batch_size * args.steps
     started = time.perf_counter()
     for _ in range(args.steps):
         profile.step()
