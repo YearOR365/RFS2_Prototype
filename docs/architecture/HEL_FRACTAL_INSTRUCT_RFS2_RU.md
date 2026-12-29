@@ -1,10 +1,10 @@
 # HEL Fractal Instruct — RFS2-native prototype
 
-**Branch:** feature/hel-fractal-prefix-memory-evolution-rfs2-2026-12-29
+**Branch:** feature/hel-fractal-tile-fusion-fp32-rfs2-2026-12-29
 
-**Status:** implementation prototype; static source review only. The model has not yet been trained or run on the target Windows machine.
+**Status:** FPM predecessor code has passed CPU/CUDA smoke and read-only GTX 1650 benchmarks on the target PC. The tile-fusion and geometry-cache changes in this branch are a new optimization candidate; their CPU workflow is queued and target-GPU validation is still required. Generation execution succeeded on the predecessor, but its emitted text was incoherent, so model quality is not yet accepted.
 
-**Continuation:** the experimental Fractal Prefix Memory policy, warm-start contract, smoke tests and read-only A/B benchmark are documented in [HEL_FRACTAL_PREFIX_MEMORY_EVOLUTION_RFS2_RU.md](HEL_FRACTAL_PREFIX_MEMORY_EVOLUTION_RFS2_RU.md). Dense remains the default/reference policy; FPM is opt-in and awaits target-GPU validation.
+**Continuation:** FPM warm-start, causal-memory policy and earlier target-PC evidence are documented in [HEL_FRACTAL_PREFIX_MEMORY_EVOLUTION_RFS2_RU.md](HEL_FRACTAL_PREFIX_MEMORY_EVOLUTION_RFS2_RU.md). The latest runtime optimization and its acceptance gates are documented in [HEL_FRACTAL_RUNTIME_OPTIMIZATION_RFS2_RU.md](HEL_FRACTAL_RUNTIME_OPTIMIZATION_RFS2_RU.md). Dense remains the model-construction reference; FPM is enabled explicitly for this training lineage.
 
 ## 1. What this model is
 
@@ -46,7 +46,7 @@ No SQLite, torch.save, pickle, mutable external checkpoint, JSON model-state sid
 
 On resume the loader resolves each logical tensor through the FamilyGraph and reads its owning immutable archive. The dataset archive is prepared once and reused; it is not embedded in model checkpoints. Generation also loads the model from RFS2.
 
-Base-training checkpoints contain current model tensors, AdamW first/second moments, RNG states and cursor so an interrupted run can resume without resetting optimizer history. This does mean immutable base checkpoints consume storage over time: parameters and optimizer moments change, so they cannot all be represented as references to one unchanged snapshot. The 4,000-step cadence is retained; a larger calibrated batch reduces the number of optimizer steps and therefore the number of checkpoint revisions needed for a fixed number of full-data passes. Accepted growth checkpoints can be sparse because unchanged backbone tensors are resolved from their RFS2 ancestors.
+Base-training checkpoints contain current model tensors, AdamW first/second moments, RNG states and cursor so an interrupted run can resume without resetting optimizer history. This does mean immutable base checkpoints consume storage over time: parameters and optimizer moments change, so they cannot all be represented as references to one unchanged snapshot. The current GTX 1650 profile saves every 1,000 global steps; a larger calibrated batch reduces the number of optimizer steps and therefore the number of checkpoint revisions needed for a fixed number of full-data passes. Accepted growth checkpoints can be sparse because unchanged backbone tensors are resolved from their RFS2 ancestors.
 
 **Important boundary:** the current neural executor loads the requested logical tensors into PyTorch CPU/GPU memory before computation. It does not yet execute GEMM directly against a compressed DOMAIN_REF/LOW_RANK/SPARSE RFS2 weight representation. That is a later RFS2 fractal-weight codec and native-operator milestone, not something this prototype should claim.
 
@@ -65,7 +65,7 @@ The preparer reads the source once and recognizes common JSONL layouts:
 
 It creates a reversible UTF-8 byte token stream with IDs 0–255 plus BOS/EOS/PAD. Exact duplicate prompt-answer records are removed before the deterministic train/validation split. A record's prompt and answer stay adjacent in the token stream; loss is applied only to answer bytes and EOS, not to the prompt.
 
-The split is grouped by prompt identity: the same prompt cannot leak between training and validation even when it has multiple answers. The trainer partitions each assistant answer range (including EOS) into non-overlapping target windows. With the default 384-byte context, each window carries up to 192 preceding bytes as context and scores the next 192 target bytes. A deterministic shuffled permutation visits every target window exactly once per epoch, so every assistant target byte in the training split contributes to the loss once per epoch; the final window may be shorter. Prompt bytes are context, not loss targets, preserving the original instruction-tuning objective. The default profile makes two complete passes. Validation is partitioned in the same way but remains read-only and never enters gradient updates. Intermediate 4,000-step checkpoints score a deterministic 1,024-window monitor sample for speed; a checkpoint is marked as a quality-approved best revision only after the entire held-out target-window set has been evaluated. Each epoch boundary triggers this complete evaluation and an RFS2 commit.
+The split is grouped by prompt identity: the same prompt cannot leak between training and validation even when it has multiple answers. The trainer partitions each assistant answer range (including EOS) into non-overlapping target windows. With the default 384-byte context, each window carries up to 192 preceding bytes as context and scores the next 192 target bytes. A deterministic shuffled permutation visits every target window exactly once per epoch, so every assistant target byte in the training split contributes to the loss once per epoch; the final window may be shorter. Prompt bytes are context, not loss targets, preserving the original instruction-tuning objective. The default profile makes two complete passes. Validation is partitioned in the same way but remains read-only and never enters gradient updates. Intermediate 1,000-step checkpoints score a deterministic 1,024-window monitor sample for speed; a checkpoint is marked as a quality-approved best revision only after the entire held-out target-window set has been evaluated. Each epoch boundary triggers this complete evaluation and an RFS2 commit.
 
 The parser refuses to create a dataset if fewer than 80% of non-empty rows match supported schemas. This is a guard against silently training on a tiny accidental subset. If it refuses, inspect a few JSONL records and extend the explicit field mapping; do not lower the guard just to force a run.
 
@@ -78,12 +78,12 @@ Initial profile:
 - width 384, 6 attention heads, feed-forward multiplier 3;
 - 4 fractal blocks, each rank 96;
 - training window 384 bytes;
-- AdamW with foreach updates, CUDA mixed precision when CUDA is available;
+- AdamW with foreach updates; the measured GTX 1650 profile currently disables AMP (FP32) pending full optimizer-step and quality validation;
 - single-call causal SDPA for bounded short windows, with the original 128-query chunked path retained for larger contexts;
 - hardware-aware batch selection, all visible logical CPU cores by default;
 - two seeded shuffled passes over every disjoint assistant-target window by default, covering every answer byte and EOS in the training split once per epoch;
-- a fixed 1,024-window validation monitor at intermediate 4,000-step checkpoints, with the entire held-out split evaluated and saved at each completed epoch;
-- an initial RFS2 checkpoint before step 1, periodic checkpoints every 4,000 global steps, and an additional checkpoint at each full-epoch boundary;
+- a fixed 1,024-window validation monitor at intermediate 1,000-step checkpoints, with the entire held-out split evaluated and saved at each completed epoch;
+- an initial RFS2 checkpoint before step 1, periodic checkpoints every 1,000 global steps, and an additional checkpoint at each full-epoch boundary;
 - two growth proposals by default.
 
 The initial model is approximately **6.42 million parameters**, about **25.7 MB decimal / 24.5 MiB** of raw FP32 weights. This is not a 29 GB model.
