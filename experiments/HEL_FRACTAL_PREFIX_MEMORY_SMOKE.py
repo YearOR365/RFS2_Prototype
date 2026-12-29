@@ -70,6 +70,11 @@ def check_selected_event_geometry() -> None:
         assert geometry.selected_events.numel() == (
             length + len(geometry.selected_summary_nodes)
         )
+        if (local_window, query_tile, length) == (64, 128, 384):
+            # Trace-grounded production layout: 574 total events -> 387 consumed.
+            assert geometry.order.numel() == 574
+            assert len(geometry.selected_summary_nodes) == 3
+            assert geometry.selected_events.numel() == 387
 
         summary_event_positions = []
         for summary_index, (level, node_index) in enumerate(geometry.selected_summary_nodes):
