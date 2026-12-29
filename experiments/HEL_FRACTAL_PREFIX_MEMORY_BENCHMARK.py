@@ -147,6 +147,15 @@ def main() -> None:
     parser.add_argument("--cpu-threads", type=int, default=0)
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--no-amp", action="store_true")
+    parser.add_argument(
+        "--profile-unvalidated-revision",
+        action="store_true",
+        help=(
+            "Allow profiling one explicitly named immutable RFS2 revision that has "
+            "not passed full held-out validation. This is read-only benchmarking "
+            "only; generation quality gates remain unchanged."
+        ),
+    )
     args = parser.parse_args()
 
     if args.repeats < 1 or any(size < 1 for size in args.batch_sizes):
@@ -163,7 +172,42 @@ def main() -> None:
             args.data_store_dir, DATA_FAMILY_ID
         ).latest_revision()
     dataset = load_instruction_dataset(args.data_store_dir, data_revision)
-    model_revision = resolve_model_revision(args.model_store_dir, args.revision)
+    if args.profile_unvalidated_revision:
+        if args.revision in {"best", "latest"}:
+            raise ValueError(
+                "--profile-unvalidated-revision requires an explicit immutable "
+                "RFS2 revision ID, not 'best' or 'latest'."
+            )
+        # This opt-in path is intentionally local to the read-only benchmark.
+        # Generation continues to call resolve_model_revision with its strict
+        # complete-held-out quality gate.
+        profile_store = RFS2HelStore(args.model_store_dir, MODEL_FAMILY_ID)
+        profile_metadata = profile_store.load_family_graph(args.revision).metadata
+        model_revision = args.revision
+        quality_report = profile_metadata.get("validation_report", {})
+        quality_gate_passed = bool(profile_metadata.get("base_quality_gate_passed", False))
+        full_validation = (
+            isinstance(quality_report, dict)
+            and bool(quality_report.get("full_split", False))
+        )
+        print(
+            "[FPM BENCH] PROFILE-ONLY revision override "
+            f"| revision={model_revision} "
+            f"| quality_gate={str(quality_gate_passed).lower()} "
+            f"| full_validation={str(full_validation).lower()} "
+            "| generation remains blocked until its normal quality gate passes",
+            flush=True,
+        )
+    else:
+        model_revision = resolve_model_revision(args.model_store_dir, args.revision)
+        profile_store = RFS2HelStore(args.model_store_dir, MODEL_FAMILY_ID)
+        profile_metadata = profile_store.load_family_graph(model_revision).metadata
+        quality_report = profile_metadata.get("validation_report", {})
+        quality_gate_passed = bool(profile_metadata.get("base_quality_gate_passed", False))
+        full_validation = (
+            isinstance(quality_report, dict)
+            and bool(quality_report.get("full_split", False))
+        )
     model, metadata = load_model_from_rfs2(
         args.model_store_dir, model_revision, device
     )
@@ -189,6 +233,18 @@ def main() -> None:
         "local_window": args.local_window,
         "query_tile": args.query_tile,
         "repeats": args.repeats,
+        "quality": {
+            "base_quality_gate_passed": quality_gate_passed,
+            "full_held_out_validation": full_validation,
+            "mean_validation_loss": (
+                quality_report.get("mean_loss")
+                if isinstance(quality_report, dict) else None
+            ),
+            "unvalidated_revision_override_for_benchmark_only": bool(
+                args.profile_unvalidated_revision
+            ),
+            "generation_gate_modified": False,
+        },
         "results": {},
         "persistence": "read-only; no RFS2 revision or external checkpoint is written",
     }
