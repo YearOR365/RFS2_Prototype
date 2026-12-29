@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import argparse
+import copy
+import types
 
 import torch
+import torch.nn.functional as F
 
 from hel.fractal_instruct import (
     HELFractalInstructModel,
@@ -42,6 +45,86 @@ def build_model(device: torch.device) -> HELFractalInstructModel:
     ).to(device)
     return model
 
+
+
+def _legacy_tiled_finish(
+    block,
+    events: torch.Tensor,
+    token_positions: torch.Tensor,
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    tile_layouts,
+) -> torch.Tensor:
+    """Reference path: run the block completion independently for every query tile."""
+    chunks = []
+    for tile in tile_layouts:
+        selected_key = key.index_select(2, tile.key_indices)
+        selected_value = value.index_select(2, tile.key_indices)
+        attended = F.scaled_dot_product_attention(
+            query[:, :, tile.query_start : tile.query_end, :],
+            selected_key,
+            selected_value,
+            attn_mask=tile.allowed.unsqueeze(0).unsqueeze(0),
+            dropout_p=block.dropout.p if block.training else 0.0,
+        )
+        tile_events = events.index_select(
+            1, token_positions[tile.query_start : tile.query_end]
+        )
+        chunks.append(block._finish(tile_events, attended))
+    return torch.cat(chunks, dim=1)
+
+
+def check_fused_finish_parity(
+    model: HELFractalInstructModel,
+    device: torch.device,
+) -> None:
+    """The fused block tail must preserve forward values and gradients."""
+    fused_model = copy.deepcopy(model).eval()
+    tiled_model = copy.deepcopy(model).eval()
+    for block in tiled_model.blocks:
+        block._fractal_prefix_attention = types.MethodType(
+            _legacy_tiled_finish, block
+        )
+
+    inputs = torch.randint(0, 256, (2, 43), dtype=torch.long, device=device)
+    targets = torch.randint(0, 256, (2, 43), dtype=torch.long, device=device)
+    fused_logits = fused_model(inputs)
+    tiled_logits = tiled_model(inputs)
+    torch.testing.assert_close(
+        fused_logits,
+        tiled_logits,
+        rtol=2e-5,
+        atol=2e-5,
+    )
+
+    fused_loss = F.cross_entropy(
+        fused_logits.float().reshape(-1, fused_logits.shape[-1]),
+        targets.reshape(-1),
+    )
+    tiled_loss = F.cross_entropy(
+        tiled_logits.float().reshape(-1, tiled_logits.shape[-1]),
+        targets.reshape(-1),
+    )
+    torch.testing.assert_close(fused_loss, tiled_loss, rtol=2e-5, atol=2e-5)
+    fused_loss.backward()
+    tiled_loss.backward()
+
+    fused_parameters = dict(fused_model.named_parameters())
+    tiled_parameters = dict(tiled_model.named_parameters())
+    assert fused_parameters.keys() == tiled_parameters.keys()
+    for name in fused_parameters:
+        fused_grad = fused_parameters[name].grad
+        tiled_grad = tiled_parameters[name].grad
+        assert (fused_grad is None) == (tiled_grad is None), name
+        if fused_grad is not None and tiled_grad is not None:
+            torch.testing.assert_close(
+                fused_grad,
+                tiled_grad,
+                rtol=3e-4,
+                atol=3e-5,
+                msg=lambda message, name=name: f"{name}: {message}",
+            )
 
 def check_forward_backward(model: HELFractalInstructModel, device: torch.device) -> None:
     model.train()
@@ -133,6 +216,7 @@ def main() -> None:
 
     check_prefix_cover()
     model = build_model(device)
+    check_fused_finish_parity(model, device)
     check_forward_backward(model, device)
     model.zero_grad(set_to_none=True)
     check_causality(model, device)
