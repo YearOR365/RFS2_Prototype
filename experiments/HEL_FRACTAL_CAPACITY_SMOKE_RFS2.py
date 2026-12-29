@@ -82,6 +82,16 @@ def main() -> None:
         check(profile["assistant_target_bytes"] > 0, "target-byte load is missing")
         check(profile["source_count"] == 2 and profile["domain_count"] == 2, "source/domain descriptors missing")
         check(profile["diversity_signal"] > 0.2, "diversity score unexpectedly low")
+        check(profile["answer_length_variability"] is not None, "answer-length variation was not profiled")
+
+        unlabeled = dict(metadata)
+        unlabeled["information_profile"] = dict(metadata["information_profile"])
+        unlabeled["information_profile"]["domain_counts"] = {}
+        unlabeled_profile = build_dataset_capacity_profile(unlabeled)
+        check(
+            unlabeled_profile["domain_entropy_normalized"] is None,
+            "missing domain tags must be treated as unavailable, not zero diversity",
+        )
 
         validation = {
             "mean_loss": 1.10,
@@ -101,6 +111,7 @@ def main() -> None:
             "unique_prompt_groups": 1,
             "assistant_byte_histogram": [0] * 255 + [100000],
             "answer_trigram_occupancy": 0.0001,
+            "answer_length_cv": 0.0,
             "domain_counts": {"one-domain": 1000},
         })
         repetitive_profile = build_dataset_capacity_profile(repetitive)
