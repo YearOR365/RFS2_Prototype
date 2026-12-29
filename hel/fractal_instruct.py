@@ -87,7 +87,7 @@ def _build_fractal_events(
     *,
     summary_length: int | None = None,
     geometry: FractalEventGeometry | None = None,
-    selected_only: bool = True,
+    selected_only: bool = False,
 ) -> tuple[
     torch.Tensor,
     torch.Tensor,
@@ -986,6 +986,7 @@ class FractalCausalBlock(nn.Module):
             self.fractal,
             summary_length=summary_count,
             geometry=geometry,
+            selected_only=self.attention_mode == "fractal-prefix",
         )
         events = self._add_position(events, times, levels)
         event_count = events.shape[1]
