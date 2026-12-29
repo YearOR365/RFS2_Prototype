@@ -11,6 +11,8 @@ from hel.fractal_instruct import (
     HELFractalInstructModel,
     FractalPrefixMemoryState,
     _canonical_prefix_cover,
+    _build_fractal_events,
+    _get_fractal_event_geometry,
 )
 
 
@@ -47,16 +49,16 @@ def build_model(device: torch.device) -> HELFractalInstructModel:
 
 
 
-def _legacy_tiled_finish(
+def _legacy_tiled_finish_selected(
     block,
     events: torch.Tensor,
-    token_positions: torch.Tensor,
+    token_count: int,
     query: torch.Tensor,
     key: torch.Tensor,
     value: torch.Tensor,
     tile_layouts,
 ) -> torch.Tensor:
-    """Reference path: run the block completion independently for every query tile."""
+    """Reference path: finish each token tile independently on tokens-first events."""
     chunks = []
     for tile in tile_layouts:
         selected_key = key.index_select(2, tile.key_indices)
@@ -68,9 +70,7 @@ def _legacy_tiled_finish(
             attn_mask=tile.allowed.unsqueeze(0).unsqueeze(0),
             dropout_p=block.dropout.p if block.training else 0.0,
         )
-        tile_events = events.index_select(
-            1, token_positions[tile.query_start : tile.query_end]
-        )
+        tile_events = events[:, tile.query_start : tile.query_end, :]
         chunks.append(block._finish(tile_events, attended))
     return torch.cat(chunks, dim=1)
 
@@ -83,8 +83,8 @@ def check_fused_finish_parity(
     fused_model = copy.deepcopy(model).eval()
     tiled_model = copy.deepcopy(model).eval()
     for block in tiled_model.blocks:
-        block._fractal_prefix_attention = types.MethodType(
-            _legacy_tiled_finish, block
+        block._fractal_prefix_attention_selected_events = types.MethodType(
+            _legacy_tiled_finish_selected, block
         )
 
     inputs = torch.randint(0, 256, (2, 43), dtype=torch.long, device=device)
@@ -125,6 +125,167 @@ def check_fused_finish_parity(
                 atol=3e-5,
                 msg=f"gradient mismatch for {name}",
             )
+
+def _legacy_full_event_fpm_forward(
+    block,
+    tokens: torch.Tensor,
+    *,
+    return_state: bool = False,
+    cache_budget_bytes: int | None = None,
+) -> torch.Tensor:
+    """Reference FPM execution using the original full, time-sorted event tensor."""
+    if return_state:
+        raise AssertionError("legacy parity reference is training/eval-only")
+    tokens = block.input_projection(tokens)
+    length = int(tokens.shape[1])
+    summary_count = max(
+        0,
+        ((length - 1) // block.fractal_query_tile)
+        * block.fractal_query_tile
+        - block.fractal_local_window,
+    )
+    geometry = _get_fractal_event_geometry(
+        length,
+        summary_count,
+        device=tokens.device,
+        local_window=block.fractal_local_window,
+        query_tile=block.fractal_query_tile,
+        prefix_mode=True,
+    )
+    (
+        events,
+        times,
+        levels,
+        _values_by_level,
+        token_positions,
+        _event_positions_by_level,
+    ) = _build_fractal_events(
+        tokens,
+        block.fractal,
+        summary_length=summary_count,
+        geometry=geometry,
+        selected_only=False,
+    )
+    events = block._add_position(events, times, levels)
+    query, key, value = block._project_qkv(
+        events,
+        token_positions,
+        geometry.selected_events,
+    )
+    attended_chunks = []
+    for tile in geometry.tiles:
+        selected_key = key.index_select(2, tile.key_indices)
+        selected_value = value.index_select(2, tile.key_indices)
+        attended_chunks.append(
+            F.scaled_dot_product_attention(
+                query[:, :, tile.query_start : tile.query_end, :],
+                selected_key,
+                selected_value,
+                attn_mask=tile.allowed.unsqueeze(0).unsqueeze(0),
+                dropout_p=0.0,
+            )
+        )
+    joined_attended = torch.cat(attended_chunks, dim=2)
+    token_events = events.index_select(1, token_positions)
+    return block._finish(token_events, joined_attended)
+
+
+def check_selected_event_projection_parity(device: torch.device) -> None:
+    """Compare selected-event execution with the full-event reference incl. gradients."""
+    policies = (
+        # The small policy exercises many tile boundaries and summary levels.
+        (8, 16, 43),
+        # Production GTX 1650 geometry: 384 raw bytes, 64-byte local tail, 128-byte tiles.
+        (64, 128, 384),
+    )
+    for local_window, query_tile, sequence_length in policies:
+        optimized = HELFractalInstructModel(
+            width=96,
+            heads=6,
+            ff_mult=2,
+            block_ranks=[24, 24],
+            dropout=0.0,
+            attention_mode="fractal-prefix",
+            fractal_local_window=local_window,
+            fractal_query_tile=query_tile,
+        ).to(device).eval()
+        reference = copy.deepcopy(optimized)
+        for block in reference.blocks:
+            block.forward = types.MethodType(_legacy_full_event_fpm_forward, block)
+
+        inputs = torch.randint(
+            0, 256, (2, sequence_length), dtype=torch.long, device=device
+        )
+        targets = torch.randint(
+            0, 256, (2, sequence_length), dtype=torch.long, device=device
+        )
+
+        optimized_embedded = optimized.embedding(inputs)
+        reference_embedded = reference.embedding(inputs)
+        optimized_embedded.retain_grad()
+        reference_embedded.retain_grad()
+
+        optimized_hidden = optimized_embedded
+        for block in optimized.blocks:
+            optimized_hidden = block(optimized_hidden)
+        optimized_logits = optimized.lm_head(optimized.final_norm(optimized_hidden))
+
+        reference_hidden = reference_embedded
+        for block in reference.blocks:
+            reference_hidden = block(reference_hidden)
+        reference_logits = reference.lm_head(reference.final_norm(reference_hidden))
+
+        torch.testing.assert_close(
+            optimized_logits,
+            reference_logits,
+            rtol=3e-5,
+            atol=3e-5,
+            msg=(
+                "selected-event logits differ from full-event reference "
+                f"for window={local_window}, tile={query_tile}, length={sequence_length}"
+            ),
+        )
+        optimized_loss = F.cross_entropy(
+            optimized_logits.float().reshape(-1, optimized_logits.shape[-1]),
+            targets.reshape(-1),
+        )
+        reference_loss = F.cross_entropy(
+            reference_logits.float().reshape(-1, reference_logits.shape[-1]),
+            targets.reshape(-1),
+        )
+        torch.testing.assert_close(
+            optimized_loss,
+            reference_loss,
+            rtol=3e-5,
+            atol=3e-5,
+            msg="selected-event loss differs from full-event reference",
+        )
+        optimized_loss.backward()
+        reference_loss.backward()
+
+        optimized_parameters = dict(optimized.named_parameters())
+        reference_parameters = dict(reference.named_parameters())
+        assert optimized_parameters.keys() == reference_parameters.keys()
+        for name in optimized_parameters:
+            actual = optimized_parameters[name].grad
+            expected = reference_parameters[name].grad
+            assert (actual is None) == (expected is None), name
+            if actual is not None and expected is not None:
+                torch.testing.assert_close(
+                    actual,
+                    expected,
+                    rtol=5e-4,
+                    atol=5e-5,
+                    msg=f"selected-event gradient mismatch for {name}",
+                )
+        torch.testing.assert_close(
+            optimized_embedded.grad,
+            reference_embedded.grad,
+            rtol=5e-4,
+            atol=5e-5,
+            msg="selected-event input activation gradient mismatch",
+        )
+
 
 def check_forward_backward(model: HELFractalInstructModel, device: torch.device) -> None:
     model.train()
@@ -215,6 +376,7 @@ def main() -> None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     check_prefix_cover()
+    check_selected_event_projection_parity(device)
     model = build_model(device)
     check_fused_finish_parity(model, device)
     check_forward_backward(model, device)
