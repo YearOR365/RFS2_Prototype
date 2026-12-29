@@ -68,14 +68,14 @@ def main() -> None:
         check(metadata["source_count"] == 2, "composite source count not persisted")
         check(len(metadata["source_manifest"]) == 2, "source manifest incomplete")
         check(metadata["duplicates_removed"] == 1, "cross-source exact deduplication failed")
-        check(metadata["records"] == 35, "wrong unique composite record count")
+        check(metadata["records"] == 36, "wrong unique composite record count")
         check(metadata["train_records"] > 0 and metadata["validation_records"] > 0, "split is empty")
 
         with RFS2Reader(store.archive_path(revision)) as reader:
             source_indices = reader.read_tensor("dataset.record_source_index")
             source_lines = reader.read_tensor("dataset.record_source_line")
-        check(len(source_indices) == 35 * 2, "source-index tensor byte length mismatch")
-        check(len(source_lines) == 35 * 8, "source-line tensor byte length mismatch")
+        check(len(source_indices) == 36 * 2, "source-index tensor byte length mismatch")
+        check(len(source_lines) == 36 * 8, "source-line tensor byte length mismatch")
 
         profile = build_dataset_capacity_profile(metadata)
         check(profile["profile_confidence"] == "measured", "new profile not recognized")
