@@ -1232,22 +1232,37 @@ def main() -> None:
     # all model/optimizer tensors from its parent (empty changed-name set) and
     # stores only new RFS2 metadata/RNG tensors. The previous checkpoint remains
     # immutable and --revision best can always select the strongest full report.
-    if args.resume and not bool(resume_validation_report.get("full_split", False)):
-        print(
-            "[RESUME BASELINE] evaluating the restored checkpoint on the complete held-out split",
-            flush=True,
-        )
-        resume_baseline_report, _ = evaluate(
-            model,
-            dataset,
-            validation_windows,
-            batch_size=batch_size,
-            sequence_bytes=sequence_bytes,
-            device=device,
-            sample_limit=0,
-            seed=eval_seed,
-            amp=amp_enabled,
-        )
+    resume_report_is_full = bool(resume_validation_report.get("full_split", False))
+    best_pointer_missing = not isinstance(best_revision, str) or not best_revision
+    best_score_missing = not math.isfinite(best_validation_loss)
+    if args.resume and (
+        not resume_report_is_full or best_pointer_missing or best_score_missing
+    ):
+        if resume_report_is_full and math.isfinite(
+            float(resume_validation_report.get("mean_loss", float("nan")))
+        ):
+            # Reuse a complete report already verified and embedded in RFS2.
+            resume_baseline_report = resume_validation_report
+            print(
+                "[RESUME BASELINE] reusing the complete held-out report to restore the best pointer",
+                flush=True,
+            )
+        else:
+            print(
+                "[RESUME BASELINE] evaluating the restored checkpoint on the complete held-out split",
+                flush=True,
+            )
+            resume_baseline_report, _ = evaluate(
+                model,
+                dataset,
+                validation_windows,
+                batch_size=batch_size,
+                sequence_bytes=sequence_bytes,
+                device=device,
+                sample_limit=0,
+                seed=eval_seed,
+                amp=amp_enabled,
+            )
         print(
             f"[RESUME BASELINE VALIDATION] mean={resume_baseline_report['mean_loss']:.5f} "
             f"strata={json.dumps(resume_baseline_report['strata'], ensure_ascii=False)}",
