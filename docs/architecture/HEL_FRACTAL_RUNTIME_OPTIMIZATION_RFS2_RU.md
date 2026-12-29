@@ -106,6 +106,8 @@ The AMP and no-AMP measurements used different repeat counts (three and five res
 
 This is a hardware-profile decision, not a new model precision format. Model parameters remain stored in their existing RFS2 representation; AdamW state and parameters remain in their normal training dtypes. A complete training run must still verify optimizer-step throughput, stable loss, full held-out validation and generation quality before the profile is considered accepted.
 
+The trainer also detects an AMP/FP32 precision change when resuming. Because the previous full-split score was recorded under a different numeric path, it clears the active best pointer/score for the new run lineage, retains all old immutable revisions, and performs a fresh complete held-out baseline before publishing a new best. The saved training cursor, model tensors and AdamW moments are retained.
+
 ## 5. RFS2 checkpoint and disk policy
 
 The checkpoint cadence remains 1,000 global steps, as requested and already installed in the preceding branch. Epoch-boundary commits remain enabled.
