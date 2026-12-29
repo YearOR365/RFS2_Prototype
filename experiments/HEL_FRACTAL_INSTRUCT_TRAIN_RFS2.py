@@ -1249,12 +1249,39 @@ def main() -> None:
             f"strata={json.dumps(resume_baseline_report['strata'], ensure_ascii=False)}",
             flush=True,
         )
+        baseline_status = resume_status or "base-training"
+        baseline_progress = dict(resume_progress)
+        has_saved_cursor = (
+            "data_epoch" in baseline_progress
+            and "data_cursor" in baseline_progress
+        )
+        if not has_saved_cursor and resume_status == "base-training":
+            legacy_start = int(baseline_progress.get("stage_step", 0))
+            baseline_progress["base_mode"] = "full-data-coverage"
+            baseline_progress["stage_target_steps"] = legacy_start + steps
+        elif not has_saved_cursor and resume_status in {
+            "base-trained", "growth-accepted", "growth-rejected", "training-complete"
+        }:
+            # Convert a legacy completed checkpoint into an explicit base-stage
+            # cursor. If interrupted before its first training checkpoint, the
+            # next resume must still perform full-data coverage, not skip to growth.
+            baseline_status = "base-training"
+            baseline_progress.update(
+                {
+                    "stage": "base",
+                    "stage_step": 0,
+                    "stage_target_steps": steps,
+                    "base_mode": "full-data-coverage",
+                    "growth_rounds_completed": len(growth_history),
+                    "growth_rounds_target": growth_rounds,
+                }
+            )
         save_revision(
             resume_baseline_report,
-            resume_status or "base-training",
+            baseline_status,
             optimizer,
             global_step,
-            resume_progress,
+            baseline_progress,
             changed_parameter_names=set(),
         )
 
