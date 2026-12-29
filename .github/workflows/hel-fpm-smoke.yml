@@ -5,11 +5,13 @@ on:
     branches:
       - feature/hel-fractal-prefix-memory-evolution-rfs2-2026-12-29
       - feature/hel-fractal-tile-fusion-fp32-rfs2-2026-12-29
+      - feature/hel-fractal-train-step-profiler-rfs2-2026-12-29
     paths:
       - "hel/fractal_instruct.py"
       - "experiments/HEL_FRACTAL_PREFIX_MEMORY_SMOKE.py"
       - "experiments/HEL_FRACTAL_INSTRUCT_GTX1650.json"
       - "experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py"
+      - "experiments/HEL_FRACTAL_TRAIN_STEP_PROFILE_RFS2.py"
       - ".github/workflows/hel-fpm-smoke.yml"
   workflow_dispatch:
 
@@ -56,11 +58,11 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
 
-      - name: Compile HEL runtime, trainer and smoke modules
+      - name: Compile HEL runtime, trainer, profiler and smoke modules
         env:
           PYTHONPATH: .
         run: |
-          python -m py_compile hel/fractal_instruct.py experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py experiments/HEL_FRACTAL_PREFIX_MEMORY_SMOKE.py experiments/HEL_FRACTAL_PREFIX_MEMORY_BENCHMARK.py
+          python -m py_compile hel/fractal_instruct.py experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py experiments/HEL_FRACTAL_PREFIX_MEMORY_SMOKE.py experiments/HEL_FRACTAL_PREFIX_MEMORY_BENCHMARK.py experiments/HEL_FRACTAL_TRAIN_STEP_PROFILE_RFS2.py
 
       - name: Run fractal memory smoke tests
         env:
