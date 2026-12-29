@@ -58,7 +58,7 @@ CUDA этапы замеряются CUDA events. Host-время подгото
 Запускать только после остановки остальных HEL-процессов, поскольку benchmark использует ту же GPU:
 
 \`\`\`powershell
-& .\\.venv-hel311\\Scripts\\python.exe -u -m experiments.HEL_FRACTAL_TRAIN_STEP_PROFILE_RFS2 --revision latest --device cuda --batch-size 24 --steps 10 --warmup-steps 3 --optimizer-implementation foreach
+& .\.venv-hel311\Scripts\python.exe -u -m experiments.HEL_FRACTAL_TRAIN_STEP_PROFILE_RFS2 --revision latest --device cuda --batch-size 24 --steps 10 --warmup-steps 3 --optimizer-implementation foreach
 \`\`\`
 
 Команда использует выбранную последнюю immutable RFS2 model revision, её сохранённую attention policy и dataset lineage. Для полностью воспроизводимого A/B сравнения после первого запуска зафиксировать напечатанное имя ревизии и передавать его явно вместо \`latest\`.
@@ -71,13 +71,13 @@ CUDA этапы замеряются CUDA events. Host-время подгото
 
 \`\`\`powershell
 # Существующий foreach path
-& .\\.venv-hel311\\Scripts\\python.exe -u -m experiments.HEL_FRACTAL_TRAIN_STEP_PROFILE_RFS2 --revision model-v000019-step-000042000 --device cuda --batch-size 24 --steps 10 --warmup-steps 3 --optimizer-implementation foreach
+& .\.venv-hel311\Scripts\python.exe -u -m experiments.HEL_FRACTAL_TRAIN_STEP_PROFILE_RFS2 --revision model-v000019-step-000042000 --device cuda --batch-size 24 --steps 10 --warmup-steps 3 --optimizer-implementation foreach
 
 # Обычный per-parameter path
-& .\\.venv-hel311\\Scripts\\python.exe -u -m experiments.HEL_FRACTAL_TRAIN_STEP_PROFILE_RFS2 --revision model-v000019-step-000042000 --device cuda --batch-size 24 --steps 10 --warmup-steps 3 --optimizer-implementation loop
+& .\.venv-hel311\Scripts\python.exe -u -m experiments.HEL_FRACTAL_TRAIN_STEP_PROFILE_RFS2 --revision model-v000019-step-000042000 --device cuda --batch-size 24 --steps 10 --warmup-steps 3 --optimizer-implementation loop
 
 # Отдельный эксперимент с fused AdamW (если установленная сборка PyTorch поддерживает его на данном GPU)
-& .\\.venv-hel311\\Scripts\\python.exe -u -m experiments.HEL_FRACTAL_TRAIN_STEP_PROFILE_RFS2 --revision model-v000019-step-000042000 --device cuda --batch-size 24 --steps 10 --warmup-steps 3 --optimizer-implementation fused
+& .\.venv-hel311\Scripts\python.exe -u -m experiments.HEL_FRACTAL_TRAIN_STEP_PROFILE_RFS2 --revision model-v000019-step-000042000 --device cuda --batch-size 24 --steps 10 --warmup-steps 3 --optimizer-implementation fused
 \`\`\`
 
 Сравнивать только один и тот же model revision, dataset revision, batch, sequence length, device и AMP setting. Fused вариант — диагностический эксперимент, а не новая настройка обучения по умолчанию. Его принятие требует отдельной проверки качества и реального продолжения обучения.
@@ -87,7 +87,7 @@ CUDA этапы замеряются CUDA events. Host-время подгото
 Чтобы увидеть конкретные PyTorch/CUDA операции, можно добавить:
 
 \`\`\`powershell
---trace .\\profile\\hel_train_step_trace.json --trace-steps 2
+--trace .\profile\hel_train_step_trace.json --trace-steps 2
 \`\`\`
 
 Chrome trace можно открыть в Perfetto UI или совместимом viewer. Trace собирается отдельными дополнительными шагами, которые также изменяют только временную RAM-копию модели/optimizer state. Сам JSON trace — диагностический файл, не checkpoint и не источник состояния HEL.
