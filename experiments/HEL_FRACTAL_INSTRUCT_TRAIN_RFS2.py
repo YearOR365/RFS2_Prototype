@@ -1734,7 +1734,7 @@ def main() -> None:
             capacity_plan["proposal_budget"]
         )
         print(
-            f"[FRACTAL CAPACITY] adaptive proposals={int(capacity_plan["proposal_budget"])}/{max_growth_rounds} "
+            f"[FRACTAL CAPACITY] adaptive proposals={int(capacity_plan['proposal_budget'])}/{max_growth_rounds} "
             f"pressure={float(capacity_plan['pressure_score']):.4f} "
             f"width_increment={int(capacity_plan['width_increment'])} "
             f"rank_increment={int(capacity_plan['rank_increment'])}",
