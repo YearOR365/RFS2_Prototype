@@ -521,12 +521,16 @@ def calibrate_batch_size(
                 break
             measurements.append((candidate, throughput))
 
-        if measurements:
-            best_throughput = max(value for _batch, value in measurements)
-            threshold = best_throughput * (1.0 - float(throughput_tolerance))
-            selected = min(
-                batch for batch, value in measurements if value >= threshold
+        if not measurements:
+            raise RuntimeError(
+                "Even batch=1 did not fit the calibrated CUDA memory budget. "
+                "Free GPU memory or lower sequence_bytes before training."
             )
+        best_throughput = max(value for _batch, value in measurements)
+        threshold = best_throughput * (1.0 - float(throughput_tolerance))
+        selected = min(
+            batch for batch, value in measurements if value >= threshold
+        )
     finally:
         optimizer.zero_grad(set_to_none=True)
         model.train(was_training)
