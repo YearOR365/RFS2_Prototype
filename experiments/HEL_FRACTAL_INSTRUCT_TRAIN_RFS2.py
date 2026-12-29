@@ -833,7 +833,7 @@ def main() -> None:
     parser.add_argument("--additional-base-steps", type=int, default=0, help="Extra base-model fine-tuning steps when resuming a completed run")
     parser.add_argument("--growth-rounds", type=int, help="Total target number of accepted/rejected growth proposals")
     parser.add_argument("--growth-steps", type=int)
-    parser.add_argument("--batch-size", type=int, default=0, help="0 selects a conservative hardware-aware batch")
+    parser.add_argument("--batch-size", type=int, default=0, help="0 probes safe batches and selects the smallest within 5% of peak throughput")
     parser.add_argument("--sequence-bytes", type=int)
     parser.add_argument("--cpu-threads", type=int, default=0)
     parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
