@@ -18,6 +18,7 @@ from hel.fractal_instruct import (
     PAD_ID,
     model_config,
 )
+from hel.fractal_capacity import plan_growth_capacity
 from hel.fractal_instruct_storage import (
     DEFAULT_DATA_STORE,
     DEFAULT_MODEL_STORE,
@@ -842,7 +843,9 @@ def main() -> None:
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--steps", type=int, help="Total target steps for the initial base-training stage")
     parser.add_argument("--additional-base-steps", type=int, default=0, help="Extra base-model fine-tuning steps when resuming a completed run")
-    parser.add_argument("--growth-rounds", type=int, help="Total target number of accepted/rejected growth proposals")
+    parser.add_argument("--growth-rounds", type=int, help="Fixed number of growth proposals; overrides the selected policy")
+    parser.add_argument("--growth-policy", choices=("fixed", "adaptive"), help="fixed preserves configured growth; adaptive derives a bounded candidate budget from the RFS2 dataset profile and full held-out demand")
+    parser.add_argument("--max-growth-rounds", type=int, help="Maximum adaptive growth proposals (0..32)")
     parser.add_argument("--growth-steps", type=int)
     parser.add_argument("--batch-size", type=int, default=0, help="0 probes safe batches and selects the smallest within the configured throughput tolerance")
     parser.add_argument("--sequence-bytes", type=int)
@@ -857,6 +860,24 @@ def main() -> None:
     config = load_config(args.config)
     model_cfg = dict(config["model"])
     train_cfg = dict(config["training"])
+    growth_policy = str(args.growth_policy or train_cfg.get("growth_policy", "fixed"))
+    if growth_policy not in {"fixed", "adaptive"}:
+        raise ValueError("training.growth_policy must be fixed or adaptive")
+    max_growth_rounds = int(
+        args.max_growth_rounds
+        if args.max_growth_rounds is not None
+        else train_cfg.get("max_growth_rounds", 8)
+    )
+    if not 0 <= max_growth_rounds <= 32:
+        raise ValueError("--max-growth-rounds / training.max_growth_rounds must be between 0 and 32")
+    if args.growth_rounds is not None and growth_policy == "adaptive":
+        raise ValueError("Do not combine --growth-rounds with --growth-policy adaptive; use --max-growth-rounds")
+    if args.growth_rounds is not None:
+        growth_rounds = int(args.growth_rounds)
+    elif growth_policy == "adaptive":
+        growth_rounds = max_growth_rounds
+    else:
+        growth_rounds = int(train_cfg.get("growth_rounds", 2))
     if args.steps is not None and args.steps <= 0:
         raise ValueError("--steps must be positive")
     if args.additional_base_steps < 0:
@@ -887,11 +908,7 @@ def main() -> None:
     device = choose_device(args.device)
     amp = device.type == "cuda" and bool(train_cfg.get("amp", True)) and not args.no_amp
     sequence_bytes = int(args.sequence_bytes or train_cfg.get("sequence_bytes", 256))
-    estimated_layers = int(model_cfg.get("base_layers", 4)) + int(
-        args.growth_rounds
-        if args.growth_rounds is not None
-        else train_cfg.get("growth_rounds", 2)
-    )
+    estimated_layers = int(model_cfg.get("base_layers", 4)) + growth_rounds
     batch_size = choose_batch_size(
         args.batch_size or int(train_cfg.get("batch_size", 0)),
         device,
@@ -943,6 +960,7 @@ def main() -> None:
     resume_attention_changed = False
     resume_sequence_changed = False
     resume_amp_changed = False
+    capacity_plan: dict[str, Any] | None = None
 
     if args.resume:
         from rfs2.hel_native_store import RFS2HelStore
@@ -960,6 +978,13 @@ def main() -> None:
             )
         global_step = int(previous.get("global_step", 0))
         resume_training_config = dict(previous.get("training_config", {}))
+        saved_capacity_plan = resume_training_config.get("capacity_plan")
+        if (
+            growth_policy == "adaptive"
+            and isinstance(saved_capacity_plan, dict)
+            and saved_capacity_plan.get("policy") == "HEL-FRACTAL-INFORMATION-PRESSURE-v1"
+        ):
+            capacity_plan = saved_capacity_plan
         resume_validation_report = dict(previous.get("validation_report", {}))
         best_revision = previous.get("best_revision")
         saved_best_validation_loss = previous.get("best_validation_loss")
@@ -1120,7 +1145,6 @@ def main() -> None:
         steps = steps_per_epoch * base_epochs
     else:
         steps = int(train_cfg.get("base_steps", 8000))
-    growth_rounds = int(args.growth_rounds if args.growth_rounds is not None else train_cfg.get("growth_rounds", 2))
     growth_steps = int(args.growth_steps or train_cfg.get("growth_steps", 1200))
     checkpoint_interval = int(train_cfg.get("checkpoint_interval", 4000))
     eval_examples = int(train_cfg.get("eval_examples", 0))
@@ -1275,6 +1299,9 @@ def main() -> None:
                 "optimizer": "AdamW",
                 "learning_rate": base_lr,
                 "checkpoint_interval": checkpoint_interval,
+                "growth_policy": growth_policy,
+                "max_growth_rounds": max_growth_rounds,
+                "capacity_plan": capacity_plan,
                 "base_epochs": base_epochs,
                 "steps_per_epoch": steps_per_epoch,
                 "data_order_policy": "seeded-permutation-all-assistant-target-windows-once-per-epoch-v1",
@@ -1615,6 +1642,52 @@ def main() -> None:
         )
         return
 
+    if growth_policy == "adaptive":
+        if capacity_plan is None:
+            capacity_plan = plan_growth_capacity(
+                dataset.metadata,
+                base_report,
+                max_growth_rounds=max_growth_rounds,
+                heads=int(model.heads),
+                base_width_increment=int(model_cfg.get("growth_width_increment", 48)),
+                base_rank_increment=int(model_cfg.get("growth_rank_increment", 16)),
+                minimum_pressure=float(train_cfg.get("adaptive_growth_minimum_pressure", 0.18)),
+            )
+            print(
+                "[FRACTAL CAPACITY PLAN] "
+                + json.dumps(capacity_plan, ensure_ascii=False, sort_keys=True),
+                flush=True,
+            )
+            # Save the deterministic budget before candidate work so an interrupted
+            # run resumes the same plan from the immutable RFS2 lineage.
+            plan_progress = dict(resume_progress)
+            plan_progress.update(
+                {
+                    "stage": "growth",
+                    "stage_step": len(growth_history),
+                    "stage_target_steps": int(capacity_plan["proposal_budget"]),
+                    "growth_rounds_completed": len(growth_history),
+                    "growth_rounds_target": int(capacity_plan["proposal_budget"]),
+                }
+            )
+            plan_status = last_saved_status or "base-trained"
+            save_revision(
+                base_report,
+                plan_status,
+                optimizer,
+                global_step,
+                plan_progress,
+                changed_parameter_names=set(),
+            )
+        growth_rounds = int(capacity_plan["proposal_budget"])
+        print(
+            f"[FRACTAL CAPACITY] adaptive proposals={growth_rounds}/{max_growth_rounds} "
+            f"pressure={float(capacity_plan['pressure_score']):.4f} "
+            f"width_increment={int(capacity_plan['width_increment'])} "
+            f"rank_increment={int(capacity_plan['rank_increment'])}",
+            flush=True,
+        )
+
     current_full_report = base_report
     growth_round_start = len(growth_history) + 1
     for growth_round in range(growth_round_start, growth_rounds + 1):
@@ -1635,9 +1708,13 @@ def main() -> None:
         hard_count = max(1, int(len(scores) * float(train_cfg.get("hard_example_fraction", 0.35))))
         hard_ids = [record_id for record_id, _loss in scores[:hard_count]]
 
+        rank_increment = int(
+            capacity_plan.get("rank_increment", model_cfg.get("growth_rank_increment", 16))
+            if capacity_plan is not None else model_cfg.get("growth_rank_increment", 16)
+        )
         rank = int(model_cfg.get("base_rank", 80)) + (
             len(model.blocks) - int(model_cfg.get("base_layers", 4)) + 1
-        ) * int(model_cfg.get("growth_rank_increment", 16))
+        ) * rank_increment
         print(
             f"[GROWTH PROPOSAL] round={growth_round} "
             f"new_fractal_block={len(model.blocks)} rank={rank} "
@@ -1645,7 +1722,10 @@ def main() -> None:
             flush=True,
         )
 
-        width_increment = int(model_cfg.get("growth_width_increment", 40))
+        width_increment = int(
+            capacity_plan.get("width_increment", model_cfg.get("growth_width_increment", 40))
+            if capacity_plan is not None else model_cfg.get("growth_width_increment", 40)
+        )
         candidate_width = model.current_width + width_increment
         candidate_parameter_count = growth_candidate_parameter_count(
             input_width=model.current_width,
@@ -1774,6 +1854,14 @@ def main() -> None:
             "rank": rank,
             "width": model.block_widths[-1],
             "width_increment": width_increment,
+            "rank_increment": rank_increment,
+            "growth_policy": growth_policy,
+            "capacity_pressure_score": (
+                float(capacity_plan["pressure_score"]) if capacity_plan is not None else None
+            ),
+            "capacity_proposal_budget": (
+                int(capacity_plan["proposal_budget"]) if capacity_plan is not None else growth_rounds
+            ),
             "trained_examples": len(hard_ids),
             "baseline_validation_loss": float(baseline_report["mean_loss"]),
             "candidate_validation_loss": float(candidate_report["mean_loss"]),
