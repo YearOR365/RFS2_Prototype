@@ -131,7 +131,9 @@ Required before accepting this optimization as the new training baseline:
 7. A complete held-out validation is compared against the pre-optimization FPM baseline under the same dataset and evaluation protocol.
 8. Generation is evaluated from a newly quality-approved RFS2 revision; runtime success alone is not a language-quality pass.
 
-The GitHub workflow in this branch runs the CPU smoke only. It does not prove CUDA correctness. The target-PC CUDA smoke, benchmark, training, validation and generation are not run by the installer and must be performed on the user's machine when no other HEL process is using the GPU.
+The read-only FPM benchmark has a separate opt-in `--profile-unvalidated-revision` flag. It accepts only an explicit immutable revision ID and is intended solely to measure forward/backward throughput and memory, even when that revision has only sampled validation. The report marks the full-validation and quality-gate state. This flag does not change `resolve_model_revision`, the generator or any training quality gate; generation remains blocked until its normal full held-out gate passes.
+
+The GitHub workflow in this branch runs the CPU smoke and Python compilation only. It does not prove CUDA correctness. The target-PC CUDA smoke, benchmark, training, validation and generation are not run by the installer and must be performed on the user's machine when no other HEL process is using the GPU.
 
 ## 7. Intentionally deferred research
 
