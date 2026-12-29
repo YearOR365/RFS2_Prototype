@@ -839,6 +839,9 @@ def main() -> None:
     parser.add_argument("--growth-steps", type=int)
     parser.add_argument("--batch-size", type=int, default=0, help="0 probes safe batches and selects the smallest within 5% of peak throughput")
     parser.add_argument("--sequence-bytes", type=int)
+    parser.add_argument("--attention-mode", choices=("dense", "fractal-prefix"), help="Optional attention policy; omitted on resume keeps the checkpoint policy")
+    parser.add_argument("--fractal-local-window", type=int, help="Raw-byte suffix retained beside the recursive prefix memory")
+    parser.add_argument("--fractal-query-tile", type=int, help="Query tile after which old byte states are folded into the prefix frontier")
     parser.add_argument("--cpu-threads", type=int, default=0)
     parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     parser.add_argument("--no-amp", action="store_true")
@@ -859,6 +862,12 @@ def main() -> None:
         raise ValueError("--growth-steps must be positive")
     if args.batch_size < 0:
         raise ValueError("--batch-size cannot be negative")
+    if args.sequence_bytes is not None and args.sequence_bytes < 32:
+        raise ValueError("--sequence-bytes must be at least 32")
+    if args.fractal_local_window is not None and args.fractal_local_window < 1:
+        raise ValueError("--fractal-local-window must be positive")
+    if args.fractal_query_tile is not None and args.fractal_query_tile < 1:
+        raise ValueError("--fractal-query-tile must be positive")
 
     logical_cores = os.cpu_count() or 1
     cpu_threads = args.cpu_threads if args.cpu_threads > 0 else int(train_cfg.get("cpu_threads", 0) or logical_cores)
@@ -924,6 +933,8 @@ def main() -> None:
     resume_progress: dict[str, Any] = {}
     resume_training_config: dict[str, Any] = {}
     resume_validation_report: dict[str, Any] = {}
+    resume_attention_changed = False
+    resume_sequence_changed = False
 
     if args.resume:
         from rfs2.hel_native_store import RFS2HelStore
@@ -957,14 +968,55 @@ def main() -> None:
         growth_history = list(previous.get("growth_history", []))
         resume_status = str(previous.get("training_status", ""))
         resume_progress = dict(previous.get("training_progress", {}))
+        saved_mode = model.attention_mode
+        saved_local_window = model.fractal_local_window
+        saved_query_tile = model.fractal_query_tile
+        target_mode = args.attention_mode or saved_mode
+        target_local_window = (
+            args.fractal_local_window
+            if args.fractal_local_window is not None else saved_local_window
+        )
+        target_query_tile = (
+            args.fractal_query_tile
+            if args.fractal_query_tile is not None else saved_query_tile
+        )
+        resume_attention_changed = (
+            target_mode != saved_mode
+            or int(target_local_window) != saved_local_window
+            or int(target_query_tile) != saved_query_tile
+        )
+        model.set_attention_policy(
+            target_mode, int(target_local_window), int(target_query_tile)
+        )
+
         if "data_epoch" in resume_progress and "data_cursor" in resume_progress:
-            saved_sequence_bytes = int(resume_training_config.get("sequence_bytes", sequence_bytes))
+            saved_sequence_bytes = int(
+                resume_training_config.get("sequence_bytes", sequence_bytes)
+            )
             if saved_sequence_bytes != sequence_bytes:
-                raise ValueError(
-                    "Cannot resume the full-dataset cursor with different sequence_bytes. "
-                    "Keep the saved window geometry; batch_size may change safely because "
-                    "the RFS2 cursor counts consumed target windows, not optimizer batches."
-                )
+                saved_cursor = int(resume_progress.get("data_cursor", -1))
+                if saved_cursor != 0:
+                    raise ValueError(
+                        "Changing --sequence-bytes changes target-window geometry. "
+                        "Resume with the saved sequence length until the current epoch "
+                        "boundary (data_cursor=0), then repartition the next complete epoch."
+                    )
+                resume_sequence_changed = True
+
+        if resume_attention_changed or resume_sequence_changed:
+            # The prior full-split score was measured under a different attention
+            # graph and/or target-window geometry. Keep every old revision, but
+            # establish a new full validation baseline before publishing a new best.
+            resume_validation_report = {}
+            best_revision = None
+            best_validation_loss = float("inf")
+            print(
+                "[RESUME POLICY] "
+                f"attention_changed={str(resume_attention_changed).lower()} "
+                f"sequence_changed={str(resume_sequence_changed).lower()}; "
+                "old RFS2 revisions remain immutable, a fresh full validation is required",
+                flush=True,
+            )
         optimizer = make_adamw(
             model.parameters(),
             learning_rate=float(train_cfg.get("learning_rate", 0.0003)),
@@ -993,6 +1045,17 @@ def main() -> None:
             ff_mult=int(model_cfg.get("ff_mult", 3)),
             block_ranks=block_ranks,
             dropout=float(model_cfg.get("dropout", 0.05)),
+            attention_mode=args.attention_mode or str(model_cfg.get("attention_mode", "dense")),
+            fractal_local_window=int(
+                args.fractal_local_window
+                if args.fractal_local_window is not None
+                else model_cfg.get("fractal_local_window", 64)
+            ),
+            fractal_query_tile=int(
+                args.fractal_query_tile
+                if args.fractal_query_tile is not None
+                else model_cfg.get("fractal_query_tile", 128)
+            ),
         ).to(device)
         global_step = 0
         optimizer = make_adamw(
@@ -1186,6 +1249,9 @@ def main() -> None:
                 "batch_lr_scale": batch_lr_scale,
                 "batch_selection": "runtime-forward-backward-vram-probe" if auto_batch_requested else "explicit",
                 "sequence_bytes": sequence_bytes,
+                "attention_mode": model.attention_mode,
+                "fractal_local_window": model.fractal_local_window,
+                "fractal_query_tile": model.fractal_query_tile,
                 "amp": amp_enabled,
                 "optimizer": "AdamW",
                 "learning_rate": base_lr,

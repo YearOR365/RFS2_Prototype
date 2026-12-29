@@ -189,6 +189,9 @@ def load_model_from_rfs2(
         block_ranks=[int(value) for value in config["block_ranks"]],
         block_widths=[int(value) for value in config["block_widths"]],
         dropout=float(config["dropout"]),
+        attention_mode=str(config.get("attention_mode", "dense")),
+        fractal_local_window=int(config.get("fractal_local_window", 64)),
+        fractal_query_tile=int(config.get("fractal_query_tile", 128)),
     )
     state_names = ["model." + name for name in model.state_dict()]
     raw_tensors = _read_visible_rfs2_tensors(store, revision, state_names)

@@ -7,7 +7,10 @@
     "base_rank": 96,
     "growth_rank_increment": 16,
     "growth_width_increment": 48,
-    "dropout": 0.05
+    "dropout": 0.05,
+    "attention_mode": "dense",
+    "fractal_local_window": 64,
+    "fractal_query_tile": 128
   },
   "training": {
     "device": "auto",

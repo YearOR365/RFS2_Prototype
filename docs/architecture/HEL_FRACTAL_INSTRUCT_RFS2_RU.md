@@ -1,8 +1,10 @@
 # HEL Fractal Instruct — RFS2-native prototype
 
-**Branch:** feature/hel-fractal-instruct-aggressive-batch-rfs2-2026-12-29
+**Branch:** feature/hel-fractal-prefix-memory-evolution-rfs2-2026-12-29
 
 **Status:** implementation prototype; static source review only. The model has not yet been trained or run on the target Windows machine.
+
+**Continuation:** the experimental Fractal Prefix Memory policy, warm-start contract, smoke tests and read-only A/B benchmark are documented in [HEL_FRACTAL_PREFIX_MEMORY_EVOLUTION_RFS2_RU.md](HEL_FRACTAL_PREFIX_MEMORY_EVOLUTION_RFS2_RU.md). Dense remains the default/reference policy; FPM is opt-in and awaits target-GPU validation.
 
 ## 1. What this model is
 
