@@ -430,7 +430,9 @@ def commit_model_revision(
         "active_blocks": len(model.blocks),
         "global_step": int(global_step),
         "best_revision": best_revision,
-        "best_validation_loss": float(best_validation_loss),
+        "best_validation_loss": (
+            float(best_validation_loss) if math.isfinite(float(best_validation_loss)) else None
+        ),
         "base_quality_gate_passed": (
             int(global_step) >= int(training_config.get("min_quality_steps", 4000))
             and bool(validation_report.get("full_split", False))
