@@ -4,9 +4,11 @@ on:
   push:
     branches:
       - feature/hel-fractal-prefix-memory-evolution-rfs2-2026-12-29
+      - feature/hel-fractal-tile-fusion-fp32-rfs2-2026-12-29
     paths:
       - "hel/fractal_instruct.py"
       - "experiments/HEL_FRACTAL_PREFIX_MEMORY_SMOKE.py"
+      - "experiments/HEL_FRACTAL_INSTRUCT_GTX1650.json"
       - ".github/workflows/hel-fpm-smoke.yml"
   workflow_dispatch:
 
