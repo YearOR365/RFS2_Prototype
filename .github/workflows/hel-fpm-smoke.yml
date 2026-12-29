@@ -60,7 +60,7 @@ jobs:
         env:
           PYTHONPATH: .
         run: |
-          python -m py_compile hel/fractal_instruct.py experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py experiments/HEL_FRACTAL_PREFIX_MEMORY_SMOKE.py
+          python -m py_compile hel/fractal_instruct.py experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py experiments/HEL_FRACTAL_PREFIX_MEMORY_SMOKE.py experiments/HEL_FRACTAL_PREFIX_MEMORY_BENCHMARK.py
 
       - name: Run fractal memory smoke tests
         env:
