@@ -412,10 +412,10 @@ def calibrate_batch_size(
     fractal growth. RNG state and model weights are restored exactly.
     """
     if device.type != "cuda":
-        return max(1, min(int(max_batch_size), choose_batch_size(
-            0, device, sequence_bytes, heads=model.heads,
-            estimated_layers=len(model.blocks),
-        )))
+        ram = available_ram_bytes()
+        if ram <= 0:
+            return 1
+        return max(1, min(int(max_batch_size), int(ram // (2 * 1024**3))))
     if not 0.20 <= float(safety_free_fraction) <= 0.80:
         raise ValueError("batch_safety_free_fraction must be between 0.20 and 0.80")
     if max_batch_size < 1:
@@ -430,8 +430,6 @@ def calibrate_batch_size(
     was_training = model.training
     selected = 1
     free_before, _total = torch.cuda.mem_get_info(device)
-    safe_extra_bytes = int(free_before * float(safety_free_fraction))
-
     try:
         model.train()
         for candidate in candidates:
@@ -496,6 +494,7 @@ def calibrate_batch_size(
         torch.set_rng_state(cpu_rng)
         torch.cuda.set_rng_state(cuda_rng, device)
         torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats(device)
 
     print(
         f"[BATCH SELECTED] batch={selected} "
@@ -761,9 +760,11 @@ def train_steps(
             if device.type == "cuda":
                 allocated = torch.cuda.memory_allocated(device)
                 reserved = torch.cuda.memory_reserved(device)
+                peak_allocated = torch.cuda.max_memory_allocated(device)
                 gpu_memory = (
                     f" gpu_alloc={allocated / 1024**3:.2f}GiB"
                     f" gpu_reserved={reserved / 1024**3:.2f}GiB"
+                    f" gpu_peak={peak_allocated / 1024**3:.2f}GiB"
                 )
             print(
                 f"{stage_name} step={local_step}/{steps} global={global_step} "
@@ -1035,7 +1036,9 @@ def main() -> None:
         max(0.80, (batch_size / reference_batch_size) ** 0.25),
     )
     base_lr *= batch_lr_scale
-    growth_lr = float(train_cfg.get("growth_learning_rate", base_lr * 0.5)) * batch_lr_scale
+    growth_lr = float(
+        train_cfg.get("growth_learning_rate", base_lr / max(batch_lr_scale, 1e-8) * 0.5)
+    ) * batch_lr_scale
     warmup_steps = int(train_cfg.get("warmup_steps", 250))
     warmup_total_windows = warmup_steps * reference_batch_size
     max_grad_norm = float(train_cfg.get("max_grad_norm", 1.0))
