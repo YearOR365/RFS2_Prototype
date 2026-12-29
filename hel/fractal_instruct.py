@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from typing import Any
 
@@ -86,6 +86,7 @@ def _build_fractal_events(
     merge: FractalMerge,
     *,
     summary_length: int | None = None,
+    geometry: FractalEventGeometry | None = None,
 ) -> tuple[
     torch.Tensor,
     torch.Tensor,
@@ -94,65 +95,44 @@ def _build_fractal_events(
     torch.Tensor,
     list[torch.Tensor],
 ]:
-    """Build every complete aligned subtree; each is visible only at its right edge."""
+    """Build learned recursive values using reusable, value-independent geometry."""
     batch, length, width = tokens.shape
-    if length < 1:
-        raise ValueError("at least one token is required")
+    if batch < 1 or length < 1 or width < 1:
+        raise ValueError("fractal event construction requires non-empty [batch, length, width]")
     summary_count = length if summary_length is None else int(summary_length)
     if summary_count < 0 or summary_count > length:
         raise ValueError("summary_length must be within the token sequence")
-    times = torch.arange(length, device=tokens.device, dtype=torch.long)
-    levels = torch.zeros(length, device=tokens.device, dtype=torch.long)
+    if geometry is None:
+        geometry = _get_fractal_event_geometry(
+            length,
+            summary_count,
+            device=tokens.device,
+            local_window=0,
+            query_tile=0,
+            prefix_mode=False,
+        )
+
     values_by_level = [tokens]
     event_values = [tokens]
-    event_times = [times]
-    event_levels = [levels]
-
-    current_times = torch.arange(
-        summary_count, device=tokens.device, dtype=torch.long
-    )
     current = tokens[:, :summary_count, :]
-    level = 0
     while current.shape[1] >= 2:
         pairs = current.shape[1] // 2
         merged = merge(current[:, 0 : 2 * pairs : 2], current[:, 1 : 2 * pairs : 2])
-        merged_times = current_times[1 : 2 * pairs : 2]
-        merged_levels = torch.full_like(merged_times, level + 1)
         values_by_level.append(merged)
         event_values.append(merged)
-        event_times.append(merged_times)
-        event_levels.append(merged_levels)
         current = merged
-        current_times = merged_times
-        level += 1
 
-    values = torch.cat(event_values, dim=1)
-    all_times = torch.cat(event_times)
-    all_levels = torch.cat(event_levels)
-    order = torch.argsort(all_times, stable=True)
-    values = values.index_select(1, order)
-    sorted_times = all_times.index_select(0, order)
-    sorted_levels = all_levels.index_select(0, order)
-    inverse = torch.empty_like(order)
-    inverse[order] = torch.arange(order.numel(), device=order.device)
-    token_positions = inverse[:length]
-    event_positions_by_level: list[torch.Tensor] = []
-    offset = 0
-    for level_values in values_by_level:
-        count = int(level_values.shape[1])
-        event_positions_by_level.append(inverse[offset : offset + count])
-        offset += count
-    if offset != int(order.numel()):
-        raise RuntimeError("fractal event-level offsets do not cover the event sequence")
+    if len(values_by_level) != len(geometry.event_positions_by_level):
+        raise RuntimeError("Fractal value pyramid and cached event geometry have different depths")
+    values = torch.cat(event_values, dim=1).index_select(1, geometry.order)
     return (
         values,
-        sorted_times,
-        sorted_levels,
+        geometry.times,
+        geometry.levels,
         values_by_level,
-        token_positions,
-        event_positions_by_level,
+        geometry.token_positions,
+        list(geometry.event_positions_by_level),
     )
-
 
 def _canonical_prefix_cover(prefix_length: int) -> list[tuple[int, int, int]]:
     """Return the unique left-to-right dyadic cover of [0, prefix_length).
@@ -178,6 +158,178 @@ def _canonical_prefix_cover(prefix_length: int) -> list[tuple[int, int, int]]:
     if start != length:
         raise RuntimeError("canonical fractal prefix cover did not consume its prefix")
     return cover
+
+
+_FRACTAL_GEOMETRY_CACHE: OrderedDict[tuple[Any, ...], FractalEventGeometry] = OrderedDict()
+_FRACTAL_GEOMETRY_CACHE_MAX_ENTRIES = 8
+
+
+def _get_fractal_event_geometry(
+    length: int,
+    summary_count: int,
+    *,
+    device: torch.device,
+    local_window: int,
+    query_tile: int,
+    prefix_mode: bool,
+) -> FractalEventGeometry:
+    """Cache only deterministic index/mask geometry; learned values are always recomputed."""
+    length = int(length)
+    summary_count = int(summary_count)
+    local_window = int(local_window) if prefix_mode else 0
+    query_tile = int(query_tile) if prefix_mode else 0
+    if length < 1 or summary_count < 0 or summary_count > length:
+        raise ValueError("Invalid fractal event geometry dimensions")
+    if prefix_mode and (local_window < 1 or query_tile < 1):
+        raise ValueError("FPM geometry requires positive local_window and query_tile")
+
+    device_key = str(device)
+    if device.type == "cuda" and device.index is None:
+        device_key = f"cuda:{torch.cuda.current_device()}"
+    cache_key = (
+        device_key,
+        length,
+        summary_count,
+        bool(prefix_mode),
+        local_window,
+        query_tile,
+    )
+    cached = _FRACTAL_GEOMETRY_CACHE.get(cache_key)
+    if cached is not None:
+        _FRACTAL_GEOMETRY_CACHE.move_to_end(cache_key)
+        return cached
+
+    times = torch.arange(length, device=device, dtype=torch.long)
+    levels = torch.zeros(length, device=device, dtype=torch.long)
+    event_times = [times]
+    event_levels = [levels]
+    level_counts = [length]
+
+    current_times = torch.arange(summary_count, device=device, dtype=torch.long)
+    level = 0
+    while current_times.numel() >= 2:
+        pairs = int(current_times.numel()) // 2
+        merged_times = current_times[1 : 2 * pairs : 2]
+        event_times.append(merged_times)
+        event_levels.append(torch.full_like(merged_times, level + 1))
+        level_counts.append(pairs)
+        current_times = merged_times
+        level += 1
+
+    all_times = torch.cat(event_times)
+    all_levels = torch.cat(event_levels)
+    order = torch.argsort(all_times, stable=True)
+    sorted_times = all_times.index_select(0, order)
+    sorted_levels = all_levels.index_select(0, order)
+    inverse = torch.empty_like(order)
+    inverse[order] = torch.arange(order.numel(), device=device)
+    token_positions = inverse[:length]
+
+    event_positions_by_level: list[torch.Tensor] = []
+    offset = 0
+    for count in level_counts:
+        event_positions_by_level.append(inverse[offset : offset + count])
+        offset += count
+    if offset != int(order.numel()):
+        raise RuntimeError("Cached fractal event-level offsets do not cover the event sequence")
+
+    selected_events: torch.Tensor | None = None
+    event_to_kv: torch.Tensor | None = None
+    tile_layouts: list[FractalTileLayout] = []
+    if prefix_mode:
+        summary_event_positions: list[torch.Tensor] = []
+        for query_start in range(0, length, query_tile):
+            cutoff = max(0, query_start - local_window)
+            for _start, node_level, node_index in _canonical_prefix_cover(cutoff):
+                if (
+                    node_level >= len(event_positions_by_level)
+                    or node_index >= int(event_positions_by_level[node_level].numel())
+                ):
+                    raise RuntimeError("FPM prefix layout references a missing fractal node")
+                summary_event_positions.append(
+                    event_positions_by_level[node_level][node_index]
+                )
+
+        if summary_event_positions:
+            selected_events = torch.unique(
+                torch.cat((token_positions, torch.stack(summary_event_positions))),
+                sorted=True,
+            )
+        else:
+            selected_events = token_positions
+        event_to_kv = torch.full(
+            (int(order.numel()),),
+            -1,
+            dtype=torch.long,
+            device=device,
+        )
+        event_to_kv[selected_events] = torch.arange(
+            selected_events.numel(),
+            dtype=torch.long,
+            device=device,
+        )
+
+        for query_start in range(0, length, query_tile):
+            query_end = min(length, query_start + query_tile)
+            cutoff = max(0, query_start - local_window)
+            cover = _canonical_prefix_cover(cutoff)
+            if cover:
+                prefix_event_indices = torch.stack(
+                    [
+                        event_positions_by_level[node_level][node_index]
+                        for _start, node_level, node_index in cover
+                    ]
+                )
+                prefix_indices = event_to_kv.index_select(0, prefix_event_indices)
+            else:
+                prefix_indices = torch.empty((0,), dtype=torch.long, device=device)
+
+            raw_event_indices = token_positions[cutoff:query_end]
+            raw_indices = event_to_kv.index_select(0, raw_event_indices)
+            selected_indices = torch.cat((prefix_indices, raw_indices), dim=0)
+
+            query_length = query_end - query_start
+            prefix_count = len(cover)
+            if prefix_count:
+                prefix_allowed = torch.ones(
+                    (query_length, prefix_count),
+                    dtype=torch.bool,
+                    device=device,
+                )
+            else:
+                prefix_allowed = torch.empty(
+                    (query_length, 0),
+                    dtype=torch.bool,
+                    device=device,
+                )
+            raw_positions = torch.arange(cutoff, query_end, dtype=torch.long, device=device)
+            query_times = torch.arange(query_start, query_end, dtype=torch.long, device=device)
+            raw_allowed = raw_positions.unsqueeze(0) <= query_times.unsqueeze(1)
+            allowed = torch.cat((prefix_allowed, raw_allowed), dim=1)
+            tile_layouts.append(
+                FractalTileLayout(
+                    query_start=query_start,
+                    query_end=query_end,
+                    key_indices=selected_indices,
+                    allowed=allowed,
+                )
+            )
+
+    geometry = FractalEventGeometry(
+        order=order,
+        times=sorted_times,
+        levels=sorted_levels,
+        token_positions=token_positions,
+        event_positions_by_level=tuple(event_positions_by_level),
+        selected_events=selected_events,
+        event_to_kv=event_to_kv,
+        tiles=tuple(tile_layouts),
+    )
+    _FRACTAL_GEOMETRY_CACHE[cache_key] = geometry
+    _FRACTAL_GEOMETRY_CACHE.move_to_end(cache_key)
+    while len(_FRACTAL_GEOMETRY_CACHE) > _FRACTAL_GEOMETRY_CACHE_MAX_ENTRIES:
+        _FRACTAL_GEOMETRY_CACHE.popitem(last=False)
+    return geometry
 
 
 def _stack_from_pyramid(values_by_level: list[torch.Tensor], token_count: int) -> FractalStreamStack:
@@ -262,6 +414,26 @@ class FractalKVCache:
         self.value[:, :, self.length : needed].copy_(value)
         self.length = needed
         return self.key[:, :, : self.length], self.value[:, :, : self.length]
+
+
+@dataclass(frozen=True)
+class FractalTileLayout:
+    query_start: int
+    query_end: int
+    key_indices: torch.Tensor
+    allowed: torch.Tensor
+
+
+@dataclass(frozen=True)
+class FractalEventGeometry:
+    order: torch.Tensor
+    times: torch.Tensor
+    levels: torch.Tensor
+    token_positions: torch.Tensor
+    event_positions_by_level: tuple[torch.Tensor, ...]
+    selected_events: torch.Tensor | None
+    event_to_kv: torch.Tensor | None
+    tiles: tuple[FractalTileLayout, ...]
 
 
 @dataclass
@@ -629,71 +801,35 @@ class FractalCausalBlock(nn.Module):
     def _fractal_prefix_attention(
         self,
         events: torch.Tensor,
-        values_by_level: list[torch.Tensor],
-        event_positions_by_level: list[torch.Tensor],
         token_positions: torch.Tensor,
-        event_to_kv: torch.Tensor,
         query: torch.Tensor,
         key: torch.Tensor,
         value: torch.Tensor,
+        tile_layouts: tuple[FractalTileLayout, ...],
     ) -> torch.Tensor:
-        token_count = int(token_positions.numel())
-        chunks: list[torch.Tensor] = []
-        for query_start in range(0, token_count, self.fractal_query_tile):
-            query_end = min(token_count, query_start + self.fractal_query_tile)
-            cutoff = max(0, query_start - self.fractal_local_window)
-            cover = _canonical_prefix_cover(cutoff)
-            if cover:
-                prefix_event_indices = torch.stack(
-                    [
-                        event_positions_by_level[level][node_index]
-                        for _start, level, node_index in cover
-                    ]
-                )
-                prefix_indices = event_to_kv.index_select(0, prefix_event_indices)
-            else:
-                prefix_indices = torch.empty(
-                    (0,), dtype=torch.long, device=events.device
-                )
-            raw_event_indices = token_positions[cutoff:query_end]
-            raw_indices = event_to_kv.index_select(0, raw_event_indices)
-            selected_indices = torch.cat((prefix_indices, raw_indices), dim=0)
-            selected_key = key.index_select(2, selected_indices)
-            selected_value = value.index_select(2, selected_indices)
+        if not tile_layouts:
+            raise RuntimeError("FPM attention received an empty query-tile layout")
 
-            query_length = query_end - query_start
-            prefix_count = len(cover)
-            if prefix_count:
-                prefix_allowed = torch.ones(
-                    (query_length, prefix_count),
-                    dtype=torch.bool,
-                    device=events.device,
-                )
-            else:
-                prefix_allowed = torch.empty(
-                    (query_length, 0), dtype=torch.bool, device=events.device
-                )
-            raw_positions = torch.arange(
-                cutoff, query_end, dtype=torch.long, device=events.device
-            )
-            query_times = torch.arange(
-                query_start, query_end, dtype=torch.long, device=events.device
-            )
-            raw_allowed = raw_positions.unsqueeze(0) <= query_times.unsqueeze(1)
-            allowed = torch.cat((prefix_allowed, raw_allowed), dim=1)
-
+        attended_chunks: list[torch.Tensor] = []
+        for tile in tile_layouts:
+            selected_key = key.index_select(2, tile.key_indices)
+            selected_value = value.index_select(2, tile.key_indices)
             attended = F.scaled_dot_product_attention(
-                query[:, :, query_start:query_end, :],
+                query[:, :, tile.query_start : tile.query_end, :],
                 selected_key,
                 selected_value,
-                attn_mask=allowed.unsqueeze(0).unsqueeze(0),
+                attn_mask=tile.allowed.unsqueeze(0).unsqueeze(0),
                 dropout_p=self.dropout.p if self.training else 0.0,
             )
-            token_events = events.index_select(
-                1, token_positions[query_start:query_end]
-            )
-            chunks.append(self._finish(token_events, attended))
-        return torch.cat(chunks, dim=1)
+            attended_chunks.append(attended)
+
+        # The query tiles have different fractal memory views, so their attention
+        # operations remain separate. Their outputs are position-aligned, however:
+        # attention_out, residual, LayerNorm and FFN do not mix sequence positions.
+        # Join the attention results and execute that shared tail once for the block.
+        joined_attended = torch.cat(attended_chunks, dim=2)
+        token_events = events.index_select(1, token_positions)
+        return self._finish(token_events, joined_attended)
 
     def _finish(self, events: torch.Tensor, attended: torch.Tensor) -> torch.Tensor:
         attended = attended.transpose(1, 2).contiguous().view(events.shape)
@@ -709,6 +845,23 @@ class FractalCausalBlock(nn.Module):
         cache_budget_bytes: int | None = None,
     ) -> Any:
         tokens = self.input_projection(tokens)
+        summary_count = (
+            max(
+                0,
+                ((int(tokens.shape[1]) - 1) // self.fractal_query_tile)
+                * self.fractal_query_tile - self.fractal_local_window,
+            )
+            if self.attention_mode == "fractal-prefix"
+            else int(tokens.shape[1])
+        )
+        geometry = _get_fractal_event_geometry(
+            int(tokens.shape[1]),
+            summary_count,
+            device=tokens.device,
+            local_window=self.fractal_local_window,
+            query_tile=self.fractal_query_tile,
+            prefix_mode=self.attention_mode == "fractal-prefix",
+        )
         (
             events,
             times,
@@ -719,24 +872,18 @@ class FractalCausalBlock(nn.Module):
         ) = _build_fractal_events(
             tokens,
             self.fractal,
-            summary_length=(
-                max(
-                    0,
-                    ((int(tokens.shape[1]) - 1) // self.fractal_query_tile)
-                    * self.fractal_query_tile - self.fractal_local_window,
-                )
-                if self.attention_mode == "fractal-prefix"
-                else int(tokens.shape[1])
-            ),
+            summary_length=summary_count,
+            geometry=geometry,
         )
         events = self._add_position(events, times, levels)
         event_count = events.shape[1]
         token_count = int(token_positions.numel())
         event_to_kv: torch.Tensor | None = None
         if self.attention_mode == "fractal-prefix":
-            key_event_positions, event_to_kv = self._fractal_prefix_event_map(
-                token_positions, event_positions_by_level, event_count
-            )
+            if geometry.selected_events is None or geometry.event_to_kv is None:
+                raise RuntimeError("FPM event geometry is missing its selected key map")
+            key_event_positions = geometry.selected_events
+            event_to_kv = geometry.event_to_kv
             query, key, value = self._project_qkv(
                 events, token_positions, key_event_positions
             )
@@ -752,13 +899,11 @@ class FractalCausalBlock(nn.Module):
         if self.attention_mode == "fractal-prefix":
             token_output = self._fractal_prefix_attention(
                 events,
-                values_by_level,
-                event_positions_by_level,
                 token_positions,
-                event_to_kv,
                 query,
                 key,
                 value,
+                geometry.tiles,
             )
         else:
             key_positions = torch.arange(event_count, device=events.device)
