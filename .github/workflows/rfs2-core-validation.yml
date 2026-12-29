@@ -1,0 +1,68 @@
+name: RFS2 Core Container Validation
+
+on:
+  push:
+    branches:
+      - rfs2-core-validation-2026-12-29
+    paths:
+      - "tests/rfs2_core_validation.py"
+      - ".github/workflows/rfs2-core-validation.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rfs2-core-validation
+  cancel-in-progress: true
+
+jobs:
+  core-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download source snapshot (without Git checkout)
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 "https://codeload.github.com/YearOR365/RFS2_Prototype/zip/refs/heads/rfs2-core-validation-2026-12-29" --output "$RUNNER_TEMP/rfs2-source.zip"
+          mkdir -p "$RUNNER_TEMP/rfs2-source"
+          unzip -q "$RUNNER_TEMP/rfs2-source.zip" -d "$RUNNER_TEMP/rfs2-source"
+          ROOT="$(find "$RUNNER_TEMP/rfs2-source" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          test -n "$ROOT"
+          echo "RFS2_SOURCE_ROOT=$ROOT" >> "$GITHUB_ENV"
+          echo "Source snapshot: $ROOT"
+
+      - name: Run RFS2 core correctness tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$RFS2_SOURCE_ROOT"
+          python "$RFS2_SOURCE_ROOT/tests/rfs2_core_validation.py" 2>&1 | tee "$RUNNER_TEMP/rfs2-tests.log"
+          {
+            echo "### RFS2 core tests"
+            cat "$RUNNER_TEMP/rfs2-tests.log"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Benchmark RAW and DEFLATE (8 MiB payloads)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$RFS2_SOURCE_ROOT"
+          RFS2_BENCHMARK_OUT="rfs2-benchmark.json" python "$RFS2_SOURCE_ROOT/tests/rfs2_core_validation.py" --benchmark | tee "$RUNNER_TEMP/rfs2-benchmark-console.json"
+          {
+            echo "### RFS2 CPU benchmark"
+            cat "rfs2-benchmark.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark result
+        uses: actions/upload-artifact@v4
+        with:
+          name: rfs2-core-benchmark
+          path: rfs2-benchmark.json
+          if-no-files-found: error
+          retention-days: 7
