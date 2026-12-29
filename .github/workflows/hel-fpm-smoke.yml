@@ -58,7 +58,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
 
-      - name: Compile HEL runtime, trainer, profiler and smoke modules
+      - name: Compile HEL runtime, trainer, read-only profiler and smoke modules
         env:
           PYTHONPATH: .
         run: |
