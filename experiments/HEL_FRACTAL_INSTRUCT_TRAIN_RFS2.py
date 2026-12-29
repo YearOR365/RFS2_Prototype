@@ -429,7 +429,6 @@ def calibrate_batch_size(
     cuda_rng = torch.cuda.get_rng_state(device)
     was_training = model.training
     selected = 1
-    free_before, _total = torch.cuda.mem_get_info(device)
     try:
         model.train()
         for candidate in candidates:
