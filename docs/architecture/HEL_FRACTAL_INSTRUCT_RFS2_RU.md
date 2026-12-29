@@ -1,6 +1,6 @@
 # HEL Fractal Instruct — RFS2-native prototype
 
-**Branch:** feature/hel-fractal-instruct-adaptive-batch-rfs2-2026-12-29
+**Branch:** feature/hel-fractal-instruct-aggressive-batch-rfs2-2026-12-29
 
 **Status:** implementation prototype; static source review only. The model has not yet been trained or run on the target Windows machine.
 
@@ -153,7 +153,7 @@ To use a longer training window, add --sequence-bytes 512 or another value to th
 ## 7. Known limitations / what is not claimed
 
 - This is a new small experimental language model, not a pretrained large language model. A 24 MB corpus does not guarantee high-quality general assistant behaviour; quality depends on record count, diversity, correctness and training.
-- Auto batch selection performs no-optimizer-update forward/backward probes after loading the exact model and AdamW state. It tests batches 1, 2, 4, 6, 8 (configurable upper bound 8), measures three input/forward/backward repetitions for each safe candidate, and leaves 55% of currently free VRAM unused for allocator variance and later fractal growth. It then chooses the smallest batch within 5% of the best measured throughput, preserving more optimizer updates when a larger batch brings little speed benefit. It does not blindly choose the maximum batch.
+- Aggressive auto batch selection performs no-optimizer-update forward/backward probes after loading the exact model and AdamW state. On the GTX 1650 profile it tests candidates 1, 2, 4, 6, 8, 10, 12, 16, 20, 24 and 32 (upper bound 32), measures five timed input/forward/backward repetitions per safe candidate, and permits up to 75% of currently free VRAM for the measured extra peak while retaining at least 25% of currently free VRAM as headroom. It chooses the smallest batch within 1% of the best measured input throughput. A candidate that exceeds the budget or triggers CUDA OOM is not used; the last safe candidates remain eligible. Larger batches are only faster when the measured input throughput actually improves.
 - Target-window batches are assembled with vectorized CPU tensor indexing and pinned-memory transfers instead of a Python loop over each row. RFS2 persists token IDs as compact U16; the loader views those same two-byte values as signed int16 in RAM because all current IDs are 0–258 and PyTorch's eager CPU kernels support int16 indexing more consistently. This does not change the RFS2 archive or increase the token tensor's RAM footprint. PyTorch uses all visible CPU logical cores by default (cpu_threads=0); the GPU performs model forward/backward and AdamW updates.
 - The base learning-rate schedule is keyed to consumed target windows, not the number of optimizer calls. Changing batch size therefore does not restart warmup or distort epoch/cosine progress. The GTX 1650 profile sets the batch-related LR scale cap to 1.0, so increasing the batch does not raise the learning rate; AdamW moments and the exact next-window cursor are retained. The code allows a user-configured cap up to 1.25 for later controlled experiments, but the default profile does not use it.
 - A saved full-data cursor counts consumed target windows, not batches. Resume may therefore change batch_size without repeating or skipping data. sequence_bytes cannot change mid-lineage because it defines the window partition.
