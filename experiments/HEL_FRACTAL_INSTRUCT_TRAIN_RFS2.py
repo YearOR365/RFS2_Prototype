@@ -792,7 +792,14 @@ def train_steps(
                 or epoch_boundary
             )
         ):
+            checkpoint_started = time.perf_counter()
             on_checkpoint(global_step, local_step)
+            checkpoint_elapsed_ms = (time.perf_counter() - checkpoint_started) * 1000.0
+            print(
+                f"[TRAIN CHECKPOINT TIMING] global={global_step} "
+                f"validation_and_rfs2_commit_ms={checkpoint_elapsed_ms:.1f}",
+                flush=True,
+            )
 
         if local_step == start_local_step + 1 or local_step % log_every == 0 or local_step == steps:
             if device.type == "cuda":
