@@ -88,7 +88,11 @@ def build_dataset_capacity_profile(dataset_metadata: Mapping[str, Any]) -> dict[
         source_count = 1 if dataset_metadata.get("source_name") else 0
 
     domain_counts = info.get("domain_counts")
-    domain_entropy = normalized_entropy(domain_counts)
+    domain_entropy = (
+        normalized_entropy(domain_counts)
+        if isinstance(domain_counts, Mapping) and domain_counts
+        else None
+    )
     domain_count = len(domain_counts) if isinstance(domain_counts, Mapping) else 0
 
     unique_prompts_raw = info.get("unique_prompt_groups")
@@ -110,6 +114,15 @@ def build_dataset_capacity_profile(dataset_metadata: Mapping[str, Any]) -> dict[
     trigram_occupancy = (
         _clamp(_finite_nonnegative(trigram_raw)) if trigram_raw is not None else None
     )
+    answer_length_cv_raw = info.get("answer_length_cv")
+    answer_length_cv = (
+        _finite_nonnegative(answer_length_cv_raw)
+        if answer_length_cv_raw is not None else None
+    )
+    answer_length_variability = (
+        _clamp(answer_length_cv / 1.5)
+        if answer_length_cv is not None else None
+    )
 
     target_bytes = int(_finite_nonnegative(
         info.get("assistant_target_bytes", dataset_metadata.get("assistant_target_bytes", 0))
@@ -130,15 +143,17 @@ def build_dataset_capacity_profile(dataset_metadata: Mapping[str, Any]) -> dict[
     domain_signal = 0.5 if domain_entropy is None else domain_entropy
     source_signal = 0.5 if source_entropy is None else source_entropy
     trigram_signal = 0.5 if trigram_occupancy is None else trigram_occupancy
+    length_signal = 0.5 if answer_length_variability is None else answer_length_variability
 
     # Independent statistical dimensions. Large repeated sources cannot win
     # merely by containing many copies of the same examples.
     diversity_signal = _clamp(
-        0.32 * prompt_signal
-        + 0.24 * byte_entropy
-        + 0.18 * domain_signal
-        + 0.14 * source_signal
-        + 0.12 * trigram_signal
+        0.28 * prompt_signal
+        + 0.22 * byte_entropy
+        + 0.16 * domain_signal
+        + 0.13 * source_signal
+        + 0.10 * trigram_signal
+        + 0.11 * length_signal
     )
     data_quality_signal = _clamp(parse_ratio * (1.0 - 0.35 * duplicate_ratio))
     volume_signal = _clamp(
@@ -164,6 +179,8 @@ def build_dataset_capacity_profile(dataset_metadata: Mapping[str, Any]) -> dict[
         "source_entropy_normalized": source_entropy,
         "domain_entropy_normalized": domain_entropy,
         "answer_trigram_occupancy": trigram_occupancy,
+        "answer_length_cv": answer_length_cv,
+        "answer_length_variability": answer_length_variability,
         "parse_ratio": parse_ratio,
         "duplicate_ratio": duplicate_ratio,
         "volume_signal": volume_signal,
