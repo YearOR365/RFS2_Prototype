@@ -401,9 +401,9 @@ def calibrate_batch_size(
     sequence_bytes: int,
     device: torch.device,
     amp: bool,
-    max_batch_size: int = 8,
-    safety_free_fraction: float = 0.45,
-    throughput_tolerance: float = 0.05,
+    max_batch_size: int = 32,
+    safety_free_fraction: float = 0.75,
+    throughput_tolerance: float = 0.01,
     timed_repeats: int = 3,
 ) -> int:
     """Choose near-peak-throughput batch while reserving VRAM and preserving RNG.
@@ -429,7 +429,7 @@ def calibrate_batch_size(
         raise ValueError("batch_probe_repeats must be positive")
 
     candidates = [
-        size for size in (1, 2, 4, 6, 8, 10, 12, 16)
+        size for size in (1, 2, 4, 6, 8, 10, 12, 16, 20, 24, 32)
         if size <= max_batch_size and size <= len(train_windows)
     ]
     if not candidates or candidates[0] != 1:
