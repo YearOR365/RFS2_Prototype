@@ -841,6 +841,7 @@ def main() -> None:
     parser.add_argument("--dataset-revision", default="latest")
     parser.add_argument("--model-store-dir", type=Path, default=DEFAULT_MODEL_STORE)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--allow-dataset-transition", action="store_true", help="Explicitly move a resumed model to a new immutable RFS2 dataset only at a saved epoch boundary; preserves weights and AdamW, resets the data cursor and requires a fresh full validation baseline")
     parser.add_argument("--steps", type=int, help="Total target steps for the initial base-training stage")
     parser.add_argument("--additional-base-steps", type=int, default=0, help="Extra base-model fine-tuning steps when resuming a completed run")
     parser.add_argument("--growth-rounds", type=int, help="Fixed number of growth proposals; overrides the selected policy")
@@ -961,23 +962,28 @@ def main() -> None:
     resume_sequence_changed = False
     resume_amp_changed = False
     capacity_plan: dict[str, Any] | None = None
+    dataset_transition_history: list[dict[str, Any]] = []
 
     if args.resume:
         from rfs2.hel_native_store import RFS2HelStore
         model_store_api = RFS2HelStore(model_store, MODEL_FAMILY_ID)
         parent_revision = model_store_api.latest_revision()
         model, previous = load_model_from_rfs2(model_store, parent_revision, device)
-        if (
+        dataset_changed = (
             previous.get("dataset_sha256") != dataset.metadata.get("source_sha256")
             or previous.get("dataset_revision") != data_revision
-        ):
+        )
+        if dataset_changed and not args.allow_dataset_transition:
             raise ValueError(
                 "The RFS2 dataset revision or source SHA-256 differs from the model checkpoint. "
-                "Resume only with the exact same immutable dataset revision; use a new model store "
-                "for a different corpus or prepared revision."
+                "Keep the exact immutable dataset, or use --allow-dataset-transition at a saved "
+                "epoch boundary to start a new data campaign without resetting model weights or AdamW."
             )
         global_step = int(previous.get("global_step", 0))
         resume_training_config = dict(previous.get("training_config", {}))
+        dataset_transition_history = list(
+            resume_training_config.get("dataset_transition_history", [])
+        )
         saved_capacity_plan = resume_training_config.get("capacity_plan")
         if (
             growth_policy == "adaptive"
@@ -1001,6 +1007,48 @@ def main() -> None:
         growth_history = list(previous.get("growth_history", []))
         resume_status = str(previous.get("training_status", ""))
         resume_progress = dict(previous.get("training_progress", {}))
+        if dataset_changed:
+            saved_cursor = int(resume_progress.get("data_cursor", -1))
+            safe_statuses = {
+                "base-training", "base-trained", "growth-accepted",
+                "growth-rejected", "training-complete",
+            }
+            if resume_status not in safe_statuses or saved_cursor != 0:
+                raise ValueError(
+                    "Dataset transition is allowed only from a published RFS2 checkpoint "
+                    "at an epoch boundary (data_cursor=0), outside candidate training."
+                )
+            dataset_transition_history.append(
+                {
+                    "from_revision": previous.get("dataset_revision"),
+                    "from_sha256": previous.get("dataset_sha256"),
+                    "to_revision": data_revision,
+                    "to_sha256": dataset.metadata.get("source_sha256"),
+                    "global_step": global_step,
+                    "from_training_status": resume_status,
+                    "policy": "explicit-epoch-boundary-curriculum-transition-v1",
+                }
+            )
+            resume_status = "base-training"
+            resume_progress = {
+                "stage": "base",
+                "stage_step": 0,
+                "stage_target_steps": 0,
+                "base_mode": "dataset-transition",
+                "growth_rounds_completed": len(growth_history),
+                "growth_rounds_target": growth_rounds,
+                "data_epoch": 0,
+                "data_cursor": 0,
+            }
+            resume_validation_report = {}
+            best_revision = None
+            best_validation_loss = float("inf")
+            capacity_plan = None
+            print(
+                "[DATASET TRANSITION] preserving model/AdamW/RNG lineage; "
+                f"new_dataset={data_revision}; resetting only dataset cursor and full-validation baseline",
+                flush=True,
+            )
         saved_mode = model.attention_mode
         saved_local_window = model.fractal_local_window
         saved_query_tile = model.fractal_query_tile
@@ -1302,6 +1350,7 @@ def main() -> None:
                 "growth_policy": growth_policy,
                 "max_growth_rounds": max_growth_rounds,
                 "capacity_plan": capacity_plan,
+                "dataset_transition_history": dataset_transition_history,
                 "base_epochs": base_epochs,
                 "steps_per_epoch": steps_per_epoch,
                 "data_order_policy": "seeded-permutation-all-assistant-target-windows-once-per-epoch-v1",
@@ -1653,6 +1702,8 @@ def main() -> None:
                 base_rank_increment=int(model_cfg.get("growth_rank_increment", 16)),
                 minimum_pressure=float(train_cfg.get("adaptive_growth_minimum_pressure", 0.18)),
             )
+            capacity_plan["growth_history_start"] = len(growth_history)
+            capacity_plan["dataset_revision"] = data_revision
             print(
                 "[FRACTAL CAPACITY PLAN] "
                 + json.dumps(capacity_plan, ensure_ascii=False, sort_keys=True),
@@ -1679,9 +1730,11 @@ def main() -> None:
                 plan_progress,
                 changed_parameter_names=set(),
             )
-        growth_rounds = int(capacity_plan["proposal_budget"])
+        growth_rounds = int(capacity_plan.get("growth_history_start", 0)) + int(
+            capacity_plan["proposal_budget"]
+        )
         print(
-            f"[FRACTAL CAPACITY] adaptive proposals={growth_rounds}/{max_growth_rounds} "
+            f"[FRACTAL CAPACITY] adaptive proposals={int(capacity_plan["proposal_budget"])}/{max_growth_rounds} "
             f"pressure={float(capacity_plan['pressure_score']):.4f} "
             f"width_increment={int(capacity_plan['width_increment'])} "
             f"rank_increment={int(capacity_plan['rank_increment'])}",
