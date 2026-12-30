@@ -381,7 +381,7 @@ def prepare_sources(
         "token_count": len(tokens),
         "assistant_target_bytes": target_bytes,
         "information_profile": information_profile,
-        "split_policy": "sha256-prompt-group-mod-100; validation=10%; global-exact-pair-dedup-across-sources",
+        "split_policy": "sha256-instruction-prompt-group-or-text-document-content-mod-100; validation=10%; global-exact-pair-dedup-across-sources",
         "max_records": max_records,
     }
     result = store.commit(
