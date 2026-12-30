@@ -355,6 +355,57 @@ def sample_stratified_target_windows(
     return selected
 
 
+
+def select_stratified_hard_windows(
+    scored_windows: list[tuple[Any, float]],
+    dataset: Any,
+    *,
+    sequence_bytes: int,
+    fraction: float,
+) -> list[tuple[int, int, int]]:
+    """Select high-loss windows within each source/length stratum.
+
+    The hard set preserves coverage across every observed stratum instead of
+    allowing a global top-k to collapse onto one source or answer-length family.
+    """
+    fraction = float(fraction)
+    if not math.isfinite(fraction) or not 0.0 < fraction <= 1.0:
+        raise ValueError("hard-example fraction must be finite and in (0, 1]")
+    source_indices = getattr(dataset, "source_indices", None)
+    buckets: dict[tuple[int, str], list[tuple[tuple[int, int, int], float]]] = {}
+
+    for raw_window, raw_loss in scored_windows:
+        if not isinstance(raw_window, tuple) or len(raw_window) != 3:
+            raise ValueError("Hard-example scoring must contain target-window references")
+        window = tuple(int(value) for value in raw_window)
+        loss = float(raw_loss)
+        if not math.isfinite(loss):
+            raise ValueError("Hard-example score must be finite")
+        record_id = window[0]
+        record_length = int(dataset.offsets[record_id + 1] - dataset.offsets[record_id])
+        if record_length <= sequence_bytes:
+            length_bucket = "short"
+        elif record_length <= 4 * sequence_bytes:
+            length_bucket = "medium"
+        else:
+            length_bucket = "long"
+        source_id = (
+            int(source_indices[record_id].item())
+            if source_indices is not None else -1
+        )
+        buckets.setdefault((source_id, length_bucket), []).append((window, loss))
+
+    selected: list[tuple[int, int, int]] = []
+    for key in sorted(buckets):
+        ranked = sorted(
+            buckets[key],
+            key=lambda item: (-item[1], item[0]),
+        )
+        count = max(1, int(math.ceil(len(ranked) * fraction)))
+        selected.extend(window for window, _loss in ranked[:count])
+    return selected
+
+
 def make_batch(
     dataset: Any,
     record_ids: list[Any],
@@ -1919,11 +1970,13 @@ def main() -> None:
             device=device, sample_limit=0,
             seed=eval_seed + growth_round, amp=amp_enabled,
         )
-        scores.sort(key=lambda item: item[1], reverse=True)
-        hard_count = max(
-            1, int(len(scores) * float(train_cfg.get("hard_example_fraction", 0.35)))
+        hard_fraction = float(train_cfg.get("hard_example_fraction", 0.35))
+        hard_windows = select_stratified_hard_windows(
+            scores,
+            dataset,
+            sequence_bytes=sequence_bytes,
+            fraction=hard_fraction,
         )
-        hard_windows = [tuple(record_ref) for record_ref, _loss in scores[:hard_count]]
 
         replay_ratio = float(train_cfg.get("growth_replay_ratio", 0.50))
         if not math.isfinite(replay_ratio) or replay_ratio < 0.0 or replay_ratio > 4.0:

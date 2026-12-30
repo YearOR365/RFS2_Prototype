@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import math
+
 import torch
 
 from hel.fractal_instruct import BOS_ID, EOS_ID, PAD_ID
@@ -9,6 +11,7 @@ from experiments.HEL_FRACTAL_INSTRUCT_TRAIN_RFS2 import (
     build_target_windows,
     make_batch,
     sample_stratified_target_windows,
+    select_stratified_hard_windows,
     _anchored_target_positions,
 )
 
@@ -139,6 +142,26 @@ def check_stratified_growth_sample(dataset, windows, sequence_bytes: int):
     )
     assert len(replay) == 5
     assert not (set(replay) & set(sample_a)), "general replay must exclude the hard probe"
+
+    scored = [(window, float(index)) for index, window in enumerate(windows)]
+    hard = select_stratified_hard_windows(
+        scored, dataset, sequence_bytes=sequence_bytes, fraction=0.35
+    )
+    hard_sources = {int(dataset.source_indices[item[0]].item()) for item in hard}
+    assert hard_sources == {0, 1, 2}, hard_sources
+    groups = {}
+    source_ids = dataset.source_indices
+    for window, score in scored:
+        record_id = window[0]
+        length = int(dataset.offsets[record_id + 1] - dataset.offsets[record_id])
+        bucket = "short" if length <= sequence_bytes else ("medium" if length <= 4 * sequence_bytes else "long")
+        key = (int(source_ids[record_id]), bucket)
+        groups.setdefault(key, []).append((window, score))
+    expected = []
+    for key in sorted(groups):
+        ranked = sorted(groups[key], key=lambda item: (-item[1], item[0]))
+        expected.extend(item[0] for item in ranked[:max(1, math.ceil(len(ranked) * 0.35))])
+    assert hard == expected, "hard-example selection must be top-loss within every source/length stratum"
 
 
 def main() -> None:
