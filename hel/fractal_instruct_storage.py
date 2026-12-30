@@ -28,6 +28,8 @@ class InstructionDataset:
     split_ids: torch.Tensor
     metadata: dict[str, Any]
     revision: str
+    source_indices: torch.Tensor | None = None
+    source_lines: torch.Tensor | None = None
 
     @property
     def train_ids(self) -> list[int]:
@@ -60,6 +62,14 @@ def load_instruction_dataset(
         raw_offsets = reader.read_tensor("dataset.record_offsets")
         raw_ranges = reader.read_tensor("dataset.answer_ranges")
         raw_splits = reader.read_tensor("dataset.split")
+        raw_source_indices = (
+            reader.read_tensor("dataset.record_source_index")
+            if "dataset.record_source_index" in reader.tensors else None
+        )
+        raw_source_lines = (
+            reader.read_tensor("dataset.record_source_line")
+            if "dataset.record_source_line" in reader.tensors else None
+        )
 
     # Keep the corpus compact in RAM; batches cast only selected windows to int64.
     # RFS2 stores the byte-token IDs compactly as U16. All HEL IDs are
@@ -70,6 +80,14 @@ def load_instruction_dataset(
     offsets = torch.frombuffer(bytearray(raw_offsets), dtype=torch.uint64).long()
     answer_ranges = torch.frombuffer(bytearray(raw_ranges), dtype=torch.uint64).long().reshape(-1, 2)
     split_ids = torch.frombuffer(bytearray(raw_splits), dtype=torch.uint8)
+    source_indices = (
+        torch.frombuffer(bytearray(raw_source_indices), dtype=torch.uint16).to(torch.int32)
+        if raw_source_indices is not None else None
+    )
+    source_lines = (
+        torch.frombuffer(bytearray(raw_source_lines), dtype=torch.uint64).long()
+        if raw_source_lines is not None else None
+    )
     if offsets.numel() != int(metadata.get("records", -1)) + 1:
         raise ValueError("RFS2 dataset record-offset count disagrees with metadata")
     if answer_ranges.shape[0] != offsets.numel() - 1 or split_ids.numel() != offsets.numel() - 1:
@@ -82,8 +100,19 @@ def load_instruction_dataset(
         raise ValueError("RFS2 dataset contains an empty assistant target")
     if not torch.all((split_ids == 0) | (split_ids == 1)):
         raise ValueError("RFS2 dataset contains an unknown split ID")
+    if source_indices is not None and source_indices.numel() != offsets.numel() - 1:
+        raise ValueError("RFS2 source-index count disagrees with dataset records")
+    if source_lines is not None and source_lines.numel() != offsets.numel() - 1:
+        raise ValueError("RFS2 source-line count disagrees with dataset records")
+    if source_indices is not None:
+        source_count = int(metadata.get("source_count", 0))
+        if source_count > 0 and torch.any(source_indices >= source_count):
+            raise ValueError("RFS2 dataset contains an out-of-range source index")
 
-    return InstructionDataset(tokens, offsets, answer_ranges, split_ids, metadata, revision)
+    return InstructionDataset(
+        tokens, offsets, answer_ranges, split_ids, metadata, revision,
+        source_indices=source_indices, source_lines=source_lines,
+    )
 
 
 def _tensor_bytes(tensor: torch.Tensor) -> tuple[memoryview, tuple[int, ...], str]:

@@ -139,6 +139,12 @@ def main() -> None:
             "duplicates_removed": 10,
         })
         check(legacy["profile_confidence"] == "legacy-or-partial", "legacy fallback not labelled")
+        legacy_plan = plan_growth_capacity(legacy, validation, max_growth_rounds=8, heads=6)
+        check(
+            legacy_plan["proposal_budget"] == 0
+            and legacy_plan["proposal_reason"] == "measured_multi-source_dataset_profile_required",
+            "legacy/unmeasured corpus profile must not authorize adaptive architecture growth",
+        )
         print(
             "HEL FRACTAL CAPACITY SMOKE PASS | revision=%s sources=2 records=%d pressure=%.4f proposals=%d"
             % (revision, metadata["records"], plan["pressure_score"], plan["proposal_budget"])

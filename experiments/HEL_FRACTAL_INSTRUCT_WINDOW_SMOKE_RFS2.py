@@ -1,0 +1,136 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import torch
+
+from hel.fractal_instruct import BOS_ID, EOS_ID, PAD_ID
+from experiments.HEL_FRACTAL_INSTRUCT_TRAIN_RFS2 import (
+    build_target_windows,
+    make_batch,
+    sample_stratified_target_windows,
+)
+
+
+def make_dataset():
+    prompts = [
+        ("Инструкция: " + "сохраняй все ограничения и исходную задачу; " * 28).encode("utf-8"),
+        ("Краткая инструкция: " + "ответь точно.").encode("utf-8"),
+        ("Третья инструкция: " + "не теряй смысл и условия. " * 12).encode("utf-8"),
+        ("Четвёртая инструкция: " + "проверяй каждый шаг. " * 5).encode("utf-8"),
+        ("Пятая инструкция: " + "используй контекст. " * 20).encode("utf-8"),
+        ("Шестая инструкция: " + "объясни аккуратно. " * 2).encode("utf-8"),
+    ]
+    answers = [
+        bytes((65 + (index % 26) for index in range(520))),
+        b"small answer",
+        bytes((97 + (index % 26) for index in range(340))),
+        bytes((48 + (index % 10) for index in range(180))),
+        bytes((65 + (index % 26) for index in range(470))),
+        bytes((97 + (index % 26) for index in range(80))),
+    ]
+    offsets = [0]
+    ranges = []
+    values = []
+    for prompt, answer in zip(prompts, answers):
+        record = [BOS_ID, *prompt, *answer, EOS_ID]
+        answer_start = 1 + len(prompt)
+        values.extend(record)
+        offsets.append(len(values))
+        ranges.append((answer_start, answer_start + len(answer) + 1))
+    dataset = SimpleNamespace(
+        tokens=torch.tensor(values, dtype=torch.int16),
+        offsets=torch.tensor(offsets, dtype=torch.long),
+        answer_ranges=torch.tensor(ranges, dtype=torch.long),
+        source_indices=torch.tensor([0, 0, 1, 1, 2, 2], dtype=torch.int32),
+    )
+    return dataset, answers
+
+
+def check_target_coverage(dataset, sequence_bytes: int) -> list[tuple[int, int, int]]:
+    windows = build_target_windows(dataset, list(range(len(dataset.answer_ranges))), sequence_bytes)
+    generator = torch.Generator(device="cpu").manual_seed(7)
+    for record_id in range(len(dataset.answer_ranges)):
+        selected = [window for window in windows if window[0] == record_id]
+        covered = 0
+        for window in selected:
+            _inputs, targets = make_batch(
+                dataset, [window], sequence_bytes, generator, torch.device("cpu")
+            )
+            count = int((targets != -100).sum().item())
+            assert count == window[2] - window[1], (window, count)
+            covered += count
+        answer_start, answer_end = map(int, dataset.answer_ranges[record_id].tolist())
+        assert covered == answer_end - answer_start, (record_id, covered, answer_end-answer_start)
+    return windows
+
+
+def check_long_instruction_anchor(dataset, answers, sequence_bytes: int):
+    windows = build_target_windows(dataset, [0], sequence_bytes)
+    first = windows[0]
+    late = next(window for window in windows if window[1] >= first[1] + 4 * (sequence_bytes // 2))
+    generator = torch.Generator(device="cpu").manual_seed(11)
+
+    first_inputs, first_targets = make_batch(
+        dataset, [first], sequence_bytes, generator, torch.device("cpu")
+    )
+    first_row = first_inputs[0]
+    assert int(first_row[0]) == BOS_ID
+    assert int((first_row == PAD_ID).sum().item()) >= 1, "long prompt must expose its omitted middle"
+    assert int((first_targets != -100).sum().item()) == first[2] - first[1]
+
+    late_inputs, late_targets = make_batch(
+        dataset, [late], sequence_bytes, generator, torch.device("cpu")
+    )
+    late_row = late_inputs[0]
+    prompt_length = int(dataset.answer_ranges[0, 0])
+    target_start = late[1]
+    history_length = target_start - prompt_length
+    context_budget = sequence_bytes - (late[2] - late[1]) + 1
+    history_budget = min(history_length, context_budget // 3)
+    expected_history = torch.tensor(
+        list(answers[0][history_length-history_budget:history_length]),
+        dtype=torch.long,
+    )
+    locations = [
+        index for index in range(sequence_bytes - history_budget + 1)
+        if torch.equal(late_row[index:index + history_budget], expected_history)
+    ]
+    assert locations, "late target windows must retain the most recent answer history"
+    assert int((late_targets != -100).sum().item()) == late[2] - late[1]
+
+
+def check_stratified_growth_sample(dataset, windows, sequence_bytes: int):
+    sample_a = sample_stratified_target_windows(
+        windows, dataset, 12, sequence_bytes=sequence_bytes, seed=2026
+    )
+    sample_b = sample_stratified_target_windows(
+        windows, dataset, 12, sequence_bytes=sequence_bytes, seed=2026
+    )
+    assert sample_a == sample_b, "candidate sampling must be deterministic"
+    assert len(sample_a) == 12
+    source_ids = {int(dataset.source_indices[item[0]].item()) for item in sample_a}
+    assert source_ids == {0, 1, 2}, source_ids
+    replay = sample_stratified_target_windows(
+        windows, dataset, 5, sequence_bytes=sequence_bytes, seed=9,
+        exclude=set(sample_a),
+    )
+    assert len(replay) == 5
+    assert not (set(replay) & set(sample_a)), "general replay must exclude the hard probe"
+
+
+def main() -> None:
+    dataset, answers = make_dataset()
+    sequence_bytes = 128
+    windows = check_target_coverage(dataset, sequence_bytes)
+    check_long_instruction_anchor(dataset, answers, sequence_bytes)
+    check_stratified_growth_sample(dataset, windows, sequence_bytes)
+    print(
+        "HEL INSTRUCTION WINDOW SMOKE PASS | "
+        f"records={len(dataset.answer_ranges)} windows={len(windows)} "
+        "policy=instruction-anchor+recent-answer"
+    )
+
+
+if __name__ == "__main__":
+    main()

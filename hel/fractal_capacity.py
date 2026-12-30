@@ -235,8 +235,21 @@ def plan_growth_capacity(
     validation_demand = _clamp(0.72 * loss_demand + 0.28 * imbalance_demand)
     pressure = _clamp(profile["information_load"] * validation_demand)
 
-    if int(max_growth_rounds) == 0 or pressure < float(minimum_pressure):
+    proposal_reason = "eligible_for_candidate_experiments"
+    if int(max_growth_rounds) == 0:
         proposals = 0
+        proposal_reason = "growth_disabled_by_resource_or_run_budget"
+    elif profile["profile_confidence"] != "measured":
+        # Legacy file-size/token-count proxies are insufficient evidence for
+        # increasing architecture capacity. Base training remains available.
+        proposals = 0
+        proposal_reason = "measured_multi-source_dataset_profile_required"
+    elif profile["data_quality_signal"] < 0.55:
+        proposals = 0
+        proposal_reason = "dataset_quality_below_growth_gate"
+    elif pressure < float(minimum_pressure):
+        proposals = 0
+        proposal_reason = "information_pressure_below_growth_threshold"
     else:
         scaled = (pressure - float(minimum_pressure)) / max(1e-12, 1.0 - float(minimum_pressure))
         proposals = min(
@@ -258,6 +271,8 @@ def plan_growth_capacity(
     return {
         "policy": POLICY_VERSION,
         "proposal_budget": proposals,
+        "decision": "propose" if proposals else "do-not-grow",
+        "proposal_reason": proposal_reason,
         "max_growth_rounds": int(max_growth_rounds),
         "minimum_pressure": float(minimum_pressure),
         "pressure_score": pressure,

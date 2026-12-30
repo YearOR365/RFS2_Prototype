@@ -194,6 +194,167 @@ def candidate_resource_budget(
     }
 
 
+
+def _anchored_target_positions(
+    dataset: Any,
+    record_id: int,
+    target_start: int,
+    target_end: int,
+    sequence_bytes: int,
+) -> list[int]:
+    """Build an instruction-anchored context followed by one exact target window.
+
+    Returned values are absolute positions in dataset.tokens. -1 denotes a
+    structural context gap (the existing PAD control ID), not a training target.
+    The original instruction is kept whole when it fits. Otherwise its beginning
+    and ending are retained, together with the most recent answer history.
+    """
+    base = int(dataset.offsets[record_id])
+    record_end = int(dataset.offsets[record_id + 1])
+    record_length = record_end - base
+    answer_start = int(dataset.answer_ranges[record_id, 0])
+    answer_end = int(dataset.answer_ranges[record_id, 1])
+    target_start = int(target_start)
+    target_end = int(target_end)
+    target_length = target_end - target_start
+
+    if (
+        answer_start < 1
+        or answer_end <= answer_start
+        or answer_end > record_length
+        or target_start < answer_start
+        or target_end > answer_end
+        or target_length <= 0
+        or target_length > sequence_bytes
+    ):
+        raise ValueError(
+            f"Invalid target window for record {record_id}: "
+            f"[{target_start}, {target_end}) answer=[{answer_start}, {answer_end})"
+        )
+
+    context_budget = sequence_bytes - target_length + 1
+    prompt_length = answer_start  # Includes the record BOS marker.
+    history_length = target_start - answer_start
+
+    if prompt_length + history_length <= context_budget:
+        context_positions = list(range(base, base + target_start))
+    elif prompt_length <= context_budget:
+        history_budget = max(0, context_budget - prompt_length - 1)
+        context_positions = list(range(base, base + answer_start))
+        if history_budget:
+            context_positions.append(-1)
+            context_positions.extend(
+                range(base + target_start - history_budget, base + target_start)
+            )
+    else:
+        history_budget = min(history_length, max(0, context_budget // 3))
+        history_truncated = history_budget < history_length and history_budget > 0
+        history_gap = 1 if history_truncated else 0
+        prompt_budget = context_budget - history_budget - history_gap
+        if prompt_budget < 1:
+            history_budget = 0
+            history_gap = 0
+            prompt_budget = context_budget
+
+        if prompt_budget >= prompt_length:
+            context_positions = list(range(base, base + answer_start))
+        elif prompt_budget >= 3:
+            prompt_payload = prompt_budget - 1
+            head_count = max(1, (prompt_payload * 2) // 3)
+            tail_count = prompt_payload - head_count
+            if tail_count <= 0:
+                tail_count = 1
+                head_count = prompt_payload - tail_count
+            context_positions = list(range(base, base + head_count))
+            context_positions.append(-1)
+            context_positions.extend(
+                range(base + answer_start - tail_count, base + answer_start)
+            )
+        else:
+            context_positions = list(range(base, base + prompt_budget))
+
+        if history_budget:
+            if history_gap:
+                context_positions.append(-1)
+            context_positions.extend(
+                range(base + target_start - history_budget, base + target_start)
+            )
+
+    if len(context_positions) > context_budget:
+        raise RuntimeError("Instruction-anchored context exceeded its byte budget")
+    full_positions = context_positions + list(
+        range(base + target_start, base + target_end)
+    )
+    if len(full_positions) > sequence_bytes + 1:
+        raise RuntimeError("Instruction-anchored target window exceeds sequence_bytes")
+    return full_positions
+
+
+def sample_stratified_target_windows(
+    windows: list[tuple[int, int, int]],
+    dataset: Any,
+    limit: int,
+    *,
+    sequence_bytes: int,
+    seed: int,
+    exclude: set[tuple[int, int, int]] | None = None,
+) -> list[tuple[int, int, int]]:
+    """Deterministic source/length-stratified sampling for growth diagnostics."""
+    limit = int(limit)
+    if limit <= 0 or not windows:
+        return []
+    excluded = exclude or set()
+    source_indices = getattr(dataset, "source_indices", None)
+    buckets: dict[tuple[int, str], list[tuple[int, int, int]]] = {}
+
+    for raw_window in windows:
+        window = tuple(int(value) for value in raw_window)
+        if window in excluded:
+            continue
+        if len(window) != 3:
+            raise ValueError("A target window must be (record_id, start, end)")
+        record_id = window[0]
+        record_length = int(dataset.offsets[record_id + 1] - dataset.offsets[record_id])
+        if record_length <= sequence_bytes:
+            length_bucket = "short"
+        elif record_length <= 4 * sequence_bytes:
+            length_bucket = "medium"
+        else:
+            length_bucket = "long"
+        source_id = (
+            int(source_indices[record_id].item())
+            if source_indices is not None else -1
+        )
+        buckets.setdefault((source_id, length_bucket), []).append(window)
+
+    if not buckets:
+        return []
+    generator = torch.Generator(device="cpu").manual_seed(int(seed))
+    shuffled: dict[tuple[int, str], list[tuple[int, int, int]]] = {}
+    for key in sorted(buckets):
+        values = buckets[key]
+        order = torch.randperm(len(values), generator=generator).tolist()
+        shuffled[key] = [values[index] for index in order]
+
+    cursors = {key: 0 for key in shuffled}
+    selected: list[tuple[int, int, int]] = []
+    keys = list(sorted(shuffled))
+    while len(selected) < limit:
+        progressed = False
+        for key in keys:
+            cursor = cursors[key]
+            if cursor >= len(shuffled[key]):
+                continue
+            selected.append(shuffled[key][cursor])
+            cursors[key] = cursor + 1
+            progressed = True
+            if len(selected) >= limit:
+                break
+        if not progressed:
+            break
+    return selected
+
+
 def make_batch(
     dataset: Any,
     record_ids: list[Any],
@@ -204,63 +365,51 @@ def make_batch(
     if not record_ids:
         raise ValueError("Cannot build a batch from an empty record/window set")
 
-    # The base corpus is already partitioned into exact, non-overlapping target
-    # windows. Gather all rows in a few tensor operations instead of a Python
-    # loop per sample; this uses the configured CPU thread pool and feeds a
-    # pinned-memory transfer to CUDA. The integer-record path below remains for
-    # hard-example mining, where random crops are intentional.
+    # Target-window batches preserve the original instruction anchor and recent
+    # answer history. Token gathers remain vectorized after a small CPU-side
+    # index-layout pass, then transfer to CUDA in one pinned batch.
     if all(isinstance(item, tuple) for item in record_ids):
-        refs = torch.tensor(record_ids, dtype=torch.long)
-        record_index = refs[:, 0]
-        target_start = refs[:, 1]
-        target_end = refs[:, 2]
-        bases = dataset.offsets.index_select(0, record_index)
-        ends = dataset.offsets.index_select(0, record_index + 1)
-        record_lengths = ends - bases
-        answer_ranges = dataset.answer_ranges.index_select(0, record_index)
-        if bool(torch.any(target_start < answer_ranges[:, 0])) or bool(
-            torch.any(target_end > answer_ranges[:, 1])
-        ):
-            raise ValueError("A target window falls outside its assistant answer range")
-        if bool(torch.any(target_end <= target_start)) or bool(torch.any(target_start < 1)):
-            raise ValueError("A target window has an invalid or empty target range")
-
-        context_bytes = max(1, sequence_bytes // 2)
-        starts = (target_start - context_bytes).clamp_min(0)
-        usable = torch.minimum(
-            torch.full_like(starts, sequence_bytes),
-            record_lengths - starts - 1,
+        position_matrix = torch.full(
+            (len(record_ids), sequence_bytes + 1), -1, dtype=torch.long
         )
-        if bool(torch.any(usable <= 0)) or bool(
-            torch.any(target_end > starts + usable + 1)
-        ):
-            raise ValueError("A target window does not fit its model context")
+        target_starts: list[int] = []
+        target_ends: list[int] = []
+        expected_targets: list[int] = []
+        for row, raw_window in enumerate(record_ids):
+            if len(raw_window) != 3:
+                raise ValueError("A target-window reference must be (record_id, start, end)")
+            record_id, target_start, target_end = map(int, raw_window)
+            positions = _anchored_target_positions(
+                dataset, record_id, target_start, target_end, sequence_bytes
+            )
+            position_matrix[row, :len(positions)] = torch.tensor(
+                positions, dtype=torch.long
+            )
+            base = int(dataset.offsets[record_id])
+            target_starts.append(base + target_start)
+            target_ends.append(base + target_end)
+            expected_targets.append(target_end - target_start)
 
-        columns = torch.arange(sequence_bytes, dtype=torch.long).unsqueeze(0)
-        valid = columns < usable.unsqueeze(1)
-        input_absolute = bases.unsqueeze(1) + starts.unsqueeze(1) + columns
-        token_count = int(dataset.tokens.numel())
-        safe_input = input_absolute.clamp(min=0, max=max(0, token_count - 1))
-        input_values = dataset.tokens.index_select(
-            0, safe_input.reshape(-1)
-        ).reshape(len(record_ids), sequence_bytes).long()
-        inputs = input_values.masked_fill(~valid, PAD_ID)
-
-        target_absolute = input_absolute + 1
-        safe_target = target_absolute.clamp(min=0, max=max(0, token_count - 1))
-        target_values = dataset.tokens.index_select(
-            0, safe_target.reshape(-1)
-        ).reshape(len(record_ids), sequence_bytes).long()
-        target_positions = starts.unsqueeze(1) + columns + 1
+        safe_positions = position_matrix.clamp_min(0)
+        token_values = dataset.tokens.index_select(
+            0, safe_positions.reshape(-1)
+        ).reshape(len(record_ids), sequence_bytes + 1).long()
+        token_values = token_values.masked_fill(position_matrix < 0, PAD_ID)
+        inputs = token_values[:, :sequence_bytes].contiguous()
+        targets = token_values[:, 1:].contiguous()
+        next_positions = position_matrix[:, 1:]
+        start_tensor = torch.tensor(target_starts, dtype=torch.long).unsqueeze(1)
+        end_tensor = torch.tensor(target_ends, dtype=torch.long).unsqueeze(1)
         target_mask = (
-            valid
-            & (target_positions >= target_start.unsqueeze(1))
-            & (target_positions < target_end.unsqueeze(1))
+            (next_positions >= start_tensor) & (next_positions < end_tensor)
         )
-        targets = target_values.masked_fill(~target_mask, -100)
-        if bool(torch.any((targets != -100).sum(dim=1) == 0)):
-            raise RuntimeError("Vectorized sampler produced a row without assistant targets")
+        targets.masked_fill_(~target_mask, -100)
 
+        observed_targets = (targets != -100).sum(dim=1).tolist()
+        if observed_targets != expected_targets:
+            raise RuntimeError(
+                "Instruction-anchored batch did not cover each requested target byte exactly once"
+            )
         if device.type == "cuda":
             inputs = inputs.pin_memory()
             targets = targets.pin_memory()
@@ -359,7 +508,11 @@ def build_target_windows(
     record_ids: list[int],
     sequence_bytes: int,
 ) -> list[tuple[int, int, int]]:
-    """Partition every assistant answer byte (including EOS) into disjoint targets."""
+    """Partition every assistant answer byte (including EOS) into disjoint targets.
+
+    Each target window is paired later with an instruction-anchored context:
+    the full prompt when possible, otherwise its beginning/end and recent history.
+    """
     if sequence_bytes < 4:
         raise ValueError("sequence_bytes must be at least 4 for target-window coverage")
     context_bytes = max(1, sequence_bytes // 2)
@@ -377,9 +530,9 @@ def build_target_windows(
         for target_start in range(answer_start, answer_end, target_stride):
             target_end = min(answer_end, target_start + target_stride)
             start = max(0, target_start - context_bytes)
-            if target_end > min(sequence_bytes, record_length - start - 1) + start + 1:
+            if target_end - target_start > sequence_bytes:
                 raise RuntimeError(
-                    f"Target partition for record {record_id} cannot fit into sequence window"
+                    f"Target partition for record {record_id} exceeds sequence_bytes"
                 )
             windows.append((int(record_id), target_start, target_end))
     if not windows:
@@ -597,7 +750,7 @@ def evaluate(
     total_loss = 0.0
     total_target_tokens = 0
     strata: dict[str, list[float]] = {}
-    scored: list[tuple[int, float]] = []
+    scored: list[tuple[Any, float]] = []
 
     for offset in range(0, len(selected), batch_size):
         ids = selected[offset : offset + batch_size]
@@ -639,7 +792,7 @@ def evaluate(
             slot = strata.setdefault(bucket, [0.0, 0.0])
             slot[0] += row_sum
             slot[1] += token_count
-            scored.append((record_id, row_loss))
+            scored.append((record_ref, row_loss))
 
     if was_training:
         model.train()
@@ -654,7 +807,10 @@ def evaluate(
     report = {
         "mean_loss": mean_loss,
         "target_tokens": total_target_tokens,
-        "examples": len({record_id for record_id, _ in scored}),
+        "examples": len({
+            int(record_ref[0]) if isinstance(record_ref, tuple) else int(record_ref)
+            for record_ref, _ in scored
+        }),
         "windows": len(scored),
         "total_windows": len(record_ids),
         "full_split": len(scored) == len(record_ids),
@@ -1745,21 +1901,52 @@ def main() -> None:
     growth_round_start = len(growth_history) + 1
     for growth_round in range(growth_round_start, growth_rounds + 1):
         baseline_report = current_full_report
-        hard_limit = min(len(train_ids), int(train_cfg.get("hard_example_sample", 256)))
+        legacy_probe_size = int(train_cfg.get("hard_example_sample", 256))
+        hard_probe_limit = min(
+            len(train_windows),
+            int(train_cfg.get(
+                "hard_example_sample_windows",
+                max(2048, legacy_probe_size * 8),
+            )),
+        )
+        hard_probe_windows = sample_stratified_target_windows(
+            train_windows, dataset, hard_probe_limit,
+            sequence_bytes=sequence_bytes, seed=eval_seed + growth_round,
+        )
         _hard_report, scores = evaluate(
-            model,
-            dataset,
-            train_ids,
-            batch_size=batch_size,
-            sequence_bytes=sequence_bytes,
-            device=device,
-            sample_limit=hard_limit,
-            seed=eval_seed + growth_round,
-            amp=amp_enabled,
+            model, dataset, hard_probe_windows,
+            batch_size=batch_size, sequence_bytes=sequence_bytes,
+            device=device, sample_limit=0,
+            seed=eval_seed + growth_round, amp=amp_enabled,
         )
         scores.sort(key=lambda item: item[1], reverse=True)
-        hard_count = max(1, int(len(scores) * float(train_cfg.get("hard_example_fraction", 0.35))))
-        hard_ids = [record_id for record_id, _loss in scores[:hard_count]]
+        hard_count = max(
+            1, int(len(scores) * float(train_cfg.get("hard_example_fraction", 0.35)))
+        )
+        hard_windows = [tuple(record_ref) for record_ref, _loss in scores[:hard_count]]
+
+        replay_ratio = float(train_cfg.get("growth_replay_ratio", 0.50))
+        if not math.isfinite(replay_ratio) or replay_ratio < 0.0 or replay_ratio > 4.0:
+            raise ValueError("training.growth_replay_ratio must be finite and in [0, 4]")
+        replay_count = min(
+            max(0, len(train_windows) - len(hard_windows)),
+            int(round(len(hard_windows) * replay_ratio)),
+        )
+        replay_windows = sample_stratified_target_windows(
+            train_windows, dataset, replay_count,
+            sequence_bytes=sequence_bytes,
+            seed=eval_seed + 1_000_003 * growth_round,
+            exclude=set(hard_windows),
+        )
+        candidate_windows = hard_windows + replay_windows
+        if not candidate_windows:
+            raise RuntimeError("Growth candidate pool is empty after hard/replay sampling")
+        print(
+            f"[GROWTH SAMPLING] probe_windows={len(hard_probe_windows)} "
+            f"hard_windows={len(hard_windows)} replay_windows={len(replay_windows)} "
+            f"candidate_windows={len(candidate_windows)}",
+            flush=True,
+        )
 
         rank_increment = int(
             capacity_plan.get("rank_increment", model_cfg.get("growth_rank_increment", 16))
@@ -1771,7 +1958,7 @@ def main() -> None:
         print(
             f"[GROWTH PROPOSAL] round={growth_round} "
             f"new_fractal_block={len(model.blocks)} rank={rank} "
-            f"hard_examples={len(hard_ids)} baseline={baseline_report['mean_loss']:.5f}",
+            f"hard_examples={len(hard_windows)} baseline={baseline_report['mean_loss']:.5f}",
             flush=True,
         )
 
@@ -1865,7 +2052,7 @@ def main() -> None:
             optimizer,
             scaler,
             dataset,
-            hard_ids,
+            candidate_windows,
             steps=growth_steps,
             global_step=global_step,
             batch_size=batch_size,
@@ -1879,6 +2066,7 @@ def main() -> None:
             log_every=log_every,
             stage_name=f"growth-{growth_round}",
             candidate_only=True,
+            data_order_seed=seed + growth_round * 1_000_003,
         )
 
         candidate_report, _ = evaluate(
@@ -1888,7 +2076,8 @@ def main() -> None:
             batch_size=batch_size,
             sequence_bytes=sequence_bytes,
             device=device,
-            sample_limit=eval_examples,
+            # Publication requires the entire held-out target set.
+            sample_limit=0,
             seed=eval_seed,
             amp=amp_enabled,
         )
@@ -1899,7 +2088,20 @@ def main() -> None:
             if bucket in candidate_report["strata"]
             and float(candidate_report["strata"][bucket]) - float(value) > max_stratum_regression
         }
-        accepted = improvement >= min_growth_improvement and not regressions
+        full_validation_ok = bool(
+            baseline_report.get("full_split", False)
+            and candidate_report.get("full_split", False)
+        )
+        strata_coverage_ok = (
+            set(candidate_report.get("strata", {}))
+            == set(baseline_report.get("strata", {}))
+        )
+        accepted = (
+            full_validation_ok
+            and strata_coverage_ok
+            and improvement >= min_growth_improvement
+            and not regressions
+        )
 
         growth_record = {
             "round": growth_round,
@@ -1915,7 +2117,14 @@ def main() -> None:
             "capacity_proposal_budget": (
                 int(capacity_plan["proposal_budget"]) if capacity_plan is not None else growth_rounds
             ),
-            "trained_examples": len(hard_ids),
+            "trained_examples": len({window[0] for window in candidate_windows}),
+            "hard_probe_windows": len(hard_probe_windows),
+            "hard_candidate_windows": len(hard_windows),
+            "replay_windows": len(replay_windows),
+            "trained_windows": len(candidate_windows),
+            "context_policy": "instruction-anchor-plus-recent-answer-v1",
+            "full_validation": full_validation_ok,
+            "strata_coverage": strata_coverage_ok,
             "baseline_validation_loss": float(baseline_report["mean_loss"]),
             "candidate_validation_loss": float(candidate_report["mean_loss"]),
             "improvement_nats_per_byte": improvement,
@@ -1926,6 +2135,8 @@ def main() -> None:
             "gates": {
                 "provenance": True,
                 "schema": True,
+                "full_validation": full_validation_ok,
+                "strata_coverage": strata_coverage_ok,
                 "held_out_quality": improvement >= min_growth_improvement,
                 "regression": not regressions,
                 "resource_budget": bool(resource_report["fits"]),
