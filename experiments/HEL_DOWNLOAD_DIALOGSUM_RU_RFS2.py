@@ -246,10 +246,11 @@ def _safe_slug(value: str) -> str:
 def _rehydrate_previous_rfs2_sources(
     store_dir: Path,
     staging_dir: Path,
+    dataset_revision: str | None = None,
 ) -> tuple[str, list[Path], list[dict[str, Any]], dict[str, int]]:
-    """Recreate all prior source groups with exact prompts, answers and split IDs."""
+    """Recreate source groups from latest or an explicitly selected parent revision."""
     store = RFS2HelStore(store_dir, DATA_FAMILY_ID)
-    previous_revision = store.latest_revision()
+    previous_revision = dataset_revision or store.latest_revision()
     previous = load_instruction_dataset(store_dir, previous_revision)
     source_manifest = previous.metadata.get("source_manifest")
     if not isinstance(source_manifest, list) or not source_manifest:
@@ -405,15 +406,34 @@ def _refuse_duplicate_dialogsum_import(store_dir: Path) -> None:
             "continue training with --dataset-revision latest."
         )
 
+def _validate_rebuild_parent(store_dir: Path, dataset_revision: str) -> None:
+    """Allow an explicit rebuild only from a revision without DialogSum provenance."""
+    store = RFS2HelStore(store_dir, DATA_FAMILY_ID)
+    metadata = store.load_family_graph(dataset_revision).metadata.get("dataset", {})
+    if not isinstance(metadata, Mapping):
+        raise ValueError(
+            f"Selected parent revision has no dataset metadata: {dataset_revision}"
+        )
+    if _contains_dialogsum_provenance(metadata.get("source_manifest", [])):
+        raise RuntimeError(
+            "Selected rebuild parent already contains DialogSum-RU: "
+            f"{dataset_revision}. Choose the clean pre-DialogSum parent revision."
+        )
+
+
 def download_and_prepare(
     *,
     raw_dir: Path,
     store_dir: Path,
     keep_staging_jsonl: bool = False,
+    parent_dataset_revision: str | None = None,
 ) -> str:
     raw_dir = raw_dir.expanduser().resolve()
     store_dir = store_dir.expanduser().resolve()
-    _refuse_duplicate_dialogsum_import(store_dir)
+    if parent_dataset_revision is None:
+        _refuse_duplicate_dialogsum_import(store_dir)
+    else:
+        _validate_rebuild_parent(store_dir, parent_dataset_revision)
     raw_dir.mkdir(parents=True, exist_ok=True)
 
     files_manifest: list[dict[str, Any]] = []
@@ -445,7 +465,9 @@ def download_and_prepare(
     staging_dir = raw_dir / "_staging"
     staging_dir.mkdir(parents=True, exist_ok=True)
     parent_revision, prior_paths, prior_metadata, prior_counts = (
-        _rehydrate_previous_rfs2_sources(store_dir, staging_dir)
+        _rehydrate_previous_rfs2_sources(
+            store_dir, staging_dir, dataset_revision=parent_dataset_revision
+        )
     )
 
     train_validation_path = staging_dir / "dialogsum_train_validation.jsonl"
@@ -573,6 +595,14 @@ def main() -> None:
     parser.add_argument("--raw-dir", type=Path, default=DEFAULT_RAW_DIR)
     parser.add_argument("--store-dir", type=Path, default=DEFAULT_STORE)
     parser.add_argument(
+        "--parent-dataset-revision",
+        default=None,
+        help=(
+            "Explicit clean parent revision for a controlled rebuild. The selected "
+            "parent is rejected when it already contains DialogSum-RU provenance."
+        ),
+    )
+    parser.add_argument(
         "--keep-staging-jsonl",
         action="store_true",
         help="Keep reconstructed parent and prepared DialogSum JSONL staging files.",
@@ -582,6 +612,7 @@ def main() -> None:
         raw_dir=args.raw_dir,
         store_dir=args.store_dir,
         keep_staging_jsonl=args.keep_staging_jsonl,
+        parent_dataset_revision=args.parent_dataset_revision,
     )
 
 
