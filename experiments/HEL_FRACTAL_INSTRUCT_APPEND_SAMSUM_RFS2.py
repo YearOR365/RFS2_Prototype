@@ -12,6 +12,7 @@ import zlib
 from pathlib import Path
 from typing import Any, Iterable
 
+from hel.fractal_instruct import BOS_ID, EOS_ID
 from hel.fractal_instruct_storage import (
     DATA_FAMILY_ID,
     DEFAULT_DATA_STORE,
@@ -433,10 +434,10 @@ def append_samsum_source(
         answer_bytes = row["answer_bytes"]
         target_start = 1 + len(prompt_bytes)
         target_end = target_start + len(answer_bytes) + 1
-        new_tokens.append(257)
+        new_tokens.append(BOS_ID)
         new_tokens.extend(prompt_bytes)
         new_tokens.extend(answer_bytes)
-        new_tokens.append(256)
+        new_tokens.append(EOS_ID)
         added_ranges.append((target_start, target_end))
         added_splits.append(split_id)
         added_source_lines.append(int(row["line_number"]))
@@ -666,7 +667,7 @@ def append_samsum_source(
             _combined_blocks(token_bytes, token_view_new),
             metadata={
                 "semantic_type": "utf8-byte-token-stream",
-                "special_ids": {"eos": 256, "bos": 257},
+                "special_ids": {"eos": EOS_ID, "bos": BOS_ID},
             },
         ),
         TensorPayload(
