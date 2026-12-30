@@ -8,6 +8,7 @@ import math
 import torch
 
 from hel.fractal_instruct import BOS_ID, EOS_ID, PAD_ID
+from hel.fractal_context import build_training_aligned_context
 from experiments.HEL_FRACTAL_INSTRUCT_TRAIN_RFS2 import (
     build_target_windows,
     make_batch,
@@ -158,6 +159,46 @@ def check_long_instruction_anchor(dataset, answers, sequence_bytes: int):
     ]
     assert locations, "late target windows must retain the most recent answer history"
     assert int((late_targets != -100).sum().item()) == late[2] - late[1]
+
+    # The runtime context builder must reproduce the trainer's selected byte
+    # positions exactly, both for the first answer window and for later windows
+    # carrying recent generated-answer history.
+    base = int(dataset.offsets[0])
+    answer_start = int(dataset.answer_ranges[0, 0])
+    prompt_ids = [
+        int(value) for value in dataset.tokens[base : base + answer_start].tolist()
+    ]
+    alignment_results = []
+    for window in (first, late):
+        target_start, target_end = int(window[1]), int(window[2])
+        target_length = target_end - target_start
+        positions = _anchored_target_positions(
+            dataset, 0, target_start, target_end, sequence_bytes
+        )
+        trainer_context = [
+            PAD_ID if position < 0 else int(dataset.tokens[position].item())
+            for position in positions[:-target_length]
+        ]
+        answer_history = [
+            int(value)
+            for value in dataset.tokens[base + answer_start : base + target_start].tolist()
+        ]
+        runtime_context = build_training_aligned_context(
+            prompt_ids,
+            answer_history,
+            sequence_bytes,
+            target_length=target_length,
+        )
+        assert runtime_context == trainer_context, (
+            f"runtime/trainer context mismatch for window {window}: "
+            f"runtime={runtime_context}, trainer={trainer_context}"
+        )
+        alignment_results.append(len(runtime_context))
+    print(
+        f"runtime/trainer context parity | first={alignment_results[0]} "
+        f"late={alignment_results[1]} | PASS",
+        flush=True,
+    )
 
 
 def check_stratified_growth_sample(dataset, windows, sequence_bytes: int):
