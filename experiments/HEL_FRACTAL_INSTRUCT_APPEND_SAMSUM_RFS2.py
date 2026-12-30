@@ -644,9 +644,8 @@ def append_samsum_source(
             "information_profile": profile,
             "split_policy": (
                 "parent-splits-preserved; SAMSum-RU official train/validation honoured; "
-                "new training prompts overlapping any parent validation or new validation "
-                "prompt group are removed; new validation prompts overlapping parent training "
-                "are removed; official test remains external"
+                "all new prompts matching any parent prompt are removed; new training prompts "
+                "matching any new validation prompt are removed; official test remains external"
             ),
             "parent_dataset_revision": parent_revision,
             "samsum_ru_instruction": instruction,
