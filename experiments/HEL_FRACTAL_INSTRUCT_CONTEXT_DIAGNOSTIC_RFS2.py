@@ -777,9 +777,23 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 else:
                     summary_parts.append(f"{name}=ERROR:{value}")
             summary = " ".join(summary_parts)
+            segment_details = []
+            anchored = values.get("training_anchored")
+            if isinstance(anchored, dict):
+                for segment in anchored.get("accuracy_by_target_segment", []):
+                    start, end = segment["target_byte_range"]
+                    segment_details.append(
+                        f"{start}-{end}:nll={segment['mean_nats_per_byte']:.3f}"
+                        f"/top1={segment['top1_accuracy']:.1%}"
+                        f"/top5={segment['top5_accuracy']:.1%}"
+                    )
+            detail_text = (
+                " | anchored_target_segments=[" + ", ".join(segment_details) + "]"
+                if segment_details else ""
+            )
             print(
                 f"{checkpoint['revision']} record={item['record_id']} "
-                f"target={item['target_bytes_scored']} | {summary}"
+                f"target={item['target_bytes_scored']} | {summary}{detail_text}"
             )
     return report
 
