@@ -96,8 +96,16 @@ def _validate_document_split() -> dict[str, str]:
     """The six author documents must split as whole groups, not interleaved chunks."""
     assignments: dict[str, str] = {}
     for filename, author in AUTHORS:
-        prompt = PROMPT_TEMPLATE.format(author=author)
-        digest = hashlib.sha256(prompt.encode("utf-8")).digest()
+        instruction = PROMPT_TEMPLATE.format(author=author)
+        # Match the exact prompt serialization used by extract_instruction_pair()
+        # and prepare_sources(); hashing only the bare instruction would predict
+        # a different author split from the split HEL actually stores in RFS2.
+        serialized_prompt = (
+            "### Инструкция:\\n"
+            + instruction
+            + "\\n### Ответ:\\n"
+        )
+        digest = hashlib.sha256(serialized_prompt.encode("utf-8")).digest()
         bucket = int.from_bytes(digest[:8], "little") % 100
         assignments[filename] = "validation" if bucket < 10 else "train"
     if not any(value == "train" for value in assignments.values()):
