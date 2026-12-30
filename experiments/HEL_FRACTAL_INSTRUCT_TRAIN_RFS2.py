@@ -1378,6 +1378,7 @@ def main() -> None:
                     "Dataset transition is allowed only from a published RFS2 checkpoint "
                     "at an epoch boundary (data_cursor=0), outside candidate training."
                 )
+            previous_growth_history = list(growth_history)
             dataset_transition_history.append(
                 {
                     "from_revision": previous.get("dataset_revision"),
@@ -1386,9 +1387,19 @@ def main() -> None:
                     "to_sha256": dataset.metadata.get("source_sha256"),
                     "global_step": global_step,
                     "from_training_status": resume_status,
+                    "prior_growth_history_count": len(previous_growth_history),
+                    "prior_growth_history_statuses": [
+                        str(item.get("status", "unknown"))
+                        for item in previous_growth_history
+                    ],
+                    "prior_growth_history_parent_revision": parent_revision,
                     "policy": "explicit-epoch-boundary-curriculum-transition-v1",
                 }
             )
+            # Growth rounds belong to a dataset campaign. Preserve the previous
+            # campaign in its immutable parent RFS2 revision, but begin a fresh
+            # candidate budget for this new corpus.
+            growth_history = []
             resume_status = "base-training"
             resume_progress = {
                 "stage": "base",
@@ -1519,6 +1530,7 @@ def main() -> None:
             prior_replay_ratio=transition_replay_ratio,
             seed=seed + 2_000_003,
         )
+        del all_train_windows
         print(
             "[DATASET CURRICULUM] "
             + json.dumps(dataset_mix_policy, ensure_ascii=False, sort_keys=True),
@@ -2382,7 +2394,13 @@ def main() -> None:
             }
         )
         frozen_block_count = max(
-            0, len(model.blocks) - 1 - len(backbone_parameters and [1] * backbone_unfreeze_blocks or [])
+            0,
+            len(model.blocks) - 1
+            - (
+                backbone_unfreeze_blocks
+                if growth_data_policy == "full-corpus"
+                else 0
+            ),
         )
         global_step = train_steps(
             model,
