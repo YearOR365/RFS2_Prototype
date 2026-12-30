@@ -1580,6 +1580,48 @@ def main() -> None:
             + json.dumps(dataset_mix_policy, ensure_ascii=False, sort_keys=True),
             flush=True,
         )
+    elif args.resume and args.retry_growth:
+        # A completed dataset-transition campaign trains on a deterministic
+        # selected curriculum (all newest-source windows plus prior-source replay).
+        # Reconstruct that exact view for growth retry; using all raw windows here
+        # would silently change the candidate's data exposure vs. its baseline.
+        saved_mix_policy = resume_training_config.get("dataset_mix_policy")
+        if isinstance(saved_mix_policy, dict):
+            saved_ratio = float(
+                saved_mix_policy.get("prior_replay_ratio_to_primary", transition_replay_ratio)
+            )
+            train_windows, restored_mix_policy = build_transition_training_windows(
+                all_train_windows,
+                dataset,
+                sequence_bytes=sequence_bytes,
+                prior_replay_ratio=saved_ratio,
+                seed=seed + 2_000_003,
+            )
+            for field in (
+                "primary_source_index",
+                "primary_windows",
+                "prior_available_windows",
+                "prior_replay_windows",
+                "selected_training_windows",
+            ):
+                if field in saved_mix_policy and int(restored_mix_policy[field]) != int(saved_mix_policy[field]):
+                    raise RuntimeError(
+                        "Could not reconstruct the exact saved dataset curriculum for growth retry: "
+                        f"{field} changed from {saved_mix_policy[field]} to {restored_mix_policy[field]}."
+                    )
+            dataset_mix_policy = restored_mix_policy
+            del all_train_windows
+            print(
+                "[DATASET CURRICULUM RESTORED] "
+                + json.dumps(dataset_mix_policy, ensure_ascii=False, sort_keys=True),
+                flush=True,
+            )
+        else:
+            print(
+                "[DATASET CURRICULUM RESTORED] no prior transition mix was recorded; "
+                "using every training window from the immutable RFS2 dataset",
+                flush=True,
+            )
 
     scaler = torch.cuda.amp.GradScaler(enabled=amp)
     if args.resume:
