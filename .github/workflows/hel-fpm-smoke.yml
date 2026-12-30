@@ -15,6 +15,7 @@ on:
       - "experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py"
       - "experiments/HEL_FRACTAL_TRAIN_STEP_PROFILE_RFS2.py"
       - "experiments/HEL_FRACTAL_INSTRUCT_PREPARE_MULTI_RFS2.py"
+      - "experiments/HEL_DOWNLOAD_RUSSIAN_CLASSICS_RFS2.py"
       - "experiments/HEL_FRACTAL_CAPACITY_SMOKE_RFS2.py"
       - "hel/fractal_capacity.py"
       - "hel/fractal_instruct_storage.py"
@@ -69,7 +70,7 @@ jobs:
         env:
           PYTHONPATH: .
         run: |
-          python -m py_compile hel/fractal_instruct.py hel/fractal_instruct_storage.py hel/fractal_capacity.py experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py experiments/HEL_FRACTAL_INSTRUCT_PREPARE_MULTI_RFS2.py experiments/HEL_FRACTAL_INSTRUCT_WINDOW_SMOKE_RFS2.py experiments/HEL_FRACTAL_CAPACITY_SMOKE_RFS2.py experiments/HEL_FRACTAL_PREFIX_MEMORY_SMOKE.py experiments/HEL_FRACTAL_PREFIX_MEMORY_BENCHMARK.py experiments/HEL_FRACTAL_TRAIN_STEP_PROFILE_RFS2.py
+          python -m py_compile hel/fractal_instruct.py hel/fractal_instruct_storage.py hel/fractal_capacity.py experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py experiments/HEL_FRACTAL_INSTRUCT_PREPARE_MULTI_RFS2.py experiments/HEL_DOWNLOAD_RUSSIAN_CLASSICS_RFS2.py experiments/HEL_FRACTAL_INSTRUCT_WINDOW_SMOKE_RFS2.py experiments/HEL_FRACTAL_CAPACITY_SMOKE_RFS2.py experiments/HEL_FRACTAL_PREFIX_MEMORY_SMOKE.py experiments/HEL_FRACTAL_PREFIX_MEMORY_BENCHMARK.py experiments/HEL_FRACTAL_TRAIN_STEP_PROFILE_RFS2.py
 
       - name: Run fractal memory smoke tests
         env:
