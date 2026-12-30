@@ -153,16 +153,28 @@ def candidate_resource_budget(
     batch_size: int,
     candidate_width: int,
     device: torch.device,
+    extra_trainable_parameters: int = 0,
+    extra_activation_width: int = 0,
 ) -> dict[str, Any]:
     parameter_count = int(candidate_parameter_count)
     if parameter_count <= 0:
         raise ValueError("candidate_parameter_count must be positive")
-    # FP32 weights + gradients + two Adam moments.
-    persistent_bytes = parameter_count * 16
+    extra_trainable_parameters = int(extra_trainable_parameters)
+    extra_activation_width = int(extra_activation_width)
+    if extra_trainable_parameters < 0 or extra_activation_width < 0:
+        raise ValueError("extra trainable parameter and activation estimates cannot be negative")
+    # New parameters need FP32 weights, gradients and two Adam moments.
+    # Existing unfrozen parameters already own their Adam moments; budget only
+    # their newly materialized gradients plus the additional backward activations.
+    persistent_bytes = parameter_count * 16 + extra_trainable_parameters * 4
     candidate_width = int(candidate_width)
     event_count = 2 * sequence_bytes
     activation_factor = 96 if device.type == "cuda" else 256
-    activation_bytes = batch_size * event_count * candidate_width * activation_factor
+    activation_bytes = (
+        batch_size * event_count
+        * (candidate_width + extra_activation_width)
+        * activation_factor
+    )
     required_bytes = persistent_bytes + activation_bytes
     if device.type == "cuda":
         available_bytes, total_bytes = torch.cuda.mem_get_info(device)
@@ -404,6 +416,117 @@ def select_stratified_hard_windows(
         count = max(1, int(math.ceil(len(ranked) * fraction)))
         selected.extend(window for window, _loss in ranked[:count])
     return selected
+
+
+
+def select_stratified_hard_records(
+    scored_windows: list[tuple[Any, float]],
+    dataset: Any,
+    *,
+    sequence_bytes: int,
+    fraction: float,
+) -> set[int]:
+    """Rank records by target-byte-weighted loss inside each source/length stratum.
+
+    A long answer contributes more windows than a short one. Aggregating by record
+    before ranking prevents long documents from occupying the hard-example quota
+    merely because they contain more windows.
+    """
+    fraction = float(fraction)
+    if not math.isfinite(fraction) or not 0.0 < fraction <= 1.0:
+        raise ValueError("hard-record fraction must be finite and in (0, 1]")
+    source_indices = getattr(dataset, "source_indices", None)
+    buckets: dict[tuple[int, str], dict[int, list[tuple[float, int]]]] = {}
+    for raw_window, raw_loss in scored_windows:
+        if not isinstance(raw_window, tuple) or len(raw_window) != 3:
+            raise ValueError("Hard-record scoring requires target-window references")
+        record_id, target_start, target_end = map(int, raw_window)
+        loss = float(raw_loss)
+        target_bytes = target_end - target_start
+        if not math.isfinite(loss) or target_bytes <= 0:
+            raise ValueError("Hard-record score and target byte count must be finite/positive")
+        record_length = int(dataset.offsets[record_id + 1] - dataset.offsets[record_id])
+        length_bucket = (
+            "short" if record_length <= sequence_bytes
+            else "medium" if record_length <= 4 * sequence_bytes
+            else "long"
+        )
+        source_id = (
+            int(source_indices[record_id].item())
+            if source_indices is not None else -1
+        )
+        group = buckets.setdefault((source_id, length_bucket), {})
+        group.setdefault(record_id, []).append((loss, target_bytes))
+
+    selected: set[int] = set()
+    for _stratum, records in sorted(buckets.items()):
+        ranked: list[tuple[int, float]] = []
+        for record_id, values in records.items():
+            total_bytes = sum(count for _loss, count in values)
+            weighted_loss = sum(loss * count for loss, count in values) / max(1, total_bytes)
+            ranked.append((record_id, weighted_loss))
+        ranked.sort(key=lambda item: (-item[1], item[0]))
+        count = max(1, int(math.ceil(len(ranked) * fraction)))
+        selected.update(record_id for record_id, _score in ranked[:count])
+    return selected
+
+
+def build_transition_training_windows(
+    all_windows: list[tuple[int, int, int]],
+    dataset: Any,
+    *,
+    sequence_bytes: int,
+    prior_replay_ratio: float,
+    seed: int,
+) -> tuple[list[tuple[int, int, int]], dict[str, Any]]:
+    """Use every target window from the newest source plus a bounded prior-data replay.
+
+    The composite dataset remains complete and immutable in RFS2. This training
+    view keeps the new language corpus fully covered while retaining a measured,
+    deterministic slice of the earlier instruction corpus.
+    """
+    ratio = float(prior_replay_ratio)
+    if not math.isfinite(ratio) or not 0.0 <= ratio <= 1.0:
+        raise ValueError("prior replay ratio must be finite and in [0, 1]")
+    source_indices = getattr(dataset, "source_indices", None)
+    source_manifest = dataset.metadata.get("source_manifest")
+    if source_indices is None or not isinstance(source_manifest, list) or len(source_manifest) < 2:
+        raise ValueError(
+            "A dataset transition curriculum requires source provenance for the old and new sources"
+        )
+    primary_source = len(source_manifest) - 1
+    primary: list[tuple[int, int, int]] = []
+    prior: list[tuple[int, int, int]] = []
+    for window in all_windows:
+        record_id = int(window[0])
+        source_id = int(source_indices[record_id].item())
+        (primary if source_id == primary_source else prior).append(window)
+    if not primary or not prior:
+        raise ValueError(
+            "The newest dataset source and prior replay sources must both contain training windows"
+        )
+    replay_count = min(len(prior), int(round(len(primary) * ratio)))
+    replay = sample_stratified_target_windows(
+        prior,
+        dataset,
+        replay_count,
+        sequence_bytes=sequence_bytes,
+        seed=seed,
+    ) if replay_count else []
+    selected = list(primary) + list(replay)
+    report = {
+        "policy": "newest-source-full-coverage-plus-prior-stratified-replay-v1",
+        "primary_source_index": primary_source,
+        "primary_source_id": str(source_manifest[primary_source].get("source_id", primary_source)),
+        "primary_windows": len(primary),
+        "prior_available_windows": len(prior),
+        "prior_replay_windows": len(replay),
+        "prior_replay_ratio_to_primary": ratio,
+        "all_dataset_windows": len(all_windows),
+        "selected_training_windows": len(selected),
+    }
+    return selected, report
+
 
 
 def make_batch(
@@ -802,6 +925,7 @@ def evaluate(
     total_target_tokens = 0
     strata: dict[str, list[float]] = {}
     scored: list[tuple[Any, float]] = []
+    source_indices = getattr(dataset, "source_indices", None)
 
     for offset in range(0, len(selected), batch_size):
         ids = selected[offset : offset + batch_size]
@@ -840,7 +964,12 @@ def evaluate(
                 bucket = "medium"
             else:
                 bucket = "long"
-            slot = strata.setdefault(bucket, [0.0, 0.0])
+            source_id = (
+                int(source_indices[record_id].item())
+                if source_indices is not None else -1
+            )
+            stratum = f"source_{source_id}/{bucket}"
+            slot = strata.setdefault(stratum, [0.0, 0.0])
             slot[0] += row_sum
             slot[1] += token_count
             scored.append((record_ref, row_loss))
@@ -900,6 +1029,7 @@ def train_steps(
     data_order_seed: int = 20261228,
     schedule_total_windows: int | None = None,
     warmup_total_windows: int | None = None,
+    frozen_block_count: int = 0,
 ) -> int:
     start_local_step = max(0, int(start_local_step))
     if steps <= start_local_step:
@@ -907,6 +1037,9 @@ def train_steps(
     if not record_pool:
         raise ValueError(f"{stage_name}: training record pool is empty")
     model.train()
+    frozen_count = max(0, min(int(frozen_block_count), max(0, len(model.blocks) - 1)))
+    for block in model.blocks[:frozen_count]:
+        block.eval()
     started = time.perf_counter()
     target_bytes_seen = 0
     active_parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
@@ -972,7 +1105,7 @@ def train_steps(
             )
         current_lr = learning_rate * warmup * max(0.05, cosine)
         for group in optimizer.param_groups:
-            group["lr"] = current_lr
+            group["lr"] = current_lr * float(group.get("lr_multiplier", 1.0))
 
         optimizer.zero_grad(set_to_none=True)
         with _autocast(device, amp):
@@ -1049,6 +1182,9 @@ def main() -> None:
     parser.add_argument("--model-store-dir", type=Path, default=DEFAULT_MODEL_STORE)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--allow-dataset-transition", action="store_true", help="Explicitly move a resumed model to a new immutable RFS2 dataset only at a saved epoch boundary; preserves weights and AdamW, resets the data cursor and requires a fresh full validation baseline")
+    parser.add_argument("--dataset-transition-epochs", type=int, help="Number of complete passes over the new-source-plus-prior-replay curriculum")
+    parser.add_argument("--dataset-transition-replay-ratio", type=float, help="Prior-source replay windows per new-source window (0..1)")
+    parser.add_argument("--growth-data-policy", choices=("probe-only", "full-corpus"), help="Train a growth candidate on a small hard pool or on the complete active curriculum plus stratified hard replay")
     parser.add_argument("--steps", type=int, help="Total target steps for the initial base-training stage")
     parser.add_argument("--additional-base-steps", type=int, default=0, help="Extra base-model fine-tuning steps when resuming a completed run")
     parser.add_argument("--growth-rounds", type=int, help="Fixed number of growth proposals; overrides the selected policy")
@@ -1071,6 +1207,20 @@ def main() -> None:
     growth_policy = str(args.growth_policy or train_cfg.get("growth_policy", "fixed"))
     if growth_policy not in {"fixed", "adaptive"}:
         raise ValueError("training.growth_policy must be fixed or adaptive")
+    growth_data_policy = str(
+        args.growth_data_policy or train_cfg.get("growth_data_policy", "probe-only")
+    )
+    if growth_data_policy not in {"probe-only", "full-corpus"}:
+        raise ValueError("training.growth_data_policy must be probe-only or full-corpus")
+    if args.dataset_transition_epochs is not None and args.dataset_transition_epochs < 1:
+        raise ValueError("--dataset-transition-epochs must be positive")
+    transition_replay_ratio = float(
+        args.dataset_transition_replay_ratio
+        if args.dataset_transition_replay_ratio is not None
+        else train_cfg.get("dataset_transition_replay_ratio", 0.25)
+    )
+    if not math.isfinite(transition_replay_ratio) or not 0.0 <= transition_replay_ratio <= 1.0:
+        raise ValueError("dataset transition replay ratio must be finite and in [0, 1]")
     max_growth_rounds = int(
         args.max_growth_rounds
         if args.max_growth_rounds is not None
@@ -1152,7 +1302,9 @@ def main() -> None:
     validation_ids = dataset.validation_ids
     if not train_ids or not validation_ids:
         raise ValueError("RFS2 dataset must have non-empty train and validation splits")
-    train_windows = build_target_windows(dataset, train_ids, sequence_bytes)
+    all_train_windows = build_target_windows(dataset, train_ids, sequence_bytes)
+    train_windows = all_train_windows
+    dataset_mix_policy: dict[str, Any] | None = None
     validation_windows = build_target_windows(dataset, validation_ids, sequence_bytes)
 
     model_store = args.model_store_dir
@@ -1170,6 +1322,7 @@ def main() -> None:
     resume_amp_changed = False
     capacity_plan: dict[str, Any] | None = None
     dataset_transition_history: list[dict[str, Any]] = []
+    dataset_changed = False
 
     if args.resume:
         from rfs2.hel_native_store import RFS2HelStore
@@ -1358,6 +1511,20 @@ def main() -> None:
             device=device,
         )
 
+    if args.resume and dataset_changed:
+        train_windows, dataset_mix_policy = build_transition_training_windows(
+            all_train_windows,
+            dataset,
+            sequence_bytes=sequence_bytes,
+            prior_replay_ratio=transition_replay_ratio,
+            seed=seed + 2_000_003,
+        )
+        print(
+            "[DATASET CURRICULUM] "
+            + json.dumps(dataset_mix_policy, ensure_ascii=False, sort_keys=True),
+            flush=True,
+        )
+
     scaler = torch.cuda.amp.GradScaler(enabled=amp)
     if args.resume:
         saved_scaler_state = resume_training_config.get("grad_scaler_state")
@@ -1383,8 +1550,16 @@ def main() -> None:
         print(f"[BATCH SELECTED] explicit batch={batch_size}", flush=True)
 
     base_epochs = int(
-        resume_training_config.get("base_epochs", train_cfg.get("base_epochs", 0))
-        if args.resume else train_cfg.get("base_epochs", 0)
+        (
+            args.dataset_transition_epochs
+            if args.dataset_transition_epochs is not None
+            else train_cfg.get("dataset_transition_epochs", 1)
+        )
+        if args.resume and dataset_changed
+        else (
+            resume_training_config.get("base_epochs", train_cfg.get("base_epochs", 0))
+            if args.resume else train_cfg.get("base_epochs", 0)
+        )
     )
     if base_epochs < 0:
         raise ValueError("base_epochs cannot be negative")
@@ -1560,7 +1735,18 @@ def main() -> None:
                 "dataset_transition_history": dataset_transition_history,
                 "base_epochs": base_epochs,
                 "steps_per_epoch": steps_per_epoch,
-                "data_order_policy": "seeded-permutation-all-assistant-target-windows-once-per-epoch-v1",
+                "data_order_policy": (
+                    "seeded-permutation-selected-curriculum-windows-once-per-epoch-v1"
+                    if dataset_mix_policy is not None
+                    else "seeded-permutation-all-assistant-target-windows-once-per-epoch-v1"
+                ),
+                "dataset_mix_policy": dataset_mix_policy,
+                "growth_data_policy": growth_data_policy,
+                "growth_full_corpus_epochs": int(train_cfg.get("growth_full_corpus_epochs", 1)),
+                "growth_hard_record_fraction": float(train_cfg.get("growth_hard_record_fraction", 0.20)),
+                "growth_hard_replay_ratio": float(train_cfg.get("growth_hard_replay_ratio", 0.25)),
+                "growth_backbone_unfreeze_blocks": int(train_cfg.get("growth_backbone_unfreeze_blocks", 1)),
+                "growth_backbone_lr_multiplier": float(train_cfg.get("growth_backbone_lr_multiplier", 0.10)),
                 "min_quality_steps": min_quality_steps,
                 "checkpoint_eval_windows": checkpoint_eval_windows,
                 "data_order_seed": data_order_seed,
@@ -1571,7 +1757,11 @@ def main() -> None:
                 **progress,
                 "data_epoch": int(base_data_progress["epoch"]),
                 "data_cursor": int(base_data_progress["cursor"]),
-                "data_order_policy": "seeded-permutation-all-assistant-target-windows-once-per-epoch-v1",
+                "data_order_policy": (
+                    "seeded-permutation-selected-curriculum-windows-once-per-epoch-v1"
+                    if dataset_mix_policy is not None
+                    else "seeded-permutation-all-assistant-target-windows-once-per-epoch-v1"
+                ),
             },
             status=status,
             changed_parameter_names=changed_parameter_names,
