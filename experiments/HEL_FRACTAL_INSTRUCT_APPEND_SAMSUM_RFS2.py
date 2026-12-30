@@ -417,13 +417,16 @@ def append_samsum_source(
         pair_hash = row["pair_hash"]
         split_id = int(row["split_id"])
 
-        if split_id == 1 and prompt_hash in old_train_prompts:
-            overlap_validation_removed += 1
+        # Avoid reintroducing an identical serialized prompt from any parent
+        # source, even when both copies are on the same side of the split. This
+        # keeps the new source useful as genuinely different training signal.
+        if prompt_hash in old_prompt_hashes:
+            if split_id == 0:
+                overlap_train_removed += 1
+            else:
+                overlap_validation_removed += 1
             continue
-        if split_id == 0 and (
-            prompt_hash in old_validation_prompts
-            or prompt_hash in new_validation_prompts
-        ):
+        if split_id == 0 and prompt_hash in new_validation_prompts:
             overlap_train_removed += 1
             continue
         if pair_hash in old_pair_hashes or pair_hash in seen_new_pairs:
