@@ -17,6 +17,7 @@ from experiments.HEL_FRACTAL_INSTRUCT_TRAIN_RFS2 import (
     select_stratified_hard_records,
     build_transition_training_windows,
     candidate_resource_budget,
+    batch_probe_candidates,
 )
 
 
@@ -54,6 +55,14 @@ def make_dataset():
     )
     return dataset, answers
 
+
+
+def check_batch_probe_candidates():
+    expected = [1, 2, 4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128]
+    assert batch_probe_candidates(128, 1000) == expected
+    assert batch_probe_candidates(64, 1000) == expected[:15]
+    assert batch_probe_candidates(128, 50) == expected[:-1]
+    assert batch_probe_candidates(16, 0) == []
 
 
 def check_growth_vram_budget():
@@ -255,6 +264,7 @@ def check_full_corpus_growth_curriculum(dataset, sequence_bytes: int):
 def main() -> None:
     dataset, answers = make_dataset()
     sequence_bytes = 128
+    check_batch_probe_candidates()
     check_growth_vram_budget()
     windows = check_target_coverage(dataset, sequence_bytes)
     check_long_instruction_anchor(dataset, answers, sequence_bytes)
