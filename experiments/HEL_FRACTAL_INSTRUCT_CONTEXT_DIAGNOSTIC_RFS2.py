@@ -320,6 +320,13 @@ def _teacher_forced_loss(
         segment_end = min(len(target), segment_start + 32)
         segment_accuracy.append({
             "target_byte_range": [segment_start, segment_end],
+            "mean_nats_per_byte": float(
+                F.cross_entropy(
+                    prediction[segment_start:segment_end],
+                    labels[segment_start:segment_end],
+                    reduction="mean",
+                ).item()
+            ),
             "top1_accuracy": float(top1_correct[segment_start:segment_end].float().mean().item()),
             "top5_accuracy": float(top5_correct[segment_start:segment_end].float().mean().item()),
         })
