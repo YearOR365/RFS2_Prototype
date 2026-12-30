@@ -325,7 +325,11 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         dataset,
         training_config.get("dataset_mix_policy"),
         sequence_bytes=sequence_bytes,
-        seed=int(training_config.get("seed", 20261228)) + 2_000_003,
+        seed=(
+            int(training_config.get("data_order_seed", 20261228 + 1_000_003))
+            - 1_000_003
+            + 2_000_003
+        ),
     )
     del all_train_windows
     if not train_windows:
@@ -426,6 +430,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "rollout_attempts": 0,
             "rollout_used": 0,
             "rollout_generated_bytes": 0,
+            "partial_utf8_boundaries": 0,
             "skip_reasons": {},
             "loss_first": None,
             "loss_last": None,
@@ -557,6 +562,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 report["training"]["rollout_generated_bytes"] += int(
                     rollout_report.get("generated_bytes", 0)
                 )
+                report["training"]["partial_utf8_boundaries"] += int(
+                    bool(rollout_report.get("partial_utf8_boundary_accepted", False))
+                )
 
         current_lr = base_learning_rate
         warmup = min(1.0, local_step / max(1, args.warmup_steps))
@@ -638,6 +646,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         - baseline_generation["mean_rouge_l_f1"]
     )
     generation_gate = generation_delta >= args.min_generation_improvement
+    rollout_count_gate = (
+        int(report["training"]["rollout_used"]) >= args.minimum_used_rollouts
+    )
     acceptance_gates = {
         "full_held_out_validation": bool(final_validation.get("full_split", False)),
         "global_validation_non_regression": bool(validation_gates["mean_non_regression_pass"]),
@@ -645,6 +656,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             validation_gates["stratum_non_regression_pass"]
         ),
         "free_generation_improved": bool(generation_gate),
+        "minimum_self_conditioned_rollouts": bool(rollout_count_gate),
     }
     accepted = all(acceptance_gates.values())
     rejection_reasons = [
@@ -684,6 +696,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     next_training_config["self_conditioning_history"] = history[-16:]
     next_training_config["grad_scaler_state"] = scaler.state_dict()
     next_training_config["self_conditioning_policy"] = _POLICY
+    next_training_config["self_conditioning_last_learning_rate"] = base_learning_rate
 
     next_progress = copy.deepcopy(parent_metadata.get("training_progress", {}))
     next_progress["self_conditioning_last_run"] = {
@@ -692,6 +705,12 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         "steps": args.steps,
         "parent_revision": parent_revision,
     }
+
+    if model_store.latest_revision() != parent_revision:
+        raise RuntimeError(
+            "The RFS2 latest revision changed during this candidate run; "
+            "no candidate was committed to avoid overwriting a concurrent lineage update"
+        )
 
     if accepted:
         final_best_revision = current_best_revision
@@ -816,6 +835,7 @@ def main() -> None:
     parser.add_argument("--temperature", type=float, default=0.8)
     parser.add_argument("--top-k", type=int, default=40)
     parser.add_argument("--min-generation-improvement", type=float, default=0.005)
+    parser.add_argument("--minimum-used-rollouts", type=int, default=8)
     parser.add_argument("--max-validation-regression", type=float, default=0.005)
     parser.add_argument("--max-stratum-regression", type=float)
     parser.add_argument("--log-every", type=int, default=25)
@@ -825,8 +845,12 @@ def main() -> None:
         raise ValueError("Warmup must be non-negative and log interval positive")
     if args.learning_rate <= 0 or args.max_grad_norm <= 0:
         raise ValueError("Learning rate and gradient norm must be positive")
-    if args.min_generation_improvement < 0 or args.max_validation_regression < 0:
-        raise ValueError("Acceptance thresholds cannot be negative")
+    if (
+        args.min_generation_improvement < 0
+        or args.max_validation_regression < 0
+        or args.minimum_used_rollouts < 1
+    ):
+        raise ValueError("Acceptance thresholds and minimum rollout count are invalid")
     run(args)
 
 
