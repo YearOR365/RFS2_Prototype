@@ -13,6 +13,8 @@ from experiments.HEL_FRACTAL_INSTRUCT_TRAIN_RFS2 import (
     sample_stratified_target_windows,
     select_stratified_hard_windows,
     _anchored_target_positions,
+    select_stratified_hard_records,
+    build_transition_training_windows,
 )
 
 
@@ -164,16 +166,75 @@ def check_stratified_growth_sample(dataset, windows, sequence_bytes: int):
     assert hard == expected, "hard-example selection must be top-loss within every source/length stratum"
 
 
+def check_full_corpus_growth_curriculum(dataset, sequence_bytes: int):
+    # Three source groups: two prior sources and one newly added Russian corpus.
+    dataset.metadata = {
+        "source_manifest": [
+            {"source_id": "old-instructions-a"},
+            {"source_id": "old-instructions-b"},
+            {"source_id": "new-russian-text"},
+        ]
+    }
+    windows = build_target_windows(
+        dataset, list(range(len(dataset.answer_ranges))), sequence_bytes
+    )
+    selected, report = build_transition_training_windows(
+        windows,
+        dataset,
+        sequence_bytes=sequence_bytes,
+        prior_replay_ratio=0.25,
+        seed=20261230,
+    )
+    newest_index = len(dataset.metadata["source_manifest"]) - 1
+    newest_windows = [
+        item for item in windows
+        if int(dataset.source_indices[item[0]].item()) == newest_index
+    ]
+    assert len(newest_windows) == report["primary_windows"]
+    assert set(newest_windows).issubset(set(selected)), (
+        "every target window from the newest dataset source must be used"
+    )
+    assert report["prior_replay_windows"] == max(
+        0, round(len(newest_windows) * 0.25)
+    )
+    assert len(selected) == report["primary_windows"] + report["prior_replay_windows"]
+
+    # Two long records in one source/length stratum must be ranked by their
+    # byte-weighted per-record loss, rather than by their number of windows.
+    hard_dataset = SimpleNamespace(
+        offsets=dataset.offsets,
+        source_indices=torch.tensor([0, 0, 0, 1, 1, 2], dtype=torch.int32),
+    )
+    scored = [(window, float(window[0])) for window in windows]
+    hard_records = select_stratified_hard_records(
+        scored,
+        hard_dataset,
+        sequence_bytes=sequence_bytes,
+        fraction=0.50,
+    )
+    assert 2 in hard_records and 0 not in hard_records, (
+        "hard-record mining must select the higher-loss record within "
+        "the shared source/length stratum"
+    )
+    return report, hard_records
+
+
 def main() -> None:
     dataset, answers = make_dataset()
     sequence_bytes = 128
     windows = check_target_coverage(dataset, sequence_bytes)
     check_long_instruction_anchor(dataset, answers, sequence_bytes)
     check_stratified_growth_sample(dataset, windows, sequence_bytes)
+    curriculum, hard_records = check_full_corpus_growth_curriculum(
+        dataset, sequence_bytes
+    )
     print(
         "HEL INSTRUCTION WINDOW SMOKE PASS | "
         f"records={len(dataset.answer_ranges)} windows={len(windows)} "
-        "policy=instruction-anchor+recent-answer"
+        "policy=instruction-anchor+recent-answer "
+        f"curriculum_windows={curriculum['selected_training_windows']} "
+        f"prior_replay={curriculum['prior_replay_windows']} "
+        f"hard_records={len(hard_records)}"
     )
 
 
