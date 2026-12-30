@@ -185,9 +185,18 @@ def prepare_sources(
                 answer_start = 1 + len(prompt_bytes)
                 answer_ranges.extend((answer_start, answer_start + len(answer_bytes) + 1))
 
-                prompt_hash = hashlib.sha256(prompt_bytes).digest()
-                prompt_groups.add(prompt_hash)
-                is_validation = int.from_bytes(prompt_hash[:8], "little") % 100 < 10
+                # Instruction examples stay grouped by prompt. Plain-text
+                # continuation documents share a constant synthetic prompt, so
+                # group them by document content instead of collapsing the whole
+                # corpus into one train/validation partition.
+                is_plain_text_document = prompt.strip() == "### Продолжи текст:"
+                split_identity = (
+                    hashlib.sha256(prompt_bytes + b"\x00" + answer_bytes).digest()
+                    if is_plain_text_document
+                    else hashlib.sha256(prompt_bytes).digest()
+                )
+                prompt_groups.add(split_identity)
+                is_validation = int.from_bytes(split_identity[:8], "little") % 100 < 10
                 split_ids.append(1 if is_validation else 0)
                 source_indices.append(source_index)
                 source_lines.append(line_number)
