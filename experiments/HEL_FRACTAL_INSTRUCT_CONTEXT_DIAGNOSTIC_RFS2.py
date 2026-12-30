@@ -488,10 +488,18 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     signatures: dict[str, str] = {}
     for revision in revisions:
         meta = model_store.load_family_graph(revision).metadata
-        signature = json.dumps({
-            "hashes": hashes[revision],
-            "config": meta.get("model_config"),
-        }, sort_keys=True)
+        hash_values = list(hashes[revision].values())
+        hashes_are_complete = bool(hash_values) and all(
+            isinstance(value, str) and len(value) == 64 for value in hash_values
+        )
+        signature = (
+            json.dumps({
+                "hashes": hashes[revision],
+                "config": meta.get("model_config"),
+            }, sort_keys=True)
+            if hashes_are_complete
+            else f"unverified-hashes:{revision}"
+        )
         if signature not in signatures:
             signatures[signature] = revision
             unique_revisions.append(revision)
