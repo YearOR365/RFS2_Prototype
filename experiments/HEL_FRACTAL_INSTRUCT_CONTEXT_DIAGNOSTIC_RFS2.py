@@ -624,7 +624,25 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "examples": [],
         }
 
+        print(
+            f"[ARCHITECTURE] attention_mode={checkpoint_result['attention_mode']} "
+            f"blocks={checkpoint_result['active_blocks']} "
+            f"parameters={checkpoint_result['parameter_count']}",
+            flush=True,
+        )
+
         for example in examples:
+            alignment = _validate_training_window_alignment(
+                dataset, example, sequence_bytes
+            )
+            print(
+                f"[TRAINING ALIGNMENT] record={example['record_id']} "
+                f"windows={alignment['windows_checked']} "
+                f"context={alignment['all_contexts_match_training']} "
+                f"inputs={alignment['all_training_inputs_match']} "
+                f"targets={alignment['all_target_masks_exact']}",
+                flush=True,
+            )
             target_length = min(192, len(example["answer_ids"]))
             target = example["answer_ids"][:target_length]
             views = _context_views(
@@ -634,8 +652,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "record_id": example["record_id"],
                 "target_bytes_scored": target_length,
                 "segmented_generation_matches_full_training_stride": target_length == 192,
+                "training_window_alignment": alignment,
                 "contexts": {},
-                "generation": {},
+                "generation": {}
             }
 
             for view_name, context in views.items():
@@ -695,12 +714,24 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         }
         checkpoint_result["extended_parity"] = {}
         for name, context in parity_contexts.items():
-            print(f"[PARITY] {revision} {name} context={len(context)}")
-            checkpoint_result["extended_parity"][name] = _safe_call(
+            print(f"[PARITY] {revision} {name} context={len(context)}", flush=True)
+            parity_result = _safe_call(
                 lambda context=context: _parity_check(
                     model, context, device, args.parity_steps
                 )
             )
+            checkpoint_result["extended_parity"][name] = parity_result
+            if isinstance(parity_result, dict) and "all_close" in parity_result:
+                print(
+                    f"  PARITY RESULT: all_close={parity_result['all_close']} "
+                    f"initial={parity_result['initial_prefill_close']} "
+                    f"steps={parity_result['steps_checked']} "
+                    f"max_abs={parity_result['max_abs_logit_error']:.8g} "
+                    f"errors={parity_result['position_max_abs_errors']}",
+                    flush=True,
+                )
+            else:
+                print(f"  PARITY ERROR: {parity_result}", flush=True)
 
         report["checkpoints"].append(checkpoint_result)
         del model
