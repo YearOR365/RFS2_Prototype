@@ -281,6 +281,14 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("self-conditioning end probability must be in [0, 1]")
     if args.max_prefix_bytes < 1:
         raise ValueError("--max-prefix-bytes must be positive")
+    if (
+        not math.isfinite(args.learning_rate)
+        or not math.isfinite(args.max_grad_norm)
+        or not math.isfinite(args.temperature)
+        or not math.isfinite(args.min_generation_improvement)
+        or not math.isfinite(args.max_validation_regression)
+    ):
+        raise ValueError("Learning-rate, generation and validation thresholds must be finite")
     if args.generation_eval_examples < 3:
         raise ValueError("--generation-eval-examples must be at least 3")
     if args.generation_max_new_bytes < 1 or args.top_k < 0 or args.temperature < 0:
@@ -456,6 +464,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         if args.max_stratum_regression is not None
         else training_config.get("max_stratum_regression", 0.04)
     )
+    if not math.isfinite(max_stratum_regression) or max_stratum_regression < 0:
+        raise ValueError("Maximum stratum regression must be finite and non-negative")
     model.train()
     train_started = time.perf_counter()
     for local_step in range(1, args.steps + 1):
@@ -697,6 +707,13 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     next_training_config["grad_scaler_state"] = scaler.state_dict()
     next_training_config["self_conditioning_policy"] = _POLICY
     next_training_config["self_conditioning_last_learning_rate"] = base_learning_rate
+    if accepted:
+        next_training_config["grad_scaler_state"] = scaler.state_dict()
+    else:
+        # A rejected candidate keeps the parent's optimizer and scaler lineage.
+        next_training_config["grad_scaler_state"] = training_config.get(
+            "grad_scaler_state", {}
+        )
 
     next_progress = copy.deepcopy(parent_metadata.get("training_progress", {}))
     next_progress["self_conditioning_last_run"] = {
