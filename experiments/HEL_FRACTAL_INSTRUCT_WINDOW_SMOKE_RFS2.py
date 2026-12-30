@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import math
 
@@ -15,6 +16,7 @@ from experiments.HEL_FRACTAL_INSTRUCT_TRAIN_RFS2 import (
     _anchored_target_positions,
     select_stratified_hard_records,
     build_transition_training_windows,
+    candidate_resource_budget,
 )
 
 
@@ -52,6 +54,27 @@ def make_dataset():
     )
     return dataset, answers
 
+
+
+def check_growth_vram_budget():
+    free_bytes = 2_000_000_000
+    total_bytes = 4_000_000_000
+    with (
+        patch("torch.cuda.synchronize"),
+        patch("torch.cuda.empty_cache"),
+        patch("torch.cuda.mem_get_info", return_value=(free_bytes, total_bytes)),
+    ):
+        report = candidate_resource_budget(
+            1,
+            sequence_bytes=384,
+            batch_size=1,
+            candidate_width=1,
+            device=torch.device("cuda"),
+            growth_vram_free_fraction=0.90,
+        )
+    assert report["free_vram_fraction"] == 0.90
+    assert report["safe_budget_bytes"] == int(free_bytes * 0.90)
+    assert report["fits"], "90% growth budget should admit this tiny mocked candidate"
 
 def check_target_coverage(dataset, sequence_bytes: int) -> list[tuple[int, int, int]]:
     windows = build_target_windows(dataset, list(range(len(dataset.answer_ranges))), sequence_bytes)
@@ -222,6 +245,7 @@ def check_full_corpus_growth_curriculum(dataset, sequence_bytes: int):
 def main() -> None:
     dataset, answers = make_dataset()
     sequence_bytes = 128
+    check_growth_vram_budget()
     windows = check_target_coverage(dataset, sequence_bytes)
     check_long_instruction_anchor(dataset, answers, sequence_bytes)
     check_stratified_growth_sample(dataset, windows, sequence_bytes)
