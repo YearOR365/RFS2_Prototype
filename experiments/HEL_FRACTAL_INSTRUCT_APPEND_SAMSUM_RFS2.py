@@ -531,6 +531,19 @@ def append_samsum_source(
         "external_provenance": external_provenance,
     }
     updated_source_manifest = [dict(item) for item in source_manifest] + [new_source_entry]
+    manifest_bytes = json.dumps(
+        [
+            {
+                key: item[key]
+                for key in ("source_id", "source_name", "source_sha256", "source_bytes")
+            }
+            for item in updated_source_manifest
+        ],
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    composite_source_sha = hashlib.sha256(manifest_bytes).hexdigest()
 
     old_profile = dataset_meta.get("information_profile")
     profile = dict(old_profile) if isinstance(old_profile, dict) else {}
@@ -613,7 +626,7 @@ def append_samsum_source(
                 "source_line": "dataset.record_source_line",
             },
             "source_bytes": sum(int(item.get("source_bytes", 0)) for item in updated_source_manifest),
-            "source_sha256": source_sha,
+            "source_sha256": composite_source_sha,
             "parser": "HEL-SAMSUM-RU-RFS2-APPENDER-v1",
             "records": records_total,
             "nonempty_source_records": total_nonempty,
@@ -726,7 +739,8 @@ def append_samsum_source(
                 "task_instruction": instruction,
                 "official_test_in_rfs2": False,
                 "adaptive_growth_profile": "partial; growth must stay disabled",
-                "source_sha256": source_sha,
+                "new_source_sha256": source_sha,
+                "composite_dataset_sha256": composite_source_sha,
                 "elapsed_seconds": round(time.perf_counter() - started, 2),
             },
             ensure_ascii=False,
