@@ -148,6 +148,12 @@ def main() -> None:
         default=0,
         help="Training window size; 0 reads it from checkpoint metadata (fallback 384)",
     )
+    parser.add_argument(
+        "--precision",
+        choices=("checkpoint", "fp32", "fp16"),
+        default="checkpoint",
+        help="checkpoint follows saved training AMP policy; fp32/fp16 explicitly override it",
+    )
     parser.add_argument("--max-new-bytes", type=int, default=512)
     parser.add_argument("--temperature", type=float, default=0.8)
     parser.add_argument("--top-k", type=int, default=40)
@@ -202,6 +208,16 @@ def main() -> None:
         if isinstance(saved_training_config, dict) else 384
     )
     sequence_bytes = int(args.sequence_bytes or saved_sequence_bytes or 384)
+    checkpoint_amp = bool(
+        saved_training_config.get("amp", False)
+        if isinstance(saved_training_config, dict) else False
+    )
+    use_amp = (
+        checkpoint_amp if args.precision == "checkpoint"
+        else args.precision == "fp16"
+    )
+    if use_amp and device.type != "cuda":
+        raise ValueError("FP16 autocast is supported only on CUDA in this generator")
     generation_stride = sequence_bytes - max(1, sequence_bytes // 2)
 
     if args.prompt_file:
@@ -303,7 +319,6 @@ def main() -> None:
     else:
         cache_budget_bytes = 1024 * 1024 * 1024
 
-    amp = device.type == "cuda"
     if device.type == "cuda":
         gpu_name = torch.cuda.get_device_name(device)
         free_start, total_gpu = torch.cuda.mem_get_info(device)
@@ -314,7 +329,6 @@ def main() -> None:
     generated = bytearray()
     constraint = UTF8Constraint()
     context_resets = 0
-    use_amp = amp
     with torch.inference_mode():
         with torch.autocast(
             device_type=device.type,
@@ -387,6 +401,9 @@ def main() -> None:
         "generation_stride_bytes": generation_stride,
         "context_resets": context_resets,
         "attention_mode": metadata.get("model_config", {}).get("attention_mode"),
+        "checkpoint_training_amp": checkpoint_amp,
+        "precision_policy": args.precision,
+        "precision_amp_enabled": use_amp,
         "generated_bytes": len(generated),
         "stopped_on_eos": stopped_on_eos,
         "kv_cache_budget_bytes": cache_budget_bytes,
