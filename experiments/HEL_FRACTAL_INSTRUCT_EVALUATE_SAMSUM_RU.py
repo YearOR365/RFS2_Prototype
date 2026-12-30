@@ -336,6 +336,11 @@ def main() -> None:
 
     rows, source_manifest = load_external_test(args.source_dir)
     dataset_revision = args.dataset_revision
+    if dataset_revision == "latest":
+        from rfs2.hel_native_store import RFS2HelStore
+        dataset_revision = RFS2HelStore(
+            args.data_store_dir, "hel.fractal-instruct.dataset"
+        ).latest_revision()
     dataset = load_instruction_dataset(args.data_store_dir, dataset_revision)
     dataset_metadata = dataset.metadata
     source_manifest_entries = dataset_metadata.get("source_manifest")
