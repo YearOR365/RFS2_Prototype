@@ -15,6 +15,7 @@ from experiments.HEL_FRACTAL_INSTRUCT_PREPARE_MULTI_RFS2 import (
     DEFAULT_STORE,
     prepare_sources,
 )
+from experiments.HEL_FRACTAL_INSTRUCT_PREPARE_RFS2 import extract_instruction_pair
 from hel.fractal_instruct_storage import DATA_FAMILY_ID, load_instruction_dataset
 from rfs2.hel_native_store import RFS2HelStore
 
@@ -236,6 +237,58 @@ def _write_jsonl(
                 stream.write("\n")
                 count += 1
     return count
+
+
+def _exclude_train_prompt_overlap(
+    train_rows: Sequence[Mapping[str, Any]],
+    validation_rows: Sequence[Mapping[str, Any]],
+) -> tuple[list[Mapping[str, Any]], dict[str, Any]]:
+    """Keep validation groups intact and remove any overlapping train dialogues.
+
+    The HEL split guard operates on the serialized prompt bytes, not source IDs.
+    Distinct DialogSum IDs can still contain identical dialogue text, so the
+    official partitions can otherwise leak the same prompt across train/val.
+    """
+    validation_prompt_hashes: set[bytes] = set()
+    for row in validation_rows:
+        for record in make_task_records(row, "validation"):
+            pair = extract_instruction_pair(record)
+            if pair is None:
+                raise ValueError("DialogSum validation task cannot be serialized")
+            validation_prompt_hashes.add(
+                hashlib.sha256(pair[0].encode("utf-8")).digest()
+            )
+
+    kept: list[Mapping[str, Any]] = []
+    removed_ids: list[str] = []
+    removed_tasks = 0
+    for row in train_rows:
+        overlaps = False
+        for record in make_task_records(row, "train"):
+            pair = extract_instruction_pair(record)
+            if pair is None:
+                raise ValueError("DialogSum training task cannot be serialized")
+            prompt_hash = hashlib.sha256(pair[0].encode("utf-8")).digest()
+            if prompt_hash in validation_prompt_hashes:
+                overlaps = True
+                break
+        if overlaps:
+            removed_ids.append(_field(row, "id"))
+            removed_tasks += len(make_task_records(row, "train"))
+        else:
+            kept.append(row)
+
+    return kept, {
+        "policy": (
+            "official validation wins; entire train dialogue rows are excluded "
+            "when any generated task prompt matches a validation prompt"
+        ),
+        "validation_prompt_groups": len(validation_prompt_hashes),
+        "overlapping_train_dialogue_rows_removed": len(removed_ids),
+        "train_task_records_removed": removed_tasks,
+        "train_dialogue_rows_retained": len(kept),
+        "removed_train_record_ids_sample": removed_ids[:25],
+    }
 
 
 def _safe_slug(value: str) -> str:
@@ -474,8 +527,11 @@ def download_and_prepare(
     validation_path = staging_dir / "dialogsum_validation_tasks.jsonl"
     test_eval_path = raw_dir / "dialogsum_test_tasks.jsonl"
 
+    filtered_train_rows, prompt_overlap_manifest = _exclude_train_prompt_overlap(
+        rows_by_split["train"], rows_by_split["validation"]
+    )
     train_task_count = _write_jsonl(
-        train_validation_path, rows_by_split["train"], "train"
+        train_validation_path, filtered_train_rows, "train"
     )
     validation_task_count = _write_jsonl(
         validation_path, rows_by_split["validation"], "validation"
@@ -500,10 +556,13 @@ def download_and_prepare(
         "task_expansion": {
             "tasks_per_dialogue": 2,
             "tasks": ["summary", "topic"],
-            "train_examples_before_dedup": train_task_count,
+            "train_examples_after_prompt_overlap_filter": train_task_count,
             "validation_examples_before_dedup": validation_task_count,
+            "train_official_rows_before_overlap_filter": row_counts["train"],
+            "train_official_rows_after_overlap_filter": len(filtered_train_rows),
             "test_examples_saved_for_evaluation": test_task_count,
         },
+        "prompt_overlap_filter": prompt_overlap_manifest,
         "split_policy": (
             "All official train rows become train examples; all official validation "
             "rows remain validation; official test stays outside RFS2 and is saved "
