@@ -529,7 +529,6 @@ def build_target_windows(
             )
         for target_start in range(answer_start, answer_end, target_stride):
             target_end = min(answer_end, target_start + target_stride)
-            start = max(0, target_start - context_bytes)
             if target_end - target_start > sequence_bytes:
                 raise RuntimeError(
                     f"Target partition for record {record_id} exceeds sequence_bytes"
@@ -1958,7 +1957,8 @@ def main() -> None:
         print(
             f"[GROWTH PROPOSAL] round={growth_round} "
             f"new_fractal_block={len(model.blocks)} rank={rank} "
-            f"hard_examples={len(hard_windows)} baseline={baseline_report['mean_loss']:.5f}",
+            f"hard_windows={len(hard_windows)} replay_windows={len(replay_windows)} "
+            f"baseline={baseline_report['mean_loss']:.5f}",
             flush=True,
         )
 

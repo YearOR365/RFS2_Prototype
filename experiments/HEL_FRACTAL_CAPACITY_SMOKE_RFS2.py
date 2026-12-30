@@ -142,7 +142,7 @@ def main() -> None:
         legacy_plan = plan_growth_capacity(legacy, validation, max_growth_rounds=8, heads=6)
         check(
             legacy_plan["proposal_budget"] == 0
-            and legacy_plan["proposal_reason"] == "measured_multi-source_dataset_profile_required",
+            and legacy_plan["proposal_reason"] == "measured_dataset_profile_required",
             "legacy/unmeasured corpus profile must not authorize adaptive architecture growth",
         )
         print(

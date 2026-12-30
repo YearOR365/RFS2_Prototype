@@ -243,7 +243,7 @@ def plan_growth_capacity(
         # Legacy file-size/token-count proxies are insufficient evidence for
         # increasing architecture capacity. Base training remains available.
         proposals = 0
-        proposal_reason = "measured_multi-source_dataset_profile_required"
+        proposal_reason = "measured_dataset_profile_required"
     elif profile["data_quality_signal"] < 0.55:
         proposals = 0
         proposal_reason = "dataset_quality_below_growth_gate"

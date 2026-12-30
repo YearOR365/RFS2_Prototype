@@ -9,6 +9,7 @@ from experiments.HEL_FRACTAL_INSTRUCT_TRAIN_RFS2 import (
     build_target_windows,
     make_batch,
     sample_stratified_target_windows,
+    _anchored_target_positions,
 )
 
 
@@ -71,12 +72,33 @@ def check_long_instruction_anchor(dataset, answers, sequence_bytes: int):
     late = next(window for window in windows if window[1] >= first[1] + 4 * (sequence_bytes // 2))
     generator = torch.Generator(device="cpu").manual_seed(11)
 
+    first_positions = _anchored_target_positions(
+        dataset, first[0], first[1], first[2], sequence_bytes
+    )
+    assert -1 in first_positions, (
+        "long prompt must create an explicit internal gap; "
+        f"prompt_bytes={int(dataset.answer_ranges[0, 0]) - 1} "
+        f"context_budget={sequence_bytes - (first[2] - first[1]) + 1} "
+        f"position_count={len(first_positions)}"
+    )
+
     first_inputs, first_targets = make_batch(
         dataset, [first], sequence_bytes, generator, torch.device("cpu")
     )
     first_row = first_inputs[0]
+    internal_gap_count = int((first_row == PAD_ID).sum().item())
+    print(
+        f"instruction-window probe | prompt_bytes={int(dataset.answer_ranges[0, 0]) - 1} "
+        f"context_budget={sequence_bytes - (first[2] - first[1]) + 1} "
+        f"explicit_gaps={first_positions.count(-1)} "
+        f"batch_gap_tokens={internal_gap_count}",
+        flush=True,
+    )
     assert int(first_row[0]) == BOS_ID
-    assert int((first_row == PAD_ID).sum().item()) >= 1, "long prompt must expose its omitted middle"
+    assert internal_gap_count >= 1, (
+        "batch builder failed to encode the internal context gap as PAD_ID; "
+        f"input_values={first_row.tolist()}"
+    )
     assert int((first_targets != -100).sum().item()) == first[2] - first[1]
 
     late_inputs, late_targets = make_batch(
