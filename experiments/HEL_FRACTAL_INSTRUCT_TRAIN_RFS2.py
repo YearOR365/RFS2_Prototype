@@ -396,14 +396,15 @@ def make_batch(
         ).reshape(len(record_ids), sequence_bytes + 1).long()
         token_values = token_values.masked_fill(position_matrix < 0, PAD_ID)
         inputs = token_values[:, :sequence_bytes].contiguous()
-        targets = token_values[:, 1:].contiguous()
         next_positions = position_matrix[:, 1:]
         start_tensor = torch.tensor(target_starts, dtype=torch.long).unsqueeze(1)
         end_tensor = torch.tensor(target_ends, dtype=torch.long).unsqueeze(1)
         target_mask = (
             (next_positions >= start_tensor) & (next_positions < end_tensor)
         )
-        targets.masked_fill_(~target_mask, -100)
+        # masked_fill is functional: its output must not alias token_values,
+        # because inputs is a view into the same gathered tensor.
+        targets = token_values[:, 1:].masked_fill(~target_mask, -100).contiguous()
 
         observed_targets = (targets != -100).sum(dim=1).tolist()
         if observed_targets != expected_targets:
