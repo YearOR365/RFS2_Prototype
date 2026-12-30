@@ -212,12 +212,14 @@ def main() -> None:
         saved_training_config.get("amp", False)
         if isinstance(saved_training_config, dict) else False
     )
-    use_amp = (
+    requested_amp = (
         checkpoint_amp if args.precision == "checkpoint"
         else args.precision == "fp16"
     )
-    if use_amp and device.type != "cuda":
-        raise ValueError("FP16 autocast is supported only on CUDA in this generator")
+    if args.precision == "fp16" and device.type != "cuda":
+        raise ValueError("Explicit FP16 generation is supported only on CUDA")
+    # The checkpoint may have been trained with AMP on CUDA; on CPU use FP32.
+    use_amp = requested_amp and device.type == "cuda"
     generation_stride = sequence_bytes - max(1, sequence_bytes // 2)
 
     if args.prompt_file:
