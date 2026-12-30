@@ -538,6 +538,45 @@ def build_transition_training_windows(
     return selected, report
 
 
+def restore_saved_training_curriculum(
+    all_windows: list[tuple[int, int, int]],
+    dataset: Any,
+    saved_mix_policy: Any,
+    *,
+    sequence_bytes: int,
+    seed: int,
+) -> tuple[list[tuple[int, int, int]], dict[str, Any] | None]:
+    """Restore the exact deterministic training view saved in an RFS2 checkpoint."""
+    if not isinstance(saved_mix_policy, dict):
+        return all_windows, None
+    expected_policy = "newest-source-full-coverage-plus-prior-stratified-replay-v1"
+    if saved_mix_policy.get("policy") != expected_policy:
+        raise RuntimeError(
+            "The saved RFS2 dataset curriculum uses an unsupported policy: "
+            f"{saved_mix_policy.get('policy')!r}"
+        )
+    saved_ratio = float(saved_mix_policy.get("prior_replay_ratio_to_primary", 0.25))
+    selected, restored = build_transition_training_windows(
+        all_windows,
+        dataset,
+        sequence_bytes=sequence_bytes,
+        prior_replay_ratio=saved_ratio,
+        seed=seed,
+    )
+    for field in (
+        "primary_source_index",
+        "primary_windows",
+        "prior_available_windows",
+        "prior_replay_windows",
+        "selected_training_windows",
+    ):
+        if field in saved_mix_policy and int(restored[field]) != int(saved_mix_policy[field]):
+            raise RuntimeError(
+                "Could not reconstruct the exact saved dataset curriculum: "
+                f"{field} changed from {saved_mix_policy[field]} to {restored[field]}."
+            )
+    return selected, restored
+
 
 def make_batch(
     dataset: Any,
@@ -1593,36 +1632,18 @@ def main() -> None:
             + json.dumps(dataset_mix_policy, ensure_ascii=False, sort_keys=True),
             flush=True,
         )
-    elif args.resume and args.retry_growth:
-        # A completed dataset-transition campaign trains on a deterministic
-        # selected curriculum (all newest-source windows plus prior-source replay).
-        # Reconstruct that exact view for growth retry; using all raw windows here
-        # would silently change the candidate's data exposure vs. its baseline.
-        saved_mix_policy = resume_training_config.get("dataset_mix_policy")
-        if isinstance(saved_mix_policy, dict):
-            saved_ratio = float(
-                saved_mix_policy.get("prior_replay_ratio_to_primary", transition_replay_ratio)
-            )
-            train_windows, restored_mix_policy = build_transition_training_windows(
-                all_train_windows,
-                dataset,
-                sequence_bytes=sequence_bytes,
-                prior_replay_ratio=saved_ratio,
-                seed=seed + 2_000_003,
-            )
-            for field in (
-                "primary_source_index",
-                "primary_windows",
-                "prior_available_windows",
-                "prior_replay_windows",
-                "selected_training_windows",
-            ):
-                if field in saved_mix_policy and int(restored_mix_policy[field]) != int(saved_mix_policy[field]):
-                    raise RuntimeError(
-                        "Could not reconstruct the exact saved dataset curriculum for growth retry: "
-                        f"{field} changed from {saved_mix_policy[field]} to {restored_mix_policy[field]}."
-                    )
-            dataset_mix_policy = restored_mix_policy
+    elif args.resume:
+        # Restore the exact selected transition curriculum for every continued
+        # campaign, not only resource-budget growth retries. Otherwise a normal
+        # adaptive resume would silently expand to every raw source window.
+        train_windows, dataset_mix_policy = restore_saved_training_curriculum(
+            all_train_windows,
+            dataset,
+            resume_training_config.get("dataset_mix_policy"),
+            sequence_bytes=sequence_bytes,
+            seed=seed + 2_000_003,
+        )
+        if dataset_mix_policy is not None:
             del all_train_windows
             print(
                 "[DATASET CURRICULUM RESTORED] "
