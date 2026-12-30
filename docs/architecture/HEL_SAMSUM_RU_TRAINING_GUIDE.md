@@ -82,6 +82,14 @@ foreach ($Relative in $Files) {
 }
 ~~~
 
+Run one syntax-only check before any data download or training:
+
+~~~powershell
+$Python = ".\.venv-hel311\Scripts\python.exe"
+& $Python -m py_compile experiments\HEL_FRACTAL_INSTRUCT_DOWNLOAD_SAMSUM_RU.py experiments\HEL_FRACTAL_INSTRUCT_APPEND_SAMSUM_RFS2.py experiments\HEL_FRACTAL_INSTRUCT_EVALUATE_SAMSUM_RU.py
+if ($LASTEXITCODE -ne 0) { throw "HEL SAMSum-RU script compilation failed" }
+~~~
+
 The downloader reads Parquet through PyArrow. Check the existing environment first:
 
 ~~~powershell
