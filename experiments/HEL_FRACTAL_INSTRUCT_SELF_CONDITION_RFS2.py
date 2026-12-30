@@ -392,6 +392,17 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     if isinstance(saved_scaler, dict) and saved_scaler:
         scaler.load_state_dict(saved_scaler)
 
+    # Continue the exact checkpoint RNG stream after model construction/loading.
+    # Rollout sampling remains locally seeded, while dropout and batch sampling
+    # now continue from the parent's durable RFS2 state.
+    sampler = torch.Generator(device="cpu")
+    restore_rng_state(
+        args.model_store_dir,
+        parent_revision,
+        device,
+        sampler,
+    )
+
     validation_sample = _dialogsum_validation_sample(
         dataset,
         primary_source_index=primary_source_index,
@@ -458,7 +469,6 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         flush=True,
     )
 
-    sampler = torch.Generator(device="cpu").manual_seed(int(args.seed))
     order = torch.randperm(len(train_windows), generator=sampler)
     cursor = 0
     stride = sequence_bytes - max(1, sequence_bytes // 2)
