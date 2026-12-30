@@ -82,6 +82,22 @@ def _entropy(counts: Mapping[str, float]) -> float:
     return max(0.0, min(1.0, value / math.log2(len(values))))
 
 
+def record_split_id(item: Mapping[str, Any], prompt_bytes: bytes) -> int:
+    """Return 0=train or 1=validation, honoring an explicit upstream partition."""
+    if "_hel_split" not in item:
+        digest = hashlib.sha256(prompt_bytes).digest()
+        return int(int.from_bytes(digest[:8], "little") % 100 < 10)
+    split = _text(item.get("_hel_split")).casefold()
+    if split in {"train", "training"}:
+        return 0
+    if split in {"validation", "valid", "val"}:
+        return 1
+    raise ValueError(
+        "Unsupported explicit _hel_split=%r; only train/validation records "
+        "can be committed to the HEL training dataset" % split
+    )
+
+
 def prepare_sources(
     sources: Sequence[Path],
     store_root: Path,
@@ -90,8 +106,9 @@ def prepare_sources(
 ) -> str:
     """Merge JSONL sources into one immutable, provenance-preserving RFS2 dataset.
 
-    Exact prompt-answer duplicates are removed globally. Prompt hashes determine
-    the train/validation split globally, so one prompt cannot leak across sources.
+    Exact prompt-answer duplicates are removed globally. Explicit upstream
+    train/validation splits are honored; other records use stable prompt hashes.
+    Prompt groups may never cross train/validation, including across sources.
     The information profile stores measurable corpus descriptors, not claims
     about semantic understanding. Temporary Python arrays are staging RAM only;
     the sole durable dataset artifact is the RFS2 archive.
@@ -116,6 +133,7 @@ def prepare_sources(
     source_lines = array.array("Q")
     seen_pairs: set[bytes] = set()
     prompt_groups: set[bytes] = set()
+    prompt_split_assignments: dict[bytes, int] = {}
     byte_histogram = [0] * 256
     trigram_sketch = bytearray((TRIGRAM_BITS + 7) // 8)
     domain_counts: Counter[str] = Counter()
@@ -176,6 +194,15 @@ def prepare_sources(
                 prompt, answer = pair
                 prompt_bytes = prompt.encode("utf-8")
                 answer_bytes = answer.encode("utf-8")
+                prompt_hash = hashlib.sha256(prompt_bytes).digest()
+                split_id = record_split_id(item, prompt_bytes)
+                previous_split = prompt_split_assignments.get(prompt_hash)
+                if previous_split is not None and previous_split != split_id:
+                    raise ValueError(
+                        "Prompt-group leakage across train/validation detected in "
+                        "%s:%d" % (path.name, line_number)
+                    )
+                prompt_split_assignments[prompt_hash] = split_id
                 pair_hash = hashlib.sha256(prompt_bytes + b"\x00" + answer_bytes).digest()
                 if pair_hash in seen_pairs:
                     duplicates += 1
@@ -192,10 +219,8 @@ def prepare_sources(
                 answer_start = 1 + len(prompt_bytes)
                 answer_ranges.extend((answer_start, answer_start + len(answer_bytes) + 1))
 
-                prompt_hash = hashlib.sha256(prompt_bytes).digest()
                 prompt_groups.add(prompt_hash)
-                is_validation = int.from_bytes(prompt_hash[:8], "little") % 100 < 10
-                split_ids.append(1 if is_validation else 0)
+                split_ids.append(split_id)
                 source_indices.append(source_index)
                 source_lines.append(line_number)
                 if is_validation:
@@ -379,7 +404,7 @@ def prepare_sources(
         "token_count": len(tokens),
         "assistant_target_bytes": target_bytes,
         "information_profile": information_profile,
-        "split_policy": "sha256-prompt-group-mod-100; validation=10%; global-exact-pair-dedup-across-sources",
+        "split_policy": "explicit-_hel_split-if-present; otherwise sha256-prompt-group-mod-100; prompt-group-leakage-rejected; global-exact-pair-dedup-across-sources",
         "max_records": max_records,
     }
     result = store.commit(
