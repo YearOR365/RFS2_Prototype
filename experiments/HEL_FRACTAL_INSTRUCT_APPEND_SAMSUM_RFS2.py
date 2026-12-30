@@ -474,12 +474,10 @@ def append_samsum_source(
 
     current_token_count = old_token_count
     for start, end in added_ranges:
-        offsets_array.append(current_token_count + len(new_tokens[:0]))
-        # The exact per-record end is recorded immediately below from the
-        # cumulative record length, not from the full appended token buffer.
-        record_length = end + 1
-        offsets_array[-1] = current_token_count + record_length
-        current_token_count += record_length
+        # end is the record-relative exclusive answer boundary; because the
+        # record starts with BOS and ends with EOS, it is also the full record length.
+        current_token_count += end
+        offsets_array.append(current_token_count)
         answer_ranges_array.extend((start, end))
 
     split_bytes.extend(added_splits)
@@ -564,7 +562,7 @@ def append_samsum_source(
     previous_parse_ratio = float(dataset_meta.get("parse_ratio", 1.0))
     total_nonempty = previous_nonempty + source_nonempty
     parse_ratio = (
-        previous_parse_ratio * previous_nonempty + (len(new_rows) + source_skipped)
+        previous_parse_ratio * previous_nonempty + len(new_rows)
     ) / max(1, total_nonempty)
 
     profile.update(
