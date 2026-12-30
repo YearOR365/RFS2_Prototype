@@ -213,9 +213,25 @@ def download_and_prepare(
             stream.write("\n")
 
     started = time.perf_counter()
+    upstream_provenance = {
+        "dataset_id": DATASET_ID,
+        "revision": DATASET_REVISION,
+        "license": DATASET_LICENSE,
+        "license_note": (
+            "The dataset card declares CC0-1.0 for the compilation and states "
+            "that the underlying source works are public domain."
+        ),
+        "total_bytes": total_bytes,
+        "author_level_split_policy": (
+            "deterministic prompt-hash split by author; no within-author "
+            "train/validation mixing"
+        ),
+        "authors": files_manifest,
+    }
     revision = prepare_sources(
         [instruction_source, prepared_path],
         store_dir,
+        source_metadata=[None, upstream_provenance],
     )
     elapsed = time.perf_counter() - started
     dataset = load_instruction_dataset(store_dir, revision)
