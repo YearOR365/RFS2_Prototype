@@ -186,8 +186,9 @@ A candidate is published only when all gates pass:
 2. Global validation loss does not regress by more than the configured 0.005 nats/byte.
 3. No existing validation stratum regresses by more than the configured 0.04 nats/byte.
 4. Mean free-running DialogSum ROUGE-L F1 improves by at least 0.005 on the same fixed validation sample.
+5. At least eight self-conditioned rollouts were actually used in training; attempted but skipped rollouts do not count.
 
-If any gate fails, candidate weights and changed AdamW moments are discarded. The script commits a metadata-only RFS2 revision that inherits the exact parent weights and optimizer tensors and records the rejected experiment. The parent's immutable archive remains unchanged. The stage writes only one final RFS2 revision after validation; interruption before that commit leaves the parent model usable. The separate JSON report is an experiment report, not a second model checkpoint.
+If any gate fails, candidate weights and changed AdamW moments are discarded. The script restores the parent's durable CPU/CUDA RNG and sampler state, then commits a metadata-only RFS2 revision that inherits the exact parent weights and optimizer tensors and records the rejected experiment. The parent's immutable archive remains unchanged. The stage writes only one final RFS2 revision after validation; interruption before that commit leaves the parent model usable. The separate JSON report is an experiment report, not a second model checkpoint.
 
 The default runner starts from the **latest** quality-approved revision, because it contains the DialogSum adaptation. A rejected experiment leaves the latest model weights unchanged. An accepted experiment creates a new latest revision; the `best` pointer changes only if the new full validation loss also beats the existing best loss. Inspect the printed acceptance result and ROUGE/validation deltas before choosing `latest` for generation.
 
