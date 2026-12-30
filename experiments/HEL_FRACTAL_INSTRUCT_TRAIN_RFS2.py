@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import gc
 import json
 import math
 import os
@@ -155,6 +156,7 @@ def candidate_resource_budget(
     device: torch.device,
     extra_trainable_parameters: int = 0,
     extra_activation_width: int = 0,
+    growth_vram_free_fraction: float = 0.90,
 ) -> dict[str, Any]:
     parameter_count = int(candidate_parameter_count)
     if parameter_count <= 0:
@@ -163,6 +165,9 @@ def candidate_resource_budget(
     extra_activation_width = int(extra_activation_width)
     if extra_trainable_parameters < 0 or extra_activation_width < 0:
         raise ValueError("extra trainable parameter and activation estimates cannot be negative")
+    growth_vram_free_fraction = float(growth_vram_free_fraction)
+    if not math.isfinite(growth_vram_free_fraction) or not 0.0 < growth_vram_free_fraction < 1.0:
+        raise ValueError("growth_vram_free_fraction must be finite and strictly between 0 and 1")
     # New parameters need FP32 weights, gradients and two Adam moments.
     # Existing unfrozen parameters already own their Adam moments; budget only
     # their newly materialized gradients plus the additional backward activations.
@@ -177,14 +182,19 @@ def candidate_resource_budget(
     )
     required_bytes = persistent_bytes + activation_bytes
     if device.type == "cuda":
+        # Return inactive PyTorch allocator blocks before measuring device-wide free VRAM.
+        gc.collect()
+        torch.cuda.synchronize(device)
+        torch.cuda.empty_cache()
         available_bytes, total_bytes = torch.cuda.mem_get_info(device)
-        safe_budget = int(available_bytes * 0.60)
+        safe_budget = int(available_bytes * growth_vram_free_fraction)
         fits = required_bytes <= safe_budget
         return {
             "fits": fits,
             "required_bytes": required_bytes,
             "available_bytes": available_bytes,
             "safe_budget_bytes": safe_budget,
+            "free_vram_fraction": growth_vram_free_fraction,
             "device": "cuda",
             "parameter_count": parameter_count,
             "persistent_bytes_estimate": persistent_bytes,
@@ -1188,6 +1198,8 @@ def main() -> None:
     parser.add_argument("--steps", type=int, help="Total target steps for the initial base-training stage")
     parser.add_argument("--additional-base-steps", type=int, default=0, help="Extra base-model fine-tuning steps when resuming a completed run")
     parser.add_argument("--growth-rounds", type=int, help="Fixed number of growth proposals; overrides the selected policy")
+    parser.add_argument("--retry-growth", action="store_true", help="Retry a previous resource-budget-rejected growth proposal from the same completed checkpoint, without repeating base training")
+    parser.add_argument("--growth-vram-free-fraction", type=float, help="Fraction of currently free CUDA VRAM available to a growth candidate (default from config: 0.90)")
     parser.add_argument("--growth-policy", choices=("fixed", "adaptive"), help="fixed preserves configured growth; adaptive derives a bounded candidate budget from the RFS2 dataset profile and full held-out demand")
     parser.add_argument("--max-growth-rounds", type=int, help="Maximum adaptive growth proposals (0..32)")
     parser.add_argument("--growth-steps", type=int)
@@ -1221,6 +1233,13 @@ def main() -> None:
     )
     if not math.isfinite(transition_replay_ratio) or not 0.0 <= transition_replay_ratio <= 1.0:
         raise ValueError("dataset transition replay ratio must be finite and in [0, 1]")
+    growth_vram_free_fraction = float(
+        args.growth_vram_free_fraction
+        if args.growth_vram_free_fraction is not None
+        else train_cfg.get("growth_vram_free_fraction", 0.90)
+    )
+    if not math.isfinite(growth_vram_free_fraction) or not 0.0 < growth_vram_free_fraction < 1.0:
+        raise ValueError("--growth-vram-free-fraction / training.growth_vram_free_fraction must be in (0, 1)")
     max_growth_rounds = int(
         args.max_growth_rounds
         if args.max_growth_rounds is not None
@@ -1323,6 +1342,8 @@ def main() -> None:
     capacity_plan: dict[str, Any] | None = None
     dataset_transition_history: list[dict[str, Any]] = []
     dataset_changed = False
+    growth_retry_parent_revision: str | None = None
+    growth_retry_previous_history: list[dict[str, Any]] = []
 
     if args.resume:
         from rfs2.hel_native_store import RFS2HelStore
@@ -1418,6 +1439,29 @@ def main() -> None:
             print(
                 "[DATASET TRANSITION] preserving model/AdamW/RNG lineage; "
                 f"new_dataset={data_revision}; resetting only dataset cursor and full-validation baseline",
+                flush=True,
+            )
+        if args.retry_growth:
+            if not args.resume:
+                raise ValueError("--retry-growth requires --resume")
+            if dataset_changed:
+                raise ValueError("--retry-growth cannot be combined with a dataset transition; the transition already starts a fresh growth campaign")
+            if resume_status not in {"base-trained", "growth-rejected", "training-complete"}:
+                raise ValueError("--retry-growth requires a completed base/growth checkpoint")
+            if int(resume_progress.get("data_cursor", -1)) != 0:
+                raise ValueError("--retry-growth is allowed only at a saved epoch boundary")
+            last_growth_status = (
+                str(growth_history[-1].get("status", "")) if growth_history else ""
+            )
+            if last_growth_status != "rejected-resource-budget":
+                raise ValueError("--retry-growth is allowed only when the latest growth proposal was rejected by the resource budget")
+            growth_retry_parent_revision = parent_revision
+            growth_retry_previous_history = list(growth_history)
+            growth_history = []
+            print(
+                "[GROWTH RETRY] reusing the completed model and optimizer state; "
+                f"previous_resource_rejection={growth_retry_parent_revision}; "
+                f"new_free_vram_fraction={growth_vram_free_fraction:.0%}; base training will be skipped",
                 flush=True,
             )
         saved_mode = model.attention_mode
@@ -1743,6 +1787,11 @@ def main() -> None:
                 "checkpoint_interval": checkpoint_interval,
                 "growth_policy": growth_policy,
                 "max_growth_rounds": max_growth_rounds,
+                "growth_vram_free_fraction": growth_vram_free_fraction,
+                "growth_retry": {
+                    "parent_revision": growth_retry_parent_revision,
+                    "previous_growth_history": growth_retry_previous_history,
+                },
                 "capacity_plan": capacity_plan,
                 "dataset_transition_history": dataset_transition_history,
                 "base_epochs": base_epochs,
@@ -2298,6 +2347,7 @@ def main() -> None:
             device=device,
             extra_trainable_parameters=backbone_parameter_count,
             extra_activation_width=backbone_activation_width,
+            growth_vram_free_fraction=growth_vram_free_fraction,
         )
         if not resource_report["fits"]:
             growth_record = {
@@ -2322,6 +2372,8 @@ def main() -> None:
                 f"[GROWTH REJECTED: RESOURCE BUDGET] "
                 f"required={resource_report['required_bytes']:,} "
                 f"safe_budget={resource_report['safe_budget_bytes']:,} "
+                f"free_fraction={resource_report.get('free_vram_fraction', 0.50):.0%} "
+                f"available={resource_report['available_bytes']:,} "
                 f"candidate_width={candidate_width}",
                 flush=True,
             )
