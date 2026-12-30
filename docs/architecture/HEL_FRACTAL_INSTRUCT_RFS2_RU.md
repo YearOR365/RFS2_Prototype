@@ -193,7 +193,7 @@ The default runner starts from the **latest** quality-approved revision, because
 
 Run from the existing Windows project root after copying the new modules and script:
 
-    & $Python -u -m experiments.HEL_FRACTAL_INSTRUCT_SELF_CONDITION_RFS2 --revision latest --steps 600 --batch-size 24 --device cuda --seed 20261230
+    & $Python -u -m experiments.HEL_FRACTAL_INSTRUCT_SELF_CONDITION_RFS2 --steps 600 --batch-size 24 --device cuda --seed 20261230
 
 The script intentionally has no separate `--revision` selector: it appends to the latest RFS2 lineage and refuses to create a parallel model branch. The current model must be the same DialogSum `dataset-v000004` lineage with its optimizer moments available. It reads AMP policy from the checkpoint; the current GTX 1650 checkpoint remains FP32. The official DialogSum test split is not used for training or acceptance.
 
