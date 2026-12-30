@@ -12,6 +12,7 @@ import torch
 import torch.nn.functional as F
 
 from hel.fractal_instruct import BOS_ID, EOS_ID, PAD_ID
+from hel.fractal_context import build_training_aligned_context
 from hel.fractal_instruct_storage import (
     DATA_FAMILY_ID,
     DEFAULT_DATA_STORE,
@@ -27,6 +28,7 @@ from experiments.HEL_FRACTAL_INSTRUCT_GENERATE_RFS2 import (
 )
 from experiments.HEL_FRACTAL_INSTRUCT_TRAIN_RFS2 import (
     _anchored_target_positions,
+    make_batch,
 )
 
 
@@ -151,59 +153,13 @@ def _training_context_from_stream(
     sequence_bytes: int,
     target_length: int,
 ) -> list[int]:
-    """Mirror _anchored_target_positions for a virtual prompt + generated answer."""
-    context_budget = sequence_bytes - target_length + 1
-    prompt_length = len(prompt_ids)
-    history_length = len(generated)
-
-    if context_budget < 1:
-        raise ValueError("Target length leaves no context budget")
-
-    if prompt_length + history_length <= context_budget:
-        context = list(prompt_ids) + list(generated)
-    elif prompt_length <= context_budget:
-        history_budget = max(0, context_budget - prompt_length - 1)
-        context = list(prompt_ids)
-        if history_budget:
-            context.append(PAD_ID)
-            context.extend(generated[-history_budget:])
-    else:
-        history_budget = min(history_length, max(0, context_budget // 3))
-        history_truncated = history_budget < history_length and history_budget > 0
-        history_gap = 1 if history_truncated else 0
-        prompt_budget = context_budget - history_budget - history_gap
-        if prompt_budget < 1:
-            history_budget = 0
-            history_gap = 0
-            prompt_budget = context_budget
-
-        if prompt_budget >= prompt_length:
-            context = list(prompt_ids)
-        elif prompt_budget >= 3:
-            prompt_payload = prompt_budget - 1
-            head_count = max(1, (prompt_payload * 2) // 3)
-            tail_count = prompt_payload - head_count
-            if tail_count <= 0:
-                tail_count = 1
-                head_count = prompt_payload - tail_count
-            context = (
-                list(prompt_ids[:head_count])
-                + [PAD_ID]
-                + list(prompt_ids[-tail_count:])
-            )
-        else:
-            context = list(prompt_ids[:prompt_budget])
-
-        if history_budget:
-            if history_gap:
-                context.append(PAD_ID)
-            context.extend(generated[-history_budget:])
-
-    if len(context) > context_budget:
-        raise RuntimeError("Reconstructed training context exceeds its byte budget")
-    if not context or context[0] != BOS_ID:
-        raise RuntimeError("Reconstructed context lost BOS")
-    return context
+    """Use the shared implementation of the trainer's prompt/history layout."""
+    return build_training_aligned_context(
+        prompt_ids,
+        generated,
+        sequence_bytes,
+        target_length=target_length,
+    )
 
 
 def _context_views(
