@@ -199,10 +199,16 @@ def prepare(source: Path, store_root: Path, max_records: int | None = None) -> s
             offsets.append(len(corpus))
             answer_ranges.extend((answer_start, answer_end))
 
-            # Stable, content-addressed split prevents exact duplicates crossing train/validation.
-            # Keep every identical instruction prompt in one split even when
-            # it has several distinct target answers.
-            split_identity = hashlib.sha256(prefix_bytes).digest()
+            # Keep instruction prompts grouped to avoid answer leakage. Plain-text
+            # continuation records use a shared synthetic prompt, so their split
+            # identity must include document content or the entire corpus collapses
+            # into one partition.
+            is_plain_text_document = prompt.strip() == "### Продолжи текст:"
+            split_identity = (
+                hashlib.sha256(prefix_bytes + b"\x00" + answer_bytes).digest()
+                if is_plain_text_document
+                else hashlib.sha256(prefix_bytes).digest()
+            )
             split = int.from_bytes(split_identity[:8], "little") % 100 < 10
             split_ids.append(1 if split else 0)
             if split:

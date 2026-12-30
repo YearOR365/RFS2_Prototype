@@ -46,6 +46,10 @@
     "batch_probe_repeats": 5,
     "growth_policy": "adaptive",
     "max_growth_rounds": 8,
-    "adaptive_growth_minimum_pressure": 0.08
+    "adaptive_growth_minimum_pressure": 0.08,
+    "growth_full_data_epochs": 1,
+    "growth_backbone_unfreeze_blocks": 1,
+    "growth_backbone_lr_multiplier": 0.10,
+    "growth_hard_example_oversample": 1
   }
 }

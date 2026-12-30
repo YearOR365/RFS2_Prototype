@@ -102,6 +102,11 @@ def main() -> None:
                         help="Directory holding immutable HEL .rfs2 revision archives")
     parser.add_argument("--family-id", type=str, default="hel.dynamic-growth")
     parser.add_argument(
+        "--allow-queue-transition",
+        action="store_true",
+        help="Append a new immutable source queue only after the previous queue reached a committed epoch boundary",
+    )
+    parser.add_argument(
         "--resume-revision",
         type=str,
         help="RFS2 graph revision to continue; use 'latest' for the sole current leaf",
@@ -158,6 +163,8 @@ def main() -> None:
             raise ValueError("Unsupported training queue metadata format")
 
     repository = RFS2GraphRepository(str(output_dir), args.family_id)
+    queue_transition_history: list[dict[str, Any]] = []
+    active_manifest_sha = queue_metadata.get("dataset_manifest_sha256")
     resume_revision = args.resume_revision
     if resume_revision == "latest":
         resume_revision = repository.store.latest_revision()
@@ -190,47 +197,29 @@ def main() -> None:
                     "Saved training cursor has no queue SHA-256; refusing to resume "
                     "without source-order provenance."
                 )
-            saved_total = saved_progress.get("total_documents")
-            if saved_total is not None and int(saved_total) != total_documents:
-                raise ValueError(
-                    "Saved cursor total_documents differs from the current queue."
-                )
-        if saved_queue_sha and saved_queue_sha != queue_sha256:
-            raise ValueError(
-                "Resume queue SHA-256 differs from the RFS2 checkpoint. "
-                "Refusing to apply the next document cursor to another queue."
-            )
-        saved_manifest_sha = saved_progress.get("dataset_manifest_sha256")
-        queue_manifest_sha = queue_metadata.get("dataset_manifest_sha256")
-        if saved_manifest_sha:
-            if not queue_manifest_sha:
-                raise ValueError(
-                    "The migrated checkpoint records a dataset manifest SHA-256, "
-                    "but the queue metadata file is missing. Supply --queue-meta."
-                )
-            if saved_manifest_sha != queue_manifest_sha:
-                raise ValueError(
-                    "Training queue belongs to a different dataset manifest than "
-                    "the migrated DG4 checkpoint."
-                )
+
+        saved_total_raw = saved_progress.get("total_documents")
+        saved_total = (
+            int(saved_total_raw) if saved_total_raw is not None else None
+        )
         saved_epoch = int(saved_progress.get("epoch", state.active_epoch or 0))
         saved_epoch_complete = bool(saved_progress.get("epoch_complete", False))
         saved_next_document_index = int(
             saved_progress.get("next_document_index", 0)
         )
         saved_next_batch_index = int(saved_progress.get("next_batch_index", 1))
-        if not 0 <= saved_next_document_index <= total_documents:
-            raise ValueError("Saved queue cursor is outside this document queue")
+        if saved_total is not None and not 0 <= saved_next_document_index <= saved_total:
+            raise ValueError("Saved queue cursor is outside its original document queue")
         if saved_next_batch_index < 1:
             raise ValueError("Saved next_batch_index must be positive")
         if saved_progress:
-            if saved_epoch_complete and saved_next_document_index != total_documents:
+            if saved_epoch_complete and saved_total is not None and saved_next_document_index != saved_total:
                 raise ValueError(
-                    "Saved epoch_complete cursor does not point to the end of the queue."
+                    "Saved epoch_complete cursor does not point to the end of its original queue."
                 )
-            if not saved_epoch_complete and saved_next_document_index == total_documents:
+            if not saved_epoch_complete and saved_total is not None and saved_next_document_index == saved_total:
                 raise ValueError(
-                    "Saved cursor reached queue end but epoch_complete is false."
+                    "Saved cursor reached its original queue end but epoch_complete is false."
                 )
             completed_documents = saved_progress.get("completed_documents")
             if (
@@ -241,14 +230,75 @@ def main() -> None:
                     "Saved completed_documents does not match next_document_index."
                 )
 
-        if saved_epoch_complete:
+        queue_changed = bool(saved_queue_sha and saved_queue_sha != queue_sha256)
+        saved_manifest_sha = saved_progress.get("dataset_manifest_sha256")
+        queue_manifest_sha = queue_metadata.get("dataset_manifest_sha256")
+        if queue_changed:
+            if not args.allow_queue_transition:
+                raise ValueError(
+                    "Resume queue SHA-256 differs from the RFS2 checkpoint. "
+                    "Use --allow-queue-transition only after the previous queue "
+                    "has a committed epoch-complete revision."
+                )
+            if not saved_progress or not saved_epoch_complete:
+                raise ValueError(
+                    "Queue transition is allowed only after a fully committed epoch boundary."
+                )
+            if saved_total is None or saved_next_document_index != saved_total:
+                raise ValueError(
+                    "Queue transition requires next_document_index == saved total_documents."
+                )
+            queue_transition_history = list(
+                saved_progress.get("queue_transition_history", [])
+            )
+            queue_transition_history.append({
+                "from_queue_sha256": saved_queue_sha,
+                "to_queue_sha256": queue_sha256,
+                "from_dataset_manifest_sha256": saved_manifest_sha,
+                "to_dataset_manifest_sha256": queue_manifest_sha,
+                "from_total_documents": saved_total,
+                "to_total_documents": total_documents,
+                "completed_epoch": saved_epoch,
+                "policy": "explicit-epoch-boundary-rfs2-memory-append-v1",
+            })
+            active_manifest_sha = queue_manifest_sha
             start_epoch = saved_epoch + 1
             next_document_index = 0
             next_batch_index = 1
+            print(
+                f"[RFS2 MEMORY QUEUE TRANSITION] from={saved_queue_sha} "
+                f"to={queue_sha256} start_epoch={start_epoch} "
+                f"documents={total_documents}",
+                flush=True,
+            )
         else:
-            start_epoch = max(1, saved_epoch)
-            next_document_index = saved_next_document_index
-            next_batch_index = saved_next_batch_index
+            if saved_total is not None and saved_total != total_documents:
+                raise ValueError(
+                    "Saved cursor total_documents differs from the unchanged queue."
+                )
+            if saved_manifest_sha:
+                if not queue_manifest_sha:
+                    raise ValueError(
+                        "The checkpoint records a dataset manifest SHA-256, "
+                        "but the queue metadata file is missing. Supply --queue-meta."
+                    )
+                if saved_manifest_sha != queue_manifest_sha:
+                    raise ValueError(
+                        "Training queue belongs to a different dataset manifest than "
+                        "the RFS2 checkpoint."
+                    )
+            active_manifest_sha = queue_manifest_sha or saved_manifest_sha
+            queue_transition_history = list(
+                saved_progress.get("queue_transition_history", [])
+            )
+            if saved_epoch_complete:
+                start_epoch = saved_epoch + 1
+                next_document_index = 0
+                next_batch_index = 1
+            else:
+                start_epoch = max(1, saved_epoch)
+                next_document_index = saved_next_document_index
+                next_batch_index = saved_next_batch_index
     else:
         try:
             latest = repository.store.latest_revision()
@@ -389,12 +439,8 @@ def main() -> None:
                     "next_batch_index": next_batch_index + 1,
                     "total_documents": total_documents,
                     "queue_sha256": queue_sha256,
-                    "dataset_manifest_sha256": (
-                        queue_metadata.get("dataset_manifest_sha256")
-                        or saved_progress.get("dataset_manifest_sha256")
-                        if resume_revision else
-                        queue_metadata.get("dataset_manifest_sha256")
-                    ),
+                    "dataset_manifest_sha256": active_manifest_sha,
+                    "queue_transition_history": queue_transition_history,
                     "last_batch_documents": totals["documents"],
                     "last_batch_sentences": totals["sentences"],
                     "last_batch_surface_occurrences": totals["surface_occurrences"],
@@ -448,10 +494,8 @@ def main() -> None:
                 "next_batch_index": next_batch_index,
                 "total_documents": total_documents,
                 "queue_sha256": queue_sha256,
-                "dataset_manifest_sha256": (
-                    queue_metadata.get("dataset_manifest_sha256")
-                    or state.progress.get("dataset_manifest_sha256")
-                ),
+                "dataset_manifest_sha256": active_manifest_sha,
+                "queue_transition_history": queue_transition_history,
             }
             result = state.commit_delta(
                 repository,

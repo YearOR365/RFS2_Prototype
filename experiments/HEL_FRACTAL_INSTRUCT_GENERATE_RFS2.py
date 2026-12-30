@@ -4,12 +4,17 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import torch
 
 from hel.fractal_instruct import BOS_ID, EOS_ID, HELFractalInstructModel
 from hel.fractal_instruct_storage import DEFAULT_MODEL_STORE, load_model_from_rfs2, resolve_model_revision
+
+
+DEFAULT_MEMORY_STORE = Path("experiments/hel_fractal_instruct_rfs2/memory_store")
+DEFAULT_MEMORY_FAMILY_ID = "hel.fractal-instruct.memory"
 
 
 class UTF8Constraint:
@@ -143,9 +148,12 @@ def main() -> None:
     parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     parser.add_argument("--cpu-threads", type=int, default=0)
     parser.add_argument("--cache-budget-mib", type=int, default=0, help="0 uses an automatic per-run cache budget")
-    parser.add_argument("--graph-dir", type=Path, help="Optional read-only RFS2 DG05 semantic-memory store")
-    parser.add_argument("--graph-family-id", default="hel.dynamic-growth")
+    parser.add_argument("--graph-dir", type=Path, default=DEFAULT_MEMORY_STORE,
+                        help="RFS2 semantic-memory store (auto-loaded when present)")
+    parser.add_argument("--graph-family-id", default=DEFAULT_MEMORY_FAMILY_ID)
     parser.add_argument("--graph-revision")
+    parser.add_argument("--no-memory", action="store_true",
+                        help="Disable semantic retrieval and generate from the neural checkpoint alone")
     parser.add_argument("--language", default="ru")
     parser.add_argument("--evidence-limit", type=int, default=8)
     parser.add_argument("--expansion-depth", type=int, default=1)
@@ -188,62 +196,90 @@ def main() -> None:
         prompt_text = str(args.prompt)
 
     graph_report: dict[str, Any] | None = None
-    if args.graph_dir is not None:
+    evidence_lines: list[str] = []
+    if args.no_memory:
+        graph_report = {
+            "status": "disabled",
+            "family_id": args.graph_family_id,
+        }
+    elif not args.graph_dir.expanduser().exists():
+        if args.graph_revision:
+            raise FileNotFoundError(
+                "A graph revision was requested, but the semantic-memory store does not exist: "
+                f"{args.graph_dir}"
+            )
+        graph_report = {
+            "status": "not-initialized",
+            "family_id": args.graph_family_id,
+            "store": str(args.graph_dir),
+            "hint": "Run experiments.HEL_FRACTAL_INSTRUCT_SYNC_MEMORY_RFS2 to populate RFS2 semantic memory.",
+        }
+    else:
         from hel.rfs2_graph import RFS2GraphRepository
 
         repository = RFS2GraphRepository(
             str(args.graph_dir.expanduser().resolve(strict=True)),
             args.graph_family_id,
         )
-        graph_revision = (
-            repository.store.latest_revision()
-            if args.graph_revision is None
-            else args.graph_revision
-        )
-        graph_state = repository.load_state(
-            graph_revision,
-            legacy_cache_bytes=args.graph_cache_mib * 1024 * 1024,
-        )
         try:
-            memory = graph_state.query(
-                prompt_text,
-                args.language,
-                evidence_limit=args.evidence_limit,
-                expansion_depth=args.expansion_depth,
+            graph_revision = (
+                repository.store.latest_revision()
+                if args.graph_revision is None
+                else args.graph_revision
             )
-        finally:
-            graph_state.close()
+        except FileNotFoundError:
+            if args.graph_revision:
+                raise
+            graph_report = {
+                "status": "empty",
+                "family_id": args.graph_family_id,
+                "store": str(args.graph_dir),
+                "hint": "Run experiments.HEL_FRACTAL_INSTRUCT_SYNC_MEMORY_RFS2 to populate this graph family.",
+            }
+        else:
+            graph_state = repository.load_state(
+                graph_revision,
+                legacy_cache_bytes=args.graph_cache_mib * 1024 * 1024,
+            )
+            try:
+                memory = graph_state.query(
+                    prompt_text,
+                    args.language,
+                    evidence_limit=args.evidence_limit,
+                    expansion_depth=args.expansion_depth,
+                )
+            finally:
+                graph_state.close()
 
-        evidence = list(memory.get("evidence", []))
-        evidence_lines: list[str] = []
-        for item in evidence:
-            neighbours = [
-                str(value).strip()
-                for value in item.get("neighboring_sentences", [])
-                if str(value).strip()
-            ]
-            evidence_lines.extend(neighbours)
-            sentence = str(item.get("sentence", "")).strip()
-            if sentence:
-                evidence_lines.append(sentence)
+            evidence = list(memory.get("evidence", []))
+            for item in evidence:
+                neighbours = [
+                    str(value).strip()
+                    for value in item.get("neighboring_sentences", [])
+                    if str(value).strip()
+                ]
+                evidence_lines.extend(neighbours)
+                sentence = str(item.get("sentence", "")).strip()
+                if sentence:
+                    evidence_lines.append(sentence)
 
-        graph_report = {
-            "graph_revision": graph_revision,
-            "evidence_count": len(evidence),
-            "evidence": [
-                {
-                    "source_id": item.get("source_id"),
-                    "source_sha256": item.get("source_sha256"),
-                    "byte_start": item.get("byte_start"),
-                    "byte_end": item.get("byte_end"),
-                    "matched_domains": item.get("matched_domains"),
-                }
-                for item in evidence
-            ],
-            "interpretation": memory.get("interpretation"),
-        }
-    else:
-        evidence_lines = []
+            graph_report = {
+                "status": "active",
+                "family_id": args.graph_family_id,
+                "graph_revision": graph_revision,
+                "evidence_count": len(evidence),
+                "evidence": [
+                    {
+                        "source_id": item.get("source_id"),
+                        "source_sha256": item.get("source_sha256"),
+                        "byte_start": item.get("byte_start"),
+                        "byte_end": item.get("byte_end"),
+                        "matched_domains": item.get("matched_domains"),
+                    }
+                    for item in evidence
+                ],
+                "interpretation": memory.get("interpretation"),
+            }
 
     if args.raw_prompt:
         formatted_prompt = prompt_text
@@ -291,10 +327,16 @@ def main() -> None:
             dtype=torch.float16 if device.type == "cuda" else torch.bfloat16,
             enabled=use_amp,
         ):
+            prefill_started = time.perf_counter()
             logits, state = model.prefill(
                 input_ids,
                 cache_budget_bytes=cache_budget_bytes,
             )
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+            prefill_seconds = max(1e-9, time.perf_counter() - prefill_started)
+
+            decode_started = time.perf_counter()
             stopped_on_eos = False
             for _ in range(args.max_new_bytes):
                 token_id = sample_token(
@@ -311,9 +353,17 @@ def main() -> None:
                 generated.append(token_id)
                 constraint.accept(token_id, before)
                 logits, state = model.advance(token_id, state)
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+            generation_seconds = max(1e-9, time.perf_counter() - decode_started)
 
     if constraint.pending:
         del generated[constraint.pending_start :]
+
+    prefill_tokens = int(input_ids.shape[1])
+    prefill_rate = prefill_tokens / prefill_seconds
+    generation_rate = len(generated) / generation_seconds
+    total_inference_seconds = prefill_seconds + generation_seconds
 
     output_text = bytes(generated).decode("utf-8", errors="strict")
     if hasattr(sys.stdout, "reconfigure"):
@@ -323,6 +373,15 @@ def main() -> None:
         args.save_text.write_text(output_text, encoding="utf-8", newline="")
 
     print(output_text, flush=True)
+    print(
+        f"[HEL GENERATION SPEED] prefill={prefill_rate:,.1f} byte-tokens/s | "
+        f"decode={generation_rate:,.1f} byte-tokens/s | "
+        f"output={generation_rate:,.1f} bytes/s | "
+        f"prefill_time={prefill_seconds:.3f}s | "
+        f"decode_time={generation_seconds:.3f}s | "
+        f"total={total_inference_seconds:.3f}s",
+        flush=True,
+    )
     report = {
         "generator_checkpoint_revision": revision,
         "global_step": metadata.get("global_step"),
@@ -330,6 +389,14 @@ def main() -> None:
         "parameters": metadata.get("parameter_count"),
         "device": device.type,
         "seed": args.seed,
+        "token_unit": "one generated byte-token ID represents one UTF-8 byte; EOS excluded",
+        "prefill_seconds": prefill_seconds,
+        "prefill_input_tokens_including_bos": prefill_tokens,
+        "prefill_byte_tokens_per_second": prefill_rate,
+        "generation_seconds": generation_seconds,
+        "generation_byte_tokens_per_second": generation_rate,
+        "generation_output_bytes_per_second": generation_rate,
+        "total_inference_seconds": total_inference_seconds,
         "gpu_name": gpu_name,
         "cpu_threads": torch.get_num_threads(),
         "prompt_bytes": len(prompt_bytes),

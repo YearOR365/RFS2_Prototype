@@ -71,6 +71,40 @@ def main() -> None:
         check(metadata["records"] == 36, "wrong unique composite record count")
         check(metadata["train_records"] > 0 and metadata["validation_records"] > 0, "split is empty")
 
+        # Plain-text pretraining records intentionally share a synthetic prompt.
+        # Their split identity must therefore be document content, not that prompt.
+        text_rows = []
+        text_train = text_validation = 0
+        text_index = 0
+        while text_train < 12 or text_validation < 4:
+            document = "Проверочный языковой документ номер %d. " % text_index
+            document += "Он содержит связный русский текст для предварительного обучения."
+            digest = hashlib.sha256(
+                "### Продолжи текст:\n".encode("utf-8")
+                + b"\x00"
+                + document.encode("utf-8")
+            ).digest()
+            is_validation = int.from_bytes(digest[:8], "little") % 100 < 10
+            if (is_validation and text_validation < 4) or (
+                not is_validation and text_train < 12
+            ):
+                text_rows.append({"text": document, "domain": "language"})
+                if is_validation:
+                    text_validation += 1
+                else:
+                    text_train += 1
+            text_index += 1
+        text_source = root / "plain_text_pretraining.jsonl"
+        write_jsonl(text_source, text_rows)
+        text_revision = prepare_sources([text_source], root / "text_only_store")
+        text_store = RFS2HelStore(root / "text_only_store", DATA_FAMILY_ID)
+        text_metadata = text_store.load_family_graph(text_revision).metadata["dataset"]
+        check(
+            text_metadata["train_records"] == 12
+            and text_metadata["validation_records"] == 4,
+            "plain-text continuation corpus collapsed into one split",
+        )
+
         with RFS2Reader(store.archive_path(revision)) as reader:
             source_indices = reader.read_tensor("dataset.record_source_index")
             source_lines = reader.read_tensor("dataset.record_source_line")
@@ -139,6 +173,25 @@ def main() -> None:
             "duplicates_removed": 10,
         })
         check(legacy["profile_confidence"] == "legacy-or-partial", "legacy fallback not labelled")
+        legacy_plan = plan_growth_capacity(
+            {
+                "records": 100,
+                "token_count": 50000,
+                "source_name": "legacy.jsonl",
+                "source_bytes": 20000,
+                "parse_ratio": 0.95,
+                "nonempty_source_records": 110,
+                "duplicates_removed": 10,
+            },
+            validation,
+            max_growth_rounds=8,
+            heads=6,
+        )
+        check(
+            legacy_plan["proposal_budget"] == 0
+            and legacy_plan["proposal_reason"] == "measured-dataset-profile-required",
+            "legacy proxy data must not trigger architectural expansion",
+        )
         print(
             "HEL FRACTAL CAPACITY SMOKE PASS | revision=%s sources=2 records=%d pressure=%.4f proposals=%d"
             % (revision, metadata["records"], plan["pressure_score"], plan["proposal_budget"])
