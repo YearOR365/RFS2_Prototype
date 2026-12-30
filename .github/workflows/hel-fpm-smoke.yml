@@ -1,5 +1,7 @@
 name: HEL Fractal Prefix Memory Smoke
 
+# HEL CI includes CPU-only correctness checks; GPU training must be validated on the target device.
+
 on:
   push:
     branches:
