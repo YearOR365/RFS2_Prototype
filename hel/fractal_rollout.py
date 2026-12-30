@@ -17,6 +17,7 @@ class ByteGenerationResult:
     utf8_complete: bool
     context_resets: int
     requested_bytes: int
+    partial_utf8_boundary_accepted: bool
 
     @property
     def reached_limit(self) -> bool:
@@ -36,6 +37,7 @@ def generate_answer_bytes(
     seed: int | None = None,
     amp_enabled: bool = False,
     cache_budget_bytes: int | None = None,
+    preserve_incomplete_utf8: bool = False,
 ) -> ByteGenerationResult:
     """Generate with HEL's production context policy and window-reset semantics.
 
@@ -126,7 +128,7 @@ def generate_answer_bytes(
         model.train(was_training)
 
     utf8_complete = constraint.pending == 0
-    if constraint.pending:
+    if constraint.pending and not preserve_incomplete_utf8:
         del generated[constraint.pending_start :]
 
     return ByteGenerationResult(
@@ -135,6 +137,9 @@ def generate_answer_bytes(
         utf8_complete=utf8_complete,
         context_resets=context_resets,
         requested_bytes=max_new_bytes,
+        partial_utf8_boundary_accepted=bool(
+            constraint.pending and preserve_incomplete_utf8
+        ),
     )
 
 
@@ -163,8 +168,9 @@ def generate_answer_prefix(
         greedy=False,
         seed=seed,
         amp_enabled=amp_enabled,
+        preserve_incomplete_utf8=True,
     )
-    if result.stopped_on_eos or not result.utf8_complete:
+    if result.stopped_on_eos:
         return result
     return result
 
@@ -253,9 +259,9 @@ def build_self_conditioned_context(
     if rollout.stopped_on_eos:
         report["reason"] = "model-predicted-eos-before-target"
         return None, report
-    if not rollout.utf8_complete:
-        report["reason"] = "rollout-ended-inside-utf8-scalar"
-        return None, report
+    report["partial_utf8_boundary_accepted"] = bool(
+        rollout.partial_utf8_boundary_accepted
+    )
     if len(rollout.token_ids) != prefix_bytes:
         report["reason"] = "rollout-did-not-cover-full-prefix"
         return None, report
