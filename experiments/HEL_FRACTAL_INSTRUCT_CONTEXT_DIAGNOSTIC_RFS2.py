@@ -314,11 +314,25 @@ def _teacher_forced_loss(
     loss = F.cross_entropy(prediction, labels, reduction="mean")
     first = torch.softmax(prediction[0], dim=-1)
     top_values, top_ids = torch.topk(first, k=5)
+    topk_ids = torch.topk(prediction, k=5, dim=-1).indices
+    top1_correct = prediction.argmax(dim=-1).eq(labels)
+    top5_correct = topk_ids.eq(labels.unsqueeze(1)).any(dim=1)
+    segment_accuracy = []
+    for segment_start in range(0, len(target), 32):
+        segment_end = min(len(target), segment_start + 32)
+        segment_accuracy.append({
+            "target_byte_range": [segment_start, segment_end],
+            "top1_accuracy": float(top1_correct[segment_start:segment_end].float().mean().item()),
+            "top5_accuracy": float(top5_correct[segment_start:segment_end].float().mean().item()),
+        })
     return {
         "context_positions": len(context),
         "model_input_positions": len(inputs),
         "target_bytes": len(target),
         "mean_nats_per_byte": float(loss.item()),
+        "top1_byte_accuracy": float(top1_correct.float().mean().item()),
+        "top5_byte_accuracy": float(top5_correct.float().mean().item()),
+        "accuracy_by_target_segment": segment_accuracy,
         "first_byte_eos_probability": float(first[EOS_ID].item()),
         "first_byte_top5": [
             {"id": int(token_id), "probability": float(probability)}
@@ -445,9 +459,11 @@ def _parity_check(
         )
         checked += 1
     return {
+        "initial_prefill_close": close[0],
         "steps_checked": checked,
         "all_close": all(close),
         "max_abs_logit_error": max(errors) if errors else None,
+        "position_max_abs_errors": errors,
         "all_positions": close,
     }
 
