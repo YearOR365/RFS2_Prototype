@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from experiments.HEL_DOWNLOAD_DIALOGSUM_RU_RFS2 import make_task_records
+from experiments.HEL_DOWNLOAD_DIALOGSUM_RU_RFS2 import (
+    _contains_dialogsum_provenance,
+    make_task_records,
+)
 from experiments.HEL_FRACTAL_INSTRUCT_PREPARE_MULTI_RFS2 import record_split_id
 
 
@@ -38,6 +41,22 @@ def main() -> None:
         pass
     else:
         raise AssertionError("Empty labels must be rejected")
+
+    assert _contains_dialogsum_provenance({
+        "source_manifest": [{
+            "external_provenance": {"dataset_id": "d0rj/dialogsum-ru"}
+        }]
+    }), "DialogSum provenance must be detected in a source manifest"
+    assert _contains_dialogsum_provenance({
+        "previous_source_manifest": [{
+            "external_provenance": {"dataset_id": "d0rj/dialogsum-ru"}
+        }]
+    }), "Nested rehydrated DialogSum provenance must be detected"
+    assert not _contains_dialogsum_provenance({
+        "source_manifest": [{
+            "external_provenance": {"dataset_id": "another/dataset"}
+        }]
+    }), "Other datasets must not be mistaken for DialogSum"
 
     print(
         "HEL DIALOGSUM-RU SMOKE PASS | "
