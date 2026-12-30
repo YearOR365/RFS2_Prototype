@@ -121,7 +121,7 @@ Replay старых данных должен оставаться доступ�
 1. опубликованный backbone заморожен;
 2. новый блок получает near-identity warm start;
 3. кандидат обучается отдельно;
-4. training pool содержит трудные окна и representative replay из обычной выборки;
+4. training pool содержит трудные окна, отобранные top-loss **внутри каждой группы source × length**, и отдельный deterministic representative replay из обычной выборки;
 5. optimizer state старой модели не сбрасывается;
 6. полная validation выполняется на том же held-out корпусе.
 
@@ -180,6 +180,6 @@ DG05 semantic graph остаётся отдельной RFS2 family со сво�
 
 Уже присутствуют в этой линии: byte-level causal generator, recursive FractalMerge, FPM, selected-event projection, RFS2 model/dataset persistence, full assistant-target coverage, dataset-aware capacity proposal, append-only isolated growth и immutable dataset transitions.
 
-Настоящее изменение добавляет instruction-anchored target windows и расширяет growth sample до source/length-stratified target windows с general replay.
+В текущей реализации добавлены instruction-anchored target windows, проверка полного покрытия target bytes, source/length-stratified hard probe, top-loss отбор отдельно внутри каждой source × length группы и отдельный deterministic general replay. Публикация кандидата требует full-split validation и одинакового набора обязательных strata.
 
 Остаются отдельными исследовательскими задачами: content-adaptive semantic memory routing, общий compute planner, полноценное сравнение нескольких архитектурных гипотез, надёжная DG05 generator integration и доказательство качества генерации на целевой машине. Никакой уровень качества или ускорения не объявляется без соответствующего воспроизводимого теста.
