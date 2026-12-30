@@ -20,7 +20,11 @@ Official rows:
 | validation | 818 | RFS2 append |
 | test | 819 | External JSONL only; never in RFS2 |
 
-The dataset card declares **CC BY-NC-ND 4.0**, including a NoDerivatives condition. This is not a routine permissive research license. The license metadata does not by itself establish that training model weights is permitted. Before running the append/training steps, confirm the intended model-training use with the rights holder or qualified legal counsel. The downloader's acknowledgement flag is only an acknowledgement of the declared terms; it is not permission or a legal determination. Do not redistribute raw data, adapted datasets, model weights, or derivatives without separate rights-holder/legal clearance.
+The dataset card declares **CC BY-NC-ND 4.0**, including a NoDerivatives condition. This is not a routine permissive research license. The license metadata does not by itself establish that training model weights is permitted. **Do not run the append/training steps until the intended model-training use is confirmed with the rights holder or qualified legal counsel.** The downloader's acknowledgement flag is only an acknowledgement of the declared terms; it is not permission or a legal determination. Do not redistribute raw data, adapted datasets, model weights, or derivatives without separate rights-holder/legal clearance.
+
+### More permissive alternative
+
+WSHAPER/XDailyDialog-RU declares Apache-2.0 and provides 11,110 train dialogues, 1,037 dev dialogues, and 1,047 test dialogues. It has Russian utterances plus per-utterance dialogue-act/emotion labels, not human-written summaries. It is therefore a better-licensed alternative for a separate dialogue-continuation / intent-and-emotion task, but it is not a drop-in replacement for this summary-to-summary adapter. Do not mix it into this experiment as if it were summary supervision. Source card: https://huggingface.co/datasets/WSHAPER/xdailydialog-ru.
 
 Pinned Parquet checksums:
 
@@ -49,8 +53,8 @@ Download the files from the existing feature branch into the local repository. T
 
 ~~~powershell
 $Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
-$Branch = "feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29"
-$Base = "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/$Branch"
+$Revision = "ed0c75060a0663069225d3b2d8874d442972582771fded3990a554398134b94e"
+$Base = "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/$Revision"
 
 $Files = @(
     "experiments/HEL_FRACTAL_INSTRUCT_DOWNLOAD_SAMSUM_RU.py",
@@ -97,7 +101,7 @@ Review the source card and license before acknowledging the terms:
 
 https://huggingface.co/datasets/d0rj/samsum-ru
 
-Then run:
+Then run (only after the licence review described above):
 
 ~~~powershell
 $Python = ".\.venv-hel311\Scripts\python.exe"
