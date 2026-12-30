@@ -139,6 +139,25 @@ def main() -> None:
             "duplicates_removed": 10,
         })
         check(legacy["profile_confidence"] == "legacy-or-partial", "legacy fallback not labelled")
+        legacy_plan = plan_growth_capacity(
+            {
+                "records": 100,
+                "token_count": 50000,
+                "source_name": "legacy.jsonl",
+                "source_bytes": 20000,
+                "parse_ratio": 0.95,
+                "nonempty_source_records": 110,
+                "duplicates_removed": 10,
+            },
+            validation,
+            max_growth_rounds=8,
+            heads=6,
+        )
+        check(
+            legacy_plan["proposal_budget"] == 0
+            and legacy_plan["proposal_reason"] == "measured-dataset-profile-required",
+            "legacy proxy data must not trigger architectural expansion",
+        )
         print(
             "HEL FRACTAL CAPACITY SMOKE PASS | revision=%s sources=2 records=%d pressure=%.4f proposals=%d"
             % (revision, metadata["records"], plan["pressure_score"], plan["proposal_budget"])
