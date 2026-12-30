@@ -20,7 +20,7 @@ Official rows:
 | validation | 818 | RFS2 append |
 | test | 819 | External JSONL only; never in RFS2 |
 
-The dataset card declares **CC BY-NC-ND 4.0**. Treat this as a restrictive, non-commercial research source. Do not redistribute raw data, adapted datasets, model weights, or derivatives without separate rights-holder/legal review. The downloader requires explicit local acknowledgement of the declared license before downloading.
+The dataset card declares **CC BY-NC-ND 4.0**, including a NoDerivatives condition. This is not a routine permissive research license. The license metadata does not by itself establish that training model weights is permitted. Before running the append/training steps, confirm the intended model-training use with the rights holder or qualified legal counsel. The downloader's acknowledgement flag is only an acknowledgement of the declared terms; it is not permission or a legal determination. Do not redistribute raw data, adapted datasets, model weights, or derivatives without separate rights-holder/legal clearance.
 
 Pinned Parquet checksums:
 
@@ -104,7 +104,7 @@ $Python = ".\.venv-hel311\Scripts\python.exe"
 & $Python -u -m experiments.HEL_FRACTAL_INSTRUCT_DOWNLOAD_SAMSUM_RU --accept-license-cc-by-nc-nd
 ~~~
 
-The downloader verifies all three raw Parquet SHA-256 values and expected row counts. It writes:
+The downloader verifies all three raw Parquet SHA-256 values and expected row counts. The acknowledgement flag only records that you have reviewed the declared CC BY-NC-ND terms; it does not resolve whether model-weight training is authorized. It writes:
 
 - datasets/raw/hel_samsum_ru/samsum_ru_train_validation.jsonl
 - datasets/raw/hel_samsum_ru/samsum_ru_test_external.jsonl
