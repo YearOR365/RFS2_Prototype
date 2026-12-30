@@ -89,11 +89,21 @@ def _dialogsum_examples(dataset: Any, count: int) -> list[dict[str, Any]]:
         })
     if not candidates:
         raise RuntimeError("No DialogSum validation records found in source index 2")
-    candidates.sort(key=lambda item: (item["prompt_bytes"], item["record_id"]))
+    # Prefer records with a complete first 192-byte answer window, so the
+    # segmented-generation comparison corresponds to the training stride.
+    complete_first_windows = [
+        item for item in candidates if item["answer_bytes"] >= 192
+    ]
+    selection_pool = (
+        complete_first_windows
+        if len(complete_first_windows) >= min(count, 3)
+        else candidates
+    )
+    selection_pool.sort(key=lambda item: (item["prompt_bytes"], item["record_id"]))
     wanted = [
-        candidates[0],
-        candidates[len(candidates) // 2],
-        candidates[-1],
+        selection_pool[0],
+        selection_pool[len(selection_pool) // 2],
+        selection_pool[-1],
     ]
     chosen: list[dict[str, Any]] = []
     seen: set[int] = set()
@@ -537,6 +547,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             example_result: dict[str, Any] = {
                 "record_id": example["record_id"],
                 "target_bytes_scored": target_length,
+                "segmented_generation_matches_full_training_stride": target_length == 192,
                 "contexts": {},
                 "generation": {},
             }
@@ -555,10 +566,10 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             generation_contexts = {
                 "full_onepass": views["full_prompt"],
                 "anchored_onepass": _training_context_from_stream(
-                    example["prompt_ids"], [], sequence_bytes, 192
+                    example["prompt_ids"], [], sequence_bytes, target_length
                 ),
                 "anchored_segmented": _training_context_from_stream(
-                    example["prompt_ids"], [], sequence_bytes, 192
+                    example["prompt_ids"], [], sequence_bytes, target_length
                 ),
             }
             for mode, context in generation_contexts.items():
