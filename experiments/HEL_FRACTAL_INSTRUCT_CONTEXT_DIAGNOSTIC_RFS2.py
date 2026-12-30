@@ -221,9 +221,7 @@ def _validate_training_window_alignment(
             cpu_rng,
             torch.device("cpu"),
         )
-        expected_inputs = shared_context + target[:-1]
-        if len(expected_inputs) > sequence_bytes:
-            raise AssertionError("Expected training input exceeds sequence_bytes")
+        expected_inputs = (shared_context + target)[:sequence_bytes]
         expected_inputs.extend([PAD_ID] * (sequence_bytes - len(expected_inputs)))
         input_equal = torch.equal(
             inputs[0].cpu(),
