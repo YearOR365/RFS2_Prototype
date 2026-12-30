@@ -379,6 +379,32 @@ def _rehydrate_previous_rfs2_sources(
     return previous_revision, paths, metadata, final_counts
 
 
+def _contains_dialogsum_provenance(value: Any) -> bool:
+    """Find DialogSum provenance, including nested rehydrated source manifests."""
+    if isinstance(value, Mapping):
+        if str(value.get("dataset_id", "")) == DATASET_ID:
+            return True
+        return any(_contains_dialogsum_provenance(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_contains_dialogsum_provenance(item) for item in value)
+    return False
+
+
+def _refuse_duplicate_dialogsum_import(store_dir: Path) -> None:
+    """Stop before downloads or writes when DialogSum is already in latest RFS2."""
+    store = RFS2HelStore(store_dir, DATA_FAMILY_ID)
+    try:
+        revision = store.latest_revision()
+    except FileNotFoundError:
+        return
+    metadata = store.load_family_graph(revision).metadata.get("dataset", {})
+    if _contains_dialogsum_provenance(metadata.get("source_manifest", [])):
+        raise RuntimeError(
+            "DialogSum-RU is already present in the latest RFS2 dataset "
+            f"({revision}). Refusing to import it twice. Keep this revision and "
+            "continue training with --dataset-revision latest."
+        )
+
 def download_and_prepare(
     *,
     raw_dir: Path,
@@ -387,6 +413,7 @@ def download_and_prepare(
 ) -> str:
     raw_dir = raw_dir.expanduser().resolve()
     store_dir = store_dir.expanduser().resolve()
+    _refuse_duplicate_dialogsum_import(store_dir)
     raw_dir.mkdir(parents=True, exist_ok=True)
 
     files_manifest: list[dict[str, Any]] = []
