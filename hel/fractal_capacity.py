@@ -235,14 +235,28 @@ def plan_growth_capacity(
     validation_demand = _clamp(0.72 * loss_demand + 0.28 * imbalance_demand)
     pressure = _clamp(profile["information_load"] * validation_demand)
 
-    if int(max_growth_rounds) == 0 or pressure < float(minimum_pressure):
+    # A legacy byte-count proxy is not enough evidence to expand the model.
+    # Structural growth is enabled only after a measured, provenance-preserving
+    # multi-source profile has been committed with the dataset revision.
+    measured_profile = (
+        profile["profile_confidence"] == "measured"
+        and profile["assistant_target_bytes_basis"]
+        == "deduplicated-assistant-target-bytes-including-eos"
+    )
+    if not measured_profile:
         proposals = 0
+        proposal_reason = "measured-dataset-profile-required"
+    elif int(max_growth_rounds) == 0 or pressure < float(minimum_pressure):
+        proposals = 0
+        proposal_reason = "information-pressure-below-threshold"
     else:
         scaled = (pressure - float(minimum_pressure)) / max(1e-12, 1.0 - float(minimum_pressure))
         proposals = min(
             int(max_growth_rounds),
             max(1, int(math.ceil(scaled * int(max_growth_rounds)))),
         )
+        proposal_reason = "measured-information-pressure"
+
 
     diversity = float(profile["diversity_signal"])
     raw_width = float(base_width_increment) * (0.65 + 0.70 * diversity)
@@ -258,6 +272,8 @@ def plan_growth_capacity(
     return {
         "policy": POLICY_VERSION,
         "proposal_budget": proposals,
+        "proposal_reason": proposal_reason,
+        "measured_profile_required": True,
         "max_growth_rounds": int(max_growth_rounds),
         "minimum_pressure": float(minimum_pressure),
         "pressure_score": pressure,
