@@ -968,6 +968,7 @@ def main() -> None:
     resume_amp_changed = False
     capacity_plan: dict[str, Any] | None = None
     dataset_transition_history: list[dict[str, Any]] = []
+    dataset_changed = False
 
     if args.resume:
         from rfs2.hel_native_store import RFS2HelStore
@@ -992,6 +993,7 @@ def main() -> None:
         saved_capacity_plan = resume_training_config.get("capacity_plan")
         if (
             growth_policy == "adaptive"
+            and not dataset_changed
             and isinstance(saved_capacity_plan, dict)
             and saved_capacity_plan.get("policy") == "HEL-FRACTAL-INFORMATION-PRESSURE-v1"
         ):
@@ -1360,7 +1362,6 @@ def main() -> None:
                 "steps_per_epoch": steps_per_epoch,
                 "data_order_policy": "seeded-permutation-all-assistant-target-windows-once-per-epoch-v1",
                 "min_quality_steps": min_quality_steps,
-                "growth_policy": growth_policy,
                 "growth_full_data_epochs": int(train_cfg.get("growth_full_data_epochs", 1)),
                 "growth_backbone_unfreeze_blocks": int(train_cfg.get("growth_backbone_unfreeze_blocks", 1)),
                 "growth_backbone_lr_multiplier": float(train_cfg.get("growth_backbone_lr_multiplier", 0.10)),
