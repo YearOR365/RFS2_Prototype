@@ -16,6 +16,7 @@ from experiments.HEL_FRACTAL_INSTRUCT_TRAIN_RFS2 import (
     _anchored_target_positions,
     select_stratified_hard_records,
     build_transition_training_windows,
+    restore_saved_training_curriculum,
     candidate_resource_budget,
     batch_probe_candidates,
 )
@@ -224,8 +225,18 @@ def check_full_corpus_growth_curriculum(dataset, sequence_bytes: int):
         prior_replay_ratio=report["prior_replay_ratio_to_primary"],
         seed=20261230,
     )
-    assert restored_selected == selected, "growth retry must reconstruct the exact saved curriculum"
-    assert restored_report == report, "growth retry must preserve the saved curriculum counts"
+    assert restored_selected == selected, "curriculum reconstruction must be deterministic"
+    assert restored_report == report, "curriculum reconstruction must preserve the saved counts"
+
+    resumed_selected, resumed_report = restore_saved_training_curriculum(
+        windows,
+        dataset,
+        report,
+        sequence_bytes=sequence_bytes,
+        seed=20261230,
+    )
+    assert resumed_selected == selected, "ordinary resume must restore the exact saved curriculum"
+    assert resumed_report == report, "ordinary resume must preserve the saved curriculum report"
     assert len(selected) < len(windows), "the transition curriculum must remain distinct from all raw source windows"
     newest_index = len(dataset.metadata["source_manifest"]) - 1
     newest_windows = [
