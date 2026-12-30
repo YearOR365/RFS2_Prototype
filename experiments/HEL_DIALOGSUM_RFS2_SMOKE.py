@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from experiments.HEL_DOWNLOAD_DIALOGSUM_RU_RFS2 import (
     _contains_dialogsum_provenance,
+    _exclude_train_prompt_overlap,
     make_task_records,
 )
 from experiments.HEL_FRACTAL_INSTRUCT_PREPARE_MULTI_RFS2 import record_split_id
@@ -27,6 +28,26 @@ def main() -> None:
     assert all(item["_hel_split"] == "test" for item in test)
     assert record_split_id({"_hel_split": "train"}, b"prompt") == 0
     assert record_split_id({"_hel_split": "validation"}, b"prompt") == 1
+
+    # Distinct official IDs can still contain the same dialogue text.
+    # Preserve validation and exclude the overlapping training dialogue as a whole.
+    shared_dialogue = "#Person1#: Same prompt. #Person2#: Same reply."
+    train_rows = [
+        {"id": "train_overlap", "dialogue": shared_dialogue,
+         "summary": "Train summary.", "topic": "Train topic."},
+        {"id": "train_unique", "dialogue": "A unique train dialogue.",
+         "summary": "Unique summary.", "topic": "Unique topic."},
+    ]
+    validation_rows = [
+        {"id": "validation_overlap", "dialogue": shared_dialogue,
+         "summary": "Validation summary.", "topic": "Validation topic."},
+    ]
+    filtered_train, overlap_manifest = _exclude_train_prompt_overlap(
+        train_rows, validation_rows
+    )
+    assert [row["id"] for row in filtered_train] == ["train_unique"]
+    assert overlap_manifest["overlapping_train_dialogue_rows_removed"] == 1
+    assert overlap_manifest["train_task_records_removed"] == 2
 
     try:
         record_split_id({"_hel_split": "test"}, b"prompt")
@@ -60,7 +81,8 @@ def main() -> None:
 
     print(
         "HEL DIALOGSUM-RU SMOKE PASS | "
-        "all tasks/record | official split preserved | test excluded from RFS2"
+        "all tasks/record | official split preserved | prompt overlap filtered | "
+        "test excluded from RFS2"
     )
 
 
