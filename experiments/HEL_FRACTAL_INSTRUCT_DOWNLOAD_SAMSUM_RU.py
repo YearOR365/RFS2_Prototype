@@ -161,16 +161,17 @@ def main() -> None:
         action="store_true",
         help=(
             "Acknowledge the dataset's declared CC BY-NC-ND 4.0 terms. "
-            "This does not grant commercial or redistribution rights."
+            "This flag is not a legal determination or a grant of model-training rights."
         ),
     )
     args = parser.parse_args()
 
     if not args.accept_license_cc_by_nc_nd:
         parser.error(
-            "SAMSum-RU declares CC BY-NC-ND 4.0. Review its terms, then pass "
-            "--accept-license-cc-by-nc-nd for local non-commercial research. "
-            "Do not redistribute the dataset or derivative artifacts."
+            "SAMSum-RU declares CC BY-NC-ND 4.0, including a NoDerivatives condition. "
+            "Review whether the intended model training is permitted and obtain "
+            "rights-holder/legal clearance where needed before proceeding. The "
+            "--accept-license-cc-by-nc-nd flag only acknowledges the declared terms."
         )
 
     output_dir = args.output_dir.expanduser()
@@ -232,10 +233,12 @@ def main() -> None:
         "revision": DATASET_REVISION,
         "license": LICENSE,
         "license_scope": (
-            "Non-commercial use only as declared by the dataset card. "
-            "CC BY-NC-ND is restrictive: do not redistribute raw data, "
-            "adapted data, model weights, or other derivatives without "
-            "separate rights-holder/legal review."
+            "The dataset card declares CC BY-NC-ND 4.0, including a NoDerivatives "
+            "condition. The license metadata does not by itself establish that "
+            "training model weights is permitted. Confirm the intended use with "
+            "the rights holder or qualified legal counsel before training. Do not "
+            "redistribute the raw data, adapted data, model weights, or other "
+            "derivatives without separate rights-holder/legal clearance."
         ),
         "language": "Russian, translated from English using Google Translator",
         "task": "dialogue summarization",
