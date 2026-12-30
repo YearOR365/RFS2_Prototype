@@ -22,7 +22,17 @@ HEL Fractal Instruct is a causal, byte-level generative language model. It is no
 
 The model has no learned positional table or architecture-level maximum sequence length. Every run still needs finite VRAM/RAM and compute. Training uses a configurable context window; generation is bounded by the cache budget supplied to that run. Attention work grows with context length, so "no global context cap" must not be interpreted as infinite free context or constant-time attention.
 
-## 2. Why RFS2 is the persistence substrate
+## 2. Training-aligned generation context
+
+The instruction trainer does not present an arbitrarily long prompt as one uninterrupted sequence. It partitions assistant targets into non-overlapping windows and calls `_anchored_target_positions` for each target window. With `sequence_bytes=384`, the normal target stride is 192 bytes; the remaining positions carry an instruction-anchored context and recent answer history. Long prompts are represented by selected beginning/end byte ranges separated by `PAD_ID`; later windows may also contain a `PAD_ID` gap before the recent answer history.
+
+The runtime generator therefore defaults to the `training-anchored` context policy. It builds its initial context with the same byte-position policy and starts a fresh `prefill()` state after each target stride, retaining the generated answer history selected by the trainer's policy. This resets the local Fractal/KV state at the same boundaries as training; it does not truncate the emitted answer.
+
+`--context-policy full` remains available for controlled comparison. It passes the entire prompt to one uninterrupted generation state and should not be treated as the in-distribution baseline for checkpoints trained on short anchored windows.
+
+Generation precision follows the checkpoint's saved `training_config.amp` policy by default (`--precision checkpoint`). An explicit `--precision fp32` or `--precision fp16` is an override for controlled experiments. For a checkpoint trained with AMP disabled, inference defaults to FP32 even on CUDA.
+
+## 3. Why RFS2 is the persistence substrate
 
 The model uses the project's existing RFS2HelStore as its only durable persistence substrate, not as a thin wrapper around another database.
 
@@ -50,7 +60,7 @@ Base-training checkpoints contain current model tensors, AdamW first/second mome
 
 **Important boundary:** the current neural executor loads the requested logical tensors into PyTorch CPU/GPU memory before computation. It does not yet execute GEMM directly against a compressed DOMAIN_REF/LOW_RANK/SPARSE RFS2 weight representation. That is a later RFS2 fractal-weight codec and native-operator milestone, not something this prototype should claim.
 
-## 3. Russian instruction dataset
+## 4. Russian instruction dataset
 
 Input source:
 
@@ -71,7 +81,7 @@ The parser refuses to create a dataset if fewer than 80% of non-empty rows match
 
 The prepared dataset is committed to RFS2 and reused by later training runs. The source JSONL is left in place and is never deleted or rewritten.
 
-## 4. Initial GTX 1650 profile and size
+## 5. Initial GTX 1650 profile and size
 
 Initial profile:
 
@@ -92,7 +102,7 @@ Training also needs gradients and AdamW's two FP32 moment tensors. A first full 
 
 The model's byte vocabulary has 259 entries. This trades more sequence positions for a much smaller tokenizer and straightforward lossless UTF-8 reconstruction. Consequently 384 bytes are only around a few hundred Russian characters; use --sequence-bytes to increase the training window when hardware permits.
 
-## 5. Dynamic self-improvement lifecycle
+## 6. Dynamic self-improvement lifecycle
 
 At each growth boundary:
 
@@ -108,7 +118,7 @@ This is controlled model-structure growth, not unrestricted self-rewriting. The 
 
 The trainer supports --resume, --additional-base-steps, and a larger total --growth-rounds value to continue a lineage. The initial weights, optimizer state and step-0 cursor are committed before training starts, so the first interruption is resumable. Base training must run at least the configured minimum number of optimizer steps (4,000 by default) and beat the uniform-byte held-out loss baseline before a revision is enabled for generation or growth. The step-zero initialization checkpoint cannot pass this gate. The gate is enforced for both best and latest revision selectors. There is no global parameter cap in the model schema; practical growth is bounded by each run's resource budget and available training time.
 
-## 6. Windows commands
+## 7. Windows commands
 
 Run from the repository root with the project's existing .venv-hel311. No dependency upgrade is performed by these commands.
 
@@ -152,7 +162,7 @@ DG05 is opened read-only by the generator. Retrieved sentence fragments are pass
 
 To use a longer training window, add --sequence-bytes 512 or another value to the training command. The per-run resource admission may reject growth if the candidate does not fit the free-memory budget.
 
-## 7. Known limitations / what is not claimed
+## 8. Known limitations / what is not claimed
 
 - This is a new small experimental language model, not a pretrained large language model. A 24 MB corpus does not guarantee high-quality general assistant behaviour; quality depends on record count, diversity, correctness and training.
 - Auto batch selection performs no-optimizer-update forward/backward probes after loading the exact model and AdamW state. In the GTX 1650 profile, `batch_size=0` enables runtime selection and `auto_batch_max_size=128` sets the upper bound. The ordered candidates are 1, 2, 4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 56, 64, 80, 96, 112 and 128, additionally capped by the available training-window count. Five timed input/forward/backward repetitions are measured per safe candidate. The probe allows up to 75% of currently free VRAM for the measured extra peak while retaining at least 25% as headroom, stops on the first budget failure/OOM, and chooses the smallest measured batch within 1% of best throughput. Do not pass `--batch-size` unless deliberately overriding the adaptive selector.
