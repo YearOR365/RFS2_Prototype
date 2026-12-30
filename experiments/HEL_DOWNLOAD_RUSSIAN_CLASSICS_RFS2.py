@@ -101,9 +101,9 @@ def _validate_document_split() -> dict[str, str]:
         # and prepare_sources(); hashing only the bare instruction would predict
         # a different author split from the split HEL actually stores in RFS2.
         serialized_prompt = (
-            "### Инструкция:\\n"
+            "### Инструкция:\n"
             + instruction
-            + "\\n### Ответ:\\n"
+            + "\n### Ответ:\n"
         )
         digest = hashlib.sha256(serialized_prompt.encode("utf-8")).digest()
         bucket = int.from_bytes(digest[:8], "little") % 100
