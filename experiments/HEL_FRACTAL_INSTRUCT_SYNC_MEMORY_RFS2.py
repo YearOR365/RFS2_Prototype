@@ -11,7 +11,6 @@ from typing import Any
 
 from hel.fractal_instruct_storage import (
     DEFAULT_DATA_STORE,
-    DEFAULT_DATA_STORE as _DEFAULT_DATA_STORE,
     DATA_FAMILY_ID,
     load_instruction_dataset,
 )
