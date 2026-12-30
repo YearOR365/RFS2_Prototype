@@ -354,6 +354,7 @@ def _generate(
     device: torch.device,
     temperature: float,
     top_k: int,
+    amp_enabled: bool,
 ) -> dict[str, Any]:
     torch.manual_seed(seed)
     if device.type == "cuda":
@@ -367,7 +368,7 @@ def _generate(
         cache_budget = max(64 * 1024 * 1024, min(cache_budget, int(free_bytes * 0.40)))
 
     started = time.perf_counter()
-    use_amp = device.type == "cuda"
+    use_amp = device.type == "cuda" and bool(amp_enabled)
     with torch.autocast(
         device_type=device.type,
         dtype=torch.float16 if device.type == "cuda" else torch.bfloat16,
@@ -414,6 +415,7 @@ def _generate(
         "stopped_on_eos": stopped_on_eos,
         "utf8_pending_at_stop": int(constraint.pending),
         "context_resets": resets,
+        "precision_amp_enabled": use_amp,
         "elapsed_seconds": elapsed,
         "bytes_per_second": len(generated) / max(elapsed, 1e-9),
         "text": _decode(generated),
@@ -620,6 +622,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "parameter_count": loaded_metadata.get("parameter_count"),
             "active_blocks": loaded_metadata.get("active_blocks"),
             "attention_mode": loaded_metadata.get("model_config", {}).get("attention_mode"),
+            "training_amp": bool(loaded_metadata.get("training_config", {}).get("amp", False)),
             "model_config": loaded_metadata.get("model_config"),
             "examples": [],
         }
@@ -695,6 +698,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                         device=device,
                         temperature=args.temperature,
                         top_k=args.top_k,
+                        amp_enabled=checkpoint_result["training_amp"],
                     )
                 )
                 example_result["generation"][mode] = result
