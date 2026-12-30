@@ -36,6 +36,10 @@
 
 DialogSum становится последним источником в source manifest. Существующая curriculum policy поэтому использует все его train windows как основной корпус и сохраняет source/length-stratified replay прежних источников. Веса модели, optimizer state и RNG не переинициализируются: переход делает Trainer через \`--resume --allow-dataset-transition\`.
 
+Загрузчик проверяет latest RFS2 revision до скачивания и отказывается повторно импортировать DialogSum, если его provenance уже присутствует. Повторный запуск поверх уже объединённого набора не является новой кампанией: используй существующую revision, не загружай этот источник второй раз.
+
+Автоматический batch-подбор включён профилем GTX 1650: `batch_size=0`, верхняя граница `auto_batch_max_size=128`. Trainer измеряет безопасные размеры батча на текущей модели и выбранной curriculum. **Не передавай `--batch-size`**, иначе явное значение CLI отключит авто-калибровку. Адаптивный рост использует измеренный профиль составного датасета и полную validation; `--max-growth-rounds 2` — верхний предел, а не обязательное число добавляемых блоков.
+
 ## Команды Windows
 
 Из корня проекта:
@@ -44,9 +48,20 @@ DialogSum становится последним источником в source
 $Python = ".\\.venv-hel311\\Scripts\\python.exe"
 
 & $Python -m pip install pyarrow
+# Запускать один раз, только если DialogSum ещё отсутствует в latest RFS2.
 & $Python -u -m experiments.HEL_DOWNLOAD_DIALOGSUM_RU_RFS2
 
-& $Python -u -m experiments.HEL_FRACTAL_INSTRUCT_TRAIN_RFS2 --resume --allow-dataset-transition --dataset-revision latest --dataset-transition-epochs 1 --dataset-transition-replay-ratio 0.25 --growth-policy fixed --growth-rounds 1 --growth-data-policy full-corpus --device cuda
+& $Python -u -m experiments.HEL_FRACTAL_INSTRUCT_TRAIN_RFS2 `
+  --config ".\experiments\HEL_FRACTAL_INSTRUCT_GTX1650.json" `
+  --resume `
+  --allow-dataset-transition `
+  --dataset-revision latest `
+  --dataset-transition-epochs 1 `
+  --dataset-transition-replay-ratio 0.25 `
+  --growth-policy adaptive `
+  --max-growth-rounds 2 `
+  --growth-data-policy full-corpus `
+  --device cuda
 \`\`\`
 
 Не удаляй существующие \`model_store\` или \`data_store\`: они нужны для продолжения той же Model Family и чтения предыдущей Dataset revision. Исходные Parquet и manifest сохраняются в \`datasets/raw/hel_dialogsum_ru\`.
