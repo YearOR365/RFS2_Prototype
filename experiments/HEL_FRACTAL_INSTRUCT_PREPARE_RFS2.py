@@ -60,6 +60,15 @@ def _normalise_role(value: Any) -> str:
 
 def extract_instruction_pair(item: dict[str, Any]) -> tuple[str, str] | None:
     """Accept Alpaca, prompt/completion, QA and common chat JSONL schemas."""
+    # Keep RFS2-rehydrated serialized prompts byte-for-byte unchanged.
+    if "_hel_serialized_prompt" in item or "_hel_serialized_answer" in item:
+        prompt = item.get("_hel_serialized_prompt")
+        answer = item.get("_hel_serialized_answer")
+        if not isinstance(prompt, str) or not isinstance(answer, str):
+            return None
+        if not prompt or not answer:
+            return None
+        return prompt, answer
     messages = item.get("messages")
     if not isinstance(messages, list):
         messages = item.get("conversations")
