@@ -162,6 +162,120 @@ def _training_context_from_stream(
     )
 
 
+def _validate_training_window_alignment(
+    dataset: Any,
+    example: dict[str, Any],
+    sequence_bytes: int,
+    max_windows: int = 3,
+) -> dict[str, Any]:
+    """Compare shared inference contexts/tensors with the actual trainer batch builder."""
+    record_id = int(example["record_id"])
+    base = int(dataset.offsets[record_id])
+    answer_start = int(dataset.answer_ranges[record_id, 0])
+    answer_end = int(dataset.answer_ranges[record_id, 1])
+    prompt_ids = [
+        int(value)
+        for value in dataset.tokens[base : base + answer_start].tolist()
+    ]
+    stride = sequence_bytes - max(1, sequence_bytes // 2)
+    checks: list[dict[str, Any]] = []
+    cpu_rng = torch.Generator(device="cpu").manual_seed(9000 + record_id)
+
+    for target_start in range(answer_start, answer_end, stride):
+        if len(checks) >= max_windows:
+            break
+        target_end = min(answer_end, target_start + stride)
+        target_length = target_end - target_start
+        positions = _anchored_target_positions(
+            dataset, record_id, target_start, target_end, sequence_bytes
+        )
+        actual_context = [
+            PAD_ID if position < 0 else int(dataset.tokens[position].item())
+            for position in positions[:-target_length]
+        ]
+        answer_history = [
+            int(value)
+            for value in dataset.tokens[base + answer_start : base + target_start].tolist()
+        ]
+        shared_context = build_training_aligned_context(
+            prompt_ids,
+            answer_history,
+            sequence_bytes,
+            target_length=target_length,
+        )
+        context_equal = actual_context == shared_context
+        if not context_equal:
+            raise AssertionError(
+                f"Training/generation context mismatch for record={record_id}, "
+                f"window=[{target_start},{target_end})"
+            )
+
+        target = [
+            int(value)
+            for value in dataset.tokens[base + target_start : base + target_end].tolist()
+        ]
+        inputs, targets = make_batch(
+            dataset,
+            [(record_id, target_start, target_end)],
+            sequence_bytes,
+            cpu_rng,
+            torch.device("cpu"),
+        )
+        expected_inputs = shared_context + target[:-1]
+        if len(expected_inputs) > sequence_bytes:
+            raise AssertionError("Expected training input exceeds sequence_bytes")
+        expected_inputs.extend([PAD_ID] * (sequence_bytes - len(expected_inputs)))
+        input_equal = torch.equal(
+            inputs[0].cpu(),
+            torch.tensor(expected_inputs, dtype=torch.long),
+        )
+
+        target_offset = len(shared_context) - 1
+        observed_positions = torch.nonzero(
+            targets[0] != -100, as_tuple=False
+        ).reshape(-1).tolist()
+        expected_positions = list(
+            range(target_offset, target_offset + target_length)
+        )
+        target_mask_equal = (
+            observed_positions == expected_positions
+            and targets[0, target_offset : target_offset + target_length].tolist() == target
+        )
+        if not input_equal or not target_mask_equal:
+            raise AssertionError(
+                f"Training tensor alignment failed for record={record_id}, "
+                f"window=[{target_start},{target_end}): "
+                f"input_equal={input_equal}, target_mask_equal={target_mask_equal}"
+            )
+
+        checks.append({
+            "target_start": target_start,
+            "target_end": target_end,
+            "target_bytes": target_length,
+            "context_positions": len(shared_context),
+            "context_byte_for_byte_equal": context_equal,
+            "input_tensor_equal_to_make_batch": input_equal,
+            "target_mask_exact": target_mask_equal,
+            "pad_positions": [
+                index for index, value in enumerate(shared_context) if value == PAD_ID
+            ],
+        })
+
+    if not checks:
+        raise RuntimeError(f"No training windows were checked for record {record_id}")
+    return {
+        "record_id": record_id,
+        "windows_checked": len(checks),
+        "all_contexts_match_training": all(
+            item["context_byte_for_byte_equal"] for item in checks
+        ),
+        "all_training_inputs_match": all(
+            item["input_tensor_equal_to_make_batch"] for item in checks
+        ),
+        "all_target_masks_exact": all(item["target_mask_exact"] for item in checks),
+        "windows": checks,
+    }
+
 def _context_views(
     dataset: Any,
     example: dict[str, Any],
