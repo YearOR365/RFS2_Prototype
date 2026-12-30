@@ -1,0 +1,51 @@
+name: HEL SAMSum-RU RFS2 static checks
+
+on:
+  push:
+    branches:
+      - feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29
+    paths:
+      - "hel/fractal_context.py"
+      - "hel/fractal_instruct.py"
+      - "hel/fractal_instruct_storage.py"
+      - "rfs2/hel_native_store.py"
+      - "experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py"
+      - "experiments/HEL_FRACTAL_INSTRUCT_GENERATE_RFS2.py"
+      - "experiments/HEL_FRACTAL_INSTRUCT_DOWNLOAD_SAMSUM_RU.py"
+      - "experiments/HEL_FRACTAL_INSTRUCT_APPEND_SAMSUM_RFS2.py"
+      - "experiments/HEL_FRACTAL_INSTRUCT_EVALUATE_SAMSUM_RU.py"
+      - ".github/workflows/hel-samsum-rfs2-static-check.yml"
+  pull_request:
+    paths:
+      - "hel/fractal_context.py"
+      - "hel/fractal_instruct.py"
+      - "hel/fractal_instruct_storage.py"
+      - "rfs2/hel_native_store.py"
+      - "experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py"
+      - "experiments/HEL_FRACTAL_INSTRUCT_GENERATE_RFS2.py"
+      - "experiments/HEL_FRACTAL_INSTRUCT_DOWNLOAD_SAMSUM_RU.py"
+      - "experiments/HEL_FRACTAL_INSTRUCT_APPEND_SAMSUM_RFS2.py"
+      - "experiments/HEL_FRACTAL_INSTRUCT_EVALUATE_SAMSUM_RU.py"
+
+jobs:
+  python-compile:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile HEL runtime and SAMSum-RU pipeline
+        run: |
+          python -m py_compile \
+            hel/fractal_context.py \
+            hel/fractal_instruct.py \
+            hel/fractal_instruct_storage.py \
+            rfs2/hel_native_store.py \
+            experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py \
+            experiments/HEL_FRACTAL_INSTRUCT_GENERATE_RFS2.py \
+            experiments/HEL_FRACTAL_INSTRUCT_DOWNLOAD_SAMSUM_RU.py \
+            experiments/HEL_FRACTAL_INSTRUCT_APPEND_SAMSUM_RFS2.py \
+            experiments/HEL_FRACTAL_INSTRUCT_EVALUATE_SAMSUM_RU.py
