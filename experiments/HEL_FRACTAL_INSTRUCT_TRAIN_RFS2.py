@@ -1913,8 +1913,9 @@ def main() -> None:
             if args.steps is not None:
                 base_target_steps = int(args.steps)
             elif has_data_cursor:
-                target_epochs = int(
-                    resume_training_config.get("base_epochs", base_epochs)
+                target_epochs = (
+                    base_epochs if dataset_changed
+                    else int(resume_training_config.get("base_epochs", base_epochs))
                 )
                 remaining_updates = remaining_batch_steps(
                     len(train_windows),
@@ -2160,34 +2161,84 @@ def main() -> None:
             device=device, sample_limit=0,
             seed=eval_seed + growth_round, amp=amp_enabled,
         )
-        hard_fraction = float(train_cfg.get("hard_example_fraction", 0.35))
-        hard_windows = select_stratified_hard_windows(
-            scores,
-            dataset,
-            sequence_bytes=sequence_bytes,
-            fraction=hard_fraction,
-        )
+        growth_full_epochs = int(train_cfg.get("growth_full_corpus_epochs", 1))
+        if growth_full_epochs < 1:
+            raise ValueError("training.growth_full_corpus_epochs must be positive")
+        if growth_data_policy == "full-corpus":
+            hard_fraction = float(train_cfg.get("growth_hard_record_fraction", 0.20))
+            hard_record_ids = select_stratified_hard_records(
+                scores,
+                dataset,
+                sequence_bytes=sequence_bytes,
+                fraction=hard_fraction,
+            )
+            hard_windows = [
+                window for window in train_windows if int(window[0]) in hard_record_ids
+            ]
+            hard_replay_ratio = float(train_cfg.get("growth_hard_replay_ratio", 0.25))
+            if not math.isfinite(hard_replay_ratio) or not 0.0 <= hard_replay_ratio <= 1.0:
+                raise ValueError("training.growth_hard_replay_ratio must be finite and in [0, 1]")
+            replay_count = min(
+                len(hard_windows),
+                int(round(len(hard_windows) * hard_replay_ratio)),
+            )
+            replay_windows = sample_stratified_target_windows(
+                hard_windows,
+                dataset,
+                replay_count,
+                sequence_bytes=sequence_bytes,
+                seed=eval_seed + 1_000_003 * growth_round,
+            ) if replay_count else []
+            # Every active curriculum window is seen once; hard windows are
+            # additional exposure, not a replacement for full-corpus coverage.
+            candidate_windows = list(train_windows) + replay_windows
+            candidate_steps = math.ceil(len(candidate_windows) / batch_size) * growth_full_epochs
+            backbone_unfreeze_blocks = int(
+                train_cfg.get("growth_backbone_unfreeze_blocks", 1)
+            )
+            if backbone_unfreeze_blocks < 0:
+                raise ValueError("training.growth_backbone_unfreeze_blocks cannot be negative")
+            backbone_unfreeze_blocks = min(backbone_unfreeze_blocks, len(model.blocks))
+            backbone_lr_multiplier = float(
+                train_cfg.get("growth_backbone_lr_multiplier", 0.10)
+            )
+            if not math.isfinite(backbone_lr_multiplier) or not 0.0 < backbone_lr_multiplier <= 1.0:
+                raise ValueError("training.growth_backbone_lr_multiplier must be finite and in (0, 1]")
+        else:
+            hard_fraction = float(train_cfg.get("hard_example_fraction", 0.35))
+            hard_windows = select_stratified_hard_windows(
+                scores,
+                dataset,
+                sequence_bytes=sequence_bytes,
+                fraction=hard_fraction,
+            )
+            replay_ratio = float(train_cfg.get("growth_replay_ratio", 0.50))
+            if not math.isfinite(replay_ratio) or replay_ratio < 0.0 or replay_ratio > 4.0:
+                raise ValueError("training.growth_replay_ratio must be finite and in [0, 4]")
+            replay_count = min(
+                max(0, len(train_windows) - len(hard_windows)),
+                int(round(len(hard_windows) * replay_ratio)),
+            )
+            replay_windows = sample_stratified_target_windows(
+                train_windows, dataset, replay_count,
+                sequence_bytes=sequence_bytes,
+                seed=eval_seed + 1_000_003 * growth_round,
+                exclude=set(hard_windows),
+            )
+            candidate_windows = hard_windows + replay_windows
+            candidate_steps = growth_steps
+            backbone_unfreeze_blocks = 0
+            backbone_lr_multiplier = 1.0
 
-        replay_ratio = float(train_cfg.get("growth_replay_ratio", 0.50))
-        if not math.isfinite(replay_ratio) or replay_ratio < 0.0 or replay_ratio > 4.0:
-            raise ValueError("training.growth_replay_ratio must be finite and in [0, 4]")
-        replay_count = min(
-            max(0, len(train_windows) - len(hard_windows)),
-            int(round(len(hard_windows) * replay_ratio)),
-        )
-        replay_windows = sample_stratified_target_windows(
-            train_windows, dataset, replay_count,
-            sequence_bytes=sequence_bytes,
-            seed=eval_seed + 1_000_003 * growth_round,
-            exclude=set(hard_windows),
-        )
-        candidate_windows = hard_windows + replay_windows
         if not candidate_windows:
             raise RuntimeError("Growth candidate pool is empty after hard/replay sampling")
         print(
-            f"[GROWTH SAMPLING] probe_windows={len(hard_probe_windows)} "
+            f"[GROWTH SAMPLING] policy={growth_data_policy} "
+            f"probe_windows={len(hard_probe_windows)} "
+            f"hard_records={len(hard_record_ids) if growth_data_policy == 'full-corpus' else len({w[0] for w in hard_windows})} "
             f"hard_windows={len(hard_windows)} replay_windows={len(replay_windows)} "
-            f"candidate_windows={len(candidate_windows)}",
+            f"full_curriculum_windows={len(train_windows)} "
+            f"candidate_windows={len(candidate_windows)} candidate_steps={candidate_steps}",
             flush=True,
         )
 
@@ -2217,12 +2268,24 @@ def main() -> None:
             rank=rank,
             ff_mult=int(model_cfg.get("ff_mult", 3)),
         )
+        backbone_parameter_count = 0
+        backbone_activation_width = 0
+        if growth_data_policy == "full-corpus" and backbone_unfreeze_blocks:
+            selected_backbone_widths = model.block_widths[-backbone_unfreeze_blocks:]
+            backbone_activation_width = sum(selected_backbone_widths)
+            backbone_parameter_count = sum(
+                parameter.numel()
+                for block in model.blocks[-backbone_unfreeze_blocks:]
+                for parameter in block.parameters()
+            )
         resource_report = candidate_resource_budget(
             candidate_parameter_count,
             sequence_bytes=sequence_bytes,
             batch_size=batch_size,
             candidate_width=candidate_width,
             device=device,
+            extra_trainable_parameters=backbone_parameter_count,
+            extra_activation_width=backbone_activation_width,
         )
         if not resource_report["fits"]:
             growth_record = {
@@ -2277,19 +2340,49 @@ def main() -> None:
             list(model._growth_previous[0].parameters())
             + list(model._growth_previous[1].parameters())
         )
+        backbone_parameters: list[torch.nn.Parameter] = []
+        if growth_data_policy == "full-corpus" and backbone_unfreeze_blocks:
+            backbone_blocks = list(
+                model.blocks[-(backbone_unfreeze_blocks + 1):-1]
+            )
+            backbone_parameters = [
+                parameter
+                for block in backbone_blocks
+                for parameter in block.parameters()
+            ]
+        backbone_weight_snapshots = {
+            parameter: parameter.detach().clone()
+            for parameter in backbone_parameters
+        }
+        backbone_optimizer_snapshots: dict[torch.nn.Parameter, dict[str, Any]] = {}
+        for parameter in backbone_parameters:
+            if parameter in optimizer.state:
+                backbone_optimizer_snapshots[parameter] = {
+                    key: value.detach().clone() if isinstance(value, torch.Tensor) else value
+                    for key, value in optimizer.state[parameter].items()
+                }
+
         for parameter in model.parameters():
             parameter.requires_grad_(False)
-        for parameter in candidate_parameters:
+        for parameter in backbone_parameters + candidate_parameters:
             parameter.requires_grad_(True)
 
-        # Keep the existing AdamW instance and all historical moments for the
-        # published backbone. Add only the isolated candidate's new parameters.
+        # Existing backbone moments are retained. The candidate's newly added
+        # parameters get their own AdamW group and full learning-rate multiplier.
+        for group in optimizer.param_groups:
+            group["lr_multiplier"] = (
+                backbone_lr_multiplier if backbone_parameters else 1.0
+            )
         optimizer.add_param_group(
             {
                 "params": candidate_parameters,
                 "lr": growth_lr,
+                "lr_multiplier": 1.0,
                 "weight_decay": float(train_cfg.get("weight_decay", 0.01)),
             }
+        )
+        frozen_block_count = max(
+            0, len(model.blocks) - 1 - len(backbone_parameters and [1] * backbone_unfreeze_blocks or [])
         )
         global_step = train_steps(
             model,
@@ -2297,7 +2390,7 @@ def main() -> None:
             scaler,
             dataset,
             candidate_windows,
-            steps=growth_steps,
+            steps=candidate_steps,
             global_step=global_step,
             batch_size=batch_size,
             sequence_bytes=sequence_bytes,
@@ -2309,7 +2402,8 @@ def main() -> None:
             amp=amp_enabled,
             log_every=log_every,
             stage_name=f"growth-{growth_round}",
-            candidate_only=True,
+            candidate_only=(growth_data_policy != "full-corpus"),
+            frozen_block_count=frozen_block_count,
             data_order_seed=seed + growth_round * 1_000_003,
         )
 
@@ -2365,7 +2459,16 @@ def main() -> None:
             "hard_probe_windows": len(hard_probe_windows),
             "hard_candidate_windows": len(hard_windows),
             "replay_windows": len(replay_windows),
+            "full_curriculum_windows": len(train_windows),
             "trained_windows": len(candidate_windows),
+            "candidate_steps": candidate_steps,
+            "candidate_coverage_epochs": (
+                growth_full_epochs if growth_data_policy == "full-corpus" else 0
+            ),
+            "growth_data_policy": growth_data_policy,
+            "backbone_unfreeze_blocks": backbone_unfreeze_blocks,
+            "backbone_unfrozen_parameters": len(backbone_parameters),
+            "backbone_lr_multiplier": backbone_lr_multiplier,
             "context_policy": "instruction-anchor-plus-recent-answer-v1",
             "full_validation": full_validation_ok,
             "strata_coverage": strata_coverage_ok,
@@ -2401,6 +2504,8 @@ def main() -> None:
                     for parameter in group["params"]
                     if id(parameter) not in retired_ids
                 ]
+            for group in optimizer.param_groups:
+                group["lr_multiplier"] = 1.0
             restore_trainable(model)
             print(
                 f"[GROWTH ACCEPTED] block={growth_record['block_index']} "
@@ -2409,7 +2514,9 @@ def main() -> None:
                 f"active_blocks={len(model.blocks)} parameters={model.parameter_count():,}",
                 flush=True,
             )
-            changed_ids = {id(parameter) for parameter in candidate_parameters}
+            changed_ids = {
+                id(parameter) for parameter in candidate_parameters + backbone_parameters
+            }
             changed_names = {
                 name for name, parameter in model.named_parameters()
                 if id(parameter) in changed_ids
@@ -2437,6 +2544,16 @@ def main() -> None:
                 raise RuntimeError("Candidate optimizer group unexpectedly disappeared")
             optimizer.param_groups.pop()
             model.remove_growth_block()
+            with torch.no_grad():
+                for parameter, snapshot in backbone_weight_snapshots.items():
+                    parameter.copy_(snapshot)
+            for parameter in backbone_parameters:
+                if parameter in backbone_optimizer_snapshots:
+                    optimizer.state[parameter] = backbone_optimizer_snapshots[parameter]
+                else:
+                    optimizer.state.pop(parameter, None)
+            for group in optimizer.param_groups:
+                group["lr_multiplier"] = 1.0
             restore_trainable(model)
             print(
                 f"[GROWTH REJECTED] width={growth_record['width']} rank={rank} "
