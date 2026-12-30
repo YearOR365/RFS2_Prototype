@@ -86,6 +86,7 @@ def prepare_sources(
     sources: Sequence[Path],
     store_root: Path,
     max_records: int | None = None,
+    source_metadata: Sequence[Mapping[str, Any] | None] | None = None,
 ) -> str:
     """Merge JSONL sources into one immutable, provenance-preserving RFS2 dataset.
 
@@ -104,6 +105,8 @@ def prepare_sources(
         raise ValueError("Duplicate source path supplied")
     if len(paths) > 65535:
         raise ValueError("At most 65535 source files can be indexed in one dataset")
+    if source_metadata is not None and len(source_metadata) != len(paths):
+        raise ValueError("source_metadata must align one-to-one with the source file list")
 
     tokens = array.array("H")
     offsets = array.array("Q", [0])
@@ -140,6 +143,10 @@ def prepare_sources(
             "validation_records": 0,
             "assistant_target_bytes": 0,
         }
+        if source_metadata is not None and source_metadata[source_index] is not None:
+            external = dict(source_metadata[source_index] or {})
+            if external:
+                entry["external_provenance"] = external
         with path.open("rb") as stream:
             for line_number, raw_line in enumerate(stream, 1):
                 digest.update(raw_line)
