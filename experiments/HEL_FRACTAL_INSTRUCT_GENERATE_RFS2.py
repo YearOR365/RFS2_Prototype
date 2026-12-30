@@ -9,6 +9,7 @@ from pathlib import Path
 import torch
 
 from hel.fractal_instruct import BOS_ID, EOS_ID, HELFractalInstructModel
+from hel.fractal_context import build_training_aligned_context
 from hel.fractal_instruct_storage import DEFAULT_MODEL_STORE, load_model_from_rfs2, resolve_model_revision
 
 
@@ -135,6 +136,18 @@ def main() -> None:
     prompt_group.add_argument("--prompt")
     prompt_group.add_argument("--prompt-file", type=Path)
     parser.add_argument("--raw-prompt", action="store_true")
+    parser.add_argument(
+        "--context-policy",
+        choices=("training-anchored", "full"),
+        default="training-anchored",
+        help="training-anchored mirrors the trainer window layout; full keeps the entire prompt and never re-anchors",
+    )
+    parser.add_argument(
+        "--sequence-bytes",
+        type=int,
+        default=0,
+        help="Training window size; 0 reads it from checkpoint metadata (fallback 384)",
+    )
     parser.add_argument("--max-new-bytes", type=int, default=512)
     parser.add_argument("--temperature", type=float, default=0.8)
     parser.add_argument("--top-k", type=int, default=40)
@@ -155,6 +168,8 @@ def main() -> None:
 
     if args.max_new_bytes < 1:
         raise ValueError("--max-new-bytes must be positive")
+    if args.sequence_bytes < 0 or (args.sequence_bytes > 0 and args.sequence_bytes < 4):
+        raise ValueError("--sequence-bytes must be 0 (metadata) or >=4")
     if args.temperature < 0:
         raise ValueError("--temperature cannot be negative")
     if args.top_k < 0:
@@ -181,6 +196,13 @@ def main() -> None:
     revision = resolve_model_revision(args.model_store_dir, args.revision)
     model, metadata = load_model_from_rfs2(args.model_store_dir, revision, device)
     model.eval()
+    saved_training_config = metadata.get("training_config", {})
+    saved_sequence_bytes = (
+        int(saved_training_config.get("sequence_bytes", 384))
+        if isinstance(saved_training_config, dict) else 384
+    )
+    sequence_bytes = int(args.sequence_bytes or saved_sequence_bytes or 384)
+    generation_stride = sequence_bytes - max(1, sequence_bytes // 2)
 
     if args.prompt_file:
         prompt_text = args.prompt_file.read_text(encoding="utf-8")
@@ -260,8 +282,15 @@ def main() -> None:
         formatted_prompt = "\n".join(sections) + "\n### Ответ:\n"
 
     prompt_bytes = formatted_prompt.encode("utf-8")
+    prompt_ids = [BOS_ID, *prompt_bytes]
+    if args.context_policy == "training-anchored":
+        initial_context_ids = build_training_aligned_context(
+            prompt_ids, [], sequence_bytes
+        )
+    else:
+        initial_context_ids = prompt_ids
     input_ids = torch.tensor(
-        [[BOS_ID, *prompt_bytes]],
+        [initial_context_ids],
         dtype=torch.long,
         device=device,
     )
@@ -284,6 +313,7 @@ def main() -> None:
 
     generated = bytearray()
     constraint = UTF8Constraint()
+    context_resets = 0
     use_amp = amp
     with torch.inference_mode():
         with torch.autocast(
@@ -297,6 +327,24 @@ def main() -> None:
             )
             stopped_on_eos = False
             for _ in range(args.max_new_bytes):
+                if (
+                    args.context_policy == "training-anchored"
+                    and generated
+                    and len(generated) % generation_stride == 0
+                ):
+                    # Each training target window starts a fresh local Fractal/KV state.
+                    # Rebuild the same prompt + recent-answer context at the same boundary.
+                    window_context_ids = build_training_aligned_context(
+                        prompt_ids, list(generated), sequence_bytes
+                    )
+                    window_input = torch.tensor(
+                        [window_context_ids], dtype=torch.long, device=device
+                    )
+                    logits, state = model.prefill(
+                        window_input,
+                        cache_budget_bytes=cache_budget_bytes,
+                    )
+                    context_resets += 1
                 token_id = sample_token(
                     logits[0],
                     constraint,
@@ -333,6 +381,12 @@ def main() -> None:
         "gpu_name": gpu_name,
         "cpu_threads": torch.get_num_threads(),
         "prompt_bytes": len(prompt_bytes),
+        "initial_context_positions": len(initial_context_ids),
+        "context_policy": args.context_policy,
+        "sequence_bytes": sequence_bytes,
+        "generation_stride_bytes": generation_stride,
+        "context_resets": context_resets,
+        "attention_mode": metadata.get("model_config", {}).get("attention_mode"),
         "generated_bytes": len(generated),
         "stopped_on_eos": stopped_on_eos,
         "kv_cache_budget_bytes": cache_budget_bytes,
