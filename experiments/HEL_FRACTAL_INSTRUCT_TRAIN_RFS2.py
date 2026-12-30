@@ -729,6 +729,24 @@ def _autocast(device: torch.device, enabled: bool):
     return nullcontext()
 
 
+def batch_probe_candidates(max_batch_size: int, available_windows: int) -> list[int]:
+    """Return ordered batch sizes for safe runtime probing."""
+    max_batch_size = int(max_batch_size)
+    available_windows = int(available_windows)
+    if max_batch_size < 1:
+        raise ValueError("auto_batch_max_size must be positive")
+    if available_windows < 0:
+        raise ValueError("available_windows cannot be negative")
+    probe_sizes = (1, 2, 4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128)
+    candidates = [
+        size for size in probe_sizes
+        if size <= max_batch_size and size <= available_windows
+    ]
+    if not candidates and available_windows > 0:
+        candidates = [1]
+    return candidates
+
+
 def calibrate_batch_size(
     model: HELFractalInstructModel,
     optimizer: torch.optim.Optimizer,
@@ -766,12 +784,7 @@ def calibrate_batch_size(
     if timed_repeats < 1:
         raise ValueError("batch_probe_repeats must be positive")
 
-    candidates = [
-        size for size in (1, 2, 4, 6, 8, 10, 12, 16, 20, 24, 32)
-        if size <= max_batch_size and size <= len(train_windows)
-    ]
-    if not candidates or candidates[0] != 1:
-        candidates.insert(0, 1)
+    candidates = batch_probe_candidates(max_batch_size, len(train_windows))
 
     cpu_rng = torch.get_rng_state()
     cuda_rng = torch.cuda.get_rng_state(device)
