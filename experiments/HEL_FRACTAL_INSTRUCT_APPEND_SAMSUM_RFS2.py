@@ -126,7 +126,7 @@ def _instruction_from_parent(
     }
     candidate_indices = dialogsum_indices or set(range(len(source_manifest)))
     summary_keywords = (
-        "суммар", "кратк", "содержан", "итог", "пересказ", "summary", "summar"
+        "суммар", "суммир", "кратк", "содержан", "итог", "пересказ", "summary", "summar"
     )
     topic_keywords = ("тема", "topic", "one-liner", "one liner")
 
