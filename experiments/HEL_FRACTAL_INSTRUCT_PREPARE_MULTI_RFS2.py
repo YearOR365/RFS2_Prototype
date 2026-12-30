@@ -223,7 +223,7 @@ def prepare_sources(
                 split_ids.append(split_id)
                 source_indices.append(source_index)
                 source_lines.append(line_number)
-                if is_validation:
+                if split_id == 1:
                     validation_records += 1
                     entry["validation_records"] += 1
                 else:
