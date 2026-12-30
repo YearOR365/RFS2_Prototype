@@ -61,7 +61,7 @@ def check_batch_probe_candidates():
     expected = [1, 2, 4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128]
     assert batch_probe_candidates(128, 1000) == expected
     assert batch_probe_candidates(64, 1000) == expected[:15]
-    assert batch_probe_candidates(128, 50) == expected[:-1]
+    assert batch_probe_candidates(128, 50) == expected[:13]
     assert batch_probe_candidates(16, 0) == []
 
 
