@@ -352,6 +352,10 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         isinstance(parent_validation, dict)
         and bool(parent_validation.get("full_split", False))
         and math.isfinite(float(parent_validation.get("mean_loss", float("nan"))))
+        and all(
+            math.isfinite(float(value))
+            for value in parent_validation.get("strata", {}).values()
+        )
     ):
         raise RuntimeError(
             "Latest checkpoint lacks a complete validation baseline; run the normal "
@@ -596,12 +600,22 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 targets.reshape(-1),
                 ignore_index=-100,
             )
+        if not bool(torch.isfinite(loss).item()):
+            raise RuntimeError(
+                f"Non-finite self-conditioning loss at local step {local_step}; "
+                "candidate was not committed"
+            )
         scaler.scale(loss).backward()
         scaler.unscale_(optimizer)
-        torch.nn.utils.clip_grad_norm_(
+        grad_norm = torch.nn.utils.clip_grad_norm_(
             [parameter for parameter in model.parameters() if parameter.requires_grad],
             args.max_grad_norm,
         )
+        if not bool(torch.isfinite(grad_norm).item()):
+            raise RuntimeError(
+                f"Non-finite gradient norm at local step {local_step}; "
+                "candidate was not committed"
+            )
         scaler.step(optimizer)
         scaler.update()
 
@@ -634,6 +648,16 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         seed=args.seed + 211,
         amp=amp_enabled,
     )
+    if not bool(final_validation.get("full_split", False)):
+        raise RuntimeError("Self-conditioning candidate validation did not cover the full held-out split")
+    if (
+        not math.isfinite(float(final_validation.get("mean_loss", float("nan"))))
+        or not all(
+            math.isfinite(float(value))
+            for value in final_validation.get("strata", {}).values()
+        )
+    ):
+        raise RuntimeError("Self-conditioning candidate produced non-finite held-out validation")
     candidate_generation = evaluate_free_generation(
         model,
         dataset,
@@ -710,6 +734,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     next_training_config["self_conditioning_last_learning_rate"] = base_learning_rate
     if accepted:
         next_training_config["grad_scaler_state"] = scaler.state_dict()
+        next_training_config["learning_rate"] = base_learning_rate
     else:
         # A rejected candidate keeps the parent's optimizer and scaler lineage.
         next_training_config["grad_scaler_state"] = training_config.get(
@@ -742,6 +767,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             commit_sampler,
         )
 
+    reported_best_revision = current_best_revision
     if accepted:
         final_best_revision = current_best_revision
         final_best_loss = current_best_loss
@@ -772,6 +798,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         )
         checkpoint_validation = final_validation
         checkpoint_step = next_step
+        reported_best_revision = (
+            revision if final_best_revision == "__CURRENT__" else final_best_revision
+        )
         report["status"] = "accepted"
     else:
         # Candidate tensors and its optimizer updates are deliberately discarded.
@@ -811,10 +840,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "accepted": accepted,
             "result_revision": revision,
             "result_global_step": checkpoint_step,
-            "result_best_revision": (
-                "__CURRENT__" if accepted and final_best_revision == "__CURRENT__"
-                else current_best_revision
-            ),
+            "result_best_revision": reported_best_revision,
             "result_validation_report": checkpoint_validation,
             "elapsed_seconds": time.perf_counter() - started,
         }
