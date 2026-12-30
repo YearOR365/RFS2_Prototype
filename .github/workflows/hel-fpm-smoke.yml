@@ -8,6 +8,7 @@ on:
       - feature/hel-fractal-train-step-profiler-rfs2-2026-12-29
       - feature/hel-fractal-selected-event-projection-rfs2-2026-12-29
       - feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29
+      - feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30
     paths:
       - "hel/fractal_instruct.py"
       - "experiments/HEL_FRACTAL_PREFIX_MEMORY_SMOKE.py"
@@ -16,6 +17,10 @@ on:
       - "experiments/HEL_FRACTAL_TRAIN_STEP_PROFILE_RFS2.py"
       - "experiments/HEL_FRACTAL_INSTRUCT_PREPARE_MULTI_RFS2.py"
       - "experiments/HEL_FRACTAL_CAPACITY_SMOKE_RFS2.py"
+      - "experiments/HEL_FRACTAL_INSTRUCT_SYNC_MEMORY_RFS2.py"
+      - "experiments/HEL_FRACTAL_INSTRUCT_MEMORY_SMOKE_RFS2.py"
+      - "experiments/HEL_DG_05_TRAIN_RFS2.py"
+      - "experiments/HEL_FRACTAL_INSTRUCT_GENERATE_RFS2.py"
       - "hel/fractal_capacity.py"
       - ".github/workflows/hel-fpm-smoke.yml"
   workflow_dispatch:
@@ -67,7 +72,7 @@ jobs:
         env:
           PYTHONPATH: .
         run: |
-          python -m py_compile hel/fractal_instruct.py hel/fractal_capacity.py experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py experiments/HEL_FRACTAL_INSTRUCT_PREPARE_MULTI_RFS2.py experiments/HEL_FRACTAL_CAPACITY_SMOKE_RFS2.py experiments/HEL_FRACTAL_PREFIX_MEMORY_SMOKE.py experiments/HEL_FRACTAL_PREFIX_MEMORY_BENCHMARK.py experiments/HEL_FRACTAL_TRAIN_STEP_PROFILE_RFS2.py
+          python -m py_compile hel/fractal_instruct.py hel/fractal_capacity.py experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py experiments/HEL_FRACTAL_INSTRUCT_GENERATE_RFS2.py experiments/HEL_FRACTAL_INSTRUCT_PREPARE_MULTI_RFS2.py experiments/HEL_FRACTAL_INSTRUCT_SYNC_MEMORY_RFS2.py experiments/HEL_FRACTAL_INSTRUCT_MEMORY_SMOKE_RFS2.py experiments/HEL_DG_05_TRAIN_RFS2.py experiments/HEL_FRACTAL_CAPACITY_SMOKE_RFS2.py experiments/HEL_FRACTAL_PREFIX_MEMORY_SMOKE.py experiments/HEL_FRACTAL_PREFIX_MEMORY_BENCHMARK.py experiments/HEL_FRACTAL_TRAIN_STEP_PROFILE_RFS2.py
 
       - name: Run fractal memory smoke tests
         env:
@@ -80,3 +85,9 @@ jobs:
           PYTHONPATH: .
         run: |
           python -u -m experiments.HEL_FRACTAL_CAPACITY_SMOKE_RFS2
+
+      - name: Run persistent HEL instruction memory smoke tests
+        env:
+          PYTHONPATH: .
+        run: |
+          python -u -m experiments.HEL_FRACTAL_INSTRUCT_MEMORY_SMOKE_RFS2
