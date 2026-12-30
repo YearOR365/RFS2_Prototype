@@ -449,12 +449,17 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         ]
         meta63 = model_store.load_family_graph(rev63).metadata
         meta64 = model_store.load_family_graph(rev64).metadata
+        hash_values = list(left.values()) + list(right.values())
+        hashes_complete = bool(hash_values) and all(
+            isinstance(value, str) and len(value) == 64 for value in hash_values
+        )
         hash_comparison = {
             "v063": rev63,
             "v064": rev64,
             "tensor_count_v063": len(left),
             "tensor_count_v064": len(right),
-            "identical_model_tensors": not changed and bool(left) and bool(right),
+            "hashes_complete": hashes_complete,
+            "identical_model_tensors": hashes_complete and not changed,
             "changed_tensor_count": len(changed),
             "changed_tensors": changed[:50],
             "identical_model_config": (
