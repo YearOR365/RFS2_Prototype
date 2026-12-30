@@ -1883,10 +1883,27 @@ def main() -> None:
         )
         for parameter in model.parameters():
             parameter.requires_grad_(False)
+        backbone_parameters: list[torch.nn.Parameter] = []
         if backbone_unfreeze_blocks:
             for block in model.blocks[-(backbone_unfreeze_blocks + 1):-1]:
                 for parameter in block.parameters():
                     parameter.requires_grad_(True)
+                    backbone_parameters.append(parameter)
+
+        # A rejected proposal must be a true rollback: restore both the
+        # partially unfrozen backbone weights and their AdamW moments.
+        backbone_weight_snapshots = {
+            parameter: parameter.detach().clone()
+            for parameter in backbone_parameters
+        }
+        backbone_optimizer_snapshots: dict[torch.nn.Parameter, dict[str, Any]] = {}
+        for parameter in backbone_parameters:
+            if parameter in optimizer.state:
+                backbone_optimizer_snapshots[parameter] = {
+                    key: value.detach().clone() if isinstance(value, torch.Tensor) else value
+                    for key, value in optimizer.state[parameter].items()
+                }
+
         for parameter in candidate_parameters:
             parameter.requires_grad_(True)
         # Existing blocks retain their AdamW moments, but receive a lower
@@ -1970,6 +1987,7 @@ def main() -> None:
             "candidate_steps": candidate_steps,
             "candidate_coverage_epochs": coverage_epochs,
             "backbone_unfreeze_blocks": backbone_unfreeze_blocks,
+            "backbone_unfrozen_parameters": len(backbone_parameters),
             "backbone_lr_multiplier": backbone_lr_multiplier,
             "baseline_validation_loss": float(baseline_report["mean_loss"]),
             "candidate_validation_loss": float(candidate_report["mean_loss"]),
@@ -2009,7 +2027,10 @@ def main() -> None:
                 f"active_blocks={len(model.blocks)} parameters={model.parameter_count():,}",
                 flush=True,
             )
-            changed_ids = {id(parameter) for parameter in candidate_parameters}
+            changed_ids = {
+                id(parameter)
+                for parameter in candidate_parameters + backbone_parameters
+            }
             changed_names = {
                 name for name, parameter in model.named_parameters()
                 if id(parameter) in changed_ids
@@ -2037,6 +2058,14 @@ def main() -> None:
                 raise RuntimeError("Candidate optimizer group unexpectedly disappeared")
             optimizer.param_groups.pop()
             model.remove_growth_block()
+            with torch.no_grad():
+                for parameter, snapshot in backbone_weight_snapshots.items():
+                    parameter.copy_(snapshot)
+            for parameter in backbone_parameters:
+                if parameter in backbone_optimizer_snapshots:
+                    optimizer.state[parameter] = backbone_optimizer_snapshots[parameter]
+                else:
+                    optimizer.state.pop(parameter, None)
             restore_trainable(model)
             print(
                 f"[GROWTH REJECTED] width={growth_record['width']} rank={rank} "
