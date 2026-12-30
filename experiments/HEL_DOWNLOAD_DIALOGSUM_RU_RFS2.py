@@ -21,7 +21,17 @@ from rfs2.hel_native_store import RFS2HelStore
 
 DATASET_ID = "d0rj/dialogsum-ru"
 DATASET_REFERENCE = "main"
-DATASET_LICENSE = "MIT"
+# The Hugging Face mirror tags this copy as MIT, but the upstream DialogSum
+# authors declare CC BY-NC-SA 4.0 for the underlying dialogues. We record both
+# declarations and conservatively treat source data as non-commercial/share-alike.
+DATASET_LICENSE = "CC-BY-NC-SA-4.0"
+MIRROR_METADATA_LICENSE = "MIT"
+LICENSE_NOTE = (
+    "Conflicting declarations: Hugging Face mirror metadata says MIT; the "
+    "upstream DialogSum authors' repository says CC BY-NC-SA 4.0 and states "
+    "dialogue copyright belongs to the original creators. Conservatively "
+    "treat this data as CC BY-NC-SA 4.0 pending rights-holder clarification."
+)
 USER_AGENT = "HEL-RFS2-DialogSum-RU-Preparer/1.0"
 CHUNK_BYTES = 1024 * 1024
 DATASET_FILES: tuple[dict[str, Any], ...] = (
@@ -157,6 +167,8 @@ def make_task_records(row: Mapping[str, Any], split: str) -> list[dict[str, Any]
         "source_record_id": record_id,
         "official_split": split,
         "license": DATASET_LICENSE,
+        "mirror_metadata_license": MIRROR_METADATA_LICENSE,
+        "license_note": LICENSE_NOTE,
     }
     context = "Диалог:\n" + dialogue
     records = []
@@ -428,6 +440,8 @@ def download_and_prepare(
         "dataset_id": DATASET_ID,
         "reference": DATASET_REFERENCE,
         "license": DATASET_LICENSE,
+        "mirror_metadata_license": MIRROR_METADATA_LICENSE,
+        "license_note": LICENSE_NOTE,
         "source_language_note": (
             "The dataset card says Russian text was translated from English using "
             "Google Translate; translation artifacts may be present."
@@ -472,6 +486,8 @@ def download_and_prepare(
             "dataset_id": DATASET_ID,
             "reference": DATASET_REFERENCE,
             "license": DATASET_LICENSE,
+            "mirror_metadata_license": MIRROR_METADATA_LICENSE,
+            "license_note": LICENSE_NOTE,
             "files": files_manifest,
             "official_split_rows": row_counts,
             "task_expansion": upstream_provenance["task_expansion"],
