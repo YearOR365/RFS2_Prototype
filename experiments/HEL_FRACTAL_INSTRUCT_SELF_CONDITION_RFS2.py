@@ -23,6 +23,7 @@ from hel.fractal_instruct_storage import (
     load_instruction_dataset,
     load_model_from_rfs2,
     restore_optimizer_state,
+    restore_rng_state,
     resolve_model_revision,
 )
 from hel.fractal_rollout import (
@@ -729,6 +730,18 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "no candidate was committed to avoid overwriting a concurrent lineage update"
         )
 
+    commit_sampler = sampler
+    if not accepted:
+        # A rejected candidate is a true rollback: restore the parent's global
+        # CPU/CUDA RNG and sampler state before writing the metadata-only revision.
+        commit_sampler = torch.Generator(device="cpu")
+        restore_rng_state(
+            args.model_store_dir,
+            parent_revision,
+            device,
+            commit_sampler,
+        )
+
     if accepted:
         final_best_revision = current_best_revision
         final_best_loss = current_best_loss
@@ -754,7 +767,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             training_progress=next_progress,
             status=str(parent_metadata.get("training_status", "self-conditioning-accepted")),
             changed_parameter_names=None,
-            sampler=sampler,
+            sampler=commit_sampler,
             device=device,
         )
         checkpoint_validation = final_validation
@@ -779,7 +792,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             training_progress=next_progress,
             status=str(parent_metadata.get("training_status", "self-conditioning-rejected")),
             changed_parameter_names=set(),
-            sampler=sampler,
+            sampler=commit_sampler,
             device=device,
         )
         checkpoint_validation = baseline_validation
