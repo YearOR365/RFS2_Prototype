@@ -40,7 +40,7 @@
     "amp": false,
     "seed": 20261228,
     "eval_seed": 43117,
-    "auto_batch_max_size": 32,
+    "auto_batch_max_size": 128,
     "batch_safety_free_fraction": 0.75,
     "growth_vram_free_fraction": 0.90,
     "batch_reference_size": 2,
