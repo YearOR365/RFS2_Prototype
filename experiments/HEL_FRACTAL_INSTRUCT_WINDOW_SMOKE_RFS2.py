@@ -208,6 +208,16 @@ def check_full_corpus_growth_curriculum(dataset, sequence_bytes: int):
         prior_replay_ratio=0.25,
         seed=20261230,
     )
+    restored_selected, restored_report = build_transition_training_windows(
+        windows,
+        dataset,
+        sequence_bytes=sequence_bytes,
+        prior_replay_ratio=report["prior_replay_ratio_to_primary"],
+        seed=20261230,
+    )
+    assert restored_selected == selected, "growth retry must reconstruct the exact saved curriculum"
+    assert restored_report == report, "growth retry must preserve the saved curriculum counts"
+    assert len(selected) < len(windows), "the transition curriculum must remain distinct from all raw source windows"
     newest_index = len(dataset.metadata["source_manifest"]) - 1
     newest_windows = [
         item for item in windows
