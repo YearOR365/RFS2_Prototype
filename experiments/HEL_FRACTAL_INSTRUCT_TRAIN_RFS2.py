@@ -693,6 +693,7 @@ def train_steps(
     data_order_seed: int = 20261228,
     schedule_total_windows: int | None = None,
     warmup_total_windows: int | None = None,
+    frozen_block_count: int = 0,
 ) -> int:
     start_local_step = max(0, int(start_local_step))
     if steps <= start_local_step:
@@ -700,6 +701,10 @@ def train_steps(
     if not record_pool:
         raise ValueError(f"{stage_name}: training record pool is empty")
     model.train()
+    if frozen_block_count:
+        frozen_count = max(0, min(int(frozen_block_count), len(model.blocks)))
+        for block in model.blocks[:frozen_count]:
+            block.eval()
     started = time.perf_counter()
     target_bytes_seen = 0
     active_parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
@@ -765,7 +770,7 @@ def train_steps(
             )
         current_lr = learning_rate * warmup * max(0.05, cosine)
         for group in optimizer.param_groups:
-            group["lr"] = current_lr
+            group["lr"] = current_lr * float(group.get("lr_multiplier", 1.0))
 
         optimizer.zero_grad(set_to_none=True)
         with _autocast(device, amp):
@@ -1355,6 +1360,11 @@ def main() -> None:
                 "steps_per_epoch": steps_per_epoch,
                 "data_order_policy": "seeded-permutation-all-assistant-target-windows-once-per-epoch-v1",
                 "min_quality_steps": min_quality_steps,
+                "growth_policy": growth_policy,
+                "growth_full_data_epochs": int(train_cfg.get("growth_full_data_epochs", 1)),
+                "growth_backbone_unfreeze_blocks": int(train_cfg.get("growth_backbone_unfreeze_blocks", 1)),
+                "growth_backbone_lr_multiplier": float(train_cfg.get("growth_backbone_lr_multiplier", 0.10)),
+                "growth_hard_example_oversample": int(train_cfg.get("growth_hard_example_oversample", 1)),
                 "checkpoint_eval_windows": checkpoint_eval_windows,
                 "data_order_seed": data_order_seed,
                 "grad_scaler_state": scaler.state_dict(),
@@ -1760,6 +1770,30 @@ def main() -> None:
         scores.sort(key=lambda item: item[1], reverse=True)
         hard_count = max(1, int(len(scores) * float(train_cfg.get("hard_example_fraction", 0.35))))
         hard_ids = [record_id for record_id, _loss in scores[:hard_count]]
+        hard_id_set = set(hard_ids)
+        hard_windows = [window for window in train_windows if int(window[0]) in hard_id_set]
+        hard_oversample = max(0, int(train_cfg.get("growth_hard_example_oversample", 1)))
+        # Every growth candidate sees the complete training-window pool. Hard
+        # windows are appended as additional exposure, not used as a replacement
+        # for the corpus (the previous 89-record-only loop repeatedly overfit).
+        candidate_pool = list(train_windows) + hard_windows * hard_oversample
+        coverage_epochs = max(1, int(train_cfg.get("growth_full_data_epochs", 1)))
+        candidate_steps = max(
+            growth_steps,
+            math.ceil(len(candidate_pool) / batch_size) * coverage_epochs,
+        )
+        backbone_unfreeze_blocks = max(
+            0,
+            min(
+                len(model.blocks),
+                int(train_cfg.get("growth_backbone_unfreeze_blocks", 1)),
+            ),
+        )
+        backbone_lr_multiplier = float(
+            train_cfg.get("growth_backbone_lr_multiplier", 0.10)
+        )
+        if not math.isfinite(backbone_lr_multiplier) or not 0.0 < backbone_lr_multiplier <= 1.0:
+            raise ValueError("growth_backbone_lr_multiplier must be finite and in (0, 1]")
 
         rank_increment = int(
             capacity_plan.get("rank_increment", model_cfg.get("growth_rank_increment", 16))
@@ -1848,25 +1882,36 @@ def main() -> None:
         )
         for parameter in model.parameters():
             parameter.requires_grad_(False)
+        if backbone_unfreeze_blocks:
+            for block in model.blocks[-(backbone_unfreeze_blocks + 1):-1]:
+                for parameter in block.parameters():
+                    parameter.requires_grad_(True)
         for parameter in candidate_parameters:
             parameter.requires_grad_(True)
+        # Existing blocks retain their AdamW moments, but receive a lower
+        # learning rate. Only the newly added block/head group uses the full
+        # candidate rate. Frozen blocks stay in eval mode to avoid dropout noise.
+        for group in optimizer.param_groups:
+            group["lr_multiplier"] = backbone_lr_multiplier
 
-        # Keep the existing AdamW instance and all historical moments for the
-        # published backbone. Add only the isolated candidate's new parameters.
         optimizer.add_param_group(
             {
                 "params": candidate_parameters,
                 "lr": growth_lr,
+                "lr_multiplier": 1.0,
                 "weight_decay": float(train_cfg.get("weight_decay", 0.01)),
             }
+        )
+        frozen_block_count = max(
+            0, len(model.blocks) - 1 - backbone_unfreeze_blocks
         )
         global_step = train_steps(
             model,
             optimizer,
             scaler,
             dataset,
-            hard_ids,
-            steps=growth_steps,
+            candidate_pool,
+            steps=candidate_steps,
             global_step=global_step,
             batch_size=batch_size,
             sequence_bytes=sequence_bytes,
@@ -1878,7 +1923,8 @@ def main() -> None:
             amp=amp_enabled,
             log_every=log_every,
             stage_name=f"growth-{growth_round}",
-            candidate_only=True,
+            candidate_only=False,
+            frozen_block_count=frozen_block_count,
         )
 
         candidate_report, _ = evaluate(
@@ -1916,6 +1962,14 @@ def main() -> None:
                 int(capacity_plan["proposal_budget"]) if capacity_plan is not None else growth_rounds
             ),
             "trained_examples": len(hard_ids),
+            "training_windows": len(candidate_pool),
+            "full_training_windows": len(train_windows),
+            "hard_training_windows": len(hard_windows),
+            "hard_window_oversample": hard_oversample,
+            "candidate_steps": candidate_steps,
+            "candidate_coverage_epochs": coverage_epochs,
+            "backbone_unfreeze_blocks": backbone_unfreeze_blocks,
+            "backbone_lr_multiplier": backbone_lr_multiplier,
             "baseline_validation_loss": float(baseline_report["mean_loss"]),
             "candidate_validation_loss": float(candidate_report["mean_loss"]),
             "improvement_nats_per_byte": improvement,
@@ -2004,6 +2058,11 @@ def main() -> None:
                 },
                 changed_parameter_names=set(),
             )
+
+    # Restore the normal optimizer scale before persisting a completed model;
+    # later --resume base training must not inherit a growth-only LR multiplier.
+    for group in optimizer.param_groups:
+        group["lr_multiplier"] = 1.0
 
     final_report = current_full_report
     if (
