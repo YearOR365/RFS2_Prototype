@@ -628,7 +628,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         print(
             f"[ARCHITECTURE] attention_mode={checkpoint_result['attention_mode']} "
             f"blocks={checkpoint_result['active_blocks']} "
-            f"parameters={checkpoint_result['parameter_count']}",
+            f"parameters={checkpoint_result['parameter_count']} "
+            f"training_amp={checkpoint_result['training_amp']}",
             flush=True,
         )
 
@@ -758,10 +759,17 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     for checkpoint in report["checkpoints"]:
         for item in checkpoint["examples"]:
             values = item["contexts"]
-            summary = " ".join(
-                f"{name}={value.get('mean_nats_per_byte', 'ERR') if isinstance(value, dict) else 'ERR'}"
-                for name, value in values.items()
-            )
+            summary_parts = []
+            for name, value in values.items():
+                if isinstance(value, dict) and "mean_nats_per_byte" in value:
+                    summary_parts.append(
+                        f"{name}={value['mean_nats_per_byte']:.4f}"
+                        f"/top1={value.get('top1_byte_accuracy', float('nan')):.1%}"
+                        f"/top5={value.get('top5_byte_accuracy', float('nan')):.1%}"
+                    )
+                else:
+                    summary_parts.append(f"{name}=ERROR:{value}")
+            summary = " ".join(summary_parts)
             print(
                 f"{checkpoint['revision']} record={item['record_id']} "
                 f"target={item['target_bytes_scored']} | {summary}"
