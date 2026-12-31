@@ -10,6 +10,7 @@ import json
 import math
 import re
 import unicodedata
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime
 from typing import Any
@@ -401,6 +402,76 @@ class SurfaceLookup:
         return "multiple_candidate_hints"
 
 
+@dataclass(frozen=True, slots=True)
+class EvidenceInspection:
+    """Exact source evidence; excerpt_bytes is present only after full-source verification."""
+
+    evidence_id: str
+    source_id: str
+    source_sha256: str
+    byte_start: int
+    byte_end: int
+    language: str
+    status: str
+    excerpt_bytes: bytes | None
+
+    def __post_init__(self) -> None:
+        if self.status not in {"verified", "source_unavailable"}:
+            raise ValueError("Unsupported evidence inspection status")
+        if self.status == "verified" and not isinstance(self.excerpt_bytes, bytes):
+            raise ValueError("Verified evidence must include exact excerpt bytes")
+        if self.status == "source_unavailable" and self.excerpt_bytes is not None:
+            raise ValueError("Unavailable evidence must not include excerpt bytes")
+
+
+@dataclass(frozen=True, slots=True)
+class RelationInspection:
+    """A direct relation anchored to the requested context episode."""
+
+    relation: Relation
+    evidence: tuple[EvidenceInspection, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SurfaceCandidateInspection:
+    match: SurfaceMatch
+    evidence: tuple[EvidenceInspection, ...]
+    relations: tuple[RelationInspection, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SurfaceContextInspection:
+    episode: Episode
+    evidence: tuple[EvidenceInspection, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SurfaceInspection:
+    graph_id: str
+    graph_revision: int
+    lookup: SurfaceLookup
+    candidates: tuple[SurfaceCandidateInspection, ...]
+    context: SurfaceContextInspection | None
+
+
+@dataclass(frozen=True, slots=True)
+class AbstentionDecision:
+    """Conservative assessment; this API never selects a semantic concept."""
+
+    decision: str
+    reason_codes: tuple[str, ...]
+    candidate_ids: tuple[str, ...]
+    selected_concept_id: str | None = None
+    unverified_evidence_ids: tuple[str, ...] = ()
+    conflicting_relation_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.decision not in {"abstain", "review_required"}:
+            raise ValueError("decision must be abstain or review_required")
+        if self.selected_concept_id is not None:
+            raise ValueError("The v1 ambiguity evaluator must never select a concept")
+
+
 def lookup_surface_candidates(
     graph: SemanticGraph,
     form: str,
@@ -464,6 +535,211 @@ def lookup_surface_candidates(
         candidates=tuple(matches),
         context_episode_id=context_episode_id,
         contextual_concept_ids=tuple(sorted(contextual)),
+    )
+
+
+def inspect_surface_candidates(
+    graph: SemanticGraph,
+    lookup: SurfaceLookup,
+    *,
+    source_bytes_by_id: Mapping[str, bytes] | None = None,
+) -> SurfaceInspection:
+    """Inspect exact candidate evidence and direct relations in one explicit Episode.
+
+    Caller-supplied source bytes are verified against each complete source SHA-256
+    and byte count before an excerpt is returned. Relations are never traversed:
+    only direct edges tied to the requested context episode are included.
+    """
+    validate_graph(graph)
+    if not isinstance(lookup, SurfaceLookup):
+        raise TypeError("lookup must be a SurfaceLookup")
+    if source_bytes_by_id is not None and not isinstance(source_bytes_by_id, Mapping):
+        raise TypeError("source_bytes_by_id must be a mapping of source IDs to bytes")
+
+    expected = lookup_surface_candidates(
+        graph,
+        lookup.query_form,
+        lookup.language,
+        context_episode_id=lookup.context_episode_id,
+    )
+    if lookup != expected:
+        raise ValueError("lookup does not match the current graph candidate set")
+
+    evidence_by_id = {item.evidence_id: item for item in graph.evidence}
+    evidence_cache: dict[str, EvidenceInspection] = {}
+
+    def inspect_evidence_ids(evidence_ids: tuple[str, ...]) -> tuple[EvidenceInspection, ...]:
+        inspected: list[EvidenceInspection] = []
+        for evidence_id in sorted(set(evidence_ids)):
+            cached = evidence_cache.get(evidence_id)
+            if cached is not None:
+                inspected.append(cached)
+                continue
+            evidence = evidence_by_id[evidence_id]
+            source_bytes = (
+                None
+                if source_bytes_by_id is None
+                else source_bytes_by_id.get(evidence.source_id)
+            )
+            if source_bytes is None:
+                item = EvidenceInspection(
+                    evidence_id=evidence.evidence_id,
+                    source_id=evidence.source_id,
+                    source_sha256=evidence.source_sha256,
+                    byte_start=evidence.byte_start,
+                    byte_end=evidence.byte_end,
+                    language=evidence.language,
+                    status="source_unavailable",
+                    excerpt_bytes=None,
+                )
+            else:
+                excerpt = verify_evidence_source(evidence, source_bytes)
+                item = EvidenceInspection(
+                    evidence_id=evidence.evidence_id,
+                    source_id=evidence.source_id,
+                    source_sha256=evidence.source_sha256,
+                    byte_start=evidence.byte_start,
+                    byte_end=evidence.byte_end,
+                    language=evidence.language,
+                    status="verified",
+                    excerpt_bytes=excerpt,
+                )
+            evidence_cache[evidence_id] = item
+            inspected.append(item)
+        return tuple(inspected)
+
+    context_episode = None
+    context_inspection = None
+    if lookup.context_episode_id is not None:
+        context_episode = next(
+            item for item in graph.episodes
+            if item.episode_id == lookup.context_episode_id
+        )
+        context_inspection = SurfaceContextInspection(
+            episode=context_episode,
+            evidence=inspect_evidence_ids(context_episode.evidence_ids),
+        )
+
+    candidate_inspections: list[SurfaceCandidateInspection] = []
+    for match in lookup.candidates:
+        direct_relations = ()
+        if context_episode is not None:
+            direct_relations = tuple(
+                sorted(
+                    (
+                        relation for relation in graph.relations
+                        if relation.episode_id == context_episode.episode_id
+                        and match.concept_id
+                        in (relation.subject_concept_id, relation.object_concept_id)
+                    ),
+                    key=lambda relation: relation.relation_id,
+                )
+            )
+        relation_inspections = tuple(
+            RelationInspection(
+                relation=relation,
+                evidence=inspect_evidence_ids(relation.evidence_ids),
+            )
+            for relation in direct_relations
+        )
+        candidate_inspections.append(
+            SurfaceCandidateInspection(
+                match=match,
+                evidence=inspect_evidence_ids(match.evidence_ids),
+                relations=relation_inspections,
+            )
+        )
+
+    return SurfaceInspection(
+        graph_id=graph.graph_id,
+        graph_revision=graph.revision,
+        lookup=lookup,
+        candidates=tuple(candidate_inspections),
+        context=context_inspection,
+    )
+
+
+def evaluate_surface_ambiguity(inspection: SurfaceInspection) -> AbstentionDecision:
+    """Apply a deterministic abstention gate without ranking or selecting concepts.
+
+    A single exact lexical match is still only sent for external review. Multiple
+    matches, unavailable evidence, or contradictory context relations cause
+    abstention. Explicit context hints annotate the result but never resolve it.
+    """
+    if not isinstance(inspection, SurfaceInspection):
+        raise TypeError("inspection must be a SurfaceInspection")
+
+    candidate_ids = tuple(item.match.concept_id for item in inspection.candidates)
+    all_evidence: list[EvidenceInspection] = []
+    relations_by_id: dict[str, Relation] = {}
+    for candidate in inspection.candidates:
+        all_evidence.extend(candidate.evidence)
+        for relation_inspection in candidate.relations:
+            all_evidence.extend(relation_inspection.evidence)
+            relations_by_id[relation_inspection.relation.relation_id] = (
+                relation_inspection.relation
+            )
+    if inspection.context is not None:
+        all_evidence.extend(inspection.context.evidence)
+
+    unverified_ids = tuple(
+        sorted(
+            {
+                item.evidence_id
+                for item in all_evidence
+                if item.status != "verified"
+            }
+        )
+    )
+
+    polarities: dict[tuple[str, str, str], dict[str, set[str]]] = {}
+    for relation in relations_by_id.values():
+        key = (
+            relation.subject_concept_id,
+            relation.predicate,
+            relation.object_concept_id,
+        )
+        polarities.setdefault(key, {}).setdefault(relation.polarity, set()).add(
+            relation.relation_id
+        )
+    conflicting_ids: set[str] = set()
+    for polarity_ids in polarities.values():
+        if "supports" in polarity_ids and "contradicts" in polarity_ids:
+            conflicting_ids.update(polarity_ids["supports"])
+            conflicting_ids.update(polarity_ids["contradicts"])
+
+    reasons: list[str] = []
+    if not candidate_ids:
+        reasons.append("no_lexical_candidates")
+    if unverified_ids:
+        reasons.append("evidence_not_verified")
+    if len(candidate_ids) > 1:
+        if len(inspection.lookup.contextual_concept_ids) == 0:
+            reasons.append("multiple_lexical_candidates")
+        elif len(inspection.lookup.contextual_concept_ids) == 1:
+            reasons.append("context_hint_is_not_resolution")
+        else:
+            reasons.append("multiple_context_hints")
+    if conflicting_ids:
+        reasons.append("contradictory_context_relations")
+
+    if (
+        len(candidate_ids) == 1
+        and not unverified_ids
+        and not conflicting_ids
+    ):
+        decision = "review_required"
+        reasons.append("single_lexical_match_requires_external_semantic_validation")
+    else:
+        decision = "abstain"
+
+    return AbstentionDecision(
+        decision=decision,
+        reason_codes=tuple(reasons),
+        candidate_ids=candidate_ids,
+        selected_concept_id=None,
+        unverified_evidence_ids=unverified_ids,
+        conflicting_relation_ids=tuple(sorted(conflicting_ids)),
     )
 
 
