@@ -7521,3 +7521,9 @@ The runner now initializes diagnostics to `None` before selecting the branch. A 
 6. Compileall плюс весь `experiments/tests`.
 
 **Следующий порядок:** после CPU acceptance добавить независимые task fixtures для reuse/ambiguity/contradictions; затем proposal/quarantine/rollback; лишь потом split/merge/MDL и retrieval. RFS2 typed columnar backend и parity с DG_04 остаются отдельным будущим migration этапом.
+
+
+
+### 43.5. Исправление первого semantic CPU run
+
+CPU run для commit `e1e33eae` прошёл `compileall`, но один из 23 тестов упал из-за test fixture: для RU Evidence ожидался SHA-256 mismatch, а fixture `b"cat"` имел другую byte length, поэтому проверка корректно завершилась раньше на source byte-count mismatch. Fixture заменён на payload той же длины с неверным содержимым, чтобы проверить именно SHA-256 branch. Остальные 22 теста прошли; повторный workflow обязателен.
