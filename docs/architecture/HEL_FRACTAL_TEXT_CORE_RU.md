@@ -110,3 +110,10 @@ Evolution runner also refuses to write candidate artifacts inside the dataset di
 
 
 The manual `--growth-factor` override path is covered separately from fully automatic channel diagnostics. It must serialize `channel_diagnostics: null`, use the requested factor, and retain the same one-time holdout gate.
+
+
+### Validation history и плато обучения
+
+RFS2 checkpoint теперь хранит последние 32 validation records: шаг и loss отдельно для RU/EN/ZH/mean. История проверяется на монотонность шагов и конечность значений, сохраняется в `best.rfs2` и `latest.rfs2`, а при resume восстанавливается и продолжает расти. Candidate checkpoint наследует историю baseline и добавляет только собственный RU/EN/ZH validation record; test scores никогда не попадают в историю.
+
+При наличии не менее четырёх записей evolution runner сравнивает средний loss по языкам в ранней и поздней половине последних максимум восьми записей. Это даёт plateau score от 0 до 1. Если любой язык ухудшился более чем на 1%, статус становится `regressing` и plateau score принудительно равен нулю: нестабильность не должна сама по себе провоцировать расширение. При недостаточной истории score равен null, и контроллер использует только channel diagnostics. При достаточной истории pressure объединяет 75% channel pressure и 25% plateau score. Этот сигнал лишь меняет предложение ширины; независимый validation gate и one-time untouched test остаются обязательными.

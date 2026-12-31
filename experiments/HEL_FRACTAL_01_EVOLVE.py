@@ -16,6 +16,7 @@ from experiments.HEL_FRACTAL_01_TRAIN import (
     LANGUAGES,
     FractalGraphFlow,
     load_byte_streams,
+    normalize_validation_history,
     save_checkpoint,
     sample_windows,
     sha256_file,
@@ -32,7 +33,58 @@ def propose_width(current_width: int, growth_factor: float = 1.25) -> int:
     return max(current_width + 1, math.ceil(current_width * growth_factor))
 
 
-def adaptive_growth_factor(diagnostics: dict[str, float]) -> float:
+def summarize_validation_plateau(
+    validation_history: list[dict[str, int | float]],
+) -> dict[str, Any]:
+    """Estimate train progress from prior per-language validation points; never reads test."""
+    history = normalize_validation_history(validation_history)
+    if len(history) < 4:
+        return {
+            "status": "insufficient_history",
+            "points": len(history),
+            "window_points": len(history),
+            "relative_improvement": None,
+            "by_language": {},
+            "plateau_score": None,
+        }
+
+    window = history[-8:]
+    midpoint = len(window) // 2
+    early = window[:midpoint]
+    late = window[midpoint:]
+    trends: dict[str, float] = {}
+    for language in LANGUAGES:
+        early_loss = sum(float(item[language]) for item in early) / len(early)
+        late_loss = sum(float(item[language]) for item in late) / len(late)
+        trends[language] = (early_loss - late_loss) / max(abs(early_loss), 1e-8)
+
+    # A language regressing by more than 1% is instability, not useful evidence
+    # that simply adding more channels is the right response.
+    if any(value < -0.01 for value in trends.values()):
+        score = 0.0
+        status = "regressing"
+    else:
+        scores = [
+            min(1.0, max(0.0, (0.01 - value) / 0.01))
+            for value in trends.values()
+        ]
+        score = sum(scores) / len(scores)
+        status = "plateau" if score >= 0.75 else "improving"
+
+    return {
+        "status": status,
+        "points": len(history),
+        "window_points": len(window),
+        "relative_improvement": sum(trends.values()) / len(trends),
+        "by_language": trends,
+        "plateau_score": score,
+    }
+
+
+def adaptive_growth_factor(
+    diagnostics: dict[str, float],
+    plateau_score: float | None = None,
+) -> float:
     """Map measured channel pressure to a conservative next-width proposal."""
     keys = (
         "channel_utilization",
@@ -46,11 +98,18 @@ def adaptive_growth_factor(diagnostics: dict[str, float]) -> float:
             raise ValueError(f"{key} must be finite and between 0 and 1")
         values[key] = value
 
-    pressure = (
+    channel_pressure = (
         0.40 * values["channel_utilization"]
         + 0.40 * values["active_gradient_fraction"]
         + 0.20 * values["saturation_fraction"]
     )
+    if plateau_score is None:
+        pressure = channel_pressure
+    else:
+        plateau = float(plateau_score)
+        if not math.isfinite(plateau) or not 0.0 <= plateau <= 1.0:
+            raise ValueError("plateau_score must be finite and between 0 and 1")
+        pressure = 0.75 * channel_pressure + 0.25 * plateau
     if pressure >= 0.80:
         return 1.50
     if pressure >= 0.50:
@@ -406,6 +465,10 @@ def main() -> None:
         device=device,
     )
     training_state = baseline_metadata.get("training_state", {})
+    validation_history = normalize_validation_history(
+        training_state.get("validation_history", [])
+    )
+    validation_plateau = summarize_validation_plateau(validation_history)
     dataset_sha256 = sha256_file(metadata_path)
     corpus_sha256 = dataset_corpus_fingerprint(dataset_metadata)
     if training_state.get("dataset_metadata_sha256") != dataset_sha256:
@@ -454,7 +517,10 @@ def main() -> None:
                 baseline,
                 diagnostic_batches,
             )
-            selected_growth_factor = adaptive_growth_factor(channel_diagnostics)
+            selected_growth_factor = adaptive_growth_factor(
+                channel_diagnostics,
+                validation_plateau["plateau_score"],
+            )
             proposal_mode = "automatic_channel_diagnostics"
         else:
             selected_growth_factor = args.growth_factor
@@ -652,9 +718,22 @@ def main() -> None:
         }
         for language in LANGUAGES
     }
+    candidate_validation_history = normalize_validation_history(
+        [
+            *validation_history,
+            {
+                "step": int(training_state.get("step", 0)) + args.steps,
+                **{
+                    language: float(candidate_validation[language])
+                    for language in (*LANGUAGES, "mean")
+                },
+            },
+        ]
+    )
     evolution_metadata = {
         "format": "HEL-FRACTAL-EVOLUTION-v1",
         "growth_proposal": growth_proposal,
+        "validation_plateau": validation_plateau,
         "baseline_checkpoint_sha256": baseline_sha256,
         "baseline_parameter_digest_before": baseline_digest_before,
         "baseline_parameter_digest_after": baseline_digest_after,
@@ -669,6 +748,7 @@ def main() -> None:
         "accepted": accepted,
         "reasons": decision_reasons,
         "test_claim": test_claim_path,
+        "validation_history_points": len(candidate_validation_history),
         "estimated_parameter_and_gradient_state_mib": estimated_state_mib,
         "peak_cuda_allocated_mib": peak_gpu_mib,
         "elapsed_seconds": elapsed_seconds,
@@ -688,6 +768,7 @@ def main() -> None:
         optimizer_config=optimizer_config,
         device=device,
         evolution_metadata=evolution_metadata,
+        validation_history=candidate_validation_history,
     )
 
     final_name = "accepted.rfs2" if accepted else "quarantine.rfs2"
@@ -704,6 +785,8 @@ def main() -> None:
         "baseline_config": baseline.config_dict(),
         "candidate_config": candidate.config_dict(),
         "growth_proposal": growth_proposal,
+        "validation_plateau": validation_plateau,
+        "validation_history_points": len(candidate_validation_history),
         "training": train_config,
         "baseline_validation": baseline_validation,
         "candidate_validation": candidate_validation,

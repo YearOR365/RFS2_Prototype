@@ -246,6 +246,43 @@ def add_tensor(
     )
 
 
+VALIDATION_HISTORY_LIMIT = 32
+
+
+def normalize_validation_history(history: Any) -> list[dict[str, int | float]]:
+    """Validate and retain only the last bounded set of RU/EN/ZH validation records."""
+    if history is None:
+        return []
+    if not isinstance(history, list):
+        raise ValueError("validation_history must be a list")
+
+    normalized: list[dict[str, int | float]] = []
+    previous_step = 0
+    for index, item in enumerate(history):
+        if not isinstance(item, dict):
+            raise ValueError(f"validation_history[{index}] must be an object")
+        step = item.get("step")
+        if type(step) is not int or step <= previous_step:
+            raise ValueError("validation history steps must be positive and strictly increasing")
+        record: dict[str, int | float] = {"step": step}
+        for language in (*LANGUAGES, "mean"):
+            value = item.get(language)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(
+                    f"validation_history[{index}].{language} must be a numeric loss"
+                )
+            numeric = float(value)
+            if not math.isfinite(numeric) or numeric < 0.0:
+                raise ValueError(
+                    f"validation_history[{index}].{language} must be finite and non-negative"
+                )
+            record[language] = numeric
+        normalized.append(record)
+        previous_step = step
+
+    return normalized[-VALIDATION_HISTORY_LIMIT:]
+
+
 def save_checkpoint(
     path: Path,
     model: HELFractalModel,
@@ -259,6 +296,7 @@ def save_checkpoint(
     optimizer_config: dict[str, float],
     device: torch.device,
     evolution_metadata: dict[str, Any] | None = None,
+    validation_history: list[dict[str, int | float]] | None = None,
 ) -> None:
     model_metadata = {
         "model_format": "HEL-FRACTAL-MODEL",
@@ -269,6 +307,7 @@ def save_checkpoint(
         "training_state": {
             "step": int(step),
             "best_validation_loss": float(best_validation_loss),
+            "validation_history": normalize_validation_history(validation_history),
             "bytes_seen": int(bytes_seen),
             "optimizer": "FractalGraphFlow",
             "optimizer_config": optimizer_config,
@@ -401,6 +440,7 @@ def main() -> None:
     start_step = 0
     best_validation_loss = float("inf")
     bytes_seen = 0
+    validation_history: list[dict[str, int | float]] = []
 
     if args.resume:
         resumed_model, checkpoint_metadata, runtime_state = load_fractal_rfs2(
@@ -420,6 +460,9 @@ def main() -> None:
             checkpoint_training.get("best_validation_loss", float("inf"))
         )
         bytes_seen = int(checkpoint_training.get("bytes_seen", 0))
+        validation_history = normalize_validation_history(
+            checkpoint_training.get("validation_history", [])
+        )
         restore_rng(runtime_state, device)
         print(f"Resumed fractal graph from step {start_step}: {args.resume}", flush=True)
 
@@ -518,6 +561,18 @@ def main() -> None:
                 ),
                 flush=True,
             )
+            validation_history = normalize_validation_history(
+                [
+                    *validation_history,
+                    {
+                        "step": step + 1,
+                        **{
+                            language: float(validation[language])
+                            for language in (*LANGUAGES, "mean")
+                        },
+                    },
+                ]
+            )
             if validation["mean"] < best_validation_loss:
                 best_validation_loss = validation["mean"]
                 save_checkpoint(
@@ -531,6 +586,7 @@ def main() -> None:
                     dataset_split_hashes=split_hashes,
                     optimizer_config=optimizer_config,
                     device=device,
+                    validation_history=validation_history,
                 )
                 print("Saved best fractal RFS2 model.", flush=True)
 
@@ -546,6 +602,7 @@ def main() -> None:
                 dataset_split_hashes=split_hashes,
                 optimizer_config=optimizer_config,
                 device=device,
+                validation_history=validation_history,
             )
             print("Saved latest fractal RFS2 model.", flush=True)
 

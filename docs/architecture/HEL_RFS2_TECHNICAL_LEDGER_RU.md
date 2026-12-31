@@ -7434,3 +7434,33 @@ Pressure = `0.40 × channel_utilization + 0.40 × active_gradient_fraction + 0.2
 CPU run `53029868285` for the diagnostic controller completed successfully on commit `5b7d6ae`. A follow-up static review found one uncovered branch: automatic width plus explicit `--growth-factor` did not initialize the optional `channel_diagnostics` value before serializing the proposal. This did not affect the fully automatic diagnostics branch or explicit `--width`, but would raise an unbound-local error for the documented override.
 
 The runner now initializes diagnostics to `None` before selecting the branch. A third-generation integration test uses a promoted 17-wide baseline plus `--growth-factor 1.25`, expects target width 22 and `mode=automatic_geometric_override`, then verifies the candidate is quarantined because the source-corpus holdout is already consumed. The test also checks that diagnostics are explicitly null and no test bytes are reopened. The updated CPU run is required before this branch is marked verified.
+
+
+
+## 42. Bounded validation history и plateau-aware growth proposal
+
+**База main:** 95ca2a1eb94e2f76f2aa32a574989d4ca4392ff8f0cd8c56f6cfd017d6406aca.  
+**Тип изменения:** продолжение §41 внутри того же Fractal Text runtime; модель, objective и независимые acceptance gates не заменяются.  
+**Статус:** история добавлена в training checkpoint/resume и кандидатный checkpoint; CPU CI обязателен.
+
+### 42.1. История validation
+
+- RFS2 `training_state.validation_history` содержит последние максимум 32 records с `step`, RU, EN, ZH и mean loss.
+- `normalize_validation_history` проверяет типы, конечность, non-negative loss и строго возрастающие steps. Старые checkpoint без поля сохраняются совместимыми и начинают с пустого списка.
+- Trainer добавляет record на каждом validation interval; обе ветки save_checkpoint (best/latest) сохраняют историю.
+- Resume восстанавливает историю, затем добавляет новые records без сброса.
+- Evolution runner наследует историю baseline и дописывает собственный candidate validation record. Holdout/test результаты в эту историю не помещаются.
+
+### 42.2. Plateau summary
+
+- Используются последние максимум 8 записей; сравниваются средние RU/EN/ZH losses первой и второй половины.
+- Для каждого языка относительное улучшение = (early loss − late loss) / early loss.
+- При ухудшении любого языка более чем на 1% статус `regressing`, plateau score = 0.
+- Иначе per-language stagnation score линейно переходит от 1 при нулевом улучшении к 0 при улучшении не менее 1%; итог — среднее трёх языков.
+- Меньше четырёх records означает `insufficient_history` и null score; каналная policy продолжает работать без plateau.
+
+### 42.3. Связь с ростом
+
+При доступном score комбинированное pressure = 75% channel activity/gradient/saturation + 25% plateau score. Без score используется исходное channel-only pressure. Validation history лишь формирует proposal; candidate по-прежнему должен пройти прежний multilingual validation gate и one-time document-corpus test claim. Test loss ни в историю, ни в proposal не попадает.
+
+**Проверки:** bounded-history validation, reject NaN/non-monotonic records, flat/improving/regressing plateau cases, adaptive factor mixing, real trainer train→checkpoint→resume with four history points, accepted candidate checkpoint history propagation, repeated holdout quarantine. До CPU CI не объявлять §42 accepted.

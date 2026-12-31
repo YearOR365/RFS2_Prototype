@@ -166,6 +166,83 @@ def test_channel_diagnostics_are_finite_and_do_not_update_weights() -> None:
     assert model_digest(model) == before
 
 
+def test_validation_history_is_bounded_and_rejects_invalid_entries() -> None:
+    from experiments.HEL_FRACTAL_01_TRAIN import normalize_validation_history
+
+    records = [
+        {
+            "step": step,
+            "ru": 1.0 / step,
+            "en": 1.1 / step,
+            "zh": 1.2 / step,
+            "mean": 1.1 / step,
+        }
+        for step in range(1, 41)
+    ]
+    bounded = normalize_validation_history(records)
+    assert len(bounded) == 32
+    assert bounded[0]["step"] == 9
+    assert bounded[-1]["step"] == 40
+
+    with pytest.raises(ValueError, match="strictly increasing"):
+        normalize_validation_history([records[0], records[0]])
+    invalid = [dict(records[0], ru=float("nan"))]
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        normalize_validation_history(invalid)
+
+
+def test_validation_plateau_summary_and_growth_bias() -> None:
+    from experiments.HEL_FRACTAL_01_EVOLVE import (
+        adaptive_growth_factor,
+        summarize_validation_plateau,
+    )
+
+    flat = [
+        {"step": step, "ru": 1.0, "en": 1.0, "zh": 1.0, "mean": 1.0}
+        for step in range(1, 5)
+    ]
+    plateau = summarize_validation_plateau(flat)
+    assert plateau["status"] == "plateau"
+    assert plateau["plateau_score"] == 1.0
+
+    improving = [
+        {
+            "step": step,
+            "ru": 1.0 if step <= 2 else 0.97,
+            "en": 1.0 if step <= 2 else 0.97,
+            "zh": 1.0 if step <= 2 else 0.97,
+            "mean": 1.0 if step <= 2 else 0.97,
+        }
+        for step in range(1, 5)
+    ]
+    progress = summarize_validation_plateau(improving)
+    assert progress["status"] == "improving"
+    assert progress["plateau_score"] == 0.0
+
+    regressing = [
+        {
+            "step": step,
+            "ru": 1.0 if step <= 2 else 1.05,
+            "en": 1.0,
+            "zh": 1.0,
+            "mean": (3.0 + (0.05 if step > 2 else 0.0)) / 3.0,
+        }
+        for step in range(1, 5)
+    ]
+    instability = summarize_validation_plateau(regressing)
+    assert instability["status"] == "regressing"
+    assert instability["plateau_score"] == 0.0
+
+    moderate_channels = {
+        "channel_utilization": 0.45,
+        "active_gradient_fraction": 0.45,
+        "saturation_fraction": 0.45,
+    }
+    assert adaptive_growth_factor(moderate_channels) == 1.10
+    assert adaptive_growth_factor(moderate_channels, 1.0) == 1.25
+    assert adaptive_growth_factor(moderate_channels, 0.0) == 1.10
+
+
 def test_evolution_acceptance_gate_is_multilingual() -> None:
     from experiments.HEL_FRACTAL_01_EVOLVE import validation_gate, test_gate
 
@@ -330,7 +407,7 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
             "HEL_FRACTAL_01_TRAIN",
             "--config", str(config_path),
             "--data-dir", str(dataset_dir),
-            "--steps", "2",
+            "--steps", "4",
             "--resume", str(latest),
             "--output-dir", str(checkpoint_dir),
         ],
@@ -338,7 +415,14 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
     trainer.main()
 
     restored, metadata, _ = load_fractal_rfs2(latest)
-    assert metadata["training_state"]["step"] == 2
+    assert metadata["training_state"]["step"] == 4
+    history = metadata["training_state"]["validation_history"]
+    assert [item["step"] for item in history] == [1, 2, 3, 4]
+    assert all(
+        set(item) == {"step", "ru", "en", "zh", "mean"}
+        and all(math.isfinite(float(item[key])) for key in ("ru", "en", "zh", "mean"))
+        for item in history
+    )
     assert restored.config_dict() == {"context_bytes": 8, "width": 16}
     assert all(torch.isfinite(parameter).all() for parameter in restored.parameters())
 
@@ -459,6 +543,12 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
     )
     assert accepted_model.config.width == 17
     assert accepted_metadata["evolution"]["accepted"] is True
+    accepted_history = accepted_metadata["training_state"]["validation_history"]
+    assert len(accepted_history) == 5
+    assert accepted_history[-1]["step"] == 5
+    assert accepted_history[-1]["ru"] == accepted_report["candidate_validation"]["ru"]
+    assert accepted_metadata["evolution"]["validation_history_points"] == 5
+    assert accepted_metadata["evolution"]["validation_plateau"]["points"] == 4
     assert accepted_metadata["evolution"]["baseline_parameter_digest_before"] == (
         accepted_metadata["evolution"]["baseline_parameter_digest_after"]
     )
@@ -526,6 +616,7 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
         math.ceil(17 * proposal["factor"]),
     )
     assert proposal["channel_diagnostics"]["width"] == 17.0
+    assert repeated_report["validation_plateau"]["points"] == 5
     assert repeated_report["candidate_config"]["width"] == proposal["target_width"]
     assert repeated_report["baseline_test"] is None
     assert repeated_report["candidate_test"] is None
