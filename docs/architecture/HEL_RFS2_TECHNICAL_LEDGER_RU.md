@@ -7610,3 +7610,9 @@ Added a semantic fixture with two distinct English Concepts sharing the surface 
 - Неизвестный Episode отклоняется; отсутствующая форма возвращает `not_found`.
 
 **Ограничение:** это candidate retrieval только по явной форме. Следующий шаг — relation/context-aware evidence inspection и отдельный ambiguity/abstention evaluator; не выбирать единственный Concept автоматически.
+
+
+
+### 45.1.1. Исправление import в lookup regression tests
+
+Первый CPU run для commit `012c4ce5` прошёл compileall и остальные 24 теста; два новых lookup tests упали с `NameError`, потому что функция была реализована в `hel.semantic_memory` и экспортирована через `hel`, но не импортирована в namespace самого test module. Добавлен прямой импорт `lookup_surface_candidates` в список тестовых импортов. Это test wiring defect; реализация lookup не менялась. Полный CPU suite должен повторно пройти.
