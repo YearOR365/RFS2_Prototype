@@ -4,7 +4,7 @@
 
 **Дата начала аудита:** 2026-12-31  
 **Основная ветка документа:** `main`  
-**Статус:** аудит не завершён; изучено 19 из 31 уникальных состояний refs. Остальные ветки и отдельные исторические линии явно остаются в статусе «Не изучена» до проверки их дерева, истории и исходников.
+**Статус:** аудит не завершён; изучено 20 из 31 уникальных состояний refs. Остальные ветки и отдельные исторические линии явно остаются в статусе «Не изучена» до проверки их дерева, истории и исходников.
 
 ## Правила достоверности
 
@@ -53,7 +53,7 @@
 | `feature/hel-fractal-train-step-profiler-rfs2-2026-12-29` | `6ae65ba3ec` | **Изучена — раздел 17** |
 | `feature/hel-fractal-training-prototype-2026-12-27` | `bc811c7204` | **Изучена — раздел 2** |
 | `feature/hel-rfs2-native-memory-learning-2026-12-28` | `55ef0e613c` | Не изучена |
-| `feature/hel-rfs2-native-store-core-2026-12-28` | `338bfe0284` | Не изучена |
+| `feature/hel-rfs2-native-store-core-2026-12-28` | `338bfe0284` | **Изучена — раздел 21** |
 | `feature/rfs2-family-compute-graph-2026-12-26` | `e1271f203b` | **Изучена — раздел 3** |
 | `hel/int4-cuda-runtime-integration` | `df7822c4a5` | Не изучена |
 | `main` | `e82e996d08` | База для этого документа; не является самой новой HEL-веткой |
@@ -4676,4 +4676,128 @@ JSONL queue — временный воспроизводимый staging input,
 - [RFS2 graph implementation](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30/hel/rfs2_graph.py)
 - [DG05 graph trainer with queue transitions](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30/experiments/HEL_DG_05_TRAIN_RFS2.py)
 - [Final memory smoke failure](https://github.com/YearOR365/RFS2_Prototype/actions/runs/52708731592)
+
+## 21. Ветка 20 — RFS2-native HEL Store Core: immutable tensor storage substrate
+
+**Ветка:** [feature/hel-rfs2-native-store-core-2026-12-28](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-rfs2-native-store-core-2026-12-28)  
+**Вершина:** [338bfe028487463c417fd13691d5ebfe267d80fa0ad7989a0b17d704dae0936a](https://github.com/YearOR365/RFS2_Prototype/commit/338bfe028487463c417fd13691d5ebfe267d80fa0ad7989a0b17d704dae0936a)  
+**База сравнения:** feature/hel-rfs2-native-memory-learning-2026-12-28, commit 55ef0e613cc7cdefb07e22d045d6a6884e79213cb4d0ce962e7962052230a50c. Эта базовая ветка сама по себе остаётся отдельной неизученной строкой аудита; здесь фиксируется только её последующее изменение.  
+**История:** 7 коммитов и 4 изменённых файла поверх указанной базы.  
+**Статус:** реализован начальный RFS2-native storage substrate (этап N1). Это не завершённая миграция HEL DG4 и не полноценный RFS2-native training/generation runtime.
+
+### 21.1. Назначение ветки
+
+**[CODE + DOC]** Ветка создаёт универсальную основу долговременного хранения HEL — модуль rfs2/hel_native_store.py. Его задача: хранить именованные tensor payloads в неизменяемых RFS2 revisions, связывать их с родительскими revisions через FamilyGraph и проверять целостность перед публикацией.
+
+Это storage layer, а не новая нейросетевая архитектура. Он не реализует semantic graph schema, HEL-specific domain/sense/edge learning, миграцию старой DG4 базы, новый trainer или генеративный Executor. Архитектурный документ прямо называет это N1 — initial RFS2-native storage substrate; следующие этапы N2–N7 оставлены как дальнейшая работа.
+
+Базовая линия до этого хранила DG4 graph и relation weights в SQLite, а файл latest.rfs2 использовался как упакованный checkpoint snapshot. Ветка меняет целевое место истины для новых долговременных tensor objects, но не переносит автоматически уже существующую SQLite DB в новый формат.
+
+### 21.2. TensorPayload и потоковая запись
+
+**[CODE]** Добавлены:
+
+- TensorPayload: logical name, dtype, shape, iterable blocks, codec и per-tensor metadata;
+- tensor_from_bytes(): convenience constructor для небольших уже материализованных payloads;
+- RFS2HelStore: commit, read, list и integrity APIs для одной family.
+
+Большие tensors можно передавать генератором блоков. RFS2Writer.add_tensor_stream() принимает непрерывный row-major byte stream, проверяет, что фактический byte count точно соответствует dtype × shape, и ограниченно переупаковывает входные блоки в RFS2 chunks. Базовые defaults store: max_chunk_bytes = 4 MiB, DEFLATE level 6; codec по умолчанию у TensorPayload — deflate.
+
+Потоковый writer считает SHA-256 полного raw tensor. Сам RFS2 writer записывает chunks с SHA-256 и CRC32, а descriptor tensor содержит dtype, shape, nbytes и raw_sha256. Повторяющиеся chunks могут дедуплицироваться Writer внутри одного создаваемого архива по hash и codec. Это не означает автоматическую chunk-level дедупликацию между разными .rfs2 файлами.
+
+### 21.3. FamilyGraph и неизменяемые revisions
+
+**[CODE]** Каждая revision создаётся отдельным archive. Имя файла формируется из короткого SHA-256 family_id и отдельного SHA-256 revision ID; исходное имя family не используется как физический путь.
+
+В архиве находятся:
+- изменённые logical tensors этой revision;
+- служебный FamilyGraph envelope как отдельный U8 tensor с именем __rfs2_family_graph__;
+- manifest с форматом HEL-RFS2-NATIVE-STORE, schema version, family_id, revision, parent_revision и количеством изменённых tensors.
+
+FamilyGraph сериализуется в canonical JSON bytes, но хранится внутри RFS2 как tensor, а не как внешний JSON sidecar. Отдельный mutable HEAD-файл не создаётся.
+
+Для каждого нового tensor создаётся tensor_ref node со ссылкой provider=rfs2, URI owning archive, key, revision/version, dtype, shape и SHA-256. В metadata FamilyGraph хранится cumulative tensor_heads: соответствие logical name текущему node. При commit от родителя неизменённые tensor_ref nodes наследуются, а payload bytes остаются в архиве-владельце предыдущей revision — копировать их в новый archive не требуется.
+
+Новая FamilyGraph revision намеренно переносит только текущие tensor heads, а не все старые executor nodes и READS edges. Затем создаётся актуальный executor node и READS edges к видимым tensor heads. Исторические графы остаются внутри своих immutable archives.
+
+### 21.4. Commit, atomic publication и чтение
+
+**[CODE]** Commit path устроен так:
+
+1. Проверяет revision ID, отсутствие уже существующего archive с тем же ID и корректность parent revision.
+2. Создаёт временный pending archive в том же store directory.
+3. Потоково записывает только supplied TensorPayloads.
+4. Строит FamilyGraph с обновлённым tensor_heads и executor READS edges.
+5. Сохраняет FamilyGraph внутрь архива.
+6. Вызывает RFS2Writer.finalize(), повторно открывает pending archive через RFS2Reader, запускает verify_all() и round-trip проверки FamilyGraph.
+7. Только после успешной проверки публикует archive через os.replace() в окончательный revision path.
+
+При обычной ошибке до публикации pending file удаляется, parent archive не переписывается. Один и тот же revision ID нельзя повторно записать. Параллельные writers должны использовать разные revision IDs.
+
+Чтение:
+- list_tensors() показывает логические tensor heads, даже если payload физически лежит в parent archive;
+- iter_tensor_chunks() позволяет читать крупный tensor частями;
+- read_tensor() возвращает весь payload как bytes и поэтому материализует его в памяти;
+- verify_revision() проверяет текущий archive и все архивы, на которые ссылаются видимые tensor heads, включая dtype/shape/SHA descriptors;
+- latest_revision() сканирует family archives, ищет единственный leaf revision и отказывает, если lineage разветвился на несколько heads.
+
+URI проверки запрещают абсолютные и traversal-подобные значения; URI дополнительно должен соответствовать ожидаемому hash-prefix family и находиться непосредственно в store root. При загрузке graph проверяются store format/schema version, family_id, revision/parent_revision и типы tensor_heads entries.
+
+**Важно о branches:** store поддерживает явное указание parent_revision для candidate branches, но latest_revision() не выбирает победителя между разошедшимися heads. При нескольких leaf revisions он выдаёт ошибку; revision/candidate нужно выбирать явно.
+
+### 21.5. Остановка SQLite-canonical DG4 training
+
+**[CODE]** В experiments/HEL_DG_04_TRAIN.py в начало main() добавлен немедленный SystemExit. CLI сообщает, что DG4 заморожена, поскольку её canonical graph всё ещё записывается через SQLite. Новый DG4 run и resume через старый SQLite backend запрещены этим entrypoint.
+
+Legacy artifacts — latest.rfs2 и domain_graph.sqlite3 — требуется сохранять до подтверждённой read-only миграции. Эта ветка не выполняет экспорт, не доказывает соответствие старого и нового graph state и не разрешает удалить legacy SQLite. В ней добавлен storage primitive, но не migration tool.
+
+### 21.6. Изменение старого composite lookup path
+
+**[CODE / regression-risk observation]** Коммит 6e08cfb7 удаляет из experiments/HEL_DG_01_MODEL.py ранее добавленный bounded LRU composite lookup (лимит 16 384 пары). Взамен _compose_units() при каждом вызове вызывает _known_composites(), который выполняет SELECT всей таблицы composites и материализует полный Python dict пар.
+
+Это не ускорение и не уменьшение private memory: полный набор composites снова загружается на каждый вызов composition path. Сам commit называет это удалением SQLite hotpath patch из migration branch. Для legacy SQLite training path это следует считать потенциальным повторным memory/latency риском, а не новой оптимизацией. В DG4 CLI training при этом отдельно отключён.
+
+### 21.7. История 7 коммитов
+
+| Коммит | Изменение |
+|---|---|
+| [a2bbe791](https://github.com/YearOR365/RFS2_Prototype/commit/a2bbe7913a7fa5ab88ab6231cf42a20922e46a34ecb63f57ead8ad615162c7b6) | Добавлен immutable RFS2-native HEL tensor store — RFS2HelStore и TensorPayload. |
+| [4af46427](https://github.com/YearOR365/RFS2_Prototype/commit/4af464272b6e14f919473b217f6d05a291cfb1e52e7e621a7d672f312036a918) | Усилены проверки путей хранилища и границ FamilyGraph. |
+| [557628c4](https://github.com/YearOR365/RFS2_Prototype/commit/557628c4710b880cede88c7eb33c092532ebf7f194d15a7fa9773020da21a44d) | Добавлены проверки tensor stream hashes и ссылок на revisions. |
+| [105e8081](https://github.com/YearOR365/RFS2_Prototype/commit/105e8081513f53cc8fef6913f02fa8172baa42ed8d6842352ccae8074b8e4491) | DG04 SQLite trainer выведен из эксплуатации до RFS2-native migration. |
+| [06008a7f](https://github.com/YearOR365/RFS2_Prototype/commit/06008a7fcf2db0b9b6e09570a767a640cbfa2b20e2c6693474c5242535c68da3) | FamilyGraph revisions ограничены актуальными tensor heads, чтобы граф не рос за счёт копирования всей исторической topology. |
+| [6e08cfb7](https://github.com/YearOR365/RFS2_Prototype/commit/6e08cfb78e710f248b8657f6182fdecd7a8779d2b5bac269aa4321e81877c7b7) | Удалён SQLite composite hotpath LRU patch; возвращено построение полного composites dict. |
+| [338bfe02](https://github.com/YearOR365/RFS2_Prototype/commit/338bfe028487463c417fd13691d5ebfe267d80fa0ad7989a0b17d704dae0936a) | Обновлён статус реализации RFS2-native architecture. |
+
+### 21.8. Найденная проблема и проверка
+
+**[CODE REVIEW — POTENTIAL BUG; runtime reproduction отсутствует]** В RFS2HelStore._archive_name() физическое имя archive строится как hel-{family_hash}__rev-{revision_hash}.rfs2. Но commit() при попытке создать новую root revision без parent проверяет наличие старых файлов через glob с шаблоном {family_id}__*.rfs2. Эти шаблоны не совпадают с фактическим форматом archive names. Следовательно, проверка «parent_revision обязателен после первой revision» может не заметить уже существующие family archives и разрешить создать второй root.
+
+latest_revision() позднее обнаружит несколько leaf heads и откажется выбирать latest, поэтому дефект не означает автоматического тихого выбора неправильной ветви. Но guard, который должен был предотвращать второй root в момент commit, статически выглядит неработающим. Требуется отдельный regression test и исправление; runtime reproducer в этой ветке не запускался.
+
+**[EXPERIMENT / CI]** GitHub Actions API не вернул workflow runs для этой ветки. В сравнении 7 commits нет добавленных test files или workflow changes. Архитектурный документ также прямо оставляет round-trip/integrity stress gate открытым. Поэтому source review подтверждает наличие реализации, но не PASS round-trip, нагрузочного теста, measured RAM или throughput.
+
+### 21.9. Что не добавлено и какие этапы остались впереди
+
+**Добавлено:** потоковый immutable tensor storage; встроенный FamilyGraph; tensor-head inheritance по архивной lineage; проверки hashes/shape/dtype/URI; atomic publication после integrity verification; чтение logical tensors по chunks; запрет запуска DG04 SQLite trainer.
+
+**Не добавлено в этой ветке:**
+- versioned HEL semantic graph schema и typed domain/evidence/edge tensors (N2);
+- RFS2-native worker delta shards, bounded local accumulators и batched coordinator merge (N3);
+- read-only export/validation миграции старой DG4 SQLite state (N4);
+- RFS2-native generative Executor с train/resume/generate acceptance (N5);
+- controlled self-improvement runtime и candidate publication gates (N6);
+- измеренный storage/performance planner (N7).
+
+Не изменены neural parameterization, FractalMerge, byte vocabulary, генератор HEL Fractal Instruct и фактическое состояние legacy DG4 checkpoint. Storage API здесь универсален и сам по себе не знает, как интерпретировать HEL semantic concepts или выполнять inference.
+
+### 21.10. Проверенные источники
+
+- [Ветка RFS2 native store core](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-rfs2-native-store-core-2026-12-28)
+- [Compare: 7 commits поверх native-memory-learning base](https://github.com/YearOR365/RFS2_Prototype/compare/55ef0e613cc7cdefb07e22d045d6a6884e79213cb4d0ce962e7962052230a50c...338bfe028487463c417fd13691d5ebfe267d80fa0ad7989a0b17d704dae0936a)
+- [RFS2HelStore implementation](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-rfs2-native-store-core-2026-12-28/rfs2/hel_native_store.py)
+- [RFS2 Writer streaming API](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-rfs2-native-store-core-2026-12-28/rfs2/writer.py)
+- [RFS2 Reader integrity API](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-rfs2-native-store-core-2026-12-28/rfs2/reader.py)
+- [Native memory / generation architecture and N1–N7 gates](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-rfs2-native-store-core-2026-12-28/docs/architecture/HEL_RFS2_NATIVE_MEMORY_GENERATION_SELF_IMPROVEMENT_RU.md)
+- [DG04 storage and migration audit](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-rfs2-native-store-core-2026-12-28/docs/reports/HEL_DG04_STORAGE_MEMORY_AND_RFS2_MIGRATION_AUDIT_RU.md)
 
