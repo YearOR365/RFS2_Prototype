@@ -7338,3 +7338,9 @@ Test claim теперь адресуется этому fingerprint. Парам�
 - Любой proposal остаётся candidate-only. Baseline не изменяется.
 - Validation и document-corpus fingerprint one-time test claim продолжают действовать; неуспешный/повторный кандидат сохраняется в quarantine.
 - Дальнейший шаг — заменить или дополнить геометрическую эвристику наблюдаемыми сигналами saturation residual gradients, channel utilization и validation plateau; измерить их на одинаковом корпусе и hardware.
+
+
+
+### 39.3. Результат первого CI и корректировка fixture
+
+Первый run для commit `6406f9c` подтвердил автоматическую арифметику: при принятом baseline width=17 candidate получил width=22 и сохранил `growth_proposal.mode=automatic_geometric`. Тест упал позже, потому что deterministic mock evaluator во втором цикле по-прежнему считал baseline только модель ширины 16; promoted baseline ширины 17 ошибочно получал candidate metrics, и validation останавливал сценарий до holdout-claim ветки. Исправлен mock: ширины 16 и 17 служат baseline в своих циклах, более широкие кандидаты получают улучшенные тестовые метрики. Это исправление тестовой фикстуры, не алгоритма предложения ширины. Следующий CPU run должен проверить, что width 17 → 22 проходит validation, но затем уходит в quarantine без повторного открытия уже использованного source-corpus holdout.
