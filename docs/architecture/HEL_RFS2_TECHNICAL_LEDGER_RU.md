@@ -4,7 +4,7 @@
 
 **Дата начала аудита:** 2026-12-31  
 **Основная ветка документа:** `main`  
-**Статус:** аудит не завершён; изучено 21 из 31 уникальных состояний refs. Остальные ветки и отдельные исторические линии явно остаются в статусе «Не изучена» до проверки их дерева, истории и исходников.
+**Статус:** аудит не завершён; изучено 22 из 31 уникальных состояний refs. Остальные ветки и отдельные исторические линии явно остаются в статусе «Не изучена» до проверки их дерева, истории и исходников.
 
 ## Правила достоверности
 
@@ -30,7 +30,7 @@
 |---|---:|---|
 | `analysis/local-rfs2-ai-snapshot-2026-12-26` | `a9b3656016` | Не изучена |
 | `feature/fractal-pattern-discovery` | `c20b9a1531` | Не изучена |
-| `feature/hel-dg04-hotpath-cache-fix-2026-12-28` | `3b29b42629` | Не изучена |
+| `feature/hel-dg04-hotpath-cache-fix-2026-12-28` | `3b29b42629` | **Изучена — раздел 23** |
 | `feature/hel-dynamic-rfs2-native-integration-2026-12-28` | `50d29f1205` | Не изучена |
 | `feature/hel-elastic-fractal-rfs2-native-2026-12-28` | `7a6e09fbb1` | Не изучена |
 | `feature/hel-fractal-200m-2026-12-27` | `99cb2a88d1` | **Изучена — раздел 5** |
@@ -4948,4 +4948,103 @@ hel/experimental_core_starter__rfs2_adapter.py в этой ветке явно p
 - [Controlled LearningPipeline scaffold](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-rfs2-native-memory-learning-2026-12-28/rfs2/learning_pipeline.py)
 - [RFS2 adapter placeholder](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-rfs2-native-memory-learning-2026-12-28/hel/experimental_core_starter__rfs2_adapter.py)
 - [DG04 storage audit](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-rfs2-native-memory-learning-2026-12-28/docs/reports/HEL_DG04_STORAGE_MEMORY_AND_RFS2_MIGRATION_AUDIT_RU.md)
+
+## 23. Ветка 22 — HEL DG04 Hotpath Cache Fix: bounded recursive-composite lookup и storage audit
+
+**Ветка:** [feature/hel-dg04-hotpath-cache-fix-2026-12-28](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-dg04-hotpath-cache-fix-2026-12-28)  
+**Вершина:** [3b29b42629c67e460f653349ffa4cb800b4e00361459413a44ce260bbaa882dc](https://github.com/YearOR365/RFS2_Prototype/commit/3b29b42629c67e460f653349ffa4cb800b4e00361459413a44ce260bbaa882dc)  
+**База сравнения:** HEL DG04 Resource-Aware tip f59207e01415a043c70f1792b108dec05270556411db51afba11708fabd230dd.  
+**История:** 4 commits, 2 файла, непосредственно поверх DG04 Resource-Aware.  
+**Статус:** bounded cache реализован в коде; storage audit дополнен. Измеренного throughput/RSS улучшения и тестового acceptance в ветке нет.
+
+### 23.1. Что именно исправлялось
+
+**[CODE]** В HEL DG01 recursive composition helper _compose_units() нуждается в поиске уже известных composite pairs (left_domain_id, right_domain_id) в SQLite table composites.
+
+До hotpath изменений _known_composites() при каждом вызове заново читал всю таблицу и строил полный Python dict. Поскольку composition вызывается на каждом предложении, это повторяло полный SQL scan и выделение graph-sized dictionary на протяжении ingestion. При множестве composites это создаёт лишнее CPU время и private memory pressure.
+
+### 23.2. Первая версия: полный cache на время graph revision
+
+**[CODE — COMMIT e8fb56116a4c]** Сначала добавили _known_composites_cache, который:
+- строился лениво по первому запросу;
+- повторно использовался на следующих предложениях;
+- инвалидировался, когда promote_composites() создавал новые composite domains.
+
+Это устранило повторный full scan на каждом предложении, но держало полный набор composites в Python memory каждого worker. Для больших графов и множества spawned workers такой cache сам становился существенным источником памяти.
+
+### 23.3. Итоговая версия: bounded LRU и indexed point lookups
+
+**[CODE — COMMIT 1dcb14ba4898]** Полный dict заменён на OrderedDict:
+- максимум 16 384 ключей;
+- ключ — пара domain IDs;
+- значение — (composite_domain_id, depth) или None для отрицательного результата;
+- cache hit переносит элемент в конец, реализуя LRU;
+- cache miss выполняет параметризованный SQLite запрос по (left_domain_id, right_domain_id) — индексу/составному primary key таблицы;
+- при создании хотя бы одного нового composite весь локальный LRU очищается, чтобы новые связи сразу стали видны.
+
+Итоговый компромисс: вместо одного потенциально огромного словаря каждый worker держит bounded cache часто встречаемых положительных и отрицательных pair lookups. Cold/evicted lookups по-прежнему обращаются к SQLite; это не elimination of database reads и не in-memory graph.
+
+**Что не меняется:** сам graph остаётся в SQLite, таблица composites и её schema не заменяются; порядок recursive composition и значения IDs не меняются; RFS2 checkpoint path, DG04 serial canonical reducer и seed DB design остаются прежними. Cache меняет только lookup path.
+
+### 23.4. Storage/memory audit DG04
+
+**[DOC]** Commit 3d3aa1c1f909 добавил отдельный отчёт HEL_DG04_STORAGE_MEMORY_AND_RFS2_MIGRATION_AUDIT_RU.md; commit 3b29b42629 обновил его после очередного inventory и уточнения cache design.
+
+Документ описывает:
+- SQLite canonical graph и relation weights;
+- полный SQLite snapshot, который на checkpoint превращается в один U8 tensor .rfs2;
+- таблицы context_records, context_members, domain_edges, feature_weights, pair_observations, sense candidates и provenance как причины того, что graph rows многократно превышают исходный корпус;
+- worker seed DB copies и serial row-by-row reducer;
+- ограничения оценки private memory, когда SQLite cache_size и формула base_db_size / workers используются как прокси RSS;
+- целевую замену SQLite canonical state на typed RFS2 objects, immutable deltas и FamilyGraph refs.
+
+Исторические числа, внесённые в финальный отчёт:
+- domain_graph.sqlite3: 8.155 GiB;
+- latest.rfs2: 2.188 GiB;
+- experiments: 23.87 GiB;
+- восемь крупных worker files примерно по 1.137 GiB каждый (суммарно около 9.096 GiB).
+
+Сами worker paths в инвентаризации были обрезаны PowerShell formatting, поэтому связь восьми больших файлов с восемью seed DB названа сильным, но не абсолютно подтверждённым соответствием. Отчёт не делает table-level dbstat attribution.
+
+Это историческая owner inventory, зафиксированная в docs commit, а не новый независимый замер, выполненный во время настоящего аудита ветки.
+
+### 23.5. Границы resource и CUDA claims
+
+**[DOC / CODE CONTEXT]** DG04 resource executor использует adaptive CPU/RAM/GPU planning, но отчёт подчёркивает, что heuristic budget не является измеренным per-worker private peak. SQLite cache_size 32 MiB ограничивает только SQLite page cache, а не Python objects, seed copies, temporary arrays и process private memory.
+
+CUDA в DG04 ускоряет только числовые sparse relation-gradient chunks. Tokenization, context creation, SQLite writes, provenance merge и большая часть graph growth остаются CPU. Поэтому нельзя переносить CUDA label на весь pipeline как доказательство GPU acceleration.
+
+### 23.6. Четыре коммита ветки
+
+| Коммит | Изменение |
+|---|---|
+| [e8fb5611](https://github.com/YearOR365/RFS2_Prototype/commit/e8fb56116a4c58d1aab494682182ab535cb52cbb9027e4b508a3cb16b76bac58) | Добавлен lazy full composites dictionary cache с invalidation после promotion; убраны повторные scans на каждое предложение, но появился graph-sized memory footprint. |
+| [3d3aa1c1](https://github.com/YearOR365/RFS2_Prototype/commit/3d3aa1c1f909b6e686c4ca3ba55c4f4e7) | Добавлен DG04 storage/memory/migration audit. |
+| [1dcb14ba](https://github.com/YearOR365/RFS2_Prototype/commit/1dcb14ba48983fb0c185e6385ddb8e65ef711062eb6d5e02eebd648c81493e4f) | Полный dict заменён bounded LRU capacity 16 384 и indexed point lookups. |
+| [3b29b426](https://github.com/YearOR365/RFS2_Prototype/commit/3b29b42629c67e460f653349ffa4cb800b4e00361459413a44ce260bbaa882dc) | Обновлены owner inventory numbers и описание bounded cache; явно оставлены не выполненными dbstat attribution, per-worker private-byte measurements, тесты и физическая migration. |
+
+### 23.7. Проверки и ограничения
+
+**[NOT VERIFIED]** В GitHub Actions API для этой branch ref workflow runs не обнаружены. В compare четырёх commits нет добавления test files или benchmark harness. Storage audit прямо указывает, что tests/training/benchmark в его рамках не запускались.
+
+Поэтому подтверждено кодом:
+- full-table dictionary lookup заменён cache-backed indexed SQLite point lookup;
+- cache bounded 16 384 entries;
+- cache очищается после новых composites.
+
+Не подтверждено экспериментом:
+- фактическое снижение per-worker RSS;
+- ускорение ingestion в documents/s или tokens/s;
+- влияние на общий DG04 training wall-time;
+- оптимальность лимита 16 384 для конкретного корпуса;
+- снижение общего размера SQLite или RFS2 checkpoint.
+
+**Не решено этой веткой:** seed DB copies, serial SQLite reducer, row-level persistence, full SQLite snapshot checkpoint, RFS2-native typed graph, migration, native generation. Эти задачи остаются в следующих архитектурных ветках.
+
+### 23.8. Проверенные источники
+
+- [Ветка DG04 Hotpath Cache Fix](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-dg04-hotpath-cache-fix-2026-12-28)
+- [Compare: 4 commits поверх DG04 Resource-Aware](https://github.com/YearOR365/RFS2_Prototype/compare/f59207e01415a043c70f1792b108dec05270556411db51afba11708fabd230dd...3b29b42629c67e460f653349ffa4cb800b4e00361459413a44ce260bbaa882dc)
+- [DG01 model composite cache implementation](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-dg04-hotpath-cache-fix-2026-12-28/experiments/HEL_DG_01_MODEL.py)
+- [DG04 storage/memory audit](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-dg04-hotpath-cache-fix-2026-12-28/docs/reports/HEL_DG04_STORAGE_MEMORY_AND_RFS2_MIGRATION_AUDIT_RU.md)
 
