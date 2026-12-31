@@ -47,7 +47,7 @@ python -m pytest -q experiments/tests
 - полноценная интеграция cognitive graph с Fractal Text executor и training objectives;
 - native typed/columnar RFS2 graph backend и parity/migration из DG_04 SQLite.
 
-Следующий этап — независимые semantic gate fixtures для cross-context reuse и измерение precision/abstention на новых корпусах; затем только после них контролируемые split/merge proposals. Текущий abstention gate не является semantic resolver. Source Evidence остаётся неизменным при любом будущем forgetting/GC.
+Cross-context regression fixtures и read-only independent-corpus evaluator реализованы; см. §47 технического журнала. Реальная оценка на новом human-labelled corpus ещё не выполнена. Следующий шаг — сверить source inventory с training/validation, затем получить per-language and ambiguity-class precision/abstention metrics. Controlled split/merge proposals остаются отложенными до анализа этих ошибок. Source Evidence остаётся неизменным при любом будущем forgetting/GC.
 
 
 ## Ambiguity and contradiction fixtures
@@ -70,3 +70,14 @@ The semantic tests intentionally allow two Concepts to share the same observed `
 `evaluate_surface_ambiguity(inspection)` возвращает `abstain` при отсутствии кандидатов, нескольких lexical candidates, непроверенном Evidence или конфликтующих supports/contradicts. Единственный полностью проверенный lexical candidate получает `review_required`, но API всегда оставляет `selected_concept_id=null`. Это детерминированная политика отказа/передачи на внешний review, не learned resolver и не semantic reasoning.
 
 CPU acceptance для реализации в PR #4: run `53035224757` — completed/success; full `experiments/tests` suite и compileall прошли. Изменение находится в PR branch до merge.
+
+
+## Explicit cross-Episode inspection
+
+inspect_surface_candidates(..., related_context_episode_ids=()) accepts only explicitly selected Episode IDs. It does not follow previous_episode_ids or traverse the graph. The original candidate set remains intact; only direct Relations attached to the selected Episodes and touching each candidate are inspected. Contradictory polarities for the same subject/predicate/object across those selected Episodes produce abstain. Source byte-count and SHA-256 verification remain mandatory before an excerpt is returned.
+
+## Independent labelled abstention evaluation
+
+hel/semantic_evaluation.py and experiments/HEL_SEMANTIC_MEMORY_EVALUATE.py provide a read-only evaluation path for a human-labelled HEL-SEMANTIC-EVAL-CORPUS manifest with split=independent_test. Reports include graph/manifest/cases SHA-256, exact candidate-set metrics, decision accuracy, abstention precision/recall/F1 and per-case reasons. The CLI has bounded source input, rejects symlinks/path traversal and refuses to overwrite inputs or the RFS2 graph snapshot.
+
+CPU run 53037789481 on main commit 80af7ed8 passed compileall and all **34 tests**. This is synthetic CPU acceptance only. No real external corpus was evaluated; independent_test is a manifest declaration and source-disjointness must be independently checked. The evaluator does not resolve Concepts or train a Critic.

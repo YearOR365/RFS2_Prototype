@@ -2,7 +2,8 @@
 
 **Версия памятки:** 1.2  
 **Составлена:** 2026-12-31  
-**Последняя сверенная базовая точка main перед переносом HEL Fractal 0.1:** 0df346c3734871d9f8cd2d518ce3909a11df271574167e1f275d34fb7e7a21fc (31.12.2026)  
+**Историческая базовая точка main перед переносом HEL Fractal 0.1:** 0df346c3734871d9f8cd2d518ce3909a11df271574167e1f275d34fb7e7a21fc (31.12.2026)
+**Последняя сверенная вершина main:** 80af7ed8d824674b840f7484d97fe123ad372e4a3043dc6d9ca60530c3506d37 (31.12.2026)  
 **Назначение:** быстро восстановить смысл проекта и его реальные границы в будущих технических сессиях.  
 **Важно:** это навигационная рабочая память, а не замена архитектурной спецификации, тестового отчёта или проверки актуального кода.
 
@@ -235,9 +236,11 @@ HEL не является синонимом RFS2. INT4 и CUDA в HEL — оп�
 - See `docs/architecture/HEL_SEMANTIC_MEMORY_CORE_RU.md` and §43 in `HEL_RFS2_TECHNICAL_LEDGER_RU.md`.
 
 
-### HEL Semantic Memory — evidence inspection / abstention follow-up
+### HEL Semantic Memory — evidence inspection, abstention and cross-context evaluation
 
-- После §45 доступен `inspect_surface_candidates`: он перепроверяет актуальный lexical candidate set, сверяет полный source SHA-256/byte_count и возвращает точные Evidence byte spans; без исходных bytes evidence остаётся unavailable.
-- В context inspection входят только direct Relations, закреплённые за переданным Episode; graph traversal и filtering кандидатов не выполняются.
-- `evaluate_surface_ambiguity` abstains при нескольких кандидатах, непроверенном Evidence или противоречивых прямых context Relations. Один проверенный lexical candidate передаётся на external review; автоматического Concept selection нет.
-- Код и четыре regression tests находятся в PR #4 (`hel/semantic-evidence-abstention`); CPU workflow run `53035224757` завершился success. До merge это не является mainline functionality.
+- PR #4 merged into canonical main at `51b08495a85b714975043110d73776d3ef59b00358df514e7b0d6a9a62e615f1`; its source-backed inspection and conservative abstention API is now mainline (§46).
+- `inspect_surface_candidates` rechecks the exact lexical candidate set, verifies full source byte_count/SHA-256 and returns exact Evidence spans. Missing source bytes remain unavailable; tampered bytes fail closed.
+- Additional Episode contexts are accepted only through explicit `related_context_episode_ids`. No `previous_episode_ids` traversal or implicit graph traversal occurs. Candidate lists are never filtered; direct relations from selected Episodes are combined, and cross-Episode supports/contradicts on the same triple cause abstention.
+- Read-only corpus evaluation is in `hel/semantic_evaluation.py` and `experiments/HEL_SEMANTIC_MEMORY_EVALUATE.py`. It requires a human-labelled `HEL-SEMANTIC-EVAL-CORPUS` manifest declaring `independent_test`, records graph/manifest/cases hashes, and reports candidate-set and abstention metrics.
+- CPU run `53037789481` on commit `80af7ed8` passed compileall and the full suite (**34 passed**). This is synthetic CPU acceptance only: no new external corpus has been evaluated and source-disjointness is not mechanically proven.
+- Do not call this a semantic resolver or Critic; `review_required` is not Concept selection. Next work is the real independently-labelled corpus evaluation, not another model branch. See §47 in the technical ledger.

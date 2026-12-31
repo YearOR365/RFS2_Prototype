@@ -7677,3 +7677,74 @@ CPU workflow PR #4:
 ### 46.4. Ограничения и следующий шаг
 
 Это source-backed inspection + conservative policy, а не semantic resolver и не независимый Critic. Relation relevance пока ограничена явной привязкой к одному Episode и непосредственными рёбрами. Не реализованы learned candidate ranking, calibrated uncertainty, cross-episode evidence aggregation, automatic disambiguation и semantic reasoning. Следующий этап — отдельные cross-context fixtures и независимая оценка precision/abstention на новых document corpora; ни один из этих шагов не должен удалять исходные кандидаты или ослаблять provenance.
+
+
+
+## 47. HEL Semantic Memory — explicit cross-Episode inspection and independent abstention evaluation
+
+**Дата:** 2026-12-31.
+**База main:** merge PR #4, SHA 51b08495a85b714975043110d73776d3ef59b00358df514e7b0d6a9a62e615f1.
+**Реализация cross-context/evaluator:** 1c8b59df206cbf0109cae940864eafe66e11f0109dbe8604e136cdc4c66beaa6.
+**Input hardening:** 80af7ed8d824674b840f7484d97fe123ad372e4a3043dc6d9ca60530c3506d37.
+**CPU Actions:** run 53037789481 — completed/success; compileall passed and the full experiments/tests suite reported **34 passed in 1.62s**.
+**Тип изменения:** продолжение только канонической HEL Semantic Memory v1 в main; модель HEL Fractal Text, trainable parameters, objective и RFS2 payload schema не меняются.
+**Статус:** explicit cross-Episode inspection и read-only evaluator реализованы и CPU-verified на synthetic fixtures. Реальная оценка на новом human-labelled independent corpus ещё не выполнялась.
+
+### 47.1. Cross-Episode inspection — только по явному выбору вызывающей стороны
+
+inspect_surface_candidates(graph, lookup, source_bytes_by_id=None, related_context_episode_ids=()) сохраняет исходный contract §46 и добавляет несколько явно выбранных Episodes:
+
+- lookup.context_episode_id остаётся основным Episode; дополнительные ID передаются отдельно в related_context_episode_ids.
+- Каждый ID проверяется на существование и дублирование. Неизвестный или повторный ID вызывает ошибку.
+- previous_episode_ids не обходятся автоматически; graph traversal, поиск соседних Episodes и транзитивные выводы отсутствуют.
+- Для каждого явно выбранного Episode возвращаются его Episode record и Evidence inspection. Если primary Episode не задан, переданные Episodes остаются в related_contexts, а context остаётся None.
+- Для candidate включаются только прямые Relations, чей episode_id находится среди выбранных Episodes и где candidate Concept является subject или object.
+- Точный исходный byte range по-прежнему возвращается только после проверки полного source byte_count и SHA-256. Отсутствующий source остаётся source_unavailable; подменённый source вызывает ошибку.
+- Ни один candidate не удаляется и не выбирается автоматически.
+
+evaluate_surface_ambiguity рассматривает direct relations из всех явно выбранных Episodes. supports и contradicts для одного и того же (subject, predicate, object) приводят к abstain даже если наблюдения находятся в разных Episodes. Это conservative conflict policy, а не определение того, какое наблюдение истинно.
+
+### 47.2. Read-only independent-corpus evaluator
+
+Добавлены hel/semantic_evaluation.py и CLI experiments/HEL_SEMANTIC_MEMORY_EVALUATE.py. Они оценивают существующую deterministic policy; не обучают resolver, не меняют SemanticGraph и не создают новую RFS2 revision.
+
+Входной corpus manifest имеет format HEL-SEMANTIC-EVAL-CORPUS, schema version 1 и должен явно объявлять:
+
+- corpus_id, split = independent_test, annotator_id и annotation_policy;
+- mapping sources от source ID к относительным POSIX file paths. URL, абсолютные пути, traversal и symlink entries запрещены;
+- JSONL cases содержат case_id, form, language, gold candidate_ids, gold decision (abstain или review_required), а также optional primary/related Episode IDs.
+
+Полные source files читаются с aggregate budget по умолчанию 128 MiB. Source evidence сверяется с provenance, уже записанным в graph. Недоступный source может быть представлен отсутствием его source ID в manifest mapping и тогда должен приводить к abstention; файл, который присутствует, но имеет неправильную длину или SHA, не считается обычным abstention — evaluation завершается ошибкой целостности.
+
+JSON report сохраняет SHA-256 manifest, cases и graph archive; graph ID/revision; candidate-set exact accuracy; candidate micro precision/recall/F1; decision accuracy; abstention TP/FP/FN/TN, precision/recall/F1 и abstention rate; per-case reason codes, missing evidence IDs и conflicting relation IDs. Отчёт не включает сами исходные excerpts.
+
+Запуск:
+
+    python experiments/HEL_SEMANTIC_MEMORY_EVALUATE.py --graph semantic-memory-snapshot.rfs2 --manifest independent-corpus/manifest.json --cases independent-corpus/cases.jsonl --output reports/semantic-evaluation.json
+
+CLI принимает только independent_test split и отказывается перезаписывать входные файлы или graph archive. Это не доказывает независимость тестового набора автоматически: manifest label и annotation policy предоставляются владельцем корпуса, а сравнение source hashes с training/validation corpora должно быть выполнено отдельно и задокументировано.
+
+### 47.3. Regression и CPU acceptance
+
+Новые synthetic regressions проверяют:
+
+1. Противоречащие прямые Relations из двух явно выбранных Episodes приводят к abstention.
+2. Если выбран только primary Episode, relation из другого Episode не участвует в решении.
+3. Episode, который достижим только через previous_episode_ids, не включается автоматически.
+4. Unknown/duplicate context Episode IDs отклоняются.
+5. Gold labels и source mappings проходят строгую проверку типов; scalar вместо списка Concept IDs отклоняется.
+6. Read-only evaluator правильно считает бинарные abstention metrics, candidate set metrics и сохраняет provenance hashes.
+7. Loader требует independent_test, проверяет safe relative source paths и ограничивает совокупный объём source bytes.
+
+На commit 80af7ed8 CPU Actions run 53037789481 прошёл: python -m compileall -q hel experiments и python -m pytest -q experiments/tests — **34 passed in 1.62s**. Это подтверждает код, fixtures и evaluator orchestration на CPU, но не реальное качество semantic gate на внешнем корпусе.
+
+### 47.4. Ограничения и следующий реальный эксперимент
+
+- Ни один внешний/new RU/EN/ZH corpus в этой работе не предоставлялся и не оценивался. Не существует реальных precision/recall чисел, которые можно было бы заявить.
+- Synthetic fixtures проверяют scoping, provenance, противоречия и расчёт метрик; они не доказывают semantic competence.
+- independent_test в manifest — объявление. До эксперимента нужно сопоставить source inventory/hashes с training/validation corpora и зафиксировать disjointness.
+- review_required означает передачу единственного verified lexical candidate внешнему reviewer, а не resolved truth.
+- Нет learned ranking, calibrated uncertainty, independent Critic, automatic disambiguation, semantic reasoning, mutation/quarantine lifecycle или split/merge.
+- Fractal Text model, её обучение/веса и RFS2 graph payload schema не затронуты.
+
+**Следующий необходимый шаг:** провести evaluation на новом независимо размеченном документном корпусе; опубликовать manifest/cases hashes, annotation policy, per-language and ambiguity-class breakdown, abstention precision/recall/F1 и false-negative cases. Только после анализа реальных ошибок решать, нужна ли дальнейшая relation/context policy. До такого эксперимента не объявлять Semantic Memory resolver-ом и не начинать parallel model branch.
