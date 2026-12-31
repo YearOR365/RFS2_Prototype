@@ -35,7 +35,7 @@
 | `feature/hel-elastic-fractal-rfs2-native-2026-12-28` | `7a6e09fbb1` | Не изучена |
 | `feature/hel-fractal-200m-2026-12-27` | `99cb2a88d1` | **Изучена — раздел 5** |
 | `feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29` | `65dc0b7e39` | Не изучена |
-| `feature/hel-fractal-dynamic-growth-02-multiprocess-2026-12-27` | `248c022a08` | Не изучена |
+| `feature/hel-fractal-dynamic-growth-02-multiprocess-2026-12-27` | `248c022a08` | **Изучена — раздел 7** |
 | `feature/hel-fractal-dynamic-growth-03-incremental-reducer-2026-12-28` | `86d79b1a5e` | Не изучена |
 | `feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28` | `f59207e014` | Не изучена |
 | `feature/hel-fractal-dynamic-growth-design-2026-12-27` | `2e3b694187` | **Изучена — раздел 6** |
@@ -1380,3 +1380,258 @@ restore_rfs2_checkpoint():
 ## 7. Следующая ветка аудита
 
 Следующей будет feature/hel-fractal-dynamic-growth-02-multiprocess-2026-12-27. Её нужно сравнить именно с DG_01, а не с нейронной Fractal 0.1: проверить, как добавлено multiprocessing, какие границы транзакций и merge/reducer semantics используются, как устроена детерминированность, checkpoint lineage и что остаётся общим с SQLite прототипом. До окончания проверки эту ветку нельзя считать улучшением только по названию. После разбора раздел 7 будет записан в main.
+
+
+## 7. Ветка 6 — HEL Fractal Dynamic Growth 0.2: isolated multi-process executor + canonical reducer
+
+**Ветка:** [feature/hel-fractal-dynamic-growth-02-multiprocess-2026-12-27](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-dynamic-growth-02-multiprocess-2026-12-27)  
+**Tip:** [248c022a08dd](https://github.com/YearOR365/RFS2_Prototype/commit/248c022a08dd8f90a076dd782e747c28572d8709c0b53bf7ba8a0dc4b17736a3), 2026-12-28 04:33:17 UTC.  
+**База:** tip DG_01 из раздела 6 — 2e3b6941879b...  
+**История:** ровно **35 новых коммитов** поверх DG_01. В compare видно 6 новых файлов и один изменённый общий файл HEL_DG_01_MODEL.py; удалений нет.  
+**Статус:** исходники и архитектура подготовлены и статически проверены. Сама документация ветки прямо говорит: программные тесты и обучение не выполнялись, фактическое ускорение и полнота reducer должны быть подтверждены отдельным запуском.
+
+### 7.1. Суть версии
+
+DG_02 не создаёт восемь независимых моделей HEL и не разрешает восьми процессам одновременно писать в одну SQLite DB. Она меняет executor/training policy DG_01:
+
+1. Один canonical HEL SQLite graph фиксируется как общий снимок начала эпохи.
+2. Полные исходные документы распределяются по отдельным worker shards.
+3. Каждый CPU worker получает приватный SQLite seed с одинаковым состоянием semantic domains и relation weights.
+4. Во время наблюдения все worker weights заморожены; workers только записывают локальные evidence и positive/negative relation events.
+5. После завершения всех workers один canonical reducer последовательно remaps IDs, объединяет evidence и relation events.
+6. В одной SQLite транзакции применяются batch relation updates, новые sense domains, новые recursive composites и epoch metadata.
+7. Только после успешного reducer transaction сохраняется canonical graph checkpoint в RFS2.
+
+Это ускорение именно **документного ingestion/graph learning**, а не инференса нейронной Fractal 0.1 и не GPU training. DG_02 остаётся CPU/SQLite executor.
+
+### 7.2. Что изменилось относительно DG_01
+
+| Компонент | DG_01 | DG_02 |
+|---|---|---|
+| Execution | Один Python process | До 8 процессов с multiprocessing spawn |
+| DB writes | Один SQLite graph напрямую | Изолированные worker SQLite shards + один canonical writer |
+| Graph snapshot | Живое состояние на время последовательного ingestion | Frozen semantic snapshot на начало эпохи |
+| Sparse relation weights | Обновление после каждого observation | Workers накапливают events; reducer делает per-shard mini-batch updates |
+| Sense promotion | Может происходить непосредственно в ходе document ingestion | Отложена до reducer barrier после всех shards |
+| Composite promotion | После последовательной обработки эпохи | После global merge, в canonical transaction |
+| Domain IDs | Одна база и один allocator | Worker-local IDs remap в canonical IDs |
+| Context history | Одна DB | Исторические context rows не копируются в seed; каждый worker создаёт evidence только для назначенных документов |
+| RFS2 checkpoint | Один SQLite snapshot как U8 tensor | Тот же storage path, но executor/version/training policy явно записаны |
+| GPU | Не используется | Не используется |
+
+Общий graph schema остаётся HEL Dynamic Growth schema version 2. Это прежде всего новая execution/training version, а не новый ontology/schema format.
+
+### 7.3. Распределение документов и worker lifecycle
+
+**[CODE]** experiments/HEL_DG_02_EXECUTOR.py:
+
+- stage_documents() читает целые source documents из train streams и записывает их в JSONL worker shards.
+- Документ не разрезается на случайные фрагменты: вместе с текстом передаются language, source_id и source_sha256, чтобы сохранить source provenance.
+- Shard назначается жадно worker-у с наименьшей накопленной UTF-8 byte load; при равной нагрузке выбирается worker с меньшим индексом. Так балансируется объём байтов, а не просто число документов.
+- Пустые shards удаляются. Фактический worker count поэтому не может превышать min(requested_workers, 8, число непустых shard-ов/документов).
+- Для каждого worker заранее создаётся собственная SQLite DB. Базовые семантические таблицы копируются в batches по 8192 rows: meta, все non-context domains, surface index, senses, composites, feature weights, sense candidates и candidate sources.
+- Исторические document/paragraph/sentence context_records и context_members не копируются. Это экономит повторное размножение всей прошлой истории на восемь процессов; worker сохраняет только контексты документов своего shard.
+- Worker запускается как отдельный process через ProcessPoolExecutor с multiprocessing context spawn. На Windows предусмотрен multiprocessing.freeze_support().
+- У worker собственные WAL/SQLite state; он не открывает канонический graph для записи.
+- Worker прогресс логируется на уровне document и периодически sentence; итог каждого процесса содержит число documents/paragraphs/sentences/surface occurrences/composite units и elapsed time.
+
+Временные worker databases и input JSONL лежат в отдельной временной папке эпохи. После успешного reducer transaction папка удаляется; если worker/reducer завершился ошибкой до успешной фиксации, папка сохраняется для диагностики. Срединного resume из незавершённых worker shards код не обещает.
+
+### 7.4. Frozen snapshot и отложенный рост доменов
+
+Каждый worker начинает с одного и того же canonical semantic snapshot:
+- существующие surface/boundary/sense/composite domains и surface index;
+- активные senses и composites;
+- текущие sparse relation weights;
+- существующие provisional sense candidates/source identities.
+
+Новые document/paragraph/sentence contexts создаются локально. Новые surface forms тоже создаются в worker, но их ID остаются локальными. Sense promotion внутри worker фактически запрещён: HELDG02WorkerGraph поднимает sense_min_occurrences и sense_min_documents до 2^60. Поэтому новые sense candidates только накапливают evidence; новый sense не становится доступным соседним документам этого же worker или другому worker внутри этой эпохи.
+
+Новые composites также не публикуются worker-ом. Workers фиксируют pair observations. Только reducer после объединения всех sources применяет глобальные пороги и выполняет promotion.
+
+Следствие: все workers одной эпохи интерпретируют новые документы на одной и той же исходной graph revision. Новые смыслы/composites становятся доступны следующей эпохе. Это устраняет гонки от локального порядка документов, но одновременно означает, что worker не может использовать смысл/композицию, открытые другим worker в текущей эпохе.
+
+### 7.5. Canonical ID mapping и reducer
+
+**[CODE]** merge_worker_shards() запускает один _merge_one_worker() за раз в стабильном shard_id order.
+
+- Существующие non-context IDs подтверждаются по kind/label/language и остаются теми же ID.
+- Новые surface domains разрешаются в canonical DB по language + normalized form через _get_surface().
+- Boundary domains разрешаются через canonical _get_boundary().
+- Любой новый worker domain kind, кроме surface/boundary, отклоняется. Новые senses/composites не должны рождаться в worker.
+- Для context records global identity задаётся source_id + source_sha256 + kind + byte_start + byte_end. Local context IDs не переносятся напрямую.
+- Context rows маппятся сверху вниз: document → paragraph → sentence. Поэтому parent references разрешаются до переноса child records.
+- context_members переносятся только после того, как domain/context ID maps готовы; domain, surface и sense references заменяются на canonical IDs.
+- domain_edges объединяются по typed key, а counts/weights добавляются.
+- pair observations remap-ятся через левый/правый child domain IDs и source/byte offset; canonical _observe_pair() сохраняет уникальность occurrence.
+- sense candidate occurrences получают mapped surface/left/right IDs и mapped context_signature; reducer повторно находит canonical candidate и добавляет только отсутствующие source/byte occurrences.
+- training_sources обновляются по source identity/hash/language/split/epoch/byte count.
+- relation events remap-ятся в canonical IDs и добавляются в общую event table.
+
+Local integer IDs разных worker shard-ов могут совпасть; reducer никогда не считает это одной и той же сущностью только на основании integer ID. Он сначала проверяет существующие seed identities или создаёт canonical mapping по semantic/provenance key.
+
+Табличное копирование в seed использует fetchmany(8192), а основной reducer читает большие SQLite таблицы курсорами последовательно. Но это не полностью O(1)-memory reducer: он всё равно хранит base_domain_ids, base_support_counts и worker-to-canonical domain_map в памяти. То есть bounded row streaming внедрён, однако память для ID mapping растёт вместе с количеством domains.
+
+### 7.6. Новая objective для sparse relation learning
+
+Это ключевое математическое изменение DG_02. DG_01 делал online update после каждого примера:
+
+g = target − sigmoid(w) − λw
+
+и сразу менял w. Результат зависел от порядка документов/observations; усреднить восемь финальных worker weights было бы некорректно.
+
+В DG_02 HELDG02WorkerGraph переопределяет _update_weight():
+- исходное weight во всех workers остаётся frozen;
+- вместо обновления weight worker накапливает positive_mass/negative_mass и raw positive_count/negative_count в таблице dg02_relation_events_v2;
+- positive/negative mass учитывают rate_scale; raw counters сохраняют число примеров;
+- событие адресуется по worker shard_id + domain_id + role + feature_domain_id.
+
+Canonical reducer обрабатывает relation events в стабильной сортировке shard_id, domain_id, role, feature_domain_id. Для каждого relation key одного shard-batch вычисляет:
+
+p = sigmoid(w)
+
+g = (P × (1 − p) − N × p) / M − λw
+
+M = positive_count + negative_count
+
+w_new = clip(w + ηg, −8, +8)
+
+Здесь P/N — weighted positive/negative mass, M — число исходных примеров до rate scaling, λ — L2, η — learning rate. После каждого shard-batch новое w используется следующим shard-batch того же отношения. Поэтому у relation может быть до восьми отдельных mini-batch updates в одной эпохе.
+
+Важные последствия:
+- recursive/composite relation rate_scale=0.5 сохраняется в positive/negative mass; он уменьшает вклад таких observations;
+- process completion order не влияет на reducer result — shard results применяются в числовом shard_id порядке;
+- результат не гарантированно одинаков при другом worker count, потому что меняется partition документов и число batch updates;
+- DG_02 batch objective **не эквивалентна** DG_01 online-SGD. Это новая training policy и новая динамика весов, а не только ускоренный способ вычислить тот же порядок обновлений;
+- observers одной эпохи не видят relation updates, сделанные другими shards или reducer: новые веса используются только после epoch barrier, то есть со следующей эпохи.
+
+### 7.7. Recursive growth в одной canonical epoch transaction
+
+В HEL_DG_02_TRAIN.py порядок одного успешного epoch:
+
+1. stage документов и создать worker seeds;
+2. дождаться завершения всех workers; exception одного worker не запускает canonical reduction;
+3. открыть один контекст транзакции канонической SQLite connection;
+4. merge_worker_shards() переносит domains/context/evidence/relation events;
+5. apply_relation_events() выполняет deterministic shard mini-batch updates и очищает временные relation event rows;
+6. promote_sense_candidates() находит candidate-ы, которые прошли global occurrence + distinct source thresholds;
+7. model.promote_composites(epoch=epoch, commit=False) применяет global pair support/source thresholds и создаёт новые reusable ordered composites;
+8. сохранить active_epoch, manifest SHA, last_completed_epoch, executor id и actual worker count;
+9. транзакция фиксирует всё вместе — graph evidence, relation learning и sense/composite growth.
+
+Если worker падает до reducer, canonical graph не тронут. Если reducer выбрасывает exception, SQLite connection context откатывает изменения epoch. Это **настоящая атомарность одной canonical DB epoch mutation**, не только отдельная транзакция на каждый документ, как в DG_01.
+
+Однако checkpoint RFS2 записывается уже после успешного reducer transaction отдельной операцией. Поэтому это не атомарная транзакция «SQLite epoch + RFS2 archive + FamilyGraph sidecar» как единый cross-file commit. При ошибке до создания нового checkpoint надёжное восстановление — загрузить предыдущий полный RFS2 checkpoint через --resume и повторить epoch; промежуточный worker resume не поддерживается.
+
+### 7.8. Composite promotion стал детерминированнее
+
+Общий HEL_DG_01_MODEL.py изменён для DG_02:
+- promote_composites() получил commit=True/False, чтобы reducer мог включить promotion в большую epoch transaction без отдельного внутреннего commit;
+- candidates сортируются по support_count DESC, затем left_domain_id ASC, right_domain_id ASC. Это стабилизирует выбор при одинаковом support;
+- новые composites всё равно рождаются только из repeated ordered pairs, с pair_min_occurrences/pair_min_documents и дополнительным support_count > 2.
+
+Это не MDL discovery из F0. В коде нет полного описания стоимости payload/reference/compute/decode и выбора между reuse/leaf/abstraction. Это evidence-count promotion с детерминированным tie-break.
+
+### 7.9. Migration DG_01 → DG_02 и checkpoint compatibility
+
+DG_02 умеет принять завершённый DG_01 latest.rfs2:
+- restore проверяет стандартный RFS2 integrity, model_format, checkpoint schema version, graph format/schema, U8 SQLite payload и dataset manifest SHA;
+- продолжение начинается с epoch metadata + 1;
+- --epochs — общий целевой номер эпох, не число дополнительных epochs;
+- DG_02 создаёт отдельную output folder и восстанавливает DB из checkpoint. Не следует запускать поверх папки DG_01;
+- частичная domain_graph.sqlite3 без полного RFS2 checkpoint не принимается как resume source.
+
+**Совместимость по формату:** DG_01 и DG_02 используют тот же checkpoint model_format, checkpoint schema version и graph schema version. DG_02 добавляет metadata training_executor_id/version, execution mode, relation update policy, in-epoch weight policy, growth commit policy, worker counts и capabilities; schema payload SQLite остаётся совместимой.
+
+**Найденный риск обратного перехода:** HEL_DG_01_TRAIN.py в этой ветке загружает checkpoint через restore_rfs2_checkpoint() и проверяет только dataset manifest SHA и epoch. Он не проверяет training_executor_id/version. Поэтому технически DG_01 trainer может принять checkpoint DG_02 и продолжить его старым последовательным online-SGD, незаметно сменив training semantics. Обратная совместимость storage не означает совместимость optimizer/training objective. Для checkpoint DG_02 следует продолжать работу через DG_02 trainer, пока executor-version guard не будет добавлен в DG_01 path.
+
+### 7.10. RFS2 и FamilyGraph: версия executor явно маркируется, но runtime wiring остаётся декларацией
+
+**[CODE]**
+- Стандартный RFS2 Archive format 2.0 и HEL Dynamic Growth SQLite graph/checkpoint schema не заменяются.
+- В архиве по-прежнему один U8 tensor с SQLite database snapshot, chunked/deflate.
+- Metadata теперь явно сохраняет:
+  - executor id hel.dynamic_growth.cpu_graph.v2;
+  - executor version 0.2;
+  - training_execution_mode isolated_document_shards_batch_relation_reducer;
+  - relation_weight_policy deterministic_per_shard_minibatch_gradient;
+  - in_epoch_weight_policy frozen_during_parallel_observation;
+  - growth_commit_policy single_sqlite_epoch_transaction;
+  - actual training_workers и training_workers_requested;
+  - executor capabilities: recursive_domain_lookup, context_resolution, evidence_retrieval, parallel_document_observation, batch_sparse_relation_learning, epoch_barrier_recursive_growth.
+- FamilyGraph sidecar создаёт model_executor node с этими capabilities/resources и edges READS к archive и U8 payload.
+
+При этом в sidecar metadata остаётся executor_status = declared_not_yet_registered_in_runtime. Сам trainer непосредственно вызывает HEL_DG_02_EXECUTOR.py; эта ветка не регистрирует executor/provider в универсальном RFS2 ComputeGraphRuntime. В коде нет новых .rfsrf операций, DOMAIN_REF, TRANSFORM/RESIDUAL interpreter или native GPU executor.
+
+### 7.11. Performance и ограничения
+
+**Подтверждено кодом:**
+- до 8 отдельных CPU processes;
+- isolated SQLite DBs;
+- byte-balanced whole-document shards;
+- one canonical reducer;
+- deterministic reducer order;
+- SQLite seed/reduction row streaming с fetchmany/cursor;
+- no GPU requirement.
+
+**Не подтверждено запуском:**
+- фактическое 8× или иное ускорение;
+- реальный CPU/RAM peak для восьми copies graph seed;
+- wall time и bottleneck reducer;
+- качество multi-process training относительно DG_01 online-SGD;
+- фактическая стабильность/детерминированность на Windows target machine;
+- tests/training acceptance logs.
+
+Документация прямо отмечает, что staging, SQLite, Python overhead и последовательный reducer могут ограничивать масштабирование. Кроме того, фактическая память включает не только row buffers: каждый worker seed содержит копию non-context domains, senses, composites и feature_weights, а reducer держит ID mapping structures. Поэтому 8 процессов — ограничение executor, а не доказанная оптимальная настройка.
+
+**Остаётся неизменным по сравнению с DG_01:**
+- смысловой граф всё ещё ограничен surface/sense/context/composite;
+- свободной текстовой генерации нет;
+- lexical coverage всё ещё единственная validation metric;
+- нет полноценного causal/temporal/conceptual reasoning;
+- нет semantic split/merge/prune/MDL Growth Manager;
+- нет автоматического quality rollback;
+- нет general RFS2 runtime registration/native semantic DOMAIN_REF.
+
+### 7.12. История 35 коммитов этой ветки — ключевые изменения
+
+| Коммит(ы) | Что добавлено/изменено |
+|---|---|
+| [cb165926](https://github.com/YearOR365/RFS2_Prototype/commit/cb165926) | Добавлен изолированный HEL DG 0.2 multi-process executor |
+| [ffbcf6fc](https://github.com/YearOR365/RFS2_Prototype/commit/ffbcf6fc), [a5399ca4](https://github.com/YearOR365/RFS2_Prototype/commit/a5399ca4), [5eba45f9](https://github.com/YearOR365/RFS2_Prototype/commit/5eba45f9) | Добавлены trainer, config и Windows launcher |
+| [918903c0](https://github.com/YearOR365/RFS2_Prototype/commit/918903c0), [12a4dd7c](https://github.com/YearOR365/RFS2_Prototype/commit/12a4dd7c), [9ade07b4](https://github.com/YearOR365/RFS2_Prototype/commit/9ade07b4) | Версионирование executor в checkpoint/FamilyGraph и архитектурная документация |
+| [df187273](https://github.com/YearOR365/RFS2_Prototype/commit/df187273) | Детерминированное сведение candidate и relation-event shards |
+| [79853dbe](https://github.com/YearOR365/RFS2_Prototype/commit/79853dbe), [a16b023a](https://github.com/YearOR365/RFS2_Prototype/commit/a16b023a) | Описан безопасный переход DG 0.1 → DG 0.2 и checkpoint migration guide |
+| [0c748f76](https://github.com/YearOR365/RFS2_Prototype/commit/0c748f76), [bba16642](https://github.com/YearOR365/RFS2_Prototype/commit/bba16642) | Запись requested и actual worker counts |
+| [0a941939](https://github.com/YearOR365/RFS2_Prototype/commit/0a941939), [9b791792](https://github.com/YearOR365/RFS2_Prototype/commit/9b791792), [1d2d357d](https://github.com/YearOR365/RFS2_Prototype/commit/1d2d357d) | Включение reduction и recursive growth в одну epoch transaction |
+| [ca525c97](https://github.com/YearOR365/RFS2_Prototype/commit/ca525c97), [979666dd](https://github.com/YearOR365/RFS2_Prototype/commit/979666dd), [14b4c62c](https://github.com/YearOR365/RFS2_Prototype/commit/14b4c62c) | Training mode, frozen snapshot, batch weights и atomic growth policy записываются в checkpoint/FamilyGraph |
+| [d1cb8c98](https://github.com/YearOR365/RFS2_Prototype/commit/d1cb8c98), [51c1f580](https://github.com/YearOR365/RFS2_Prototype/commit/51c1f580) | Исправлены gradient normalization и сохранение rate_scale |
+| [28fe7048](https://github.com/YearOR365/RFS2_Prototype/commit/28fe7048), [9b87c569](https://github.com/YearOR365/RFS2_Prototype/commit/9b87c569) | Детерминированные per-shard mini-batches и уточнение semantics обучения |
+| [f322fd2c](https://github.com/YearOR365/RFS2_Prototype/commit/f322fd2c), [59a21e32](https://github.com/YearOR365/RFS2_Prototype/commit/59a21e32) | Уточнены executor boundaries; SQLite seed/reducer переведены на bounded row streaming |
+| [1a7e6468](https://github.com/YearOR365/RFS2_Prototype/commit/1a7e6468) | Детерминированная recursive composite promotion при одинаковом evidence |
+| [f5f5d518](https://github.com/YearOR365/RFS2_Prototype/commit/f5f5d518), [248c022a](https://github.com/YearOR365/RFS2_Prototype/commit/248c022a) | Последние reducer/executor compatibility и annotation fixes |
+
+### 7.13. Что удалено/заменено
+
+- Старая последовательная схема непосредственного online-SGD из DG_01 не используется в DG_02 training path; вместо неё event aggregation и deterministic per-shard mini-batch update. Это изменение training objective, а не математически тождественная параллелизация.
+- Однопроцессный trainer DG_01 не удалён: он остаётся отдельным entrypoint и может продолжать использовать старую online-SGD policy. DG_02 добавляет новый trainer/executor.
+- Общий HEL graph core и SQL schema не заменены; изменён только commit control и checkpoint metadata.
+- RFS2 format, RFSRF1, Family Compute Graph schema и generic ComputeGraphRuntime не расширялись новыми semantic graph ops.
+- DG_02 не добавляет semantic split/merge/prune или полноценный MDL novelty manager; его recursive growth — deferred sense/composite birth по текущим occurrence thresholds.
+
+### 7.14. Источники этой записи
+
+- [Ветка HEL DG 0.2 Multi-Process](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-dynamic-growth-02-multiprocess-2026-12-27)
+- [Сравнение 35 commits с DG_01](https://github.com/YearOR365/RFS2_Prototype/compare/2e3b6941879b477257671e9164c7a92ccf4149449aa482a642cb02ead9bff30a...248c022a08dd8f90a076dd782e747c28572d8709c0b53bf7ba8a0dc4b17736a3)
+- [DG 0.2 multi-process architecture](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-02-multiprocess-2026-12-27/docs/architecture/HEL_DG_02_MULTI_PROCESS_EXECUTOR_RU.md)
+- [DG 0.2 Windows training guide](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-02-multiprocess-2026-12-27/docs/architecture/HEL_DG_02_TRAINING_GUIDE_RU.md)
+- [DG 0.2 executor](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-02-multiprocess-2026-12-27/experiments/HEL_DG_02_EXECUTOR.py)
+- [DG 0.2 trainer](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-02-multiprocess-2026-12-27/experiments/HEL_DG_02_TRAIN.py)
+- [DG 0.2 config](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-02-multiprocess-2026-12-27/experiments/HEL_DG_02_GROWTH.json)
+- [DG 0.2 shared HEL graph core/checkpoint metadata](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-02-multiprocess-2026-12-27/experiments/HEL_DG_01_MODEL.py)
+
+---
+
+## 8. Следующая ветка аудита
+
+Следующей будет feature/hel-fractal-dynamic-growth-03-incremental-reducer-2026-12-28. Её нужно сравнить с DG_02: проверить, как меняется reducer/incremental update, какие прежние full-seed/full-merge операции заменены, как обеспечивается idempotency, checkpoint/transaction boundary и на каких таблицах/индексах достигается экономия. Нельзя считать incremental reducer улучшением качества модели — это прежде всего изменение persistence/update workload. После разбора раздел 8 будет записан в main.
