@@ -107,7 +107,8 @@ experiments/hel_fractal_01/data
 В PowerShell:
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
 Set-Location $Repo
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\experiments\HEL_DG_01_RUN.ps1" -Epochs 3
 ~~~
@@ -115,7 +116,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\experiments\HEL_D
 Лог:
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
 Get-Content "$Repo\experiments\hel_dynamic_growth\training.log" -Tail 30 -Wait
 ~~~
 
@@ -133,7 +135,8 @@ Get-Content "$Repo\experiments\hel_dynamic_growth\training.log" -Tail 30 -Wait
 После обучения:
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
 Set-Location $Repo
 & "$Repo\.venv-hel311\Scripts\python.exe" -m experiments.HEL_DG_01_QUERY --database "$Repo\experiments\hel_dynamic_growth\domain_graph.sqlite3" --language ru --text "Вставь сюда вопрос или фрагмент текста" --evidence-limit 8
 ~~~
