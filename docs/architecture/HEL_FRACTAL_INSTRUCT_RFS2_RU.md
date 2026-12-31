@@ -116,7 +116,8 @@ Prepare the dataset:
 
     $ErrorActionPreference = 'Continue'
     $PSNativeCommandUseErrorActionPreference = $false
-    Set-Location 'C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI'
+    if ([string]::IsNullOrWhiteSpace($env:RFS2_REPO)) { throw "Set RFS2_REPO to the repository working directory." }
+    Set-Location $env:RFS2_REPO
     $Python = '.\.venv-hel311\Scripts\python.exe'
     $env:PYTHONUTF8 = '1'
     & $Python -u -m experiments.HEL_FRACTAL_INSTRUCT_PREPARE_RFS2 --source '.\datasets\raw\russian_instructions_2_cleaned.jsonl'
