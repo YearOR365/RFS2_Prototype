@@ -1247,6 +1247,7 @@ def main() -> None:
     parser.add_argument("--dataset-transition-epochs", type=int, help="Number of complete passes over the new-source-plus-prior-replay curriculum")
     parser.add_argument("--dataset-transition-replay-ratio", type=float, help="Prior-source replay windows per new-source window (0..1)")
     parser.add_argument("--growth-data-policy", choices=("probe-only", "full-corpus"), help="Train a growth candidate on a small hard pool or on the complete active curriculum plus stratified hard replay")
+    parser.add_argument("--growth-backbone-unfreeze-blocks", type=int, help="Number of previously published HEL fractal blocks to unfreeze during full-corpus candidate training; 0 isolates the new block")
     parser.add_argument("--steps", type=int, help="Total target steps for the initial base-training stage")
     parser.add_argument("--additional-base-steps", type=int, default=0, help="Extra base-model fine-tuning steps when resuming a completed run")
     parser.add_argument("--growth-rounds", type=int, help="Fixed number of growth proposals; overrides the selected policy")
@@ -1276,6 +1277,13 @@ def main() -> None:
     )
     if growth_data_policy not in {"probe-only", "full-corpus"}:
         raise ValueError("training.growth_data_policy must be probe-only or full-corpus")
+    effective_growth_backbone_unfreeze_blocks = int(
+        args.growth_backbone_unfreeze_blocks
+        if args.growth_backbone_unfreeze_blocks is not None
+        else train_cfg.get("growth_backbone_unfreeze_blocks", 0)
+    )
+    if effective_growth_backbone_unfreeze_blocks < 0:
+        raise ValueError("--growth-backbone-unfreeze-blocks cannot be negative")
     if args.dataset_transition_epochs is not None and args.dataset_transition_epochs < 1:
         raise ValueError("--dataset-transition-epochs must be positive")
     transition_replay_ratio = float(
@@ -1708,6 +1716,38 @@ def main() -> None:
     else:
         steps = int(train_cfg.get("base_steps", 8000))
     growth_steps = int(args.growth_steps or train_cfg.get("growth_steps", 1200))
+    source_manifest = dataset.metadata.get("source_manifest")
+    latest_source = (
+        source_manifest[-1]
+        if isinstance(source_manifest, list) and source_manifest
+        and isinstance(source_manifest[-1], dict)
+        else {}
+    )
+    run_plan = {
+        "model_parent_revision": parent_revision,
+        "resume_status": resume_status,
+        "resume_data_cursor": resume_progress.get("data_cursor"),
+        "dataset_revision": data_revision,
+        "dataset_changed": dataset_changed,
+        "dataset_sha256": dataset.metadata.get("source_sha256"),
+        "dataset_source_count": len(source_manifest) if isinstance(source_manifest, list) else None,
+        "newest_source_id": latest_source.get("source_id"),
+        "dataset_mix_policy": dataset_mix_policy,
+        "base_epochs": base_epochs,
+        "base_steps": steps,
+        "steps_per_epoch": steps_per_epoch,
+        "growth_policy": growth_policy,
+        "growth_rounds": growth_rounds,
+        "growth_data_policy": growth_data_policy,
+        "growth_backbone_unfreeze_blocks": effective_growth_backbone_unfreeze_blocks,
+        "growth_candidate_full_corpus_epochs": int(train_cfg.get("growth_full_corpus_epochs", 1)),
+        "attention_mode": model.attention_mode,
+        "active_blocks_before_growth": len(model.blocks),
+        "parameters_before_growth": model.parameter_count(),
+        "amp": amp,
+        "device": device.type,
+    }
+    print("[HEL RUN PLAN] " + json.dumps(run_plan, ensure_ascii=False, sort_keys=True), flush=True)
     checkpoint_interval = int(train_cfg.get("checkpoint_interval", 4000))
     eval_examples = int(train_cfg.get("eval_examples", 0))
     min_quality_steps = int(train_cfg.get("min_quality_steps", 4000))
@@ -1862,6 +1902,7 @@ def main() -> None:
                 "learning_rate": base_lr,
                 "checkpoint_interval": checkpoint_interval,
                 "growth_policy": growth_policy,
+                "growth_rounds": growth_rounds,
                 "max_growth_rounds": max_growth_rounds,
                 "growth_vram_free_fraction": growth_vram_free_fraction,
                 "growth_retry": {
@@ -1882,7 +1923,7 @@ def main() -> None:
                 "growth_full_corpus_epochs": int(train_cfg.get("growth_full_corpus_epochs", 1)),
                 "growth_hard_record_fraction": float(train_cfg.get("growth_hard_record_fraction", 0.20)),
                 "growth_hard_replay_ratio": float(train_cfg.get("growth_hard_replay_ratio", 0.25)),
-                "growth_backbone_unfreeze_blocks": int(train_cfg.get("growth_backbone_unfreeze_blocks", 1)),
+                "growth_backbone_unfreeze_blocks": effective_growth_backbone_unfreeze_blocks,
                 "growth_backbone_lr_multiplier": float(train_cfg.get("growth_backbone_lr_multiplier", 0.10)),
                 "min_quality_steps": min_quality_steps,
                 "checkpoint_eval_windows": checkpoint_eval_windows,
@@ -2330,12 +2371,9 @@ def main() -> None:
             # additional exposure, not a replacement for full-corpus coverage.
             candidate_windows = list(train_windows) + replay_windows
             candidate_steps = math.ceil(len(candidate_windows) / batch_size) * growth_full_epochs
-            backbone_unfreeze_blocks = int(
-                train_cfg.get("growth_backbone_unfreeze_blocks", 1)
+            backbone_unfreeze_blocks = min(
+                effective_growth_backbone_unfreeze_blocks, len(model.blocks)
             )
-            if backbone_unfreeze_blocks < 0:
-                raise ValueError("training.growth_backbone_unfreeze_blocks cannot be negative")
-            backbone_unfreeze_blocks = min(backbone_unfreeze_blocks, len(model.blocks))
             backbone_lr_multiplier = float(
                 train_cfg.get("growth_backbone_lr_multiplier", 0.10)
             )

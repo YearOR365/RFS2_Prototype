@@ -1,8 +1,8 @@
 # HEL — SAMSum-RU: reproducible data transition
 
-**Scope:** add a distinct Russian dialogue-summarization corpus to the current HEL RFS2 dataset and run one controlled adaptation pass.
+**Scope:** add a distinct Russian dialogue-summarization corpus to the current HEL RFS2 dataset, run one controlled adaptation pass, and evaluate one explicitly budgeted architectural-growth candidate.
 
-**Architecture policy:** this campaign does not change the HEL model architecture, byte vocabulary, FractalMerge, Fractal Prefix Memory (FPM), training-window layout, or generator implementation.
+**Architecture policy:** the adaptation pass preserves the current HEL architecture. The optional growth trial may add only another native HEL `FractalCausalBlock` using the existing learned `FractalMerge`, causal event geometry and the checkpoint-selected attention policy (including FPM when `fractal-prefix` is active). It must not replace HEL with a conventional Transformer stack, tokenizer, or external pretrained model. The published backbone is frozen during this isolated candidate trial; a candidate is published only if all existing HEL quality, regression, provenance and resource gates pass.
 
 ## 1. Why SAMSum-RU
 
@@ -146,7 +146,7 @@ The appender:
 
 The task instruction is inferred from the existing DialogSum summary instruction. The appender prints the selected instruction and the actual retained/removed row counts. If it reports built-in-safe-default as the instruction source, review the printed prompt before starting training; the appender also supports an explicit --instruction override.
 
-The appended global information profile is marked partial because the previous RFS2 profile does not store the underlying trigram sketch required to recompute a true cross-source union. This intentionally closes the adaptive architecture-growth gate for this campaign. Do not turn growth back on until a complete profile rebuild exists.
+The appended global information profile is marked partial because the previous RFS2 profile does not store the underlying trigram sketch required to recompute a true cross-source union. This closes the **adaptive** capacity planner: it must not infer a growth budget from incomplete information. A separately budgeted `fixed` experiment is still available because its candidate count is explicitly supplied by the operator and every candidate must pass the same held-out quality, strata, provenance and resource gates. This campaign permits exactly one such candidate; it does not weaken the acceptance threshold.
 
 ## 6. Measure the pre-training baseline
 
@@ -167,10 +167,10 @@ Continue from the current latest model checkpoint, preserve its AdamW/RNG lineag
 
 ~~~powershell
 $Python = ".\.venv-hel311\Scripts\python.exe"
-& $Python -u -m experiments.HEL_FRACTAL_INSTRUCT_TRAIN_RFS2 --config ".\experiments\HEL_FRACTAL_INSTRUCT_GTX1650.json" --resume --allow-dataset-transition --dataset-revision latest --dataset-transition-epochs 1 --dataset-transition-replay-ratio 0.15 --growth-policy fixed --growth-rounds 0 --device cuda --no-amp
+& $Python -u -m experiments.HEL_FRACTAL_INSTRUCT_TRAIN_RFS2 --config ".\experiments\HEL_FRACTAL_INSTRUCT_GTX1650.json" --resume --allow-dataset-transition --dataset-revision latest --dataset-transition-epochs 1 --dataset-transition-replay-ratio 0.15 --growth-policy fixed --growth-rounds 1 --growth-data-policy full-corpus --growth-backbone-unfreeze-blocks 0 --device cuda --no-amp
 ~~~
 
-The curriculum consists of:
+The base adaptation curriculum consists of:
 
 - 100% of all SAMSum-RU train target windows (one complete pass).
 - A deterministic source/answer-length-stratified 15% replay sample from the combined prior-source windows, measured relative to the SAMSum-RU primary-window count.
@@ -178,7 +178,9 @@ The curriculum consists of:
 
 The 15% replay setting is a guard against catastrophic forgetting, not a claim that the model sees exactly 15% of all historical data. The training log prints the exact per-source/window counts.
 
-This run intentionally disables growth: the new source does not produce a fully measured global trigram profile, and the preceding HEL growth candidate did not pass the held-out improvement gate. Model width, rank, active blocks and parameter count therefore remain unchanged. AMP remains disabled to match the current FP32 checkpoint policy and the established GTX1650 setup.
+After the base adaptation and complete validation, the trainer makes exactly one fixed growth proposal. The candidate uses `full-corpus`: every active curriculum window is covered once, with the configured deterministic stratified replay of hard records added as extra exposure. `--growth-backbone-unfreeze-blocks 0` keeps all previously published HEL fractal blocks frozen; the candidate comprises the new native fractal block plus the output normalization/head needed for the expanded width. It is still the same HEL architecture, not a generic Transformer layer. The candidate must beat the unchanged `min_growth_improvement` threshold and pass full validation, all existing strata, regression and resource gates. On rejection the model returns to the previous active architecture and records the negative result in RFS2; on acceptance the new fractal block becomes part of a new immutable model revision.
+
+The partial profile remains a reason not to use `adaptive`; the explicit `fixed` budget of one candidate does not depend on adaptive profile inference. AMP remains disabled to match the current FP32 checkpoint policy and the established GTX1650 setup. The trainer prints `[HEL RUN PLAN]` before training; verify it reports `dataset_changed=true`, newest source `samsum_ru`, `growth_policy=fixed`, `growth_rounds=1`, `growth_data_policy=full-corpus`, and `growth_backbone_unfreeze_blocks=0` before accepting the run as this campaign.
 
 ## 8. Measure the adapted checkpoint on the same held-out sample
 
