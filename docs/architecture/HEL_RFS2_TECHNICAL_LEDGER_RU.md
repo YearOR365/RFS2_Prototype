@@ -40,7 +40,7 @@
 | `feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28` | `f59207e014` | **Изучена — раздел 9** |
 | `feature/hel-fractal-dynamic-growth-design-2026-12-27` | `2e3b694187` | **Изучена — раздел 6** |
 | `feature/hel-fractal-evaluation-2026-12-27` | `68175f159c` | Не изучена |
-| `feature/hel-fractal-generator-01-graph-decoder-2026-12-28` | `49d9ccfdde` | Не изучена |
+| `feature/hel-fractal-generator-01-graph-decoder-2026-12-28` | `49d9ccfdde` | **Изучена — раздел 10** |
 | `feature/hel-fractal-instruct-adaptive-batch-rfs2-2026-12-29` | `16bc025666` | Не изучена |
 | `feature/hel-fractal-instruct-aggressive-batch-rfs2-2026-12-29` | `2305fb5eb8` | Не изучена |
 | `feature/hel-fractal-instruct-full-data-fast-rfs2-2026-12-29` | `2daaf739e9` | Не изучена |
@@ -2174,3 +2174,190 @@ DG_04 не реализует F0/F2 MDL novelty manager, semantic split/equivale
 ## 10. Следующая ветка аудита
 
 Следующей по доступной HEL execution/model line будет feature/hel-fractal-generator-01-graph-decoder-2026-12-28. Нужно проверить, как генератор получает context/evidence, строит graph decoder, что в нём реально обучается и что остаётся retrieval/template/rule execution; отдельно проверить RFS2 storage, checkpoint, validation, trainability и lineage. Не следует считать graph decoder частью DG_04 автоматически: сначала сравнить branch ancestry и фактические исходники. После разбора раздел 10 будет записан в main.
+
+
+## 10. Ветка 9 — HEL DG 0.5 Graph Text Generator: read-only autoregressive continuation over the sparse graph
+
+**Ветка:** [feature/hel-fractal-generator-01-graph-decoder-2026-12-28](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-generator-01-graph-decoder-2026-12-28)  
+**Tip:** [49d9ccfdde5e](https://github.com/YearOR365/RFS2_Prototype/commit/49d9ccfdde5e0c337ceed9f7849c87b2775fc100ceb6ce30e158813b3910dac7), 2026-12-28 11:51:11 UTC.  
+**База:** DG_04 tip f59207e01415... Compare показывает ровно **7 branch-only commits**, без commits позади базы; добавлены три файла, существующие trainer/model/storage/executor файлы не изменены.  
+**Статус:** статически проверены 523 строки генератора, PowerShell launcher и architecture note. Документ ветки сообщает: tests и запуск на целевой Windows-машине не выполнялись. Поэтому качество/грамматическая корректность генерации не подтверждены.
+
+### 10.1. Суть версии — что добавлено
+
+DG_05 добавляет первый autoregressive text continuation path к HEL Dynamic Growth graph. Он не обучает новую нейросеть и не меняет graph state; использует уже обученные directed relation weights, PRECEDES counts, surface/sense/composite domains и boundary EOS.
+
+Это **graph text generator**, а не полноценный neural decoder:
+- нет Transformer decoder/attention/KV cache;
+- нет отдельной token embedding/LM head;
+- нет next-token cross-entropy training;
+- нет отдельной grammar model;
+- нет новых trainable parameters;
+- нет нового обучения после генерации.
+
+Главное изменение относительно DG_04 — появился путь от обученного графа к последовательности текста. DG_01–DG_04 строили/reduced/recovered graph; DG_05 считывает его и выдаёт новые комбинации learned units.
+
+### 10.2. Read-only access и схема данных
+
+Код: experiments/HEL_DG_05_GENERATOR.py, class HELGraphTextGenerator.
+
+Constructor:
+- принимает путь к SQLite database file и language ru/en/zh;
+- открывает SQLite URI mode=ro;
+- устанавливает PRAGMA query_only=ON и busy_timeout=15000;
+- проверяет graph_format = HEL-FRACTAL-DYNAMIC-DOMAIN-GRAPH и graph schema version 2;
+- считывает языкоспецифичный boundary domain с label EOS;
+- кеширует domains, active senses, composite pairs, sense→surface lookup и recursive expansions.
+
+Генератор не меняет canonical graph:
+- не создаёт tables;
+- не обновляет relation weights;
+- не продвигает senses/composites;
+- не создаёт checkpoint;
+- не меняет RFS2 archive или FamilyGraph sidecar.
+
+**Важная граница RFS2:** генератор принимает SQLite file path, по умолчанию experiments/hel_dynamic_growth_04/domain_graph.sqlite3. Он не открывает .rfs2 archive через RFS2Reader и не извлекает U8 SQLite payload самостоятельно. Для генерации требуется уже доступная/restored working SQLite DB. RFS2 checkpoint остаётся отдельным способом переносить/persist graph snapshot; в DG_05 нет нового archive/provider/ComputeGraphRuntime adapter.
+
+### 10.3. Prompt и выбор начального graph unit
+
+Prompt сегментируется тем же normalize_surface/tokenize_surface logic, что использовалась для Dynamic Growth:
+- Unicode normalization/casefold;
+- lexical and punctuation surfaces;
+- каждый prompt unit ищется в surface_index по выбранному language;
+- неизвестные промежуточные токены записываются как None и пропускаются при context scoring;
+- последний lexical token обязан присутствовать в graph выбранного языка, иначе генератор возвращает конкретную ошибку вместо случайного fallback;
+- trailing punctuation после последнего lexical token отбрасывается при выборе generation anchor.
+
+Это означает, что генератор не начинает с произвольного OOV token. Seed должен завершаться известной surface form.
+
+### 10.4. Из каких сигналов собирается score следующего unit
+
+Для текущего domain id генератор строит source variants:
+- surface domain сам;
+- плюс до 8 active sense domains, отсортированных по support_count DESC, sense_id ASC;
+- composite domain остаётся собственным owner id.
+
+**Сигнал 1 — выученные directed right relation weights.**
+SQL выбирает feature_weights для:
+- source owner IDs из текущего surface + senses;
+- role = right;
+- target kind surface того же языка;
+- либо boundary EOS того же языка;
+- либо composite domain.
+
+Запрос ограничен первыми 512 строками, отсортированными по weight и positive_count. Для candidate складывается:
+score_right = weight + 0.025 × log1p(positive_count) − 0.01 × log1p(negative_count).
+
+Если один candidate достигнут через несколько source variants, используется максимальный score. Смысл: relation weight даёт основной learned signal, counts слегка корректируют confidence/frequency.
+
+**Сигнал 2 — PRECEDES graph edges.**
+Дополнительно считываются самые частые outgoing PRECEDES edges (limit 128). Sense target маппится обратно к наблюдаемой surface unit. Count-based score:
+score_precedes = 0.18 × log1p(edge_count).
+Для каждого candidate итоговый direct score — максимум из learned right weight score и PRECEDES count score. Это не сумма независимых evidence signals.
+
+Кандидаты должны соответствовать выбранному языку. Composite language проверяется рекурсивно по обоим дочерним domains; cycle guard исключает рекурсивное зацикливание.
+
+### 10.5. Context reranking по dyadic left shells
+
+После direct candidate lookup:
+- candidates сортируются по direct score;
+- для context re-ranking берутся максимум 96 candidate IDs;
+- если EOS есть среди direct candidates, он обязательно добавляется в context candidate set, даже если оказался ниже 96-го места;
+- для prompt/output history выбираются left features на расстояниях 1, 2, 4, 8, 16, … до длины истории;
+- роли: left для distance=1, затем left@2, left@4, left@8 и т.д.;
+- важность каждого shell = 1 / sqrt(distance);
+- для surface candidate проверяются также его active sense owner IDs;
+- для каждой candidate собираются выученные feature_weights по matching history domain/role;
+- если для candidate/role найдено несколько весов, используется максимум для этой роли;
+- итоговый context score — weighted average доступных left weights с dyadic importance.
+
+Финальный score:
+score = direct_score + context_strength × context_score.
+
+Default context_strength=0.25. Это retrieval/reranking learned relation weights, не attention over token embeddings и не learned transformer decoder.
+
+### 10.6. Sampling, repetition penalty, EOS и разворачивание composites
+
+Sampling:
+- candidate score корректируется штрафом повторов по последним 12 generated/history unit IDs; каждые повторения снижают score на 0.28, максимум на 3 occurrence (penalty до 0.84);
+- EOS запрещён, пока не выполнено minimum_tokens (default 3);
+- candidates с пустым surface expansion исключаются;
+- candidates сортируются по скорректированному score, затем ограничиваются top_k (default 20);
+- score делится на temperature (default 0.8), применяется numerically stabilized exponential weight и random.choices();
+- random seed default 42 обеспечивает воспроизводимую выборку при одинаковом SQLite graph state и параметрах.
+
+Если выбран composite domain, он рекурсивно разворачивается через таблицу composites в left/right descendants до surface forms. Это позволяет одному generated unit выдавать несколько слов/символов. Максимальный limit max_tokens (default 40, CLI upper bound 512) считает generated graph units, а не обязательно число визуальных слов.
+
+EOS — boundary domain. Генератор может остановиться:
+- на learned_sentence_end;
+- при отсутствии outgoing right/PRECEDES candidates;
+- при отсутствии language-compatible/surface-expandable candidates;
+- при исчерпании max_tokens.
+
+### 10.7. Вывод текста и языковые границы
+
+_append_piece() реализует базовое поверхностное форматирование:
+- не добавляет пробел перед punctuation/closing brackets/closing quotes;
+- не добавляет пробел после opening brackets/quotes;
+- для китайского языка куски конкатенируются без принудительных пробелов;
+- для ru/en между обычными surface pieces добавляется пробел, если его нет на границе.
+
+Это простая output spacing policy, не tokenizer detokenization model и не grammar engine. Китайский отдельный commit исправил вставку пробелов между generated units без пробелов.
+
+Результат включает:
+- итоговый text;
+- continuation как срез после исходного prompt;
+- generated_units и generated_words;
+- stop_reason, language, graph_schema, database path.
+
+stderr печатает diagnostics и database_read_only=true. Exit code 2 означает ноль выданных units; ошибки SQLite/format/prompt приводят к exit code 1.
+
+### 10.8. Что генератор не делает и как его следует оценивать
+
+Он не запрашивает context_records, чтобы извлечь и перепечатать готовые sentence strings. Новые последовательности строятся по directed relation graph и recursive composite expansion; это не sentence retrieval output.
+
+При этом quality limits существенны:
+- переходы выбираются из существующих learned outgoing edges; нет полноценного открытого vocabulary или свободного lexical generation;
+- если последний seed token неизвестен, fallback отсутствует;
+- модель не проверяет subject/verb agreement, syntactic roles, tense, referents, factual consistency или discourse;
+- left-context reranking использует только dyadic shells и sparse scalar relation weights;
+- нет learned LM probability distribution или token-level cross-entropy objective;
+- EOS learned as boundary transition, но принудительный grammatical sentence ending не гарантирован;
+- result diversity/repetition/sentence quality не измеряются автоматически;
+- документация рекомендует отдельно измерять repeatability, sentence-boundary accuracy, diversity, coherence и prompt adherence, но в этой ветке нет runnable evaluator для этих метрик.
+
+Поэтому DG_05 — важный переход от graph retrieval к graph-conditioned continuation, но не полноценная conversational assistant и не доказательство качественной языковой генерации.
+
+### 10.9. История 7 commits ветки
+
+| Коммит | Что добавлено/изменено |
+|---|---|
+| [f981a799](https://github.com/YearOR365/RFS2_Prototype/commit/f981a799) | Добавлен read-only HEL graph text generator |
+| [642369a6](https://github.com/YearOR365/RFS2_Prototype/commit/642369a6) | PowerShell launcher |
+| [a0be2ed1](https://github.com/YearOR365/RFS2_Prototype/commit/a0be2ed1) | Architecture note и статус экспериментального генератора |
+| [d690bb39](https://github.com/YearOR365/RFS2_Prototype/commit/d690bb39) | Китайские generated units больше не разделяются вставленными пробелами |
+| [6150d40d](https://github.com/YearOR365/RFS2_Prototype/commit/6150d40d) | Numeric arguments сериализуются с InvariantCulture |
+| [ebf71257](https://github.com/YearOR365/RFS2_Prototype/commit/ebf71257) | Context reranking ограничен 96 candidates; проверяется minimum generation length |
+| [49d9ccfd](https://github.com/YearOR365/RFS2_Prototype/commit/49d9ccfd) | PowerShell использует fully-qualified invariant culture |
+
+### 10.10. Что добавлено/заменено и чего нет
+
+- DG_05 добавляет только генерацию и launcher/documentation; graph ontology, trainer, relation weights, RFS2 format и checkpoint не изменены.
+- Все чтения SQLite read-only; при генерации graph не обучается и не мутирует.
+- RFS2 не расширен: генератор не открывает .rfs2 напрямую, не использует .rfsrf/DOMAIN_REF/TRANSFORM и не регистрирует executor в generic ComputeGraphRuntime.
+- Transformer/attention/LM head/AdamW отсутствуют; отдельного neural decoder не появилось.
+- Нет benchmark, тестового набора генерации, quality gate или proof-of-quality: запуск на целевой Windows-машине не выполнялся по статусу ветки.
+
+### 10.11. Источники этой записи
+
+- [Ветка HEL DG 0.5 Graph Text Generator](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-generator-01-graph-decoder-2026-12-28)
+- [Сравнение 7 commits с DG_04](https://github.com/YearOR365/RFS2_Prototype/compare/f59207e01415a043c70f1792b108dec05270556411db51afba11708fabd230dd...49d9ccfdde5e0c337ceed9f7849c87b2775fc100ceb6ce30e158813b3910dac7)
+- [DG_05 graph generator design](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-generator-01-graph-decoder-2026-12-28/docs/architecture/HEL_DG_05_GRAPH_TEXT_GENERATOR_RU.md)
+- [DG_05 generator source](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-generator-01-graph-decoder-2026-12-28/experiments/HEL_DG_05_GENERATOR.py)
+- [DG_05 PowerShell launcher](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-generator-01-graph-decoder-2026-12-28/experiments/HEL_DG_05_GENERATE.ps1)
+
+---
+
+## 11. Следующая ветка аудита
+
+Следующей будет feature/hel-fractal-instruct-rfs2-2026-12-28. Это отдельная neural instruction-model line; её нужно изучить независимо от Dynamic Growth graph generator: архитектуру causal model, training objective, tokenizer/byte representation, context handling, optimizer, adaptation/growth, RFS2 lineage/checkpoint/recovery, generation/evaluation and branch evolution. Не считать, что DG_05 graph generator стал decoder-ом этой модели без доказательств ancestry и source changes. После разбора раздел 11 будет записан в main.
