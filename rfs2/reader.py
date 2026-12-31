@@ -27,7 +27,10 @@ from .format import (
 
 
 class RFS2Reader:
-    """Random-access reader; concurrent read calls share a guarded file cursor."""
+    """Random-access reader with serialized file-cursor access for concurrent reads.
+
+    Call ``close()`` only after active read operations/iterators have finished.
+    """
 
     def __init__(
         self,
