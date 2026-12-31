@@ -37,7 +37,7 @@
 | `feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29` | `65dc0b7e39` | Не изучена |
 | `feature/hel-fractal-dynamic-growth-02-multiprocess-2026-12-27` | `248c022a08` | **Изучена — раздел 7** |
 | `feature/hel-fractal-dynamic-growth-03-incremental-reducer-2026-12-28` | `86d79b1a5e` | **Изучена — раздел 8** |
-| `feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28` | `f59207e014` | Не изучена |
+| `feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28` | `f59207e014` | **Изучена — раздел 9** |
 | `feature/hel-fractal-dynamic-growth-design-2026-12-27` | `2e3b694187` | **Изучена — раздел 6** |
 | `feature/hel-fractal-evaluation-2026-12-27` | `68175f159c` | Не изучена |
 | `feature/hel-fractal-generator-01-graph-decoder-2026-12-28` | `49d9ccfdde` | Не изучена |
@@ -1893,3 +1893,284 @@ PowerShell launcher использует .venv-hel311\Scripts\python.exe, выз
 ## 9. Следующая ветка аудита
 
 Следующей будет feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28. Её нужно исследовать как продолжение DG_03: какие реальные resource budgets/probes/schedulers добавлены, учитываются ли RAM/CPU/SQLite/worker copy costs, как меняется выбор числа процессов и что происходит при ограничениях памяти. Отдельно проверить, не выдается ли static estimate за реальное runtime telemetry. После анализа раздел 9 будет записан в main.
+
+
+## 9. Ветка 8 — HEL Fractal Dynamic Growth 0.4: Adaptive Resource Executor (CPU/RAM/VRAM, shared weights, optional CUDA reducer)
+
+**Ветка:** [feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28)  
+**Tip:** [f59207e01415](https://github.com/YearOR365/RFS2_Prototype/commit/f59207e01415a043c70f1792b108dec05270556411db51afba11708fabd230dd), 2026-12-28.  
+**База:** DG_03 tip 86d79b1a5e24...  
+**История:** 47 branch-only commits поверх DG_03, без коммитов позади базы; в compare — 4 новых файла, изменение общего HEL_DG_01_MODEL.py и существенное изменение HEL_DG_02_EXECUTOR.py (worker storage/merge).  
+**Статус:** исходники, docs и финальные resource-planner changes статически проверены. Архитектурный документ и Windows guide прямо говорят: тесты и обучение на целевой Windows-машине не запускались. Не выдавать настройки Job Object, CUDA и speedup за прошедший acceptance.
+
+### 9.1. Что DG_04 меняет относительно DG_03
+
+DG_04 сохраняет graph ontology, relation objective и batch commit approach DG_03, но решает три эксплуатационные задачи:
+
+1. Вместо фиксированного числа процессов планирует число workers по текущему CPU/RAM availability.
+2. Убирает копирование большой таблицы feature_weights в каждую worker DB: во время parallel observation все workers читают одну canonical frozen table через SQLite read-only connection.
+3. Разрешает использовать CUDA для batch arithmetic при обновлении sparse relation weights; SQLite graph/provenance merge остаются CPU.
+
+DG_04 по-прежнему:
+- не является нейронной HEL Fractal / Transformer;
+- не вводит fixed width, layer stack, закрытый token vocabulary или fixed context window;
+- использует surface/sense/context/composite domains и sparse scalar relation weights;
+- выполняет единственный canonical SQLite reducer;
+- фиксирует граф после каждой document batch порции;
+- использует known_surface_rate как диагностическую validation metric, а не семантический quality gate.
+
+Это execution/resource version HEL Dynamic Growth 0.4, не новая нейросетевая архитектура.
+
+### 9.2. Точный ResourcePlan и измеряемые источники
+
+experiments/HEL_DG_04_RESOURCE_EXECUTOR.py определяет ResourcePlan; он сохраняет отдельно:
+- разрешённое число logical CPU и sampled CPU utilization;
+- оценённые free CPU equivalents, CPU admission budget и Job CPU rate;
+- total/free/75%-budget физической RAM;
+- total/free/75%-budget системного committed memory;
+- private commit основного Python coordinator;
+- рассчитанный Windows Job memory cap;
+- оценку RAM на worker и SQLite cache sizes;
+- наличие CUDA, device index/name, total/free/budget VRAM и row chunk;
+- итоговый enforcement status и warnings.
+
+**CPU telemetry:**
+- Число CPU учитывает process affinity: на Windows вызывается GetProcessAffinityMask, в Linux — sched_getaffinity, с fallback на os.cpu_count().
+- System utilization измеряется через GetSystemTimes на Windows или /proc/stat в Linux; интервал выборки около 0.15 секунды.
+- Если OS telemetry недоступна, fallback в коде использует оценку 15% busy. Это допущение, а не фактическое показание.
+- CPU capacity оценивается по allowed logical CPUs × (1 − sampled utilization). Затем применяется configured 75% fraction.
+- Для BLAS/OpenMP/MKL/OpenBLAS/NumExpr/VECLIB выставляется один native thread на процесс; PyTorch inter-op/intra-op threads также ограничиваются единицей, чтобы process-level parallelism не размножался внутренними thread pools.
+
+Это sampled system-wide load, не точное измерение индивидуальной загрузки каждого worker или только CPU-affinity subset. План обновляется на batch boundary.
+
+### 9.3. Физическая RAM и system commit — это два разных бюджета
+
+Планировщик сознательно не смешивает available physical RAM и free system commit.
+
+**Admission workers по RAM:**
+- RAM budget = 75% текущей доступной физической памяти.
+- Coordinator reserve = min(512 MiB, max(128 MiB, ram_budget / 8)).
+- Worker memory estimate = max(384 MiB, 256 MiB + min(128 MiB, canonical_db_bytes / 8) + largest_document_utf8_bytes × 20).
+- Worker count ограничивается usable_worker_ram // estimated_per_worker.
+- Worker SQLite cache настраивается примерно в диапазоне 8–32 MiB на worker; canonical cache ограничен примерно 32–256 MiB.
+- Оценка per-worker — эвристика из текущего размера базы и largest document, не измеренный реальный peak RSS каждого процесса.
+
+**System commit / Windows Job memory:**
+- Дополнительно считывается system commit limit/free commit (Windows GlobalMemoryStatusEx; Linux /proc/meminfo CommitLimit/Committed_AS, если доступны).
+- Commit budget = 75% текущего свободного system commit.
+- На Windows private committed memory coordinator считывается через PSAPI PrivateUsage.
+- Если baseline измерен, абсолютный JOB_OBJECT_LIMIT_JOB_MEMORY задаётся как coordinator_private_commit + 75% free_system_commit. Это aggregate committed-memory cap всего process tree, а не физический RAM working-set cap.
+- Если private commit coordinator неизвестен, hard commit cap отключается и это записывается в warning; physical-RAM worker admission остаётся.
+- Если свободный commit budget на Windows ниже 64 MiB, planner отказывается запускать следующую batch.
+- Если ранее установленный Job memory cap нельзя безопасно снизить к новому бюджету или baseline исчез при активном cap, batch/reducer не коммитится.
+
+Таким образом, фраза «до 75% RAM» означает планирование по 75% текущей свободной физической RAM, а Windows Job Object memory cap — отдельный лимит committed virtual memory. Это не гарантия, что процесс никогда не превысит 75% всей установленной RAM.
+
+### 9.4. Windows Job Object: где hard cap, а где только soft admission
+
+**[CODE]** WindowsResourceJob создаёт Windows Job Object, задаёт:
+- CPU rate control ENABLE | HARD_CAP;
+- CpuRate в 1/10000 единицах, вычисленный из свободной доли CPU × configured fraction;
+- JOB_OBJECT_LIMIT_JOB_MEMORY через JobMemoryLimit, когда committed-memory budget допустим;
+- после настройки пытается включить текущий coordinator process в Job Object, чтобы spawned workers могли наследовать process-tree scope.
+
+Внутри planner/лога различаются состояния:
+- windows_job_cpu_and_memory_hard_caps — Windows подтвердила оба лимита;
+- CPU hard cap без memory cap — CPU limit подтверждён, committed-memory limit не установлен/неподтверждён;
+- soft_admission_only / soft_admission_only_non_windows — hard Job Object enforcement не действует.
+
+Если назначить процесс в Job Object нельзя (например, несовместимая родительская Job policy), planner не выдаёт soft fallback за hard guarantee:
+- число workers консервативно уменьшается до floor(75% × estimated idle logical CPUs);
+- CPU worker budget может стать причиной отказа от новой порции, если не помещается хотя бы один целый worker;
+- admission по RAM/cache и warnings сохраняются;
+- hard aggregate process-tree CPU/commit cap при этом не подтверждён.
+
+На Linux/non-Windows эта ветка не добавляет cgroups/rlimits. Там ресурсный planner — soft admission/sizing по telemetry, а не OS-enforced cap.
+
+**Почему нет KILL_ON_JOB_CLOSE:** этот флаг не включён, поскольку coordinator сам находится в Job Object; финальные commits прямо отказались от kill-on-close варианта. Рабочие process pools завершаются/терминируются кодом ProcessPoolExecutor на обычном завершении, Ctrl+C и обрабатываемой ошибке. Поэтому не следует описывать закрытие Job Object как безусловный механизм принудительного завершения всех дочерних процессов при любом виде аварийного завершения ОС/процесса.
+
+### 9.5. Adaptive worker count и фактическая batch sizing
+
+В конфиге HEL_DG_04_GROWTH.json:
+- workers=auto;
+- maximum_workers=64;
+- epochs=3;
+- learning_rate=0.08, L2=0.015;
+- sense promotion 4 occurrences / 2 documents;
+- pair promotion 3 occurrences / 2 documents, при дополнительной проверке support_count > 2;
+- один negative sample.
+
+ResourcePlanner.plan_batch() ограничивает worker count минимумом из:
+- maximum_workers;
+- requested count или auto maximum;
+- рассчитанного CPU capacity;
+- RAM worker capacity;
+- количества доступных документов.
+
+_plan_batch() сначала получает capacity без загрузки большой порции очереди, затем читает соответствующее количество целых documents, пересчитывает план по реальным размерам документов и обрезает batch по последнему worker count. Один документ назначается одному worker; документы не режутся на случайные фрагменты.
+
+**75% — максимум admission budget**, не целевая загрузка. Planner не пытается специально занять 75% CPU/RAM/GPU. Если ресурсы/документы не позволяют, batch уменьшается; если RAM не допускает одного worker, поднимается ошибка до запуска порции.
+
+### 9.6. Главное изменение памяти: shared read-only feature_weights
+
+DG_03 создавал каждую worker DB как SQLite seed с копией всей feature_weights таблицы. В DG_04 это устранено.
+
+**Новая схема:**
+- create_worker_seed_shared() создаёт приватную SQLite DB для worker, но копирует только mutable graph indexes и domains: meta, non-context domains, surface index, senses, composites, sense candidates, source identities.
+- feature_weights не копируется.
+- HELDG04WorkerGraph открывает canonical database по SQLite URI mode=ro, выставляет PRAGMA query_only=ON и читает базовые relation weights из общего feature_weights через _feature_weight().
+- Worker пишет свои локальные positive/negative relation events и graph observations в приватную DB.
+- Все worker processes одной порции видят один и тот же замороженный canonical relation state: canonical DB не меняется, пока workers не завершатся и reducer не начнёт commit.
+- Это исключает многомиллионную копию relation table на каждый worker и снижает повторные seed/write costs.
+
+Это не общий writable shared-memory graph и не несколько concurrent SQLite writers. Worker DB остаётся приватной; shared relation store — только read-only. Один canonical writer по-прежнему сводит изменения последовательно.
+
+### 9.7. Отдельная оптимизация reducer: bounded CPU/CUDA gradient chunks
+
+apply_relation_events_resource_aware() обновляет relation weights после merge:
+
+1. На relation event table создаётся индекс (domain_id, role, feature_domain_id, shard_id).
+2. Временная таблица агрегирует positive/negative mass и counts для relation keys.
+3. События извлекаются отсортированными chunks, соединяются с текущими canonical feature weights.
+4. NumPy arrays формируются для positive/negative masses, counts и current weights.
+5. Если CUDA доступна и allocator cap успешно настроен, массивы переводятся в float32 torch tensors на GPU; считается sigmoid, sparse batch gradient и clipped new weight.
+6. Результат возвращается на CPU и записывается обратно через SQLite UPSERT.
+7. Если CUDA chunk выбрасывает exception, текущий и последующие chunks переходят на NumPy CPU fallback; canonical reducer transaction остаётся fail-closed.
+8. После успешного прохода временная таблица и relation event rows очищаются.
+
+Формула relation learning та же aggregate batch policy DG_03:
+
+g = (P × (1 − sigmoid(w)) − N × sigmoid(w)) / M − L2 × w
+
+w_new = clamp(w + learning_rate × g, −8, +8)
+
+**Chunk memory sizing:**
+- CPU row count ограничивается RAM budget: max(16,384, min(524,288, ram_budget_bytes / 512)).
+- CUDA row count оценивается по free-VRAM budget: max(16,384, min(1,048,576, gpu_budget_bytes / 64)).
+- Реальный batch rows — ограниченный минимум этих бюджетов.
+- Если GPU недоступна, свободной VRAM внутри 75% budget меньше 128 MiB или PyTorch allocator cap не устанавливается, backend становится NumPy CPU.
+
+**Точная граница GPU:** только числовой sparse relation-gradient arithmetic. Tokenization/surface parsing, contexts, domain IDs, provenance, SQLite reads/writes, worker graph mutations и canonical reducer всё ещё CPU. Это не GPU-модель HEL и не native RFS2/Fractal compute kernel.
+
+### 9.8. Повторный resource plan на границе reducer
+
+ResourcePlanner обновляет показатели:
+- перед каждой document batch;
+- после завершения worker processes, перед canonical reducer.
+
+После worker phase он **не меняет уже отработавший worker count**, а пересчитывает текущие CPU/RAM/system commit/VRAM budgets, Job limits и допустимый reducer chunk size. Это позволяет учитывать память/VRAM, занятую другими приложениями за время обработки документов, и выбирать безопасный chunk size для reducer.
+
+Если refresh не может подтвердить обновление CPU hard cap, обнаружено неизвестное baseline при активном memory cap или старый Job memory cap выше нового допустимого бюджета, batch остаётся незафиксированным и может быть повторён с последнего RFS2 checkpoint.
+
+### 9.9. Worker seed, native threads и interruption handling
+
+- Подготовка worker seeds выполняется отдельным bounded ProcessPoolExecutor и использует spawn.
+- Одновременно worker processes ограничиваются выбранным планом.
+- В каждом процессе native BLAS/OpenMP thread count равен одному, чтобы не получить oversubscription workers × native_threads.
+- При исключении/Ctrl+C процессный пул вызывает terminate_process_pool() перед возвратом ошибки; canonical graph не должен получить частично обработанную worker batch.
+- Рабочая папка batch сохраняется при ошибке для диагностики и возможного reuse.
+
+Финальный commit f59207e0 добавил проверку **полностью завершённых worker shards** после прерывания:
+- сверяется точное содержимое сохранённого input document;
+- выполняется SQLite PRAGMA integrity_check;
+- training_sources должен содержать ровно один row с ожидаемыми source ID/hash/language/split/epoch/byte_count;
+- проверяется наличие document context и relation event table;
+- только если все worker DB порции подтверждены, DG_04 повторно использует их и пропускает ingestion; если какая-то shard неполная/неверная, старый workdir сохраняется под .preserved[.N], затем batch выполняется заново.
+
+Это позволяет не пересчитывать документные observations, если все shard databases завершились, а прерывание произошло до canonical reducer/checkpoint. Однако это не общий resume из любой частично записанной БД; проверяются конкретные условия integrity/provenance/context/event table.
+
+### 9.10. RFS2 checkpoint и telemetry artifact
+
+**[CODE]** Storage/graph schema DG_01–DG_03 не заменяются:
+- стандартный RFS2 2.0;
+- один logical tensor hel.dynamic_domain_graph.sqlite;
+- U8 SQLite snapshot, deflate level 6, max chunk 4 MiB;
+- metadata фиксирует executor hel.dynamic_growth.cpu_graph.v4, version 0.4, training_execution_mode, relation/update policy, requested/actual workers, resource policy и progress cursor;
+- FamilyGraph sidecar указывает на archive + SQLite payload и model_executor node с этим executor id;
+- executor_status остаётся declared_not_yet_registered_in_runtime: DG_04 trainer вызывает Python/SQLite executor напрямую, не через generic ComputeGraphRuntime.
+
+Перед публикацией новый архив создаётся как latest.pending.rfs2, проверяется RFS2Reader.verify_integrity(), и проверяется round-trip progress/revision metadata; затем os.replace подменяет latest.rfs2. Sidecar latest.family.json подменяется отдельно, а resources.latest.json записывается отдельной atomic JSON helper. Поэтому:
+- тело RFS2 archive проверено до публикации;
+- latest.rfs2 замещается целиком, не пишется поверх незавершённого файла;
+- **archive + FamilyGraph sidecar + resources.latest.json не являются одной cross-file atomic transaction**;
+- в output по умолчанию остаётся один latest.rfs2 и актуальный sidecar/telemetry, а не физически сохранённые архивы каждой ревизии.
+
+resources.latest.json отдельно содержит checkpoint_revision, training_progress, полный resource_plan, worker count/requested mode и caps CPU/RAM/GPU. Это диагностический sidecar, не замена RFS2 и не independent quality report.
+
+### 9.11. Resume, dataset compatibility и validation
+
+Resume остаётся mid-epoch через DG_03 training_queue.jsonl, queue SHA и next_document_index/next_batch_index. DG_04 поддерживает старые DG_01/02/03 epoch-boundary checkpoints, а также DG_03-compatible progress cursor, если dataset manifest SHA и queue SHA совпадают.
+
+Как и в DG_03, trainer не требует строгого совпадения всех сохранённых hyperparameters/executor policy с каждым новым config. Поэтому storage compatibility не гарантирует идентичность training semantics; использовать следует именно trainer этой ветки, а не автоматически откатываться к старому DG_01/DG_02 update schedule.
+
+После epochs выполняется только evaluate_validation() → known_surface_rate по RU/EN/ZH. Эта метрика:
+- считает известные surface forms;
+- не оценивает правильность sense disambiguation;
+- не проверяет фактическую полезность composite domains;
+- не проверяет смысловую точность evidence retrieval;
+- не принимает/отклоняет изменения и не выполняет quality-based rollback.
+
+DG_04 не реализует F0/F2 MDL novelty manager, semantic split/equivalence merge/prune, независимые mutation quality gates или полноценный automatic quality rollback.
+
+### 9.12. Что именно добавлено — 47 commits, сгруппированные по функциям
+
+| Коммиты / этап | Изменение |
+|---|---|
+| 7f5cb3e0, e6a704f1 | Adaptive CPU/RAM/GPU planner, shared-weight worker executor, merge progress hooks |
+| 5e34d3a7, 53e98c07, c2295e4e, 593916bf | Автоматический DG_04 trainer, re-plan перед reducer, динамический RAM/VRAM refresh |
+| 4f8cb615, 16759cee, 877f0cba, 41d11b15, 07f8ad83 | Resource API hardening, CPU sizing, thread caps, resource telemetry sidecar и Windows launcher |
+| 1d4f5313, f73ddda5, fb284687 | GPU fallback logging, reducer resource refresh, optional CUDA gradient backend и FamilyGraph capabilities |
+| eb2d0506, 4c65f98e, a19d1c13, df954dea, e65240fc, fd447ab5 | Affinity-aware CPU limits; отдельный учёт physical RAM vs committed memory; commit telemetry |
+| 7a059609, cb94ab89, dbcab00f | Документация различий RAM/commit и смыслов budget |
+| 11aed6fa, fcb0ebcd, 670ca234, 627cd20b, a3337988, 888e39f0, 67594535, be578336 | Не округлять GPU/Job caps выше бюджета; снижать workers без hard CPU enforcement; fail-closed при невозможности обновить CPU/memory hard cap; cap на coordinator baseline + free commit |
+| b7cf50bc, 13dc68af, f440a05d, ced49c58, d7d0590b, affeac41 | Исследованы orphan worker/Job Object lifecycle; kill-on-close исключён, добавлена явная termination worker pools на interrupt/failure |
+| 246beed7, 50ddeccb, 55cb263e, 697eeefa, 4714b04a | Сохранение uncommitted scratch; обработка unknown coordinator commit baseline; fail-closed если commit telemetry исчезает; документированы enforcement states |
+| f59207e0 | Исправлены sense promotion import/resume и повторное использование валидных committed worker shards |
+
+Дополнительные коммиты ветки включают configuration/PowerShell compatibility и отдельные исправления диагностики; полные 47 commits остаются видны в [compare DG_03 → DG_04](https://github.com/YearOR365/RFS2_Prototype/compare/86d79b1a5e24393bb89d034472916b4726c4c26885ae25d86a7b72539bb4185e...f59207e01415a043c70f1792b108dec05270556411db51afba11708fabd230dd).
+
+### 9.13. Что заменено и чего DG_04 не делает
+
+**Заменено/добавлено относительно DG_03:**
+- фиксированный worker number заменён автоматическим CPU/RAM admission planner, max_workers до 64;
+- копирование всей feature_weights в каждую worker DB заменено общей frozen read-only SQLite source;
+- один fixed native thread policy предотвращает oversubscribed BLAS/OpenMP defaults;
+- relation batch gradient получил bounded chunks и optional CUDA/NumPy backend;
+- добавлен Windows Job Object CPU hard cap и committed-memory hard cap там, где ОС принимает assignment/limits;
+- статический план заменён повторным telemetry sampling на каждой порции и перед reducer;
+- добавлено reuse полностью подтверждённых worker shards после прерывания до reducer.
+
+**Не изменено:**
+- SQLite schema/domains/sparse relation learning objective DG_03;
+- один canonical writer и sequential graph mutation;
+- RFS2 Archive format 2.0, один U8 SQLite payload, FamilyGraph semantics;
+- document queue и mid-epoch cursor/resume.
+
+**Не реализовано/не доказано:**
+- DG_04 не запускает SQLite semantic graph или whole model на GPU; CUDA ограничена gradient chunks.
+- На non-Windows hard process-tree resource caps отсутствуют.
+- Job Object hard caps зависят от successful assignment/update и не должны предполагаться только по конфигу.
+- Worker memory estimator — эвристика; 75% — admission ceiling, а не математическая гарантия соблюдения реального peak RSS.
+- Не доказано ускорение на GTX1650, 8x CPU speedup или качество модели; training/target Windows acceptance не запускались.
+- Нет semantic quality gate и automatic rollback; есть resumable RFS2 persistence, не quality-based recovery.
+- Нет общего registered ComputeGraphRuntime executor для DG_04; sidecar пока декларирует executor.
+- Нет generic RFSRF DOMAIN_REF/TRANSFORM/RESIDUAL interpreter или native Fractal kernels.
+
+### 9.14. Источники этой записи
+
+- [Ветка HEL DG 0.4 Resource-Aware](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28)
+- [Сравнение 47 commits с DG_03](https://github.com/YearOR365/RFS2_Prototype/compare/86d79b1a5e24393bb89d034472916b4726c4c26885ae25d86a7b72539bb4185e...f59207e01415a043c70f1792b108dec05270556411db51afba11708fabd230dd)
+- [DG_04 resource architecture](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28/docs/architecture/HEL_DG_04_RESOURCE_AWARE_EXECUTOR_RU.md)
+- [DG_04 Windows training guide](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28/docs/architecture/HEL_DG_04_TRAINING_GUIDE_RU.md)
+- [DG_04 resource executor](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28/experiments/HEL_DG_04_RESOURCE_EXECUTOR.py)
+- [DG_04 trainer](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28/experiments/HEL_DG_04_TRAIN.py)
+- [DG_04 config](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28/experiments/HEL_DG_04_GROWTH.json)
+- [DG_04 PowerShell launcher](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28/experiments/HEL_DG_04_RUN.ps1)
+- [Shared worker core](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28/experiments/HEL_DG_02_EXECUTOR.py)
+- [RFS2 checkpoint/model core](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28/experiments/HEL_DG_01_MODEL.py)
+
+---
+
+## 10. Следующая ветка аудита
+
+Следующей по доступной HEL execution/model line будет feature/hel-fractal-generator-01-graph-decoder-2026-12-28. Нужно проверить, как генератор получает context/evidence, строит graph decoder, что в нём реально обучается и что остаётся retrieval/template/rule execution; отдельно проверить RFS2 storage, checkpoint, validation, trainability и lineage. Не следует считать graph decoder частью DG_04 автоматически: сначала сравнить branch ancestry и фактические исходники. После разбора раздел 10 будет записан в main.
