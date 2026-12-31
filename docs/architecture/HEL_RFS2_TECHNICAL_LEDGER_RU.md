@@ -4,7 +4,7 @@
 
 **Дата начала аудита:** 2026-12-31  
 **Основная ветка документа:** `main`  
-**Статус:** аудит не завершён; изучено 24 из 31 уникальных состояний refs. Остальные ветки и отдельные исторические линии явно остаются в статусе «Не изучена» до проверки их дерева, истории и исходников.
+**Статус:** аудит не завершён; изучено 25 из 31 уникальных состояний refs. Остальные ветки и отдельные исторические линии явно остаются в статусе «Не изучена» до проверки их дерева, истории и исходников.
 
 ## Правила достоверности
 
@@ -39,7 +39,7 @@
 | `feature/hel-fractal-dynamic-growth-03-incremental-reducer-2026-12-28` | `86d79b1a5e` | **Изучена — раздел 8** |
 | `feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28` | `f59207e014` | **Изучена — раздел 9** |
 | `feature/hel-fractal-dynamic-growth-design-2026-12-27` | `2e3b694187` | **Изучена — раздел 6** |
-| `feature/hel-fractal-evaluation-2026-12-27` | `68175f159c` | Не изучена |
+| `feature/hel-fractal-evaluation-2026-12-27` | `68175f159c` | **Изучена — раздел 26** |
 | `feature/hel-fractal-generator-01-graph-decoder-2026-12-28` | `49d9ccfdde` | **Изучена — раздел 10** |
 | `feature/hel-fractal-instruct-adaptive-batch-rfs2-2026-12-29` | `16bc025666` | **Изучена — раздел 12** |
 | `feature/hel-fractal-instruct-aggressive-batch-rfs2-2026-12-29` | `2305fb5eb8` | **Изучена — раздел 13** |
@@ -5603,4 +5603,178 @@ Sampler валидирует UTF-8 leading/continuation bytes и специал�
 - [GTX1650 profile](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-elastic-fractal-rfs2-native-2026-12-28/experiments/HEL_ELASTIC_FRACTAL_GTX1650.json)
 - [Explicit RFS2 history compactor](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-elastic-fractal-rfs2-native-2026-12-28/experiments/HEL_ELASTIC_FRACTAL_COMPACT_RFS2.py)
 - [Windows Elastic Fractal pipeline](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-elastic-fractal-rfs2-native-2026-12-28/HEL_ELASTIC_FRACTAL_PIPELINE.bat)
+
+## 26. Ветка 25 — HEL Fractal Evaluation: независимый multi-scale test, ablations и byte diagnostics
+
+**Ветка:** [feature/hel-fractal-evaluation-2026-12-27](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-evaluation-2026-12-27)  
+**Вершина:** [68175f159c0ddb655f88ac9201c53aaf215bb584bc1e850df6e8383d590827e4](https://github.com/YearOR365/RFS2_Prototype/commit/68175f159c0ddb655f88ac9201c53aaf215bb584bc1e850df6e8383d590827e4)  
+**База feature delta:** HEL Fractal Learning Engine 0.1 prototype, commit bc811c7204563936c0adabe86401a25e4cb34cf91c67dfa665f59c55b428fe37.  
+**История самой evaluation-добавки:** 8 commits, 4 изменённых файла. В сравнении с более ранним общим merge-base 6263ab72 ветка выглядит как 548 commits ahead / 25 behind main; это cumulative history нескольких подсистем, не восемь evaluation-коммитов и не восемь сотен новых строк оценщика.  
+**Статус:** независимый evaluator и diagnostic tools присутствуют в коде; для branch ref Actions runs = 0. Сохранённого независимого evaluation report или подтверждённого тестового корпуса в ветке нет.
+
+### 26.1. Реальная граница этой ветки
+
+**[GIT]** Собственный дифф от HEL Fractal prototype tip состоит из восьми последовательных коммитов:
+
+1. Добавлен независимый checkpoint evaluator.
+2. Добавлен протокол оценки.
+3. Оценщик очищен/упрощён.
+4. Генератор получил UTF-8 prompt-file и raw byte capture.
+5. Добавлены validation byte-distribution diagnostics.
+6. Диагностика исправлена для использования того же window sampler, что trainer.
+7. Добавлена prompt-context/logit sensitivity диагностика.
+8. Вывод генерации и сохранение UTF-8 текста исправлены для Windows console.
+
+В этих восьми commits **не менялись** HELFractalModel, FractalComposer, FractalGraphFlow trainer, byte dataset builder или GTX1650 model profile. Эти файлы присутствуют в branch snapshot как унаследованная часть Fractal 0.1, но evaluation feature их не перепроектирует.
+
+### 26.2. Independent checkpoint evaluator
+
+**[CODE]** Новый experiments/HEL_FRACTAL_01_EVALUATE.py загружает уже созданный RFS2 checkpoint через load_fractal_rfs2() и не создаёт optimizer, не продолжает обучение и не записывает checkpoint обратно.
+
+Пользователь предоставляет отдельное дерево test_raw с тремя обязательными языковыми каталогами: ru, en, zh. В каждом каталоге читаются .txt файлы:
+- запрещаются symlink для language directory и отдельных документов;
+- содержимое читается как UTF-8-SIG;
+- CRLF/CR нормализуются в LF, края документа strip() очищаются;
+- документы короче context_bytes + 1 игнорируются;
+- каждый включённый документ получает relative path, нормализованный byte count и SHA-256 в test_sources manifest.
+
+Default context Fractal 0.1 — 128 bytes, поэтому минимальный размер документа для evaluator — 129 UTF-8 bytes.
+
+Для каждого языка evaluator строит множество всех возможных contiguous starts внутри каждого отдельного документа. Затем с fixed seed выбирает до 1024 уникальных starts без replacement. Окно имеет context_bytes + 1 байт; оно не пересекает границы двух документов. Длинные документы имеют больше возможных start positions и, соответственно, больший вес при uniform sampling по всем valid starts.
+
+**Граница независимости:** evaluator сам не сверяет SHA test documents с train/validation source manifest и не доказывает отсутствие повторов между корпусами. Независимость является обязательным условием протокола и ответственностью подготовки test_raw. Скрипт сохраняет hashes, чтобы проверку можно было провести отдельно, но автоматический cross-split duplicate gate в нём отсутствует. Hash в test manifest относится к нормализованному UTF-8 содержимому после newline conversion и strip(), а не к исходному физическому файлу побайтно.
+
+### 26.3. Multi-scale evaluation: какие именно величины считаются
+
+**[CODE]** Для каждого sampled window evaluator один раз кодирует bytes контекста и затем последовательно проходит все recursive context scales. Для Fractal 0.1 с context_bytes=128 это spans:
+
+1, 2, 4, 8, 16, 32, 64 и 128 bytes.
+
+На каждом уровне оцениваются:
+- cross-entropy в nat на target byte;
+- byte perplexity = exp(loss);
+- top-1 byte accuracy;
+- число учтённых target bytes.
+
+Для каждой шкалы targets берутся как batch[:, span::span]; encoded nodes соответствующего уровня оцениваются теми же 256 recursively derived byte prototypes. После оценки очередного масштаба nodes объединяются с соответствующим context-node residual для следующего масштаба.
+
+Отчёт также считает multi_scale_mean_loss и multi_scale_mean_top1_accuracy как простое среднее восьми scale-level averages. Каждый масштаб получает одинаковый вес в macro mean, даже если на нём существенно меньше target bytes.
+
+**Критически важная интерпретация:** multi_scale_mean_loss и его exp нельзя выдавать за обычную next-byte perplexity стандартной causal language model. Span 1 и span 128 используют разные уровни рекурсивного контекста и разное число target positions. Протокол прямо требует сравнивать каждый scale отдельно и использовать aggregate как показатель исходной multi-scale objective.
+
+Это оценка teacher-forced continuation, а не свободного текста: для каждого окна модель видит context и получает правильные byte targets на всех узлах соответствующего дерева.
+
+### 26.4. Архитектурные диагностики и inference-time ablation
+
+**[CODE]** architecture_diagnostics() измеряет:
+- norm общей composer.base_rule;
+- norm каждого level residual;
+- residual/base norm ratio;
+- cosine similarity между базовым и эффективным оператором base + residual;
+- norm каждого bit-node residual;
+- norm каждого context-node residual.
+
+Документ кода отдельно предупреждает, что эти нормы/cosines не оценивают formal fractal dimension и сами по себе не доказывают функциональную важность residual.
+
+Флаг --ablate создаёт четыре временных inference-only варианта:
+- no_scale_residuals;
+- no_bit_node_residuals;
+- no_context_node_residuals;
+- no_all_residuals.
+
+Для каждого варианта evaluator загружает исходный state_dict, обнуляет выбранную группу residual parameters и повторяет оценку на тех же test windows. Считается delta_loss_vs_baseline. После завершения ablations исходный state_dict восстанавливается. Изменения не коммитятся в RFS2 и не сопровождаются повторным обучением.
+
+Положительный delta означает ухудшение после отключения группы на конкретном test corpus; отрицательный — что на этом sample отключение улучшило loss. Это counterfactual внутри конкретного checkpoint, а не доказательство, что повторное обучение без этой группы даст тот же результат.
+
+### 26.5. Validation diagnostics — не независимый test
+
+**[CODE]** Новый experiments/HEL_FRACTAL_01_DIAGNOSE.py использует существующие load_byte_streams() и sample_windows() из Fractal trainer. Он намеренно открывает только split=validation и проверяет dataset metadata SHA из checkpoint.
+
+Для каждого языка на повторно сэмплированных validation windows и каждой scale собирает:
+- cross-entropy, byte perplexity, top-1 accuracy;
+- accuracy наиболее частого target byte как простой frequency baseline;
+- разницу top1_minus_frequency_baseline;
+- predictive entropy;
+- среднюю top-1 probability;
+- среднюю probability byte 0x20 SPACE;
+- top-10 prediction/target histograms;
+- небольшие teacher-forced примеры с фактическим next byte и top-12 вероятностями.
+
+Это помогает обнаружить byte-distribution collapse, чрезмерную вероятность пробела, слабую точность на отдельных scales или чрезмерно уверенное распределение. Но это не новая validation выборка, не held-out test и не самостоятельная оценка качества генерации.
+
+Sampler этого diagnostic повторяет trainer window API и выбирает windows случайно с replacement. Поэтому одни и те же позиции могут повториться; зафиксированный seed даёт воспроизводимую последовательность выборки, но не гарантирует 1024 уникальных окна.
+
+### 26.6. Prompt context sensitivity
+
+**[CODE]** DIAGNOSE принимает optional --prompt-dir с файлами ru.txt, en.txt и zh.txt. Каждый prompt кодируется UTF-8, ограничивается последними context_bytes и, если короче, дополняется слева ASCII spaces до фиксированной длины.
+
+Для каждого prompt скрипт сохраняет:
+- prompt byte count и SHA-256;
+- последний 32-byte context tail в hex;
+- min/max/std logits;
+- argmax byte;
+- top-20 probabilities;
+- полный logits vector внутри временной структуры.
+
+Затем сравниваются prompt pairs: одинаков ли SHA prompt, max/mean absolute logits difference, cosine similarity и exact identity logits.
+
+Эта функция отвечает на узкий вопрос: меняется ли следующий-byte logit vector при изменении последних context bytes конкретных prompt examples. Она не доказывает semantic understanding или устойчивость к paraphrase, поскольку сравнение основано на нескольких вручную подготовленных prompts и одном fixed-length context tail. Если разные prompts имеют одинаковые последние 128 bytes, модель закономерно выдаст одинаковые logits.
+
+В JSON report полный internal logits vector исключается; остаётся summary с top-k и pairwise metrics.
+
+### 26.7. Generation I/O fixes
+
+**[CODE]** experiments/HEL_FRACTAL_01_GENERATE.py теперь принимает mutually exclusive --prompt или --prompt-file. Prompt file читается UTF-8-SIG, symlink/нефайл отклоняются. Добавлены:
+- --save-bytes для точного raw generated continuation;
+- --save-text для UTF-8 text file;
+- JSON-escaped console output через ensure_ascii=True для Windows terminals с несовместимой code page.
+
+Скрипт сохраняет исходные generated bytes, отдельно проверяет UTF-8 validity и отмечает incomplete final sequence. Для decoded display/save использует errors=replace. Это безопаснее для Windows console и сохраняет возможность inspect raw bytes, но не превращает Fractal 0.1 sampler в UTF-8-constrained generator: неверные byte sequences по-прежнему возможны, а неполный последний multibyte scalar отмечается в status.
+
+### 26.8. История 8 коммитов
+
+| Коммит | Изменение |
+|---|---|
+| [027515cc](https://github.com/YearOR365/RFS2_Prototype/commit/027515ccce3c07540ac6b734c0238000bfb3b049c8c8616d8c3590c3326b7fb6) | Независимая multi-scale evaluation уже обученного Fractal checkpoint по отдельным UTF-8 documents |
+| [d8e50709](https://github.com/YearOR365/RFS2_Prototype/commit/d8e50709e664795cdd670ccc7d5edf3e101ef5e9a866247c91dc5db5cdf71866) | Подробный Windows/PowerShell evaluation protocol и независимый test_raw layout |
+| [6be577e6](https://github.com/YearOR365/RFS2_Prototype/commit/6be577e61cf8a103dc3aba740e2ff03bc3e560c406bbc4b65bab27a303236530) | Cleanup evaluator script |
+| [d84db18e](https://github.com/YearOR365/RFS2_Prototype/commit/d84db18e78dc2f28151c48c46494667745ec69d81b53f2e230100688ced1646a) | UTF-8 prompt-file input, raw byte capture и сохранение текста generation |
+| [39848b0a](https://github.com/YearOR365/RFS2_Prototype/commit/39848b0a904d24fcab832d95e28b231b6603c2182cce7e0772b6238a8d128bf4) | Validation byte distribution, predictive entropy, frequency baseline и histograms |
+| [f8022514](https://github.com/YearOR365/RFS2_Prototype/commit/f80225146e7c1de53378c1711e2283397aff7507e6fba5f5253244045c457c38) | Validation diagnostic переведён на trainer sampler, чтобы соответствовать его window semantics |
+| [09d962f4](https://github.com/YearOR365/RFS2_Prototype/commit/09d962f409330c60de5abc9ae36639355be5d44dfbcb8d40cb45501503a25953) | Prompt-context logit signatures и попарное сравнение чувствительности |
+| [68175f15](https://github.com/YearOR365/RFS2_Prototype/commit/68175f159c0ddb655f88ac9201c53aaf215bb584bc1e850df6e8383d590827e4) | Windows console output исправлен через JSON escaping; добавлено явное UTF-8 text saving |
+
+### 26.9. Проверки и фактическое состояние
+
+**[NOT VERIFIED / EXPERIMENT]**
+- GitHub Actions API вернул 0 workflow runs для branch ref.
+- Ветвь не добавляет dedicated automated test suite для evaluator/diagnostics.
+- В tree branch нет independent test corpus, отчёта HEL-FRACTAL-EVALUATION-v1 или подтверждённого output от целевого GTX1650 запуска.
+- Evaluation protocol — инструкция по самостоятельной подготовке корпуса и запуску; сам по себе он не означает, что test выполнен.
+- Ни evaluation script, ни diagnostic не проверяют качество естественного диалога, рассуждения, factual knowledge или semantic memory.
+- В этой ветке нет сохранённого benchmark, доказывающего GPU performance или улучшение качества после ablation.
+
+**Практические ограничения:**
+1. Независимость test data задаётся процедурой пользователя, а не автоматически проверяется against train/validation provenance.
+2. Sampling test windows без replacement уникален по start positions, но не даёт равного веса каждому документу; длинные документы предоставляют больше возможных окон.
+3. Многомасштабное среднее нельзя подменять одной conventional next-byte perplexity.
+4. Validation diagnostics переиспользуют существующий validation split и sampler с replacement; это не независимый test.
+5. Ablation выполняется без retraining и не доказывает причинную полезность residual groups в альтернативно обученной модели.
+6. Generator может выдавать invalid/incomplete UTF-8; raw bytes сохраняются, а decoded text использует replacement.
+
+### 26.10. Что именно добавлено и что не менялось
+
+**Добавлено:** независимый multi-scale evaluator для RFS2 checkpoint; source manifest/hash по test documents; per-span cross-entropy/PPL/top-1; architecture residual diagnostics; четыре inference-time ablations; validation distribution/predictive entropy/space diagnostics; prompt-to-logit comparisons; UTF-8 prompt file/raw capture/text output для генератора; Windows-safe console output.
+
+**Не изменено этими восемью commits:** HELFractalModel architecture, FractalComposer math, FractalGraphFlow training algorithm, byte tokenizer/data format, RFS2 parameter tensors/checkpoint schema и base GTX1650 training config.
+
+### 26.11. Проверенные источники
+
+- [Ветка HEL Fractal Evaluation](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-evaluation-2026-12-27)
+- [Compare: 8 commits поверх Fractal prototype tip](https://github.com/YearOR365/RFS2_Prototype/compare/bc811c7204563936c0adabe86401a25e4cb34cf91c67dfa665f59c55b428fe37...68175f159c0ddb655f88ac9201c53aaf215bb584bc1e850df6e8383d590827e4)
+- [Independent evaluation protocol](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-evaluation-2026-12-27/docs/experiments/HEL_FRACTAL_01_EVALUATION_PROTOCOL_RU.md)
+- [Independent Fractal checkpoint evaluator](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-evaluation-2026-12-27/experiments/HEL_FRACTAL_01_EVALUATE.py)
+- [Validation byte-distribution and prompt diagnostic](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-evaluation-2026-12-27/experiments/HEL_FRACTAL_01_DIAGNOSE.py)
+- [UTF-8 prompt and byte/text generation I/O](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-evaluation-2026-12-27/experiments/HEL_FRACTAL_01_GENERATE.py)
+- [Fractal 0.1 architecture and training contract](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-evaluation-2026-12-27/docs/architecture/HEL_FRACTAL_LEARNING_ENGINE_RU.md)
 
