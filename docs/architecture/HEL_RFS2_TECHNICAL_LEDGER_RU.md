@@ -7561,3 +7561,9 @@ CPU run для commit `e1e33eae` прошёл `compileall`, но один из 2
 ### 44.4. CI trigger correction
 
 CPU workflow уже запускал `python -m pytest -q experiments/tests`, но path filters слушали только `experiments/tests/test_hel_fractal_text.py`. Поэтому изменения/исправления `test_hel_semantic_memory.py` могли не запускать CPU workflow. Оба push и pull_request filters переведены на `experiments/tests/**`, чтобы весь test suite действительно проверялся при изменении любого теста.
+
+
+
+### 43.7. Ambiguity and contradiction preservation
+
+Added a semantic fixture with two distinct English Concepts sharing the surface form `bank` but backed by different Evidence, plus supporting and contradicting Relations for the same concept pair/predicate. The graph preserves both lexical candidates and both relation polarities in a new revision; it does not auto-merge the Concepts or resolve the contradiction. The test is included in `experiments/tests` and should run through the broadened CPU path filter. This confirms faithful storage only, not ambiguity resolution or reasoning.
