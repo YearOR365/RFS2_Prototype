@@ -107,3 +107,129 @@ def test_recursive_family_reader_supports_concurrent_cached_region_reads(tmp_pat
             results = list(pool.map(read_task, range(40)))
 
         assert all(results)
+
+
+def test_streamed_raw_and_deflate_roundtrip(tmp_path) -> None:
+    archive = tmp_path / "streamed-roundtrip.rfs2"
+    payload = _payload(37 * 1024, 17)
+    blocks = [payload[:333], payload[333:8192], payload[8192:]]
+    
+    with RFS2Writer(archive, max_chunk_bytes=4096) as writer:
+        writer.add_tensor_stream(
+            "raw_stream",
+            blocks,
+            dtype="U8",
+            shape=(len(payload),),
+            codec="raw",
+        )
+        writer.add_tensor_stream(
+            "deflate_stream",
+            blocks,
+            dtype="U8",
+            shape=(len(payload),),
+            codec="deflate",
+        )
+        writer.finalize()
+
+    with RFS2Reader(archive) as reader:
+        assert reader.read_tensor("raw_stream") == payload
+        assert reader.read_tensor("deflate_stream") == payload
+        assert b"".join(reader.iter_tensor_chunks("raw_stream")) == payload
+        assert reader.verify_all()["tensor_count"] == 2
+
+
+def test_identical_raw_chunks_are_deduplicated(tmp_path) -> None:
+    archive = tmp_path / "dedup.rfs2"
+    payload = b"ABCD" * 4
+
+    with RFS2Writer(archive, max_chunk_bytes=4) as writer:
+        writer.add_tensor(
+            "repeated",
+            payload,
+            dtype="U8",
+            shape=(len(payload),),
+            codec="raw",
+        )
+        writer.finalize()
+
+    with RFS2Reader(archive) as reader:
+        descriptor = reader.tensors["repeated"]
+        assert len(descriptor["chunks"]) == 4
+        assert len(reader.chunks) == 1
+        assert len(set(descriptor["chunks"])) == 1
+        assert reader.read_tensor("repeated") == payload
+
+
+def test_failed_stream_rolls_back_only_the_failed_tensor(tmp_path) -> None:
+    archive = tmp_path / "stream-rollback.rfs2"
+
+    with RFS2Writer(archive, max_chunk_bytes=4) as writer:
+        with pytest.raises(ValueError, match="exceeds expected"):
+            writer.add_tensor_stream(
+                "invalid",
+                [b"abcd", b"e"],
+                dtype="U8",
+                shape=(4,),
+                codec="raw",
+            )
+        writer.add_tensor(
+            "valid",
+            b"wxyz",
+            dtype="U8",
+            shape=(4,),
+            codec="raw",
+        )
+        writer.finalize()
+
+    with RFS2Reader(archive) as reader:
+        assert set(reader.tensors) == {"valid"}
+        assert len(reader.chunks) == 1
+        assert reader.read_tensor("valid") == b"wxyz"
+        assert reader.verify_all()["ok"] is True
+
+
+def test_corrupt_chunk_is_rejected_on_read(tmp_path) -> None:
+    archive = tmp_path / "corrupt-chunk.rfs2"
+    payload = b"integrity-check"
+
+    with RFS2Writer(archive, max_chunk_bytes=4) as writer:
+        writer.add_tensor(
+            "payload",
+            payload,
+            dtype="U8",
+            shape=(len(payload),),
+            codec="raw",
+        )
+        writer.finalize()
+
+    with RFS2Reader(archive) as reader:
+        chunk_offset = next(iter(reader.chunks.values()))["offset"]
+
+    corrupted = bytearray(archive.read_bytes())
+    corrupted[chunk_offset] ^= 0x01
+    archive.write_bytes(corrupted)
+
+    with RFS2Reader(archive) as reader:
+        with pytest.raises(ValueError, match="SHA-256 mismatch|CRC32 mismatch"):
+            reader.read_tensor("payload")
+
+
+def test_corrupt_header_crc_is_rejected_on_open(tmp_path) -> None:
+    archive = tmp_path / "corrupt-header.rfs2"
+
+    with RFS2Writer(archive) as writer:
+        writer.add_tensor(
+            "payload",
+            b"header",
+            dtype="U8",
+            shape=(6,),
+            codec="raw",
+        )
+        writer.finalize()
+
+    corrupted = bytearray(archive.read_bytes())
+    corrupted[84] ^= 0x01
+    archive.write_bytes(corrupted)
+
+    with pytest.raises(ValueError, match="Header CRC32 mismatch"):
+        RFS2Reader(archive)
