@@ -14,6 +14,7 @@ from hel.semantic_memory import (
     Relation,
     SemanticGraph,
     SurfaceForm,
+    lookup_surface_candidates,
     commit_candidate,
     create_empty_graph,
     deserialize_graph,
