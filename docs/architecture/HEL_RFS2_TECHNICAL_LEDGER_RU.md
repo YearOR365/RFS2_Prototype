@@ -4,7 +4,7 @@
 
 **Дата начала аудита:** 2026-12-31  
 **Основная ветка документа:** `main`  
-**Статус:** аудит не завершён; изучено 27 из 31 уникальных состояний refs. Остальные ветки и отдельные исторические линии явно остаются в статусе «Не изучена» до проверки их дерева, истории и исходников.
+**Статус:** аудит не завершён; изучено 28 из 31 уникальных состояний refs. Остальные ветки и отдельные исторические линии явно остаются в статусе «Не изучена» до проверки их дерева, истории и исходников.
 
 ## Правила достоверности
 
@@ -55,7 +55,7 @@
 | `feature/hel-rfs2-native-memory-learning-2026-12-28` | `55ef0e613c` | **Изучена — раздел 22** |
 | `feature/hel-rfs2-native-store-core-2026-12-28` | `338bfe0284` | **Изучена — раздел 21** |
 | `feature/rfs2-family-compute-graph-2026-12-26` | `e1271f203b` | **Изучена — раздел 3** |
-| `hel/int4-cuda-runtime-integration` | `df7822c4a5` | Не изучена |
+| `hel/int4-cuda-runtime-integration` | `df7822c4a5` | **Изучена — раздел 29** |
 | `main` | `e82e996d08` | База для этого документа; не является самой новой HEL-веткой |
 | `rfs2-core-validation-2026-12-29` | `224266a14b` | Не изучена |
 
@@ -6137,4 +6137,197 @@ Scratch estimate не включает BLAS workspace и весь process overhe
 - [F4 CPU reference implementation](https://github.com/YearOR365/RFS2_Prototype/blob/feature/fractal-pattern-discovery/rfs2/fractal_approx.py)
 - [Canonical F0–F7 roadmap](https://github.com/YearOR365/RFS2_Prototype/blob/feature/fractal-pattern-discovery/docs/roadmap/RFS2_FRACTAL_WEIGHTS_COMPUTE_TRACK_RU.md)
 - [W16.2 Pythia mixed CPU/CUDA runtime](https://github.com/YearOR365/RFS2_Prototype/blob/feature/fractal-pattern-discovery/rfs2/w16_2_recursive_runtime.py)
+
+## 29. Ветка 28 — HEL fused INT4 CUDA runtime integration для SM75
+
+**Ветка:** [hel/int4-cuda-runtime-integration](https://github.com/YearOR365/RFS2_Prototype/tree/hel/int4-cuda-runtime-integration)  
+**Вершина:** [df7822c4a554ec127cd42e9a80e01cf0714d51e88373089de8521657be6e6677](https://github.com/YearOR365/RFS2_Prototype/commit/df7822c4a554ec127cd42e9a80e01cf0714d51e88373089de8521657be6e6677)  
+**Первый INT4 commit:** [06cb550db50dc0b2cd3262420a7a0e668890fc1a2fa6d26a163bd5d3183615fc](https://github.com/YearOR365/RFS2_Prototype/commit/06cb550db50dc0b2cd3262420a7a0e668890fc1a2fa6d26a163bd5d3183615fc), 2026-12-17.  
+**Последние commits:** security cleanup от 2026-12-20. Относительно текущего main ref на момент аудита — 2 commits ahead / 75 behind; compare показывает 0 изменённых файлов от общей точки merge-base. То есть это исторический ref, не актуальный head разработки.  
+**Статус:** CUDA INT4 prototype, runtime patcher, real-weight parity scripts и user-run A/B reports присутствуют в repository tree. INT4 feature остаётся opt-in. Branch-specific GitHub Actions runs не найдены; результаты GTX1650 — сохранённые локальные user-run measurements, не CI reproduction.
+
+### 29.1. Граница INT4 feature внутри широкой истории ветки
+
+**[GIT]** Первый собственный INT4 commit добавляет standalone CUDA prototype. Дальнейшие commits в experiments/hel_int4_cuda_sm75/ последовательно добавляют:
+- fused scalar INT4 decode/prefill CUDA operator;
+- runtime installer и cached-extension backend;
+- реальный RFS2 weight verifier;
+- full-model A/B benchmark;
+- vectorized Vec8 decode;
+- vectorized prefill Tile4/Tile8 и отдельный эксперимент Tile16;
+- offline adaptive dispatch calibration;
+- last-token-only LM-head patcher и benchmark.
+
+Финальная ветка содержит и более широкую W16.10 runtime-hardening историю RFS2, что видно по дереву rfs2/, experiments/w16_10_runtime_hardening/, source pins, reports и validation outputs. Это более широкая inherited/merged линия, а не часть INT4 CUDA operator. Её результаты не следует автоматически приписывать INT4, равно как INT4 speedup не доказывает приёмку W16.10 serving lifecycle.
+
+Важная особенность репозитория: каталог experiments/hel_int4_cuda_sm75/ хранит experiment sources и patchers. В tree этого branch нет core/mistral/int4_runtime.py, core/mistral/mistral_model.py или core/mistral/text_generator.py. Поэтому runtime installation описана и автоматизирована patch script-ами для отдельного локального HEL application workspace; сам branch tree не содержит изменённого canonical application runtime.
+
+### 29.2. RFS2 INT4 storage contract
+
+**[CODE / VERIFIED CONTRACT]** CUDA operator повторяет storage layout RFS2 groupwise symmetric INT4:
+
+- logical weight matrix flatten-ится row-major;
+- packed weight — плоский uint8;
+- low nibble содержит первый/even элемент, high nibble — второй/odd;
+- nibble трактуется как signed two's-complement INT4; quantizer использует диапазон [-7, 7];
+- scales — плоский FP32 array, одна scale на каждую группу из 128 последовательных flat elements;
+- последний group при необходимости padding; исходные matrix dimensions берутся из metadata;
+- dequant reference умножает signed INT4 на FP32 scale и затем приводит к requested compute dtype.
+
+Kernel индексирует исходные packed bytes и scales прямо. Полная dequantized matrix на fused forward path не создаётся.
+
+### 29.3. CUDA extension и supported shapes
+
+**[CODE]** hel_int4_ext.cpp экспортирует:
+- linear() — обычный runtime fused INT4 operator;
+- linear_prefill_legacy() — контрольная scalar prefill реализация для A/B;
+- linear_prefill_vec8() — экспериментальный vectorized prefill benchmark API с tile 4/8/16.
+
+C++ boundary проверяет CUDA/device equality, x rank 2, flat uint8 qweight, flat FP32 scales, FP16/FP32 inputs, dimensions, positive even group size, packed byte count и scale count.
+
+CUDA implementation включает:
+- базовый scalar decode: одна CTA на output row и один input token;
+- scalar prefill Tile4: одна CTA на output row и несколько token rows с повторным использованием decoded weights/scales;
+- Vec8 decode: один aligned uint32 load для восьми INT4 values и 16-byte vector load для восьми FP16 activations;
+- Vec8 Tile4/Tile8 prefill: decoded group weights переиспользуются для token rows;
+- Vec8 Tile16: exposed benchmark candidate, но не normal runtime dispatch.
+
+Production-style dispatch в hel_int4_linear_cuda() выбирает Vec8 decode только при:
+- tokens == 1;
+- FP16;
+- group_size == 128;
+- in_features % 2048 == 0.
+
+Для multi-token prefill те же FP16/group/width requirements выбирают Vec8 Tile8. Остальные поддерживаемые shapes/dtypes идут через scalar decode или legacy Tile4 fallback. linear_prefill_vec8(..., token_tile=16) существует как benchmark entry point, но обычный linear() его не dispatch-ит.
+
+### 29.4. Runtime patcher и безопасный fallback
+
+**[CODE]** apply_hel_int4_runtime.py рассчитан на запуск из корня локального HEL application project. Он:
+1. проверяет наличие core/mistral/int4_runtime.py и backend source;
+2. проверяет ожидаемый импортный anchor и ровно один dequantize + F.linear block;
+3. создаёт timestamped backup;
+4. копирует hel_int4_cuda_backend.py в core/mistral/;
+5. вставляет вызов try_fused_int4_linear() в forward path;
+6. не меняет custom-autograd backward.
+
+Patcher fail-closed при несовпадении ожидаемого source shape и не пишет файлы в таком случае. Повторный запуск распознаёт marker и не накладывает patch второй раз. Отдельный verifier сравнивает real q_proj/gate_proj/down_proj archive weights с dequantize + F.linear, а также проверяет конечный input gradient.
+
+Backend:
+- по умолчанию выключен через RFS2_USE_FUSED_INT4=0;
+- загружает только уже собранный PyTorch extension из extension cache; не вызывает compiler во время chat startup;
+- использует fused path только на CUDA compute capability 7.5, для FP16/FP32, совместимых rank/shape/device;
+- для CPU, BF16, другой GPU architecture, отсутствующей extension или любой ошибки возвращает None, после чего caller остаётся на исходном dequantize + F.linear;
+- не имеет fused backward: backward продолжает использовать прежнюю custom-autograd реализацию.
+
+Именно эта граница важна: CUDA kernel — forward-only inference optimization, а не новая training kernel или замена формата весов.
+
+### 29.5. Векторизованные kernels и реальные projection checks
+
+**[CODE + USER-RUN REPORT]** Vec8 path рассчитан под FP16, group size 128 и ширину, кратную 2048. Его target — reduce integer unpack/scale/input load overhead, особенно в one-token decode и tiled prompt prefill.
+
+Projection benchmark проходит все 98 двухмерных groupwise INT4 matrices в model.layers из реального ministral-3b-int4.rfs2. Для каждого projection строится baseline через unpack/dequantize + F.linear, затем сравнивается fused output на одинаковых inputs. Проверяются cosine similarity, relative RMSE и finite output; benchmark пишет CSV.
+
+Ветка включает три разных evidence levels:
+1. Synthetic tests — проверяют nibble order, group scale layout, arithmetic и CUDA build.
+2. All-real-projection checks — сравнивают каждый из 98 real matrices.
+3. Full-model A/B — проверяет, что runtime реально сделал ожидаемое количество fused calls и измеряет end-to-end fixed-work latency.
+
+Tile16 не прошёл аналогичный full-model promotion по имеющимся материалам: он остаётся projection-only candidate и не заменяет validated Tile8.
+
+### 29.6. Подтверждённый fixed-work GTX1650 benchmark
+
+**[USER-RUN MEASUREMENT, NOT CI]** END_TO_END_AB_RESULTS.md содержит локальный GTX 1650 / SM75 report для RFS2 HEL 3B / Ministral 3B с существующим groupwise INT4 archive и SFT LoRA adapter:
+
+- prompt: один и тот же formatted 53-token prompt;
+- generated output: ровно 32 tokens;
+- greedy decoding (temperature=0);
+- один loaded model/adapter instance, KV reset между A/B;
+- alternating baseline/fused order;
+- четыре warmup tokens исключены;
+- два измеряемых повтора на режим;
+- baseline fused-call count = 0; fused = 3 234 успешных calls, что равно 33 forwards × 98 quantized projections.
+
+| Метрика | Baseline | Vec8 decode + Tile8 prefill | Улучшение |
+|---|---:|---:|---:|
+| Prefill | 2.36910 s | 0.63358 s | **3.74×** |
+| Generation | 41.27323 s | 1.48103 s | **27.87×** |
+| Total fixed-work run | 43.64232 s | 2.11461 s | **20.64×** |
+| Generation throughput | 0.77532 tok/s | 21.60686 tok/s | **27.87×** |
+| End-to-end throughput | 0.73323 tok/s | 15.13286 tok/s | **20.64×** |
+| Peak allocated VRAM | 2 197.79 MB | 2 086.06 MB | примерно −5.08% |
+
+Это действительно end-to-end model run, а не сумма per-projection timing. Но измерение ограничено 53-token input, 32-token fixed output и двумя измеряемыми повторами. EOS маскировался только внутри benchmark loop, чтобы обе стороны выполнили одинаковый объём работы. Это не оценка качества диалога и не доказательство одинаковой latency на произвольной длине контекста.
+
+Исторический предыдущий kernel report имел 8.41× total speedup; final Vec8 decode + Tile8 report заменяет его как более поздний результат. Оба сохранены в документе для истории, но их нельзя смешивать в один результат.
+
+### 29.7. Prefill context sweep: масштабирование до 1024 tokens
+
+**[USER-RUN MEASUREMENT, NOT CI]** Отдельный full-model prefill-only sweep использует тот же model/adapter instance, exact-length prefixes одного prompt, KV reset и две повтора на режим. Никакой decode/generation loop и dialogue-quality test не выполняются.
+
+| Prompt | Baseline prefill | Fused prefill | Speedup | Fused throughput |
+|---:|---:|---:|---:|---:|
+| 128 tokens | 3.481 s | 1.443 s | **2.41×** | 88.7 tok/s |
+| 256 tokens | 6.230 s | 2.926 s | **2.13×** | 87.5 tok/s |
+| 512 tokens | 10.489 s | 5.943 s | **1.76×** | 86.2 tok/s |
+| 1024 tokens | 20.243 s | 12.315 s | **1.64×** | 83.2 tok/s |
+
+Logits parity в отчёте остаётся высокой: cosine около 0.999997; relative RMSE примерно 0.00091–0.00172. Peak allocated VRAM savings уменьшаются с ростом prompt, а на 1024 tokens обе стороны имеют одинаковые 2 656.95 MB. Это показывает diminishing relative speedup и меньший memory headroom на длинном prefill; сам sweep не определяет, какая именно non-INT4 часть стала bottleneck.
+
+### 29.8. Adaptive dispatch profile
+
+**[CODE / USER-RUN TOOLING; PROFILE FILE NOT PRESENT IN BRANCH TREE]** Backend имеет optional RFS2_INT4_DISPATCH=auto с offline calibration profile:
+- profile привязан к schema version, exact GPU name/compute capability, PyTorch/CUDA versions и FP16;
+- shape key — (in_features, out_features, group_size);
+- calibration samples сортируются по token count и содержат baseline/fused latency и baseline temporary allocation;
+- между измеренными token points применяется linear interpolation; extrapolation за пределы запрещена;
+- baseline GEMM выбирается лишь когда его estimated latency минимум на 3% лучше fused;
+- live VRAM guard требует 1.25 × measured baseline scratch + 256 MB reserve;
+- runtime_validated_max_tokens ограничивает auto baseline choices full-model-validated диапазоном, по умолчанию до 1024 tokens;
+- decode M=1, unsupported shapes/dtypes, unknown matrix shapes, отсутствующий/incompatible profile и out-of-range contexts сохраняют fused path при включённом fused flag.
+
+Global feature остаётся default-off. Offline calibrator тестирует все 98 matrices и создаёт reports/hel_int4_dispatch_profile_sm75.json локально. Этот generated profile не находится в branch tree; его нельзя считать уже созданным или автоматически включённым только по наличию backend code.
+
+### 29.9. Отдельная LM-head last-token optimization
+
+**[CODE — OPTIONAL PATCHER; NO SAVED A/B RESULT FOUND]** Ветка дополнительно содержит apply_hel_lm_head_last_token.py: AST-based patcher для локальных core/mistral/mistral_model.py и text_generator.py.
+
+Идея: после final hidden state вычислять/передавать в LM head только hidden_states[:, -1:, :], а не output logits для каждой позиции prompt. Патчер добавляет last_token_only=False к model API, по умолчанию сохраняет full-sequence behavior, а RFS2TextGenerator._forward просит last_token_only=True. Перед изменениями создаёт backup и выполняет AST/source validation. Training path по заявлению patcher не меняется.
+
+benchmark_hel_lm_head_last_token.py сравнивает full-logits vs last-token-only при одинаковом prompt, требует 98 fused Tile8 calls в каждом режиме и проверяет parity последнего logits: cosine не ниже 0.99999 и relative RMSE не выше 0.001. В дереве найден source/benchmark script, но не найдено сохранённого result CSV/report, который подтверждал бы фактический выигрыш этой второй оптимизации. Поэтому **20.64× нельзя приписывать last-token patch**: этот результат получен с INT4 decode/prefill path; LM-head optimization остаётся отдельной возможностью без подтверждённого benchmark в этой ветке.
+
+### 29.10. Scope и ограничения claims
+
+**Подтверждено кодом и сохранёнными локальными отчётами:**
+- signed groupwise INT4 layout и SM75 CUDA forward kernel;
+- vectorized decode и Tile8 prefill dispatch для поддерживаемых FP16 shapes;
+- default-off backend, cached extension load и reference fallback;
+- real-weight projection parity и full-model fixed-work A/B report;
+- separate prefill context sweep до 1024 tokens.
+
+**Не подтверждено / остаётся ограниченным:**
+- GitHub Actions API для branch ref не вернул runs; сохранённые результаты предоставлены владельцем из локального GTX1650 environment.
+- Benchmark — две измеряемые повтора, один фиксированный 53-token prompt и 32-token completion; нет широкого dataset-level latency distribution.
+- Не измерены разные batch sizes, конкурентные serving requests, многопользовательская нагрузка или длинный decode stream.
+- Не проведено dialogue-quality/factuality/evaluation сравнение baseline и fused.
+- Нет доказанной выгоды Tile16 в full-model runtime; нормальный dispatch остаётся Tile8.
+- Adaptive profile generation — offline tool; committed profile artifact отсутствует.
+- Last-token LM-head patcher/benchmark не имеет сохранённого report result.
+- Feature default-off и требует локальной установки/валидации; не считать автоматически включённой на main.
+
+**Не следует утверждать:** что branch заменяет RFS2 weight format; что forward-only CUDA operator ускоряет training/backward; что 20.64× справедливо для всех prompt/output lengths; что projection-only ratios равны end-to-end speedup; что Tile16 или adaptive profile уже приняты в постоянный default; что last-token LM-head optimization включена в recorded 20.64×.
+
+### 29.11. Проверенные источники
+
+- [Ветка HEL INT4 CUDA runtime integration](https://github.com/YearOR365/RFS2_Prototype/tree/hel/int4-cuda-runtime-integration)
+- [Первый standalone CUDA prototype commit](https://github.com/YearOR365/RFS2_Prototype/commit/06cb550db50dc0b2cd3262420a7a0e668890fc1a2fa6d26a163bd5d3183615fc)
+- [INT4 CUDA backend and adaptive dispatch](https://github.com/YearOR365/RFS2_Prototype/blob/hel/int4-cuda-runtime-integration/experiments/hel_int4_cuda_sm75/hel_int4_cuda_backend.py)
+- [CUDA kernels](https://github.com/YearOR365/RFS2_Prototype/blob/hel/int4-cuda-runtime-integration/experiments/hel_int4_cuda_sm75/hel_int4_kernel.cu)
+- [PyTorch C++ extension and guards](https://github.com/YearOR365/RFS2_Prototype/blob/hel/int4-cuda-runtime-integration/experiments/hel_int4_cuda_sm75/hel_int4_ext.cpp)
+- [Safe local runtime installer](https://github.com/YearOR365/RFS2_Prototype/blob/hel/int4-cuda-runtime-integration/experiments/hel_int4_cuda_sm75/apply_hel_int4_runtime.py)
+- [Real RFS2 weight parity verifier](https://github.com/YearOR365/RFS2_Prototype/blob/hel/int4-cuda-runtime-integration/experiments/hel_int4_cuda_sm75/verify_hel_int4_runtime_integration.py)
+- [Full-model end-to-end A/B results](https://github.com/YearOR365/RFS2_Prototype/blob/hel/int4-cuda-runtime-integration/experiments/hel_int4_cuda_sm75/END_TO_END_AB_RESULTS.md)
+- [Prefill context sweep results](https://github.com/YearOR365/RFS2_Prototype/blob/hel/int4-cuda-runtime-integration/experiments/hel_int4_cuda_sm75/PREFILL_CONTEXT_SWEEP_RESULTS.md)
+- [Runtime integration and dispatch instructions](https://github.com/YearOR365/RFS2_Prototype/blob/hel/int4-cuda-runtime-integration/experiments/hel_int4_cuda_sm75/README_RUNTIME_INTEGRATION.md)
+- [Last-token LM-head installer](https://github.com/YearOR365/RFS2_Prototype/blob/hel/int4-cuda-runtime-integration/experiments/hel_int4_cuda_sm75/apply_hel_lm_head_last_token.py)
+- [Last-token LM-head A/B benchmark](https://github.com/YearOR365/RFS2_Prototype/blob/hel/int4-cuda-runtime-integration/experiments/hel_int4_cuda_sm75/benchmark_hel_lm_head_last_token.py)
 
