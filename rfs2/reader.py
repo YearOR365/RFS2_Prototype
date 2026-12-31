@@ -4,12 +4,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 import zlib
 from pathlib import Path
 from typing import Any, Iterator
 
 from .codecs import get_codec
 from .format import (
+    DEFAULT_MAX_CHUNK_RAW_BYTES,
     DTYPE_SIZES,
     FOOTER_MAGIC,
     FOOTER_SIZE,
@@ -25,15 +27,18 @@ from .format import (
 
 
 class RFS2Reader:
+    """Random-access reader; concurrent read calls share a guarded file cursor."""
+
     def __init__(
         self,
         path: str | os.PathLike[str],
         *,
-        max_chunk_raw_bytes: int = 64 * 1024 * 1024,
+        max_chunk_raw_bytes: int = DEFAULT_MAX_CHUNK_RAW_BYTES,
     ) -> None:
         self.path = Path(path)
         self.max_chunk_raw_bytes = max_chunk_raw_bytes
         self._file = self.path.open("rb")
+        self._io_lock = threading.RLock()
         self._closed = False
         try:
             self._load_metadata()
@@ -204,21 +209,24 @@ class RFS2Reader:
             entry = self.chunks[chunk_id]
         except KeyError as exc:
             raise KeyError(f"Unknown chunk ID: {chunk_id}") from exc
-        self._file.seek(entry["offset"])
-        encoded = self._file.read(entry["stored_size"])
-        if len(encoded) != entry["stored_size"]:
-            raise ValueError(f"Chunk {chunk_id}: truncated stored data")
-        try:
-            decoded = get_codec(entry["codec"]).decode(
-                encoded, entry["raw_size"], self.max_chunk_raw_bytes
-            )
-        except Exception as exc:
-            raise ValueError(f"Chunk {chunk_id}: codec decode failed") from exc
-        if hashlib.sha256(decoded).hexdigest() != entry["raw_sha256"]:
-            raise ValueError(f"Chunk {chunk_id}: SHA-256 mismatch")
-        if (zlib.crc32(decoded) & 0xFFFFFFFF) != entry["raw_crc32"]:
-            raise ValueError(f"Chunk {chunk_id}: CRC32 mismatch")
-        return decoded
+        # A file object has one shared cursor: keep seek/read in one critical section.
+        with self._io_lock:
+            self._ensure_open()
+            self._file.seek(entry["offset"])
+            encoded = self._file.read(entry["stored_size"])
+            if len(encoded) != entry["stored_size"]:
+                raise ValueError(f"Chunk {chunk_id}: truncated stored data")
+            try:
+                decoded = get_codec(entry["codec"]).decode(
+                    encoded, entry["raw_size"], self.max_chunk_raw_bytes
+                )
+            except Exception as exc:
+                raise ValueError(f"Chunk {chunk_id}: codec decode failed") from exc
+            if hashlib.sha256(decoded).hexdigest() != entry["raw_sha256"]:
+                raise ValueError(f"Chunk {chunk_id}: SHA-256 mismatch")
+            if (zlib.crc32(decoded) & 0xFFFFFFFF) != entry["raw_crc32"]:
+                raise ValueError(f"Chunk {chunk_id}: CRC32 mismatch")
+            return decoded
 
     def iter_tensor_chunks(self, name: str) -> Iterator[bytes]:
         try:
@@ -241,19 +249,21 @@ class RFS2Reader:
 
     def verify_integrity(self) -> bool:
         """Verify SHA-256 over manifest + data + index, excluding header/footer."""
-        h = self.header
-        self._file.seek(h["manifest_offset"])
-        remaining = h["footer_offset"] - h["manifest_offset"]
-        digest = hashlib.sha256()
-        while remaining:
-            block = self._file.read(min(1024 * 1024, remaining))
-            if not block:
-                raise ValueError("Unexpected EOF while verifying container digest")
-            digest.update(block)
-            remaining -= len(block)
-        if digest.digest() != self._expected_body_sha256:
-            raise ValueError("Container body SHA-256 mismatch")
-        return True
+        with self._io_lock:
+            self._ensure_open()
+            h = self.header
+            self._file.seek(h["manifest_offset"])
+            remaining = h["footer_offset"] - h["manifest_offset"]
+            digest = hashlib.sha256()
+            while remaining:
+                block = self._file.read(min(1024 * 1024, remaining))
+                if not block:
+                    raise ValueError("Unexpected EOF while verifying container digest")
+                digest.update(block)
+                remaining -= len(block)
+            if digest.digest() != self._expected_body_sha256:
+                raise ValueError("Container body SHA-256 mismatch")
+            return True
 
     def verify_all(self) -> dict[str, Any]:
         self.verify_integrity()
@@ -279,9 +289,14 @@ class RFS2Reader:
         }
 
     def close(self) -> None:
-        if not self._closed:
-            self._file.close()
-            self._closed = True
+        with self._io_lock:
+            if not self._closed:
+                self._file.close()
+                self._closed = True
+
+    def _ensure_open(self) -> None:
+        if self._closed or self._file.closed:
+            raise RuntimeError("RFS2Reader is closed")
 
     def __enter__(self) -> "RFS2Reader":
         return self
