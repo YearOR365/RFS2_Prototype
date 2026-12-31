@@ -4438,7 +4438,7 @@ Dropout в parity tests выключен, чтобы проверить дете
 
 ---
 
-### 19. Ветка 18 — HEL Adaptive Fractal Capacity Governor: управление ёмкостью и корпусом
+## 19. Ветка 18 — HEL Adaptive Fractal Capacity Governor: управление ёмкостью и корпусом
 
 **Ветка:** [feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29)  
 **Вершина:** [65dc0b7e39caa0c30964aea58063e66360e2cdce0b171f39403b003261d8c74b](https://github.com/YearOR365/RFS2_Prototype/commit/65dc0b7e39caa0c30964aea58063e66360e2cdce0b171f39403b003261d8c74b)  
