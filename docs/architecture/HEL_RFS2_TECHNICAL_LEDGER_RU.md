@@ -7213,3 +7213,9 @@ The added test is deliberately separate from the generation equivalence test. It
 - Никакой model checkpoint не становится production/serving generation автоматически.
 
 **Проверки:** добавлены тесты three-way document split, duplicate-safe provenance и multilingual gate. Обязателен полноценный CPU workflow, включая train→RFS2 checkpoint→resume integration, candidate gate tests и compileall.
+
+
+
+## 36.1. Интеграционный тест candidate-only / quarantine
+
+Добавлен end-to-end CPU regression: после настоящего build-data → train → RFS2 checkpoint → resume сценария загружается baseline, выполняется одна итерация обучения кандидата с width=17, ставится заведомо строгий validation gate и проверяется quarantine. Тест проверяет, что исходный checkpoint остался побайтно неизменным, candidate RFS2 читается обратно, evolution metadata содержит исходный baseline SHA, а untouched test не резервируется и не читается при провале validation. Отдельный тест подтверждает, что claim одного baseline/test pairing нельзя открыть дважды.

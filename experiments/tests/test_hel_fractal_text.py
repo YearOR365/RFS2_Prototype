@@ -120,6 +120,17 @@ def test_evolution_acceptance_gate_is_multilingual() -> None:
     assert "validation_ru_regression_exceeds_limit" in decision["reasons"]
 
 
+def test_test_claim_prevents_reopening_same_holdout(tmp_path) -> None:
+    import pytest
+
+    from experiments.HEL_FRACTAL_01_EVOLVE import claim_untouched_test
+
+    first = claim_untouched_test(tmp_path, "a" * 64, "b" * 64, 32)
+    assert first.is_file()
+    with pytest.raises(RuntimeError, match="already been claimed"):
+        claim_untouched_test(tmp_path, "a" * 64, "b" * 64, 64)
+
+
 def test_rfs2_checkpoint_roundtrip(tmp_path) -> None:
     model = _small_model()
     path = tmp_path / "fractal.rfs2"
@@ -256,3 +267,46 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
     assert metadata["training_state"]["step"] == 2
     assert restored.config_dict() == {"context_bytes": 8, "width": 16}
     assert all(torch.isfinite(parameter).all() for parameter in restored.parameters())
+
+    # One deliberately strict gate forces quarantine; this still exercises candidate-only
+    # updates, RFS2 serialization and the guarantee that baseline bytes are untouched.
+    import hashlib
+    from experiments import HEL_FRACTAL_01_EVOLVE as evolve
+
+    baseline_sha_before = hashlib.sha256(latest.read_bytes()).hexdigest()
+    candidate_dir = tmp_path / "candidate-run"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "HEL_FRACTAL_01_EVOLVE",
+            "--baseline-checkpoint", str(latest),
+            "--data-dir", str(dataset_dir),
+            "--output-dir", str(candidate_dir),
+            "--width", "17",
+            "--steps", "1",
+            "--batch-size", "1",
+            "--eval-batches", "1",
+            "--learning-rate", "0.001",
+            "--min-validation-improvement", "0.99",
+            "--max-language-regression", "0.5",
+            "--seed", "23",
+            "--device", "cpu",
+        ],
+    )
+    evolve.main()
+
+    report = json.loads((candidate_dir / "evolution.json").read_text(encoding="utf-8"))
+    assert report["accepted"] is False
+    assert report["checkpoint"] == "quarantine.rfs2"
+    assert report["test_claim"] is None
+    assert report["test_decision"] is None
+    assert not (dataset_dir / ".hel_fractal_test_claims").exists()
+    assert hashlib.sha256(latest.read_bytes()).hexdigest() == baseline_sha_before
+
+    quarantined, quarantine_metadata, _ = load_fractal_rfs2(
+        candidate_dir / "quarantine.rfs2"
+    )
+    assert quarantined.config.width == 17
+    assert quarantine_metadata["evolution"]["accepted"] is False
+    assert quarantine_metadata["evolution"]["baseline_checkpoint_sha256"] == baseline_sha_before
