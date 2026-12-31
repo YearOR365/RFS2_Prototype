@@ -50,7 +50,7 @@
 | `feature/hel-fractal-rfs2-native-200m-2026-12-27` | `e7baf00a88` | **Изучена — раздел 4** |
 | `feature/hel-fractal-selected-event-projection-rfs2-2026-12-29` | `18668b1d3b` | Не изучена |
 | `feature/hel-fractal-tile-fusion-fp32-rfs2-2026-12-29` | `8b2e64d139` | **Изучена — раздел 16** |
-| `feature/hel-fractal-train-step-profiler-rfs2-2026-12-29` | `6ae65ba3ec` | Не изучена |
+| `feature/hel-fractal-train-step-profiler-rfs2-2026-12-29` | `6ae65ba3ec` | **Изучена — раздел 17** |
 | `feature/hel-fractal-training-prototype-2026-12-27` | `bc811c7204` | **Изучена — раздел 2** |
 | `feature/hel-rfs2-native-memory-learning-2026-12-28` | `55ef0e613c` | Не изучена |
 | `feature/hel-rfs2-native-store-core-2026-12-28` | `338bfe0284` | Не изучена |
@@ -3932,6 +3932,268 @@ Architecture note фиксирует следующие experiment observations:
 
 ---
 
-## 17. Следующая ветка аудита
 
-Следующей будет feature/hel-fractal-train-step-profiler-rfs2-2026-12-29. По ancestry это прямой потомок tile-fusion tip с **7 дополнительными коммитами**. Нужно изучить profiler как отдельный инструмент: что именно исполняет (и что не исполняет) относительно training step, как восстанавливает immutable RFS2 model/dataset, как учитывает warmup/validation/checkpoint times, какие компоненты времени и памяти измеряет и меняет ли он training/model/RFS2 state. Не путать profiler result с полноценным training acceptance. После проверки раздел 17 будет записан в main.
+
+## 17. Ветка 16 — HEL Fractal Train-Step Profiler: read-only RFS2 restore + real optimizer-step timing
+
+**Ветка:** [feature/hel-fractal-train-step-profiler-rfs2-2026-12-29](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-train-step-profiler-rfs2-2026-12-29)  
+**Tip:** [6ae65ba3ec72](https://github.com/YearOR365/RFS2_Prototype/commit/6ae65ba3ec7240dbb84e70dc09ad00580a5d79331204b875fa0c6d57124a9a7e), 2026-12-29 12:00:27 UTC.  
+**Прямая база:** Tile Fusion FP32 tip [8b2e64d139df](https://github.com/YearOR365/RFS2_Prototype/commit/8b2e64d139dfc3e3ee9ed30bd370629ab06d6ea59fb5869e1aa69bad0e511982). Compare подтверждает **7 branch-only commits**, без commits позади базы.  
+**Изменения в дереве:** добавлены profiler script и архитектурный документ; trainer получил 7 строк timing instrumentation; CI workflow включает profiler в py_compile. Архитектура модели, state_dict tensor names/shapes, dataset schema и RFS2 storage format не менялись.  
+**Статус:** profiler source и CI run проверены. GitHub Actions успешно скомпилировал profiler и прогнал CPU FPM smoke; сам train-step benchmark в CI не запускается. GPU/GTX1650 profiling result для этой ветки как сохранённый benchmark output не обнаружен.
+
+### 17.1. Назначение — измерить полный optimizer step, а не только forward/backward
+
+Предыдущий FPM benchmark измерял forward/backward и input bytes/sec, но не включал реальное обновление AdamW weights/moments. Из-за этого нельзя было понять, сколько времени тратится:
+- на подготовку batch на CPU;
+- pinned memory;
+- H2D transfer;
+- forward;
+- loss;
+- backward;
+- unscale/gradient clipping;
+- AdamW update.
+
+DG_Profiler добавляет отдельный инструмент для этой диагностики. Он не заменяет trainer, не меняет модель и не создаёт постоянного checkpoint. Цель — увидеть фактическую стоимость одного полного шага, после чего выбирать следующую оптимизацию по измеренному bottleneck.
+
+### 17.2. Что profiler восстанавливает из RFS2
+
+Новый entrypoint: experiments/HEL_FRACTAL_TRAIN_STEP_PROFILE_RFS2.py.
+
+Порядок:
+1. Открывает HEL model family через RFS2HelStore.
+2. Выбирает latest или конкретную immutable model revision.
+3. Загружает embedded FamilyGraph для этой revision.
+4. Берёт dataset_revision из model metadata; если пользователь указал другую revision, завершается с ошибкой.
+5. Загружает именно этот immutable dataset revision.
+6. Сверяет dataset source SHA-256 с model checkpoint metadata.
+7. Восстанавливает model tensors через обычный HEL RFS2 loader.
+8. Восстанавливает AdamW step/exp_avg/exp_avg_sq tensors для параметров, для которых state есть в revision lineage.
+9. Создаёт GradScaler и in-memory profiling workload.
+
+Таким образом, profiling относится к определённой паре model revision + dataset revision. Это не случайный local checkpoint и не другой dataset, выбранный по имени каталога.
+
+**Важный нюанс optimizer fidelity:** learning rate берётся из сохранённого training_config, а weight_decay в текущем коде берётся из локального profiler config. Для строгого сопоставления запускать с тем же конфигом, что использовался при сохранении revision. Для AMP создаётся новый GradScaler, а не восстанавливается сохранённый scaler scale history. Следовательно, profiler воспроизводит model/AdamW moment state, но не гарантирует точное продолжение той же stochastic scaler trajectory.
+
+### 17.3. Это настоящий full train-step, но только временная RAM-копия
+
+StepProfiler.step() действительно выполняет:
+- сбор batch через существующую make_batch();
+- перенос inputs/targets;
+- optimizer.zero_grad(set_to_none=True);
+- model forward под сохранённой либо явно выбранной AMP policy;
+- cross-entropy loss с ignore_index=-100;
+- scaler.scale(loss).backward();
+- scaler.unscale_();
+- clip_grad_norm_ по активным параметрам;
+- scaler.step(optimizer);
+- scaler.update().
+
+То есть в отличие от предыдущего FPM forward/backward benchmark, profiler **действительно вызывает AdamW update** и меняет weights и optimizer moments в оперативной памяти.
+
+Но profiler не вызывает:
+- RFS2Writer;
+- RFS2HelStore.commit();
+- save_revision();
+- FamilyGraph update;
+- dataset mutation;
+- training cursor publication;
+- quality-gate publication.
+
+В документации и JSON report выставлены read_only=true, revision_written=false, dataset_modified=false, optimizer_state_persisted=false, training_cursor_consumed=false, quality_gate_modified=false.
+
+После завершения процесса временные изменения модели и optimizer state исчезают. Исходная immutable revision остаётся неизменной.
+
+### 17.4. Из каких данных собирается profiling batch
+
+Профилировщик строит target windows из train split выбранного immutable RFS2 dataset с помощью той же build_target_windows(), что и реальный trainer.
+
+- sequence_bytes берётся из training_config model revision;
+- batch_size берётся из явного CLI override, иначе из сохранённого training_config, иначе из config;
+- если batch больше числа доступных windows, он ограничивается доступным количеством;
+- для workload выбирается фиксированный начальный набор target-window records;
+- этот representative batch повторяется для нескольких измерений, а не проходится весь train split;
+- локальный CPU sampler имеет собственный seed.
+
+Это микроbenchmark representative workload, а не эпоха обучения и не измерение data coverage. Input throughput в отчёте считается как examples × sequence_bytes / elapsed wall time. Это padded/allocated input-window byte rate, а не количество уникальных assistant target bytes, обработанных за эпоху.
+
+### 17.5. Warmup не входит в итоговые измерения
+
+CLI default:
+- device=cuda;
+- steps=10;
+- warmup_steps=3;
+- batch_size=0 означает использовать сохранённый batch size;
+- optimizer implementation=foreach;
+- можно явно задать AMP или no-AMP;
+- optional Chrome trace.
+
+Перед измеряемой частью:
+1. выполняются заданные warmup steps;
+2. CUDA синхронизируется;
+3. измерительные накопители очищаются;
+4. CUDA peak memory stats сбрасываются;
+5. фиксируются baseline allocated/reserved memory.
+
+После этого выполняются только measured steps. Поэтому compile/lazy initialization/warmup activity не включаются в средние timings.
+
+### 17.6. CPU host timing и CUDA event timing — разные шкалы
+
+Profiler отдельно считает host time и GPU stream time.
+
+**Host timing:**
+- batch_assembly_cpu;
+- pin_memory_cpu;
+- zero_grad_and_step_setup и прочие Python/host участки.
+
+**CUDA events:**
+- h2d_transfer;
+- forward;
+- loss;
+- backward;
+- unscale_and_gradient_clip;
+- adamw_update.
+
+CUDA stages измеряются парой CUDA events вокруг каждой операции; после measured steps выполняется torch.cuda.synchronize(). В CPU mode те же phase wrappers используют perf_counter.
+
+Report содержит:
+- mean wall milliseconds per step;
+- input bytes per second;
+- host stage milliseconds;
+- GPU stream stage milliseconds;
+- суммы и percentage shares GPU stage time;
+- peak allocated/reserved and extra peak memory;
+- model revision, global_step, dataset revision/SHA, device/GPU, batch, sequence length, AMP mode и optimizer implementation.
+
+**Нельзя просто сложить host и GPU columns:** CUDA операции асинхронно ставятся в stream; CPU batch preparation/host enqueue может перекрываться с уже поставленной в очередь GPU работой. Документация и JSON report прямо предупреждают об этом. End-to-end wall time измеряется отдельно.
+
+### 17.7. AdamW variants: какие реализации можно сравнить
+
+make_profile_optimizer() поддерживает три варианта:
+- foreach — torch.optim.AdamW с foreach=True на CUDA; default path;
+- loop — foreach=False и fused=False, обычный per-parameter update;
+- fused — fused=True, только CUDA; если установленная PyTorch build/GPU не поддерживает его, profiling завершается ошибкой.
+
+Каждый запуск заново загружает одинаковую immutable model revision и одинаковые saved AdamW moments. Поэтому отдельные запуски можно сопоставлять по одной и той же исходной model/optimizer state.
+
+Сравнивать корректно только при одинаковых:
+- model revision;
+- dataset revision/SHA;
+- sequence_bytes;
+- batch size;
+- device;
+- AMP/no-AMP policy;
+- warmup/measured steps;
+- CPU threads и внешней нагрузке.
+
+Fused optimizer здесь — только диагностический эксперимент. Он не становится новым training default автоматически и не меняет production trainer optimizer policy.
+
+### 17.8. Operator trace — отдельные дополнительные steps
+
+Опциональный Chrome trace через torch.profiler:
+- CPU activity всегда включена;
+- CUDA activity добавляется при CUDA device;
+- record_shapes=true;
+- profile_memory=true;
+- with_stack=false;
+- после trace экспортируется JSON, который можно открыть в Perfetto/Chrome trace viewer;
+- в report добавляются top 30 operators по self CPU time или self CUDA time, включая calls, self time and memory.
+
+Trace выполняет дополнительные steps после основного timing. Они также меняют только текущую RAM-копию модели/optimizer state. Сам trace JSON — внешний диагностический файл, не RFS2 checkpoint и не часть состояния HEL.
+
+### 17.9. Validation и RFS2 checkpoint duration — отдельный wall-clock instrumentation
+
+В реальном trainer добавлена запись:
+
+[TRAIN CHECKPOINT TIMING] global=... validation_and_rfs2_commit_ms=...
+
+Таймер начинается непосредственно до on_checkpoint() и заканчивается после callback. Поэтому он включает выполняемые на этой checkpoint boundary validation и immutable RFS2 commit.
+
+- На промежуточном checkpoint validation может быть sampled monitor windows.
+- На epoch boundary выполняется full held-out validation, затем соответствующая RFS2 revision commit.
+- В train log этот callback занимает часть общего wall-clock времени и влияет на общий input_rate.
+- Время финальной validation/growth evaluation вне обычного checkpoint callback не включено в этот конкретный timer.
+
+Таким образом, инструмент разделяет два разных вопроса:
+1. сколько стоит один optimizer train step;
+2. сколько wall time добавляет validation + checkpoint persistence.
+
+Сам profiler не выполняет и не симулирует RFS2 commit; он измеряет только train step. Checkpoint callback timer живёт в настоящем trainer и измеряет реальный wall time при фактической записи revision.
+
+### 17.10. Что profiler сознательно не делает
+
+- Не выполняет полную эпоху и не измеряет convergence.
+- Не проверяет качество candidate model и не меняет best_revision.
+- Не вызывает generation quality gate и не публикует модель.
+- Не коммитит optimizer updates обратно в RFS2.
+- Не тестирует cross-revision sparse tensor write/dedup/compaction.
+- Не сравнивает CUDA graph, custom kernels или fused FractalMerge сам по себе; trace только показывает, какие operators дороги.
+- Не делает вывод о качестве языка или FPM memory policy.
+- Не измеряет validation + RFS2 archive time в самом profiler process; этот участок измеряет timer в train loop.
+- Не гарантирует точный match локального weight_decay/GradScaler state, если пользователь запускает его с config, отличным от конфигурации checkpoint.
+
+Профилировщик должен ответить «где тратится время/память?» — но не «насколько лучше стала модель?».
+
+### 17.11. CI и что действительно прошло
+
+Для commit 6ae65ba3 workflow run [52515992229](https://github.com/YearOR365/RFS2_Prototype/actions/runs/52515992229) завершился success.
+
+В job cpu-smoke:
+- source tarball скачан через GitHub API, с учётом SHA-256 repository object format;
+- установлен Python 3.11 и CPU-only PyTorch;
+- py_compile завершился success для model, trainer, smoke, benchmark и нового train-step profiler;
+- CPU FPM smoke завершился PASS: device=cpu, test model parameters=209,666, W=8/T=16.
+
+**Граница CI:** сама команда HEL_FRACTAL_TRAIN_STEP_PROFILE_RFS2.py в GitHub Actions не исполнялась. CI проверяет её компиляцию и запускает CPU FPM smoke; он не доказывает работу optimizer variants на GTX1650 и не даёт train-step timing numbers.
+
+### 17.12. История 7 commits ветки
+
+| Коммит | Что добавлено/изменено |
+|---|---|
+| [7bec22bb](https://github.com/YearOR365/RFS2_Prototype/commit/7bec22bb587d2c1a0b0f891c07d6b27884e877042a7c5fed829fce0367f4dcb4) | Добавлен read-only RFS2 full training-step profiler |
+| [34d4ffed](https://github.com/YearOR365/RFS2_Prototype/commit/34d4ffedb2feb7bfd0d728c27a8d6fefd22e175a9d539bd9f36b655b9229ba12) | Profiler включён в CPU workflow compilation |
+| [ad6d72d6](https://github.com/YearOR365/RFS2_Prototype/commit/ad6d72d630005ec3798a004a1b926c6f71f7fd985cc41f7c31c0da10a30cd928) | Warmup исключён из измерений |
+| [ead6878f](https://github.com/YearOR365/RFS2_Prototype/commit/ead6878fdbf3d6d94d1ea41c1a84c15616e19439f8af58cdbfbec7c7cda22d63) | Измерение validation + RFS2 checkpoint wall time |
+| [bdad24ed](https://github.com/YearOR365/RFS2_Prototype/commit/bdad24edf7c37c361fffe2ce6757b16cf8f5c7eef092e486925bafddd464934e) | Документирован read-only RFS2 train-step profiler |
+| [e9921293](https://github.com/YearOR365/RFS2_Prototype/commit/e9921293417f645badc6fad300da88ca3fca12958eb38c0c93ef281f2cdf303c) | Исправлены PowerShell path examples |
+| [6ae65ba3](https://github.com/YearOR365/RFS2_Prototype/commit/6ae65ba3ec7240dbb84e70dc09ad00580a5d79331204b875fa0c6d57124a9a7e) | CI run против финального read-only profiler |
+
+Полный diff: [tile-fusion → train-step-profiler (7 commits)](https://github.com/YearOR365/RFS2_Prototype/compare/8b2e64d139dfc3e3ee9ed30bd370629ab06d6ea59fb5869e1aa69bad0e511982...6ae65ba3ec7240dbb84e70dc09ad00580a5d79331204b875fa0c6d57124a9a7e).
+
+### 17.13. Что заменено и чего profiler не меняет
+
+**Добавлено:**
+- отдельный read-only RFS2 train-step profiling entrypoint;
+- измерение реального AdamW update в короткоживущем процессе;
+- separate host and CUDA-event timing;
+- peak allocated/reserved memory report;
+- foreach/loop/fused optimizer experiment selector;
+- optional Chrome operator trace;
+- checkpoint callback wall timer в настоящем trainer;
+- CI py_compile coverage нового profiler.
+
+**Не изменено:**
+- HELFractalInstructModel и FractalMerge;
+- dense/FPM attention policies и tile-fusion behavior;
+- model tensor shapes/names и trainable parameter count;
+- dataset token/window schema;
+- AdamW default training policy;
+- RFS2 Archive format, immutable dataset/model families and sparse FamilyGraph lineage;
+- training cursor, best pointer, quality gate и generation behavior.
+
+**Ключевая граница:** profiler меняет временные in-memory weights/optimizer moments, но не сохранённое состояние. Это диагностический инструмент, не training branch и не RFS2 revision producer.
+
+### 17.14. Источники этой записи
+
+- [Ветка HEL Fractal Train-Step Profiler](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-train-step-profiler-rfs2-2026-12-29)
+- [Compare: 7 commits от Tile Fusion](https://github.com/YearOR365/RFS2_Prototype/compare/8b2e64d139dfc3e3ee9ed30bd370629ab06d6ea59fb5869e1aa69bad0e511982...6ae65ba3ec7240dbb84e70dc09ad00580a5d79331204b875fa0c6d57124a9a7e)
+- [Train-step profiler documentation](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-train-step-profiler-rfs2-2026-12-29/docs/architecture/HEL_FRACTAL_TRAIN_PROFILING_RFS2_RU.md)
+- [Read-only profiler source](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-train-step-profiler-rfs2-2026-12-29/experiments/HEL_FRACTAL_TRAIN_STEP_PROFILE_RFS2.py)
+- [Trainer checkpoint timing instrumentation](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-train-step-profiler-rfs2-2026-12-29/experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py)
+- [CPU workflow run](https://github.com/YearOR365/RFS2_Prototype/actions/runs/52515992229)
+
+---
+
+## 18. Следующая ветка аудита
+
+Следующей будет feature/hel-fractal-selected-event-projection-rfs2-2026-12-29. По ancestry это прямой потомок profiler tip с **7 дополнительными коммитами**. Нужно проверить, как новый tokens-first/event-geometry path выбирает events, что именно экономит при Q/K/V projection и как сохраняет причинный порядок FPM prefix summaries. Отдельно изучить added parity/smoke tests, зафиксированные event counts для sequence length 384, и не путать selected-event projection с tile fusion: одна оптимизация уменьшает лишние per-forward геометрические вычисления/блок-tail calls, другая — какие event values реально проецируются. После анализа раздел 18 будет записан в main.
