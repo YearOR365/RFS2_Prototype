@@ -4,7 +4,7 @@
 
 **Дата начала аудита:** 2026-12-31  
 **Основная ветка документа:** `main`  
-**Статус:** аудит не завершён; изучено 20 из 31 уникальных состояний refs. Остальные ветки и отдельные исторические линии явно остаются в статусе «Не изучена» до проверки их дерева, истории и исходников.
+**Статус:** аудит не завершён; изучено 21 из 31 уникальных состояний refs. Остальные ветки и отдельные исторические линии явно остаются в статусе «Не изучена» до проверки их дерева, истории и исходников.
 
 ## Правила достоверности
 
@@ -52,7 +52,7 @@
 | `feature/hel-fractal-tile-fusion-fp32-rfs2-2026-12-29` | `8b2e64d139` | **Изучена — раздел 16** |
 | `feature/hel-fractal-train-step-profiler-rfs2-2026-12-29` | `6ae65ba3ec` | **Изучена — раздел 17** |
 | `feature/hel-fractal-training-prototype-2026-12-27` | `bc811c7204` | **Изучена — раздел 2** |
-| `feature/hel-rfs2-native-memory-learning-2026-12-28` | `55ef0e613c` | Не изучена |
+| `feature/hel-rfs2-native-memory-learning-2026-12-28` | `55ef0e613c` | **Изучена — раздел 22** |
 | `feature/hel-rfs2-native-store-core-2026-12-28` | `338bfe0284` | **Изучена — раздел 21** |
 | `feature/rfs2-family-compute-graph-2026-12-26` | `e1271f203b` | **Изучена — раздел 3** |
 | `hel/int4-cuda-runtime-integration` | `df7822c4a5` | Не изучена |
@@ -4800,4 +4800,152 @@ latest_revision() позднее обнаружит несколько leaf head
 - [RFS2 Reader integrity API](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-rfs2-native-store-core-2026-12-28/rfs2/reader.py)
 - [Native memory / generation architecture and N1–N7 gates](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-rfs2-native-store-core-2026-12-28/docs/architecture/HEL_RFS2_NATIVE_MEMORY_GENERATION_SELF_IMPROVEMENT_RU.md)
 - [DG04 storage and migration audit](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-rfs2-native-store-core-2026-12-28/docs/reports/HEL_DG04_STORAGE_MEMORY_AND_RFS2_MIGRATION_AUDIT_RU.md)
+
+## 22. Ветка 21 — RFS2-native HEL Memory / Generation / Self-Improvement: архитектурное решение
+
+**Ветка:** [feature/hel-rfs2-native-memory-learning-2026-12-28](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-rfs2-native-memory-learning-2026-12-28)  
+**Вершина:** [55ef0e613cc7cdefb07e22d045d6a6884e79213cb4d0ce962e7962052230a50c](https://github.com/YearOR365/RFS2_Prototype/commit/55ef0e613cc7cdefb07e22d045d6a6884e79213cb4d0ce962e7962052230a50c)  
+**Родитель:** 3b29b42629c67e460f653349ffa4cb800b4e00361459413a44ce260bbaa882dc — DG04 hotpath-cache-fix.  
+**История:** один коммит, один добавленный файл, 354 строки документации; исполняемый код в этой ветке не менялся.  
+**Статус:** архитектурная спецификация и план миграции; не реализация RFS2-native HEL memory/generator/trainer.
+
+### 22.1. Главный смысл ветки
+
+**[DOC / DESIGN]** Ветка фиксирует архитектурное решение: долговременное состояние HEL должно храниться в RFS2 ecosystem, а SQLite не должна оставаться canonical store, checkpoint format, worker seed, event log или источником восстановления модели.
+
+В целевой durable state входят:
+- generative Executor weights/parameters;
+- domain/concept/relation/composite payloads;
+- исходное evidence и адресуемые context spans;
+- observations и sparse relation parameters;
+- optimizer, training config/state, RNG и resume cursor;
+- model version, provenance, source hashes и Family lineage;
+- изолированные self-improvement candidates и независимые validation results.
+
+RAM caches, временные массивы и worker-local scratch допускаются как восстанавливаемые рабочие структуры, но не как источник истины.
+
+Это архитектурное правило на будущее. В этой ветке не сделана миграция SQLite state в RFS2 и не реализовано сохранение перечисленных компонентов в новом формате.
+
+### 22.2. Диагноз старой DG 0.4
+
+**[DOC / AUDIT CLAIM]** Документ описывает существующий DG 0.4 путь так:
+
+1. Активные semantic graph и relation parameters находятся в domain_graph.sqlite3.
+2. Каждый worker получает отдельную seed SQLite DB; часть graph tables копируется, feature_weights используется отдельно.
+3. Workers добавляют context/member/edge/provenance/event rows в локальные shard DB.
+4. Один serial canonical reducer переносит shard rows в центральную SQLite DB.
+5. Checkpoint делает полный SQLite backup и помещает его как один U8 tensor внутрь .rfs2.
+6. Resume извлекает этот U8 tensor обратно в SQLite.
+
+Поэтому RFS2 в этой версии описан как оболочка над snapshot, а не активное адресуемое хранилище graph/tensor objects.
+
+В документе приведены исторические измерения владельца: domain_graph.sqlite3 8.155 GiB, latest.rfs2 2.188 GiB, восемь worker DB примерно по 1.137 GiB каждая, каталог experiments 23.87 GiB. Эти числа — содержимое архитектурного аудита/инвентаризации, а не независимый повторный замер в рамках этой проверки ветки.
+
+Причина разрастания — многократная материализация производных сущностей на токен: surface/base/unit memberships, contexts, edges, relation observations, sense candidates, provenance и secondary indexes. Документ требует уменьшать повторную материализацию, но сохранять исходные evidence refs и byte spans.
+
+### 22.3. Предлагаемая физическая схема RFS2
+
+**[DESIGN]** HEL graph должен раскладываться на versioned tensor objects и immutable shards, связанные FamilyGraph:
+
+- Domain columns: stable IDs, kinds, flags, label offsets/UTF-8 labels.
+- Edge columns: source, target, type, role, weight.
+- Composite columns: left/right/output/depth.
+- Sorted/CSR-style indexes для выборочного чтения.
+- Evidence: source identity/hash/license/language/split и byte spans.
+- Contexts: document/paragraph/sentence/token ranges со ссылками на source segments.
+- Sparse relations: source domain, role, feature domain, weight, positive/negative counts и соответствующие optimizer state.
+- Generator: param.*, optimizer.*, state.rng.*, state.training.*, model config, tokenizer/byte revision и dataset hashes.
+
+Ветка не утверждает, что такая HEL schema уже существует. В тексте прямо сказано, что dtype/shape/packing должны быть определены отдельной versioned schema до реализации.
+
+### 22.4. Incremental write path вместо полной перепаковки
+
+**[DESIGN]** Поскольку RFS2 Writer создаёт immutable archive и не редактирует готовый .rfs2 на месте, предложена модель append-by-revision:
+
+1. Workers читают общий frozen immutable base.
+2. Каждый worker хранит только bounded local accumulators и новые columnar deltas.
+3. Worker пишет собственный временный RFS2 shard, а не полную копию graph.
+4. Coordinator проверяет schema, checksums, provenance, ID ranges и resource budgets.
+5. Deltas объединяются sorted/k-way/batched merge, не Python row-by-row upserts.
+6. Новая FamilyGraph revision наследует прежние segments и добавляет новые.
+7. Новый archive проходит integrity и semantic schema gates.
+8. Активная generation публикуется атомарно после проверок.
+9. Старые revisions остаются доступны для pin/rollback; compaction и garbage collection — отдельные reachability/retention operations.
+
+Это план целевого процесса. В текущем branch commit worker RFS2 delta writer, batched reducer, active pointer publisher и compaction planner не добавлялись.
+
+### 22.5. Resource policy и производительность
+
+**[DESIGN]** Resource planner должен учитывать измеренные worker private peak bytes, shared read-only working set, Python object overhead, temporary arrays, decode buffers, local delta, coordinator merge, CUDA context/tensors/VRAM и safety reserve.
+
+Отвергается подход, при котором память оценивается как base_db_size / workers с искусственным потолком или по одному SQLite cache_size. Число workers должно выбираться по полной производительности, а не максимизироваться само по себе.
+
+Метрики, которые документ предлагает собирать: documents/s, tokens/s, unique relation updates/s, worker private peak, shared working set, reducer throughput, bytes written per source MB, metadata overhead, cold/warm read amplification, checkpoint latency и VRAM peak. В этой ветке benchmark harness и измерения не добавлены.
+
+### 22.6. Генерация: что признаётся baseline, а что отвергается
+
+**[DOC]** Документ отделяет генерацию от простого graph-link continuation:
+
+- HEL Fractal 0.2 200M описана как raw UTF-8 byte autoregressive model с next_byte_logits, sampling и named RFS2 tensor state. Её checkpoint path предлагается использовать как возможный baseline генеративного Executor.
+- При этом в самой спецификации указаны width=4080, context_bytes=256 и отсутствие подтверждённых training/quality/peak-VRAM результатов на GTX 1650.
+- DG 0.5 graph-link continuation с несвязными продолжениями прямо объявлена недостаточной как конечный языковой генератор.
+
+Целевой генератор должен объединять context resolver, обучаемый generative Executor, decoder с EOS/repetition/context controls, critic и retrieval/evidence grounding. Retrieval не должен подменять генерацию копированием найденных предложений.
+
+Эта ветка не меняет модель Fractal 0.2, не добавляет новый decoder или critic и не содержит нового generation benchmark.
+
+### 22.7. Self-improvement — только кандидатный lifecycle
+
+**[DESIGN + EXISTING SCAFFOLD]** Описан контролируемый цикл:
+
+Observe → Analyze → Discover → Propose → Train → Critic/Validate → Commit → Publish или Quarantine → Rollback.
+
+Кандидат должен обучаться из разрешённых по лицензии source datasets с provenance и независимым held-out split. Новая revision не перезаписывает активную. Непрошедший quality/regression/safety/resource gate кандидат остаётся unpublished.
+
+Ветка ссылается на rfs2/learning_pipeline.py, где код уже задаёт trusted trainer/evaluator callbacks, проверяет source SHA/license/purpose, требует disjoint train/evaluation source IDs и content hashes, требует gates provenance/schema/held-out_quality/regression/safety/resource_budget и разделяет создание candidate и явную публикацию. Но этот pipeline — общий scaffold для agent/skill candidates, а не подключённый HEL generative self-training runtime. В проверенном коде публикация вызывается отдельно через publish_candidate() и не происходит автоматически при create_candidate().
+
+### 22.8. Что реально представляла собой HELMemoryCatalog на этой стадии
+
+**[CODE, inherited from parent]** Уже существовал rfs2/hel_memory.py с HELMemoryCatalog и типами памяти working / episodic / semantic / skill. Он хранит provenance-bearing data refs, source refs, confidence, owner_scope, tags и promotion history. Working memory требует TTL; explicit promote переносит запись в episodic/semantic/skill и фиксирует source record ID.
+
+Важная граница: это каталог ссылок и metadata, а не хранилище model weights, raw conversation/evidence payloads или semantic tensors. У него есть JSON save()/load() с SHA-256 envelope и atomic file replace; следовательно, это metadata catalog file, но не RFS2-native payload store. Документ сам называет каталог reference-only и требует, чтобы durable payloads были восстановимы из RFS2.
+
+hel/experimental_core_starter__rfs2_adapter.py в этой ветке явно placeholder: он экспортирует только WeightFamilyStore protocol и предписывает изучить реальные RFS2 APIs перед реализацией адаптера.
+
+### 22.9. План миграции DG 0.4 и этапы N0–N7
+
+**[DESIGN]** Документ фиксирует migration как read-only export из старой SQLite базы. В качестве сохранённой точки он указывает последнюю успешную DG4 revision: batch 3, queue cursor 25/57; batch 4 .work не считается committed canonical memory и должен отдельно проходить inventory/reuse validation. Это утверждение взято из документа ветки; в ходе этого branch audit локальный владелец данных не проверялся.
+
+Последовательность этапов:
+
+| Этап | Содержание | Gate |
+|---|---|---|
+| N0 | Freeze legacy DG4, сохранить committed checkpoint и source provenance | Известны последняя committed revision и queue provenance |
+| N1 | Bounded DG4 hotpath cache patch | Static review плюс отдельные локальные speed/private-memory measurements |
+| N2 | Versioned HEL graph schema и selective Reader | Round-trip, integrity, unknown-schema fail-closed, bounded memory |
+| N3 | Shared immutable base, local RFS2 worker deltas, sorted merge | Deterministic merge, failed-shard isolation, measured memory |
+| N4 | Read-only DG4 migration | Hashes, graph stats, provenance и retrieval parity |
+| N5 | RFS2-native generative Executor | Train/resume/generate из RFS2 и held-out quality |
+| N6 | Controlled self-improvement | Independent gates, quarantine и rollback |
+| N7 | Storage/performance planner | Измеренный выигрыш без потери evidence или quality |
+
+**Реальная стадия на branch tip:** в коде уже был bounded LRU cache для DG01 composite lookup (лимит 16 384 пар), но сама ветка не добавляла этот код — он наследуется от родителя feature/hel-dg04-hotpath-cache-fix. Также в experiments/HEL_DG_04_TRAIN.py на этой ветке entrypoint main() ещё не остановлен: он продолжает строить parser и потенциально запускать DG04. Поэтому запрет нового SQLite-canonical training в спецификации пока не был fail-closed enforcement. Позже это enforcement добавила следующая ветка feature/hel-rfs2-native-store-core, где в main() появился немедленный SystemExit.
+
+### 22.10. Что ветка добавила, чего не реализовала
+
+**Добавлено в этой ветке:** один архитектурный документ на 354 строки, описывающий правила durable RFS2 state, target graph layout, worker delta flow, resource accounting, generation stack, self-improvement lifecycle, DG04 migration и acceptance gates.
+
+**Не добавлено/не реализовано этой веткой:** RFS2 native tensor store; HEL semantic graph schema; DG04 migration code; RFS2 delta workers/reducer; integrated Fractal Executor; Critic; HEL self-improvement runtime; performance/compaction planner; CI/tests/benchmarks.
+
+**Не следует утверждать:** что SQLite уже заменена RFS2; что DG04 в этой ветке технически заблокирована; что memory catalog содержит знания/веса в RFS2; что HEL Fractal 0.2 прошла GTX1650 acceptance; что DG5 graph continuation — полноценный generator; что candidate lifecycle автоматически обучает и публикует HEL.
+
+### 22.11. Проверенные источники
+
+- [Ветка RFS2 native memory learning](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-rfs2-native-memory-learning-2026-12-28)
+- [Единственный commit: архитектурная спецификация](https://github.com/YearOR365/RFS2_Prototype/commit/55ef0e613cc7cdefb07e22d045d6a6884e79213cb4d0ce962e7962052230a50c)
+- [HEL RFS2-native memory/generation/self-improvement design](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-rfs2-native-memory-learning-2026-12-28/docs/architecture/HEL_RFS2_NATIVE_MEMORY_GENERATION_SELF_IMPROVEMENT_RU.md)
+- [HEL memory reference catalog](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-rfs2-native-memory-learning-2026-12-28/rfs2/hel_memory.py)
+- [Controlled LearningPipeline scaffold](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-rfs2-native-memory-learning-2026-12-28/rfs2/learning_pipeline.py)
+- [RFS2 adapter placeholder](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-rfs2-native-memory-learning-2026-12-28/hel/experimental_core_starter__rfs2_adapter.py)
+- [DG04 storage audit](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-rfs2-native-memory-learning-2026-12-28/docs/reports/HEL_DG04_STORAGE_MEMORY_AND_RFS2_MIGRATION_AUDIT_RU.md)
 
