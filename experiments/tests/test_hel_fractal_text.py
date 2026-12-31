@@ -75,6 +75,23 @@ def test_width_can_grow_without_a_fixed_upper_bound() -> None:
     assert model.next_byte_logits(context).shape == (1, 256)
 
 
+def test_context_growth_inside_inference_mode_remains_trainable() -> None:
+    model = _small_model()
+    state = model.new_stream_state()
+
+    with torch.inference_mode():
+        state.extend([7] * 37)
+
+    assert model.config.context_bytes >= 37
+    assert all(not torch.is_inference(parameter) for parameter in model.parameters())
+
+    windows = torch.randint(0, 256, (2, 38), dtype=torch.uint8)
+    loss, _ = model.training_loss(windows)
+    loss.backward()
+    assert model.context_node_residuals[0].grad is not None
+    assert torch.isfinite(model.context_node_residuals[0].grad).all()
+
+
 def test_rfs2_checkpoint_roundtrip(tmp_path) -> None:
     model = _small_model()
     path = tmp_path / "fractal.rfs2"

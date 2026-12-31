@@ -135,6 +135,12 @@ class HELFractalModel(nn.Module):
 
     def _ensure_context_capacity(self, required_bytes: int) -> None:
         """Grow the context tree geometrically; the configured size is not a hard ceiling."""
+        # Generation commonly runs under inference_mode. Newly allocated topology
+        # parameters must remain ordinary trainable tensors for later fine-tuning.
+        if torch.is_inference_mode_enabled():
+            with torch.inference_mode(False):
+                self._ensure_context_capacity(required_bytes)
+            return
         if required_bytes < 1:
             raise ValueError("A fractal context must contain at least one byte")
         if required_bytes <= self.config.context_bytes:

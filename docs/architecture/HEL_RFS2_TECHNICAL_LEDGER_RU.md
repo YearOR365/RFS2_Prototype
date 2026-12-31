@@ -7171,3 +7171,11 @@ Fractal 0.1 проверяет конкретный оператор. F0 зад�
 ## 35.6. Исправление первой CI-ошибки stream-state
 
 Первый run для §35 (Actions run 53026827452) завершил compileall успешно; 6 тестов прошли, 1 потоковый тест упал до проверки численного equivalence из-за неверного keyword argument в трёх вызовах _compose_context_pair (передавалось level вместо scale). Исправлены все три вызова. Это API wiring defect в новом stream-state, не отказ алгоритма; повторный run обязателен.
+
+
+
+## 35.7. Trainability after inference-time topology growth
+
+Generation uses `torch.inference_mode()`; context capacity can grow during prompt ingestion or during byte-by-byte decoding. PyTorch tensors allocated while inference mode is active are inference tensors and are not suitable as newly trainable parameters in later fine-tuning. `_ensure_context_capacity` now temporarily disables inference mode only during topology allocation, then returns to the caller's mode. A regression test grows a short-context model to 37 bytes under inference mode, checks that all parameters remain normal tensors, then backpropagates through a longer-context loss and verifies gradients on dynamically added context residuals.
+
+The added test is deliberately separate from the generation equivalence test. It checks a lifecycle property: inference must not silently poison future learning. The current successful run 53027061869 tested the earlier candidate controller/trainer additions and the existing 7 tests; this new regression requires its own Actions run.

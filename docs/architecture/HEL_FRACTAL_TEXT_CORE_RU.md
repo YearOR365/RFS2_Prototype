@@ -61,3 +61,8 @@ python -m experiments.HEL_FRACTAL_01_GENERATE --checkpoint <checkpoint.rfs2> --p
 **Следующий этап по §33:** изолированный candidate-growth controller с замороженным baseline, candidate-only training, отдельными language validation и untouched test, автоматическим accept/quarantine и полным provenance. Только принятые кандидаты могут стать новой опубликованной генерацией. После этого восстанавливать F0 semantic core и мультимодальные executor paths.
 
 Снижение byte loss само по себе не доказывает понимание, reasoning или превосходство над Transformer baseline.
+
+
+### Inference and later learning
+
+Context growth may occur while decoding under `torch.inference_mode()`. The allocator temporarily disables inference mode while creating new trainable residual parameters, so later fine-tuning can still compute gradients through those parameters. A regression test covers growth during inference followed by a training backward pass. Inference-only stream vectors are runtime state, not persistent trainable weights.
