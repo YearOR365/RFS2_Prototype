@@ -151,7 +151,9 @@ class HELFractalModel(nn.Module):
         )
 
         for level in range(self.config.bit_levels):
-            residual = self.bit_node_residuals[level].unsqueeze(0).unsqueeze(0)
+            # The [node_count, width] residual naturally broadcasts over both
+            # [batch, sequence, node_count, width] and [byte_candidates, node_count, width].
+            residual = self.bit_node_residuals[level]
             states = self.composer(
                 states[..., 0::2, :],
                 states[..., 1::2, :],
