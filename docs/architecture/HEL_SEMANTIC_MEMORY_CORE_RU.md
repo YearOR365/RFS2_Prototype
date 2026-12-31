@@ -40,8 +40,8 @@ python -m pytest -q experiments/tests
 
 - MDL-driven Concept birth и reuse acceptance на независимых эпизодах;
 - split/merge с redirects и семантической проверкой сохранения смысла;
-- retrieval/query/context resolver;
-- ambiguity candidates, calibrated uncertainty/abstention и contradiction resolution;
+- полноценный semantic retrieval/ranking и context resolver; реализованы только exact SurfaceForm lookup и source-backed inspection;
+- learned/calibrated uncertainty, semantic ambiguity resolution и contradiction resolution; реализован только консервативный deterministic abstention gate;
 - independent Critic, mutation quarantine и rollback controller;
 - lifecycle transitions, retention, leases и safe garbage collection;
 - полноценная интеграция cognitive graph с Fractal Text executor и training objectives;
