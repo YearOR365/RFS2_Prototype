@@ -4,7 +4,7 @@
 
 **Дата начала аудита:** 2026-12-31  
 **Основная ветка документа:** `main`  
-**Статус:** аудит не завершён; изучено 23 из 31 уникальных состояний refs. Остальные ветки и отдельные исторические линии явно остаются в статусе «Не изучена» до проверки их дерева, истории и исходников.
+**Статус:** аудит не завершён; изучено 24 из 31 уникальных состояний refs. Остальные ветки и отдельные исторические линии явно остаются в статусе «Не изучена» до проверки их дерева, истории и исходников.
 
 ## Правила достоверности
 
@@ -32,7 +32,7 @@
 | `feature/fractal-pattern-discovery` | `c20b9a1531` | Не изучена |
 | `feature/hel-dg04-hotpath-cache-fix-2026-12-28` | `3b29b42629` | **Изучена — раздел 23** |
 | `feature/hel-dynamic-rfs2-native-integration-2026-12-28` | `50d29f1205` | **Изучена — раздел 24** |
-| `feature/hel-elastic-fractal-rfs2-native-2026-12-28` | `7a6e09fbb1` | Не изучена |
+| `feature/hel-elastic-fractal-rfs2-native-2026-12-28` | `7a6e09fbb1` | **Изучена — раздел 25** |
 | `feature/hel-fractal-200m-2026-12-27` | `99cb2a88d1` | **Изучена — раздел 5** |
 | `feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29` | `65dc0b7e39` | **Изучена — раздел 19** |
 | `feature/hel-fractal-dynamic-growth-02-multiprocess-2026-12-27` | `248c022a08` | **Изучена — раздел 7** |
@@ -5339,4 +5339,268 @@ Trainer обязан вернуть TrainingArtifact с URI формата rfs2:
 - [Graph-grounded generation Executor](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-dynamic-rfs2-native-integration-2026-12-28/hel/generation.py)
 - [RFS2 candidate/self-improvement lifecycle](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-dynamic-rfs2-native-integration-2026-12-28/hel/rfs2_self_improvement.py)
 - [Clean-start RFS2 pipeline launcher](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-dynamic-rfs2-native-integration-2026-12-28/HEL_DG_RFS2_PIPELINE.bat)
+
+## 25. Ветка 24 — HEL Elastic Fractal: additive language-specialist experts в RFS2
+
+**Ветка:** [feature/hel-elastic-fractal-rfs2-native-2026-12-28](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-elastic-fractal-rfs2-native-2026-12-28)  
+**Вершина:** [7a6e09fbb1edf6979eb11e6e0732385379e3d164310d0e9e9f1bd14e1fedb02f](https://github.com/YearOR365/RFS2_Prototype/commit/7a6e09fbb1edf6979eb11e6e0732385379e3d164310d0e9e9f1bd14e1fedb02f)  
+**База:** feature/hel-dynamic-rfs2-native-integration-2026-12-28, commit 50d29f1205bf5fe7f875b5789dbbadad3bde4a09bd1096004ffa6670e00f0a25.  
+**История:** 144 commits и 9 изменённых файлов поверх Dynamic RFS2-native Integration; 329 commits / 35 файлов от общей baseline e82e996d08...  
+**Статус:** исходники отдельной Elastic Fractal модели, trainer, generator, RFS2 artifacts и language routing присутствуют. В Actions для branch ref — 0 runs; архитектурный документ прямо говорит, что обучение, inference, benchmark и test suite на целевой машине не выполнялись.
+
+### 25.1. Почему это новая модель, а не увеличение Fractal 0.2
+
+**[CODE + DOC]** Ветка не пытается расширить фиксированную HEL Fractal 0.2 (около 200M параметров). Она добавляет другой генеративный Executor — HEL Elastic Fractal: набор отдельных рекурсивных byte experts, которые растут добавлением новых ветвей.
+
+Это отдельная архитектура от двух соседних линий:
+
+- **Fractal 0.2 (200M):** один shared binary source-domain encoder/composer, выведенные byte prototypes и прямой gradient flow; без embedding table, attention и Adam.
+- **Elastic Fractal:** отдельный эксперт со своей byte embedding table, low-rank recursive operator и 256-logit readout; эксперты суммируют logits.
+- **HEL Fractal Instruct:** более поздняя causal Transformer-подобная модель с FractalMerge, attention, FPM и instruction-only loss. Её модельное состояние и параметры этой веткой не заменяются.
+
+Поэтому названия «Fractal» общие, но структуры, обучающие алгоритмы и checkpoint contracts разные. Elastic не является новой версией 200M-модели с просто увеличенным width.
+
+### 25.2. Один Elastic Fractal expert: точная параметризация
+
+**[CODE]** hel/elastic_fractal.py определяет FractalExpert(width, rank):
+
+- nn.Embedding(256, width) — обучаемый вектор для каждого raw byte ID 0…255;
+- left_factor формы [rank, width];
+- right_factor формы [width, rank];
+- четыре channel-wise relation_coefficients формы [4, width];
+- relation_bias длины width;
+- readout — Linear(width, 256);
+- обучаемый scalar mix_gain.
+
+Рекурсивное объединение двух ordered children сначала смешивает четыре relation terms:
+
+\[
+z = a_L \odot L + a_R \odot R
+    + a_P \odot (L \odot R)
+    + a_C \odot (L + R)
+\]
+
+Затем применяет два общих low-rank projections и нелинейность:
+
+\[
+M(L,R,\ell)=
+\frac{\tanh(W_R(W_L z)+b)}
+{\sqrt{1+0.05\ell}}
+\]
+
+Один и тот же pair of low-rank factors используется на каждой глубине дерева внутри конкретного expert. Четыре полные независимые width×width matrices на каждом node не создаются.
+
+Число trainable parameters:
+
+\[
+N(w,r)=512w+2wr+5w+257
+\]
+
+При стартовых width=256, rank=64 получается **165 377 параметров**. Это точное число по shapes в исходнике, а не результат обучения или измерение качества. Новые ветви могут иметь свои width и rank.
+
+Odd rightmost leaf переносится на следующий recursive level без слияния. Код реализует batch encode() и отдельные incremental stream states для generation/teacher forcing.
+
+### 25.3. Additive ensemble и deterministic language routing
+
+**[CODE]** HELDynamicFractalModel хранит nn.ModuleList отдельных experts, список expert_language_scopes и active_count. В конце списка может существовать не более одного изолированного candidate.
+
+- Первый expert — универсальный (language_scope = None).
+- Growth candidate получает конкретный language scope.
+- Для запроса языка ru router выбирает universal expert и все active experts, у которых scope ru.
+- Для en/zh выбирается соответствующий universal + language-specific набор.
+- Если language не передан в низкоуровневый loader, выбираются только universal branches.
+
+Каждый выбранный expert выдаёт 256 logits; executor складывает их:
+
+\[
+\mathrm{logits}(x,\lambda)=
+\sum_{e\in\{\mathrm{universal}\}\cup
+\{\mathrm{specialist}:\mathrm{scope}(e)=\lambda\}}
+\mathrm{logits}_e(x)
+\]
+
+Это не softmax mixture и не learned gating. language_scope — deterministic router key, а не семантический классификатор. Все matching specialists запускаются; нет top-k selection внутри одного языка. Поэтому inference cost растёт с количеством принятых experts именно для запрошенного языка.
+
+Typed RFS2 FamilyGraph фиксирует model executor → language router CALLS, router → active experts ROUTES_TO, expert → branch artifact READS. Loader сверяет router policy, active branch catalogue, scope, hashes, width/rank/parameter count и набор ROUTES_TO edges. Это защищает от расхождения executable branch catalogue и его RFS2 graph description.
+
+### 25.4. Incremental recursive context: arbitrary byte length и O(log N) append
+
+**[CODE]** У каждого expert есть два stream-state вида:
+
+- FractalExpertStreamState — один context при генерации;
+- FractalExpertBatchStreamState — batch contexts при teacher-forced training/evaluation.
+
+Они хранят complete power-of-two subtrees в binary frontier. Начальный context раскладывается на блоки по битам длины. При добавлении байта выполняется binary-counter carry: сливаются только затронутые уровни. В отличие от повторного encode() всего prompt после каждого output byte, один append требует O(log N) recursive merges.
+
+У модели нет schema-поля с фиксированным maximum context length. Ограничения происходят из выбранного training curriculum и execution memory budget. Training default uses byte context curriculum 32…1024; generation default truncates only initial prompt/evidence to 4096 bytes, после чего context растёт append-only. Budget 0 означает весь исходный prompt.
+
+**Не путать:** отсутствие архитектурного context cap не означает бесконечную генерацию без RAM/VRAM расходов. Initial tree preflight может отказать или разместить experts на CPU, если prompt слишком велик для доступного бюджета.
+
+### 25.5. Training objective и custom FractalMomentum
+
+**[CODE]** Trainer experiments/HEL_ELASTIC_FRACTAL_TRAIN_RFS2.py использует teacher-forced contiguous next-byte sequences. Один update предсказывает до prediction_steps=8 последовательных target bytes: после каждого предсказания gold byte добавляется в incremental context tree для следующего шага. Это увеличивает число target bytes на optimizer update по сравнению с one-target training.
+
+Данные загружаются из HEL-FRACTAL-BYTE-DATA-v1:
+- metadata.json фиксирует для каждого языка train/validation relative file, byte count и SHA-256;
+- проверяются symlink/path traversal, размер и SHA каждого split stream;
+- train/validation language sets должны совпадать;
+- одинаковый SHA train и validation по языку запрещается;
+- streams открываются через torch.from_file; в execution device попадают sampled batches, а не весь корпус.
+
+Батчи выбираются случайными start positions с replacement. Это не sequential epoch traversal, не гарантия ровно одного посещения каждого byte и не один полный проход по корпусу на определённое число шагов.
+
+Вместо Adam/AdamW используется собственный FractalMomentum:
+- momentum default 0.85;
+- weight decay default 0.0001 применяется к matrix parameters;
+- global gradient clipping;
+- non-finite gradient, velocity или parameter приводит к отказу update;
+- per-parameter velocity tensors сохраняются только для незавершённого candidate.
+
+Параметры оптимизатора не являются частью active experts после публикации. Это не optimizer-free training: momentum нужен для candidate, но после accepted branch его state не требуется и не сохраняется.
+
+### 25.6. Base quality gate и growth policy
+
+**[CODE]** Начальный universal expert должен пройти held-out baseline:
+
+\[
+L_{\mathrm{uniform}}=\ln(256)
+\]
+
+При default min_base_improvement_vs_uniform=0.01 каждый язык должен иметь validation loss:
+
+\[
+L_\lambda \le \ln(256)-0.01
+\]
+
+Проверка идёт отдельно по каждой language stream; один хороший язык не компенсирует провал другого. До прохождения gate generator не публикуется.
+
+После базового expert growth выбирает язык с наибольшей текущей held-out loss. Новый candidate получает:
+- language scope выбранного языка;
+- width, растущий с числом уже принятых experts: initial_width × (1 + 0.125 × accepted_count), округлённый до кратности 8;
+- rank = width // 4 (минимум 8);
+- начальный residual mix_gain=0.10;
+- LR default 0.7× base LR;
+- обучение только на data stream своего языка; existing experts frozen/no-grad.
+
+Candidate сравнивается с active model до добавления candidate. Для acceptance нужны:
+- конечная validation loss;
+- улучшение macro mean не менее min_growth_improvement=0.003;
+- регрессия ни по одному языку не более max_language_regression=0.08.
+
+Candidate оценивается после округления его весов в F16 → F32 runtime representation. Это существенный порядок: acceptance проверяет те значения, которые реально будут опубликованы в F16, а не более точный F32 checkpoint. Принятый expert становится immutable active branch; отвергнутый удаляется из ModuleList и routing catalogue, его метрики остаются в growth history.
+
+Growth rounds — per-invocation budget, default 3. После resume можно запускать новые циклы; общего лимита параметров в коде нет. Два подряд failed growth proposals (default max_failed_growth=2) останавливают текущий invocation, но не запрещают последующий resume.
+
+### 25.7. Precision, RFS2 layout и resume
+
+**[CODE]** Storage policy разделяет deployed active branches и in-progress candidates:
+
+| Объект | Хранение | Runtime/обучение |
+|---|---|---|
+| Accepted expert weights | F16 RFS2 tensors | F32 |
+| Candidate weights | F32 RFS2 tensors | F32 |
+| Candidate SGD momentum | F32 RFS2 tensors | F32 |
+| Model architecture/catalogue | JSON metadata tensors внутри RFS2 revision | Проверяется loader |
+| latest.rfs2 / best.rfs2 | Маленькие RFS2 pointer archives с target SHA/revision | Разрешение immutable manifest |
+
+Каждый expert artifact — отдельный immutable .rfs2. Каждая model revision содержит architecture/branch catalogue, typed FamilyGraph, training stage/cursor, global step, bytes_seen, dataset metadata and split hashes, validation/growth history, parent revision and Python/PyTorch RNG state. latest.rfs2 и best.rfs2 не хранят веса — это проверяемые указатели на immutable revision archive.
+
+Interrupted candidate сохраняется F32 вместе с его momentum и RNG, чтобы resume не квантизировал промежуточные updates. Accepted branch сохраняется F16. Если candidate отвергнут, его статус/артефакт убираются из текущего executable catalogue, а старые immutable revisions сами по себе не перезаписываются.
+
+### 25.8. CPU/GPU/RAM placement
+
+**[CODE + DOC]** Resource planner:
+- device=auto выбирает CUDA, если доступно не менее 768 MiB свободной VRAM; иначе CPU;
+- batch_size=0 на CUDA выбирает консервативное значение от свободной VRAM, clamp 1…8; на CPU — 2…8 в зависимости от thread count;
+- cpu_threads=0 означает все logical cores, видимые Python;
+- candidate может идти на CUDA, если estimated weights/activations плюс 768 MiB reserve помещаются; multiplier оценки candidate parameters — 128×;
+- при CPU fallback candidate проходит RAM preflight: parameter_count × 4 × 128 bytes, ограничение 65% доступной RAM;
+- уже принятые specialists обычно держатся на host RAM во время обучения нового candidate; candidate занимает accelerator;
+- при inference подгружаются universal + specialists запрошенного языка; router branches других языков не загружаются;
+- если weights + prompt tree не помещаются с reserve, expert остаётся на CPU;
+- если estimated host working set для experts/context слишком велик, inference завершается MemoryError.
+
+Это conservative heuristic, а не measured peak/RSS/VRAM profile. Множитель 128× — оценка рабочего набора для CPU candidate training, не фактический расход, доказанный benchmark. В ветке нет GTX1650 peak VRAM report.
+
+### 25.9. Проверяемый dataset revision transition
+
+**[CODE]** Обычный resume требует те же dataset metadata SHA и per-language train/validation stream hashes. Опциональный --allow-dataset-revision принимается только если candidate stage = idle. Изменение корпуса во время незавершённого base/growth candidate запрещено — нужно сначала продолжить его с исходными данными.
+
+При разрешённом переходе в growth history записываются старый/новый metadata SHA, split hashes, language sets и global_step. Веса уже опубликованных experts остаются immutable; validation best score сбрасывается до infinity, поскольку loss на разных dataset revisions несопоставима. Исторический best.rfs2 pointer не удаляется автоматически; новый corpus campaign должен заработать новый best результат отдельно.
+
+### 25.10. Graph-grounded generation и DG05 retrieval
+
+**[CODE]** HELElasticGenerationExecutor добавлен в hel/generation.py, при этом прежний HELGenerationExecutor остаётся привязан к Fractal 0.2.
+
+Elastic generation:
+1. загружает только universal + matching language experts;
+2. при необходимости открывает отдельный DG05 RFS2 semantic graph;
+3. извлекает sentence evidence по prompt через graph query;
+4. добавляет найденные evidence fragments к prompt;
+5. строит initial per-expert recursive context state;
+6. авторегрессионно предсказывает raw byte, применяя UTF-8 allowed mask;
+7. добавляет каждый сгенерированный byte во все выбранные expert stream states.
+
+Sampler валидирует UTF-8 leading/continuation bytes и специальные диапазоны для E0/ED/F0/F4. Если max_new_bytes заканчивается посередине multibyte scalar, incomplete trailing scalar отбрасывается; возвращаемый text декодируется strict UTF-8. Лимит max_new_bytes всё же фиксирует максимум вывода; в модели не описан обучаемый EOS stopping token.
+
+**Ограничение multilingual retrieval wrapper:** prompt wrapper в текущем коде использует русские строки «Контекст памяти HEL», «Запрос», «Ответ» независимо от language. Поэтому наличие specialist branches для en/zh не означает, что retrieval-instruction wrapper языково локализован. Без graph store модель может генерировать и без retrieval.
+
+### 25.11. История 144 коммитов: ключевые изменения
+
+| Этап | Что появилось или было исправлено |
+|---|---|
+| Начало | Placeholder → независимые recursive Fractal experts, trainer и RFS2 revision lifecycle |
+| Low-rank compute | Четыре ordered relation terms + shared two-factor low-rank operator |
+| Generation state | Incremental binary frontier, O(log N) append для generation и batched teacher forcing |
+| Training | До 8 contiguous target bytes/update, custom momentum, finite-gradient checks, RNG/cursor resume |
+| Quality gates | Base проходит uniform-byte baseline для каждого языка; growth проходит macro improvement и per-language regression gates |
+| Language experts | Weakest-language proposal, universal + matching specialists, deterministic typed FamilyGraph routing |
+| Resource placement | Candidate device preflight, CPU/GPU split, offload accepted experts, per-request language loading |
+| RFS2 precision | Candidate F32 + F32 momentum, accepted F16, acceptance на deployed precision |
+| History | Explicit model-owned compactor, retention latest/best/recent revisions, safe preservation unknown/unrecognized archives |
+| Dataset transition | Verified new corpus only at idle boundary; reset incomparable best score, retain historical pointer |
+| Final fixes | CUDA→CPU context move synchronization; candidate removal corrected for nn.ModuleList via actual del |
+
+Важные отдельные коммиты:
+- [d4f72d1d](https://github.com/YearOR365/RFS2_Prototype/commit/d4f72d1d2609) — Elastic Fractal model and RFS2 lifecycle;
+- [9e757bff](https://github.com/YearOR365/RFS2_Prototype/commit/9e757bffb361) — resource-aware trainer and validation-gated growth;
+- [4f3e5a9c](https://github.com/YearOR365/RFS2_Prototype/commit/4f3e5a9ce5c4) — shared four-relation low-rank operator;
+- [b30b9c41](https://github.com/YearOR365/RFS2_Prototype/commit/b30b9c415e47) — final candidate validation at published F16 precision;
+- [df8fe452](https://github.com/YearOR365/RFS2_Prototype/commit/df8fe45205c0) — language-scoped routing;
+- [01847c42](https://github.com/YearOR365/RFS2_Prototype/commit/01847c421ec3) — explicit RFS2 model-history compactor;
+- [98096e82](https://github.com/YearOR365/RFS2_Prototype/commit/98096e82ce70) — verified corpus revision transition at idle boundary;
+- [6ecb9e60](https://github.com/YearOR365/RFS2_Prototype/commit/6ecb9e603b0d) — CUDA-to-CPU expert context synchronization fix;
+- [7a6e09fb](https://github.com/YearOR365/RFS2_Prototype/commit/7a6e09fbb1edf6979eb11e6e0732385379e3d164310d0e9e9f1bd14e1fedb02f) — candidate discard correction for PyTorch ModuleList.
+
+### 25.12. Проверки, ограничения и claims not verified
+
+**[NOT VERIFIED / EXPERIMENT]**
+- GitHub Actions API вернул 0 workflow runs для этой branch ref.
+- В найденной architecture note прямо записано: training, inference, benchmark и test suite не запускались при подготовке ветки.
+- Нет подтверждённых целевых GTX1650 measurements: throughput, host RAM peak, VRAM peak, context-length curve.
+- Нет измеренного качества сгенерированного текста RU/EN/ZH; нет доказательства GPT-level/general-assistant quality.
+- Нет сохранённого accepted training report / trained best.rfs2 от реального corpus run в этой ветке, подтверждающего, что первый expert прошёл uniform gate или что языковые specialists были приняты.
+- Отсутствие dedicated Elastic workflow/tests means code presence and static source review are not runtime acceptance.
+
+**Измерительный предел validation:** по default evaluator использует 12 sampled batches на каждом из трёх выбранных context lengths и языке; prediction_steps=8, batch size 4. Это детерминированная по RNG seed выборка, но не полный exact evaluation по всем bytes validation split. Выбор лучшей revision и growth acceptance поэтому зависят от ограниченного validation sample; полно-корпусный независимый evaluation остаётся отдельной необходимой проверкой.
+
+**Не следует утверждать:**
+- что Elastic Fractal — обновлённая Fractal 0.2 или HEL Fractal Instruct;
+- что язык выбирается learned semantic router — routing здесь deterministic по language_scope;
+- что experts гарантированно улучшают все языки: acceptance допускает регрессию до 0.08 per language;
+- что модель не имеет лимита исполнения: architecture не задаёт фиксированный context cap, но memory/VRAM budgets всё равно ограничивают run;
+- что RFS2 history удаляется автоматически: pruning opt-in and explicit only;
+- что byte model уже является готовым general-purpose assistant или что качество/скорость доказаны на целевой машине.
+
+### 25.13. Проверенные источники
+
+- [Ветка HEL Elastic Fractal RFS2-native](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-elastic-fractal-rfs2-native-2026-12-28)
+- [Compare: 144 commits поверх Dynamic RFS2-native Integration](https://github.com/YearOR365/RFS2_Prototype/compare/50d29f1205bf5fe7f875b5789dbbadad3bde4a09bd1096004ffa6670e00f0a25...7a6e09fbb1edf6979eb11e6e0732385379e3d164310d0e9e9f1bd14e1fedb02f)
+- [HEL Elastic Fractal architecture note](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-elastic-fractal-rfs2-native-2026-12-28/docs/architecture/HEL_ELASTIC_FRACTAL_RFS2_RU.md)
+- [Elastic model, experts, stream states and RFS2 storage](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-elastic-fractal-rfs2-native-2026-12-28/hel/elastic_fractal.py)
+- [RFS2 Elastic trainer and growth gates](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-elastic-fractal-rfs2-native-2026-12-28/experiments/HEL_ELASTIC_FRACTAL_TRAIN_RFS2.py)
+- [Elastic generation and optional DG05 retrieval](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-elastic-fractal-rfs2-native-2026-12-28/hel/generation.py)
+- [GTX1650 profile](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-elastic-fractal-rfs2-native-2026-12-28/experiments/HEL_ELASTIC_FRACTAL_GTX1650.json)
+- [Explicit RFS2 history compactor](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-elastic-fractal-rfs2-native-2026-12-28/experiments/HEL_ELASTIC_FRACTAL_COMPACT_RFS2.py)
+- [Windows Elastic Fractal pipeline](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-elastic-fractal-rfs2-native-2026-12-28/HEL_ELASTIC_FRACTAL_PIPELINE.bat)
 
