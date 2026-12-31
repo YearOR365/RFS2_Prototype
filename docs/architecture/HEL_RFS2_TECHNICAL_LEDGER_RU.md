@@ -7616,3 +7616,14 @@ Added a semantic fixture with two distinct English Concepts sharing the surface 
 ### 45.1.1. Исправление import в lookup regression tests
 
 Первый CPU run для commit `012c4ce5` прошёл compileall и остальные 24 теста; два новых lookup tests упали с `NameError`, потому что функция была реализована в `hel.semantic_memory` и экспортирована через `hel`, но не импортирована в namespace самого test module. Добавлен прямой импорт `lookup_surface_candidates` в список тестовых импортов. Это test wiring defect; реализация lookup не менялась. Полный CPU suite должен повторно пройти.
+
+
+
+### 45.2. CPU acceptance для contextual lookup
+
+- CPU workflow run `53034033086` на source commit `83ba0f1918acc72a81c733c4e2a126fc2d6c464dd840dd92b04d04dc0d9cb328` completed/success.
+- `python -m compileall -q hel experiments` — success.
+- `python -m pytest -q experiments/tests` — **26 passed in 1.64s**.
+- Проверены: exact NFC/casefold matching, all-candidate preservation, Episode focus hint without filtering, unknown Episode rejection и not-found response.
+- Предыдущий lookup run `53033708072` имел 24 pass и 2 fail только из-за пропущенного test import; import исправлен в commit `83ba0f19`, повторный полный suite прошёл.
+- Статус §45: CPU-verified как read-only lexical candidate API. Semantic disambiguation, learned ranker, uncertainty calibration и reasoning отсутствуют.
