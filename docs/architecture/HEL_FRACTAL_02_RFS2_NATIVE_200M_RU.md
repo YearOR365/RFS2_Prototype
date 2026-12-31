@@ -156,7 +156,8 @@ experiments/hel_fractal_01/data
 После загрузки файлов этой ветки в рабочую папку проекта:
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
 Set-Location $Repo
 & .\experiments\HEL_FRACTAL_02_200M_RUN_GTX1650.ps1 -Steps 50000
 
