@@ -7283,3 +7283,35 @@ HEL Fractal workflow загружает source archive по GITHUB_SHA, а не 
 - Candidate output запрещён внутри immutable dataset directory; baseline/data/output symlink checks выполняются до canonical path resolution.
 - Добавлен интеграционный тест второго поколения: оно проходит validation, но получает quarantine из-за уже использованного dataset holdout; baseline RFS2 остаётся побайтно неизменным.
 - `_ensure_context_capacity` проверяет required length прежде чем переключать `inference_mode(False)`; обычный append уже выделенного контекста не входит в дополнительный context manager на каждом байте.
+
+
+## 38. HEL Fractal Text 0.3 — test claim привязан к исходным документам, а не к split manifest
+
+**Дата:** 2026-12-31.  
+**База main:** 468fb7fc2cd1a54019edaaf51102de855c73ee8ec73a93b32018e787e45e25a2.  
+**Тип изменения:** дополнительное ужесточение holdout lifecycle после §37; архитектуру модели не меняет.  
+**Статус:** код и regression добавлены; Actions данного commit должны завершиться успешно.
+
+### 38.1. Причина
+
+Одного dataset manifest SHA недостаточно: при повторной сборке того же набора документов с другим seed или другими val/test fractions metadata SHA меняется, хотя исходные документы те же. Это позволило бы многократно переоткрывать прежний holdout после новой случайной разбивки.
+
+### 38.2. Новая идентичность корпуса
+
+Добавлен dataset_corpus_fingerprint(metadata):
+- обходит source_files каждого train/validation/test split;
+- собирает уникальные пары (language, source_sha256);
+- не включает split label, seed, output path или checkpoint SHA;
+- сортирует inventory и вычисляет SHA-256 canonical representation.
+
+Test claim теперь адресуется этому fingerprint. Параметры baseline SHA и manifest SHA сохраняются в самом claim как provenance, но не участвуют в имени файла. Поэтому тот же language-tagged source corpus нельзя повторно открыть после смены random seed, распределения split, candidate width или baseline model generation.
+
+### 38.3. Проверка повторной разбивки
+
+Расширен CPU e2e: после успешного candidate gate train и test source inventories меняются местами в копии metadata. Dataset manifest при этом другой, но corpus fingerprint остаётся прежним; новая попытка claim с другим baseline SHA и другим manifest SHA обязана быть отклонена.
+
+### 38.4. Ограничения
+
+- Claim registry хранится внутри каталога dataset. Удаление registry или перенос корпуса без него обходит локальную одноразовую политику; для долгосрочного/командного применения нужен внешний append-only registry.
+- Fingerprint использует SHA исходных файлов, поэтому правки содержимого создают новое corpus identity; проект не пытается автоматически семантически распознавать переписанные дубликаты.
+- Сам claim блокирует повторное открытие, но не заменяет независимую проверку реального качества модели.

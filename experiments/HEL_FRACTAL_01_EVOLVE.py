@@ -125,28 +125,67 @@ def test_gate(
     return {"passed": not reasons, "reasons": reasons}
 
 
+def dataset_corpus_fingerprint(dataset_metadata: dict[str, Any]) -> str:
+    """Hash the language-tagged source corpus independent of split assignments."""
+    languages = dataset_metadata.get("languages")
+    if not isinstance(languages, dict):
+        raise ValueError("Dataset metadata has no language document inventory")
+
+    documents: set[tuple[str, str]] = set()
+    for language in LANGUAGES:
+        language_data = languages.get(language)
+        if not isinstance(language_data, dict):
+            raise ValueError(f"Dataset metadata is missing {language} document inventory")
+        for split_name in ("train", "validation", "test"):
+            split = language_data.get(split_name)
+            if not isinstance(split, dict):
+                raise ValueError(f"Dataset metadata is missing {language}/{split_name}")
+            source_files = split.get("source_files")
+            if not isinstance(source_files, list):
+                raise ValueError(f"Dataset metadata has invalid {language}/{split_name} sources")
+            for source in source_files:
+                digest = source.get("source_sha256") if isinstance(source, dict) else None
+                if (
+                    not isinstance(digest, str)
+                    or len(digest) != 64
+                    or any(char not in "0123456789abcdef" for char in digest.lower())
+                ):
+                    raise ValueError(
+                        f"Dataset metadata has an invalid source SHA-256 in {language}/{split_name}"
+                    )
+                documents.add((language, digest.lower()))
+
+    if not documents:
+        raise ValueError("Dataset corpus fingerprint cannot be empty")
+    canonical = "\n".join(
+        f"{language}:{digest}" for language, digest in sorted(documents)
+    )
+    return hashlib.sha256(canonical.encode("ascii")).hexdigest()
+
+
 def claim_untouched_test(
     data_dir: Path,
     baseline_sha256: str,
     dataset_sha256: str,
+    corpus_sha256: str,
     candidate_width: int,
 ) -> Path:
-    """Atomically reserve this baseline/test pairing for one final acceptance check."""
+    """Atomically reserve this source corpus's test for one evolution lineage."""
     claims_dir = data_dir / ".hel_fractal_test_claims"
     if claims_dir.is_symlink():
         raise ValueError("Test claim directory must not be a symlink")
     claims_dir.mkdir(mode=0o700, exist_ok=True)
-    # A dataset's untouched test is consumed once across the entire evolution
-    # lineage, not once per baseline. A promoted candidate must not reopen the
-    # same holdout under its new checkpoint SHA.
-    claim_path = claims_dir / f"{dataset_sha256}.json"
+    # Key by the full source-document inventory, not the manifest: changing the
+    # split seed or val/test fractions must not make the same documents reusable.
+    claim_path = claims_dir / f"{corpus_sha256}.json"
     payload = {
         "format": "HEL-FRACTAL-TEST-CLAIM-v1",
         "baseline_checkpoint_sha256": baseline_sha256,
         "dataset_metadata_sha256": dataset_sha256,
+        "dataset_corpus_sha256": corpus_sha256,
         "candidate_width": candidate_width,
         "claimed_unix_time": int(time.time()),
-        "policy": "one independent test opening per dataset manifest across all baseline checkpoints",
+        "policy": "one independent test opening per language-tagged source corpus across all split seeds and baseline checkpoints",
     }
     try:
         with claim_path.open("x", encoding="utf-8") as stream:
@@ -154,8 +193,8 @@ def claim_untouched_test(
             stream.write("\n")
     except FileExistsError as exc:
         raise RuntimeError(
-            "The untouched test has already been claimed for this dataset manifest. "
-            "Create a fresh document-level dataset before any later evolution attempt."
+            "The untouched test has already been claimed for this source corpus. "
+            "Changing split seed or manifest is not a new corpus; use genuinely new documents."
         ) from exc
     return claim_path
 
@@ -237,6 +276,7 @@ def main() -> None:
     )
     training_state = baseline_metadata.get("training_state", {})
     dataset_sha256 = sha256_file(metadata_path)
+    corpus_sha256 = dataset_corpus_fingerprint(dataset_metadata)
     if training_state.get("dataset_metadata_sha256") != dataset_sha256:
         raise ValueError(
             "Baseline checkpoint was trained on a different dataset manifest. "
@@ -352,6 +392,7 @@ def main() -> None:
                 data_dir,
                 baseline_sha256,
                 dataset_sha256,
+                corpus_sha256,
                 args.width,
             )
         except RuntimeError:
@@ -360,7 +401,7 @@ def main() -> None:
             test_decision = {
                 "passed": False,
                 "test_opened": False,
-                "reasons": ["untouched_test_already_claimed_for_this_dataset_manifest"],
+                "reasons": ["untouched_test_already_claimed_for_this_source_corpus"],
             }
             decision_reasons.extend(test_decision["reasons"])
         else:
@@ -427,6 +468,7 @@ def main() -> None:
         "baseline_parameter_digest_before": baseline_digest_before,
         "baseline_parameter_digest_after": baseline_digest_after,
         "dataset_metadata_sha256": dataset_sha256,
+        "dataset_corpus_sha256": corpus_sha256,
         "candidate_validation": candidate_validation,
         "baseline_validation": baseline_validation,
         "candidate_test": candidate_test,
@@ -467,6 +509,7 @@ def main() -> None:
         "checkpoint_sha256": sha256_file(final_path),
         "baseline_checkpoint_sha256": baseline_sha256,
         "dataset_metadata_sha256": dataset_sha256,
+        "dataset_corpus_sha256": corpus_sha256,
         "baseline_config": baseline.config_dict(),
         "candidate_config": candidate.config_dict(),
         "training": train_config,

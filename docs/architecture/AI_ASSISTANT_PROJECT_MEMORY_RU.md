@@ -219,7 +219,7 @@ HEL не является синонимом RFS2. INT4 и CUDA в HEL — оп�
 - main содержит §36: HEL Fractal Text 0.3 с document-level train/validation/untouched-test для RU/EN/ZH и отдельным evolution runner.
 - Candidate — глубокая копия baseline; only candidate получает grow_width и FractalGraphFlow updates. Baseline parameter digest проверяется до/после.
 - Candidate сначала проходит deterministic paired validation windows. При неуспехе untouched test не открывается.
-- Claim создаётся atomically по SHA-256 dataset manifest. Один manifest допускает только одно открытие test для всей линии baseline/candidate, а не одно на checkpoint version. Для следующего эволюционного цикла нужен новый document-level dataset.
+- Claim создаётся atomically по fingerprint полного набора исходных документов с привязкой к языку. Смена seed, split fractions, manifest или baseline SHA не позволяет повторно открыть test того же корпуса. Для следующего эволюционного цикла нужны новые исходные документы.
 - Acceptance означает только выполнение заданного byte-loss gate, не понимание/семантическую компетентность. Нет автоматического serving promotion, semantic fields или multimodal executor.
 - CPU CI для commit 448c977 прошёл compileall и test suite. Каждый последующий SHA должен иметь собственный successful run.
 

@@ -125,11 +125,11 @@ def test_test_claim_prevents_reopening_same_holdout(tmp_path) -> None:
 
     from experiments.HEL_FRACTAL_01_EVOLVE import claim_untouched_test
 
-    first = claim_untouched_test(tmp_path, "a" * 64, "b" * 64, 32)
+    first = claim_untouched_test(tmp_path, "a" * 64, "b" * 64, "d" * 64, 32)
     assert first.is_file()
-    # A different baseline SHA must not permit reopening the same dataset holdout.
+    # Different baseline and manifest SHA values still refer to the same corpus.
     with pytest.raises(RuntimeError, match="already been claimed"):
-        claim_untouched_test(tmp_path, "c" * 64, "b" * 64, 64)
+        claim_untouched_test(tmp_path, "c" * 64, "e" * 64, "d" * 64, 64)
 
 
 def test_rfs2_checkpoint_roundtrip(tmp_path) -> None:
@@ -361,17 +361,29 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
     assert hashlib.sha256(latest.read_bytes()).hexdigest() == baseline_sha_before
 
     dataset_sha = hashlib.sha256((dataset_dir / "metadata.json").read_bytes()).hexdigest()
+    corpus_sha = evolve.dataset_corpus_fingerprint(dataset_metadata)
     claims = list((dataset_dir / ".hel_fractal_test_claims").glob("*.json"))
     assert len(claims) == 1
-    assert claims[0].name == f"{dataset_sha}.json"
+    assert claims[0].name == f"{corpus_sha}.json"
 
-    # Promoting this candidate would create a new baseline SHA, but the same
-    # dataset test remains consumed across the entire model lineage.
+    # Reassigning the same documents to different splits changes the manifest,
+    # but not corpus identity or the one-time test claim.
+    reshuffled_metadata = json.loads(
+        (dataset_dir / "metadata.json").read_text(encoding="utf-8")
+    )
+    for language in ("ru", "en", "zh"):
+        train_split = reshuffled_metadata["languages"][language]["train"]
+        test_split = reshuffled_metadata["languages"][language]["test"]
+        reshuffled_metadata["languages"][language]["train"] = test_split
+        reshuffled_metadata["languages"][language]["test"] = train_split
+    assert evolve.dataset_corpus_fingerprint(reshuffled_metadata) == corpus_sha
+
     with pytest.raises(RuntimeError, match="already been claimed"):
         evolve.claim_untouched_test(
             dataset_dir,
             "f" * 64,
-            dataset_sha,
+            "e" * 64,
+            corpus_sha,
             24,
         )
 
