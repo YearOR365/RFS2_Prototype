@@ -184,6 +184,84 @@ def test_candidate_rejects_stale_revision_and_missing_approval() -> None:
         )
 
 
+def test_ambiguous_surface_forms_and_contradicting_relations_are_preserved() -> None:
+    graph = _committed_graph()
+    bank_finance = Concept(
+        concept_id="concept-bank-finance",
+        kind="sense",
+        evidence_ids=("ev-bank-finance",),
+        surface_forms=(
+            SurfaceForm("bank", "en", ("ev-bank-finance",)),
+        ),
+        lifecycle="candidate",
+    )
+    bank_river = Concept(
+        concept_id="concept-bank-river",
+        kind="sense",
+        evidence_ids=("ev-bank-river",),
+        surface_forms=(
+            SurfaceForm("bank", "en", ("ev-bank-river",)),
+        ),
+        lifecycle="candidate",
+    )
+    contradiction = Relation(
+        relation_id="relation-dog-not-animal",
+        subject_concept_id="concept-dog",
+        predicate="is_a",
+        object_concept_id="concept-animal",
+        evidence_ids=("ev-contrary-observation",),
+        polarity="contradicts",
+        confidence=0.4,
+        episode_id="episode-1",
+    )
+    candidate = MutationCandidate(
+        candidate_id="candidate-ambiguity-contradiction",
+        base_revision=graph.revision,
+        proposed_at="2026-12-31T10:02:00+00:00",
+        rationale="Retain two lexical senses and an incompatible evidence-backed relation.",
+        evidence=(
+            _evidence("ev-bank-finance", "doc-bank-finance", b"financial bank", "en"),
+            _evidence("ev-bank-river", "doc-bank-river", b"river bank", "en"),
+            _evidence("ev-contrary-observation", "doc-contrary", b"not an animal", "en"),
+        ),
+        concepts=(bank_finance, bank_river),
+        relations=(contradiction,),
+    )
+    approval = MutationApproval(
+        candidate_id=candidate.candidate_id,
+        approved=True,
+        approved_by="independent-evaluator-v1",
+        decided_at="2026-12-31T10:03:00+00:00",
+        validation_report_sha256=hashlib.sha256(b"ambiguity-report").hexdigest(),
+        validation_dataset_sha256=hashlib.sha256(b"ambiguity-holdout").hexdigest(),
+        rationale="Preserve ambiguity and contradictory evidence for a later resolver.",
+    )
+
+    updated = commit_candidate(graph, candidate, approval)
+    bank_senses = [
+        concept for concept in updated.concepts
+        if any(form.form == "bank" and form.language == "en" for form in concept.surface_forms)
+    ]
+    dog_animal_relations = [
+        relation for relation in updated.relations
+        if relation.subject_concept_id == "concept-dog"
+        and relation.object_concept_id == "concept-animal"
+        and relation.predicate == "is_a"
+    ]
+
+    assert {concept.concept_id for concept in bank_senses} == {
+        "concept-bank-finance",
+        "concept-bank-river",
+    }
+    assert {relation.polarity for relation in dog_animal_relations} == {
+        "supports",
+        "contradicts",
+    }
+    assert len(dog_animal_relations) == 2
+    assert graph.revision == 1
+    assert updated.revision == 2
+
+
 def test_graph_rejects_dangling_relations_and_invalid_evidence_spans() -> None:
     graph = _committed_graph()
     broken = Relation(
