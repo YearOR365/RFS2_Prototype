@@ -31,8 +31,26 @@ jobs:
   python-compile:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      # This repository uses Git SHA-256 object IDs. Download the exact event
+      # commit through the GitHub Archive API instead of initializing a default
+      # SHA-1 checkout in the hosted runner.
+      - name: Download exact source snapshot through GitHub API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPOSITORY: ${{ github.repository }}
+          GH_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/rfs2-source.tar.gz"
+          mkdir -p "$GITHUB_WORKSPACE"
+          curl --fail --location --retry 3 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GH_REPOSITORY/tarball/$GH_SHA" \
+            --output "$archive"
+          tar -xzf "$archive" --strip-components=1 -C "$GITHUB_WORKSPACE"
+          test -f "$GITHUB_WORKSPACE/experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py"
+          test -f "$GITHUB_WORKSPACE/rfs2/hel_native_store.py"
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
