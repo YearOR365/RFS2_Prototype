@@ -439,6 +439,7 @@ def main() -> None:
                 )
 
     channel_diagnostics: dict[str, float] | None = None
+    channel_diagnostics: dict[str, float] | None = None
     if args.width is None:
         if args.growth_factor is None:
             diagnostic_batches = make_fixed_batches(

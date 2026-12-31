@@ -7426,3 +7426,11 @@ Pressure = `0.40 × channel_utilization + 0.40 × active_gradient_fraction + 0.2
 - Это прозрачная эвристика на channel signals, не learned controller и не доказательство, что рост повысит качество.
 - Исторический validation plateau пока не входит в score: training checkpoint сохраняет best validation scalar, но не полноценную временную траекторию. Следующий шаг — сохранять ограниченную per-language validation history и использовать plateau только как сигнал к предложению mutation, а не как замену независимому gate.
 - Реальные threshold/factors предстоит оценить на полноценном документном RU/EN/ZH корпусе и целевом GPU. CPU tests проверяют корректность сбора и детерминированность policy, не её эффективность.
+
+
+
+### 41.4. Manual factor override branch
+
+CPU run `53029868285` for the diagnostic controller completed successfully on commit `5b7d6ae`. A follow-up static review found one uncovered branch: automatic width plus explicit `--growth-factor` did not initialize the optional `channel_diagnostics` value before serializing the proposal. This did not affect the fully automatic diagnostics branch or explicit `--width`, but would raise an unbound-local error for the documented override.
+
+The runner now initializes diagnostics to `None` before selecting the branch. A third-generation integration test uses a promoted 17-wide baseline plus `--growth-factor 1.25`, expects target width 22 and `mode=automatic_geometric_override`, then verifies the candidate is quarantined because the source-corpus holdout is already consumed. The test also checks that diagnostics are explicitly null and no test bytes are reopened. The updated CPU run is required before this branch is marked verified.

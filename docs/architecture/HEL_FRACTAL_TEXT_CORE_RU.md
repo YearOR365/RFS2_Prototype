@@ -107,3 +107,6 @@ Evolution runner also refuses to write candidate artifacts inside the dataset di
 Из этих сигналов рассчитывается pressure = 0.40 × utilization + 0.40 × active-gradient + 0.20 × saturation. Коэффициент одного шага роста: 1.50 при pressure ≥0.80; 1.25 при ≥0.50; 1.05 при ≤0.25; иначе 1.10. Результат и исходные diagnostics попадают в evolution metadata. Это эвристика, которую предстоит оценить на реальном корпусе; она не обучает policy и не использует validation/test для выбора ширины.
 
 `--growth-factor` позволяет вручную заменить рассчитанный коэффициент при автоматическом выборе ширины. `--width` остаётся полным explicit override.
+
+
+The manual `--growth-factor` override path is covered separately from fully automatic channel diagnostics. It must serialize `channel_diagnostics: null`, use the requested factor, and retain the same one-time holdout gate.

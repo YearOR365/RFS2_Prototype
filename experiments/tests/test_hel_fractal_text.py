@@ -423,7 +423,7 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
         # baseline-test, candidate-test; the next evolution round repeats validation.
         call_index = evaluation_index["value"]
         evaluation_index["value"] += 1
-        return baseline_metrics if call_index in {0, 2, 4} else improved_metrics
+        return baseline_metrics if call_index in {0, 2, 4, 6} else improved_metrics
 
     monkeypatch.setattr(evolve, "evaluate_fixed_batches", deterministic_evaluation)
     accepted_dir = tmp_path / "candidate-accepted"
@@ -532,4 +532,44 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
     assert repeated_report["test_decision"]["test_opened"] is False
     assert repeated_report["test_claim"] is None
     assert hashlib.sha256(latest.read_bytes()).hexdigest() == baseline_sha_before
+
+    # Manual factor override must work without collecting channel diagnostics.
+    override_dir = tmp_path / "candidate-after-holdout-override"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "HEL_FRACTAL_01_EVOLVE",
+            "--baseline-checkpoint", str(accepted_dir / "accepted.rfs2"),
+            "--data-dir", str(dataset_dir),
+            "--output-dir", str(override_dir),
+            "--growth-factor", "1.25",
+            "--steps", "1",
+            "--batch-size", "1",
+            "--eval-batches", "1",
+            "--learning-rate", "0.001",
+            "--min-validation-improvement", "0.01",
+            "--max-language-regression", "0.02",
+            "--seed", "37",
+            "--device", "cpu",
+        ],
+    )
+    evolve.main()
+    override_report = json.loads(
+        (override_dir / "evolution.json").read_text(encoding="utf-8")
+    )
+    assert override_report["accepted"] is False
+    assert override_report["checkpoint"] == "quarantine.rfs2"
+    assert override_report["growth_proposal"] == {
+        "mode": "automatic_geometric_override",
+        "factor": 1.25,
+        "target_width": 22,
+        "channel_diagnostics": None,
+    }
+    assert override_report["candidate_config"]["width"] == 22
+    assert override_report["test_decision"]["test_opened"] is False
+    assert override_report["baseline_test"] is None
+    assert override_report["candidate_test"] is None
+    assert hashlib.sha256(latest.read_bytes()).hexdigest() == baseline_sha_before
+
 
