@@ -7567,3 +7567,20 @@ CPU workflow уже запускал `python -m pytest -q experiments/tests`, н
 ### 43.7. Ambiguity and contradiction preservation
 
 Added a semantic fixture with two distinct English Concepts sharing the surface form `bank` but backed by different Evidence, plus supporting and contradicting Relations for the same concept pair/predicate. The graph preserves both lexical candidates and both relation polarities in a new revision; it does not auto-merge the Concepts or resolve the contradiction. The test is included in `experiments/tests` and should run through the broadened CPU path filter. This confirms faithful storage only, not ambiguity resolution or reasoning.
+
+
+
+### 43.8. Semantic Memory CPU acceptance
+
+- Commit с ambiguity/contradiction regression: `472ee35345d0aafda435b1a85847007c6f5b1eba63fd6818987019a3d1d607de`.
+- CPU Actions run: `53033224271` — completed/success.
+- `python -m compileall -q hel experiments` — success.
+- `python -m pytest -q experiments/tests` — **24 passed in 1.58s**.
+- В число тестов входят шесть semantic graph/RFS2 базовых fixtures и новый тест сохранения двух отдельных `bank/en` Concepts и одновременных `supports/contradicts` Relations.
+- Это подтверждает schema, provenance references, immutable candidate commit, ambiguity/contradiction retention и opaque RFS2 U8 roundtrip на CPU. Semantic resolver, reasoning, MDL, split/merge и автоматическая память всё ещё не реализованы.
+
+
+
+### 44.5. Branch-head cleanup выполнен
+
+Все 25 refs, отмеченные security scan как содержащие `windows-user-path`, получили отдельные fast-forward commits, меняющие только документационные строки с локальным workspace на `$env:RFS2_REPO` и явную проверку переменной. Число изменённых path-bearing строк по batch results — около 310. Source code, weights, checkpoints, training results и branch ancestry не менялись. Повторный scan по полному набору refs является окончательной проверкой; до его завершения §44 remediation не считать security-accepted.
