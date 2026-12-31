@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 import torch
 
 from hel.fractal_text import HELFractalConfig, HELFractalModel, load_fractal_rfs2
@@ -102,7 +103,6 @@ def test_context_growth_inside_inference_mode_remains_trainable() -> None:
 
 
 def test_automatic_width_proposal_has_no_fixed_global_ceiling() -> None:
-    import pytest
 
     from experiments.HEL_FRACTAL_01_EVOLVE import propose_width
 
@@ -143,7 +143,6 @@ def test_evolution_acceptance_gate_is_multilingual() -> None:
 
 
 def test_test_claim_prevents_reopening_same_holdout(tmp_path) -> None:
-    import pytest
 
     from experiments.HEL_FRACTAL_01_EVOLVE import claim_untouched_test
 
@@ -361,7 +360,6 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
     assert quarantine_metadata["evolution"]["baseline_checkpoint_sha256"] == baseline_sha_before
 
     # Force a successful paired evaluation to exercise the one-time test path.
-    import pytest
 
     baseline_metrics = {"ru": 1.0, "en": 1.1, "zh": 1.2, "mean": 1.1}
     improved_metrics = {"ru": 0.98, "en": 1.07, "zh": 1.16, "mean": 1.07}

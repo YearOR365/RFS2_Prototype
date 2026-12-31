@@ -7388,3 +7388,9 @@ Evolution runner раньше выполнял copy.deepcopy(baseline), grow_wid
 - Остальные evolution gates, one-time source-corpus holdout и baseline immutability сохраняются.
 
 **Не объявлять resource safety абсолютной:** preflight закрывает позднюю проверку model/gradient state, но не гарантирует, что заданная нагрузка помещается в доступную память с учётом activation peak и runtime.
+
+
+
+## 40.4. Исправление fixture в memory-preflight test
+
+CPU run для commit `4446894` прошёл compileall и 12 тестов; единственный fail — `UnboundLocalError` в новом интеграционном тесте resource preflight: локальный `import pytest` находился после первого использования `pytest.raises` внутри той же функции. Импорт перенесён на module level, локальные импорты удалены. Расчёт параметров и fail-before-deepcopy в traceback не были причиной отказа; повторный CPU workflow обязателен для подтверждения.
