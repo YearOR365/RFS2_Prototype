@@ -7800,3 +7800,13 @@ The suite is intended to complement the canonical Fractal Text tests and does no
 - No changes to the recursive operator, normalization, loss weighting, or architecture are proposed by this tooling commit. Those require a separate candidate-only experiment with unchanged baseline, exact provenance, validation and one-time untouched-test policy from §§36–42.
 
 **Next step:** run this diagnostic against the user's `best.rfs2` and matching dataset on the target environment, retain the JSON report, and decide the next isolated candidate only from the measured activation/gradient/ablation evidence. Do not edit the existing checkpoint in place.
+
+### 48.5. CPU regression acceptance and fixture correction
+
+- Первоначальный code commit: `f6a5a0201f247ed644ec97d05466caa0c118745ffaebcee20c7c08326bea7edf`.
+- Первоначальный CPU Actions run `53047563904`: `compileall` passed; suite reported **39 passed, 1 failed**. Единственный отказ был в новой test fixture: окно длиной 9 bytes задавало context length 8, тогда как assertion ожидал ragged span 9. Это ошибка тестовых данных; код диагностики и canonical training loss не были источником этого отказа.
+- Fixture исправлена на `context_bytes=9` и окно длиной 10 bytes. Исправляющий test commit: `b57740f42cd0826a95f436990de1dea5bb2bc9b77da332979670ec7f36ec7cbf`.
+- CPU Actions run `53047693356` на исправленном commit: **completed/success**; `python -m compileall -q hel experiments` passed; `python -m pytest -q experiments/tests` — **40 passed in 1.36s**.
+- Security scan run `53047693407` для исправленного commit был ещё `in_progress` на момент этой записи. Security acceptance не заявляется до его завершения.
+
+Эти CPU tests проверяют программную корректность read-only tooling и восстановление параметров на synthetic small models. Они не запускают пользовательский `best.rfs2`, не выполняют GTX1650 diagnostics и не подтверждают улучшение языковой генерации.
