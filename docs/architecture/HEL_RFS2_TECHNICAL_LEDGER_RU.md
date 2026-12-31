@@ -46,7 +46,7 @@
 | `feature/hel-fractal-instruct-full-data-fast-rfs2-2026-12-29` | `2daaf739e9` | **Изучена — раздел 14** |
 | `feature/hel-fractal-instruct-rfs2-2026-12-28` | `b693529165` | **Изучена — раздел 11** |
 | `feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30` | `36fba59e9c` | Не изучена |
-| `feature/hel-fractal-prefix-memory-evolution-rfs2-2026-12-29` | `403c81a3bb` | Не изучена |
+| `feature/hel-fractal-prefix-memory-evolution-rfs2-2026-12-29` | `403c81a3bb` | **Изучена — раздел 15** |
 | `feature/hel-fractal-rfs2-native-200m-2026-12-27` | `e7baf00a88` | **Изучена — раздел 4** |
 | `feature/hel-fractal-selected-event-projection-rfs2-2026-12-29` | `18668b1d3b` | Не изучена |
 | `feature/hel-fractal-tile-fusion-fp32-rfs2-2026-12-29` | `8b2e64d139` | Не изучена |
@@ -3383,6 +3383,299 @@ Base-quality gate требует:
 
 ---
 
-## 15. Следующая ветка аудита
 
-Следующей по развитию neural Instruct line будет feature/hel-fractal-prefix-memory-evolution-rfs2-2026-12-29. Нужно проверить, как именно меняется FractalKVCache/FractalStreamStack и causal prefix retention, что переносится в обучаемую архитектуру, как хранятся prefix states в RFS2 и какие старые dense attention/generation paths остаются. Не следует смешивать prefix-memory evolution с последующей feature/hel-fractal-selected-event-projection веткой: сначала установить точную ancestry и код. После проверки раздел 15 будет записан в main.
+
+## 15. Ветка 14 — HEL Fractal Prefix Memory (FPM): bounded dyadic prefix frontier вместо растущего KV
+
+**Ветка:** [feature/hel-fractal-prefix-memory-evolution-rfs2-2026-12-29](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-prefix-memory-evolution-rfs2-2026-12-29)  
+**Tip:** [403c81a3bb97](https://github.com/YearOR365/RFS2_Prototype/commit/403c81a3bb973c1e231f57df8d585d175b01bf6da4216ccd8d38f5d41efcf425), 2026-12-29 09:20:51 UTC.  
+**Прямая база:** aggressive-batch tip [2305fb5eb8e8](https://github.com/YearOR365/RFS2_Prototype/commit/2305fb5eb8e84a1f91c811744bda5a852202ee8ccc2856c10d0cf73d3ba25255).  
+**История:** ровно **5 branch-only commits** поверх aggressive-batch. Compare показывает 4 добавленных файла, 4 изменённых файла и один новый GitHub Actions workflow. Существующие trainable tensor names/shapes не заменялись.  
+**Статус:** реализован исследовательский FPM attention/cache path и read-only A/B benchmark harness. GPU/Windows acceptance не подтверждён. GitHub CPU smoke workflow пытался запуститься, но завершился на checkout до запуска Python-тестов; точная причина приведена ниже.
+
+### 15.1. Суть: модель не стала другой сетью, изменился способ представлять старую историю
+
+FPM — новая политика работы с causal context для существующей HEL Fractal Instruct Causal v1.
+
+Важное отличие от предыдущей Instruct:
+- раньше каждый block строил fractal summary pyramid, но в attention одновременно оставались все raw byte events и все summary events;
+- старые сводки дополняли историю, но не заменяли собой удалённые raw K/V;
+- следовательно, event sequence и KV cache продолжали расти вместе с длиной истории.
+
+FPM впервые использует fractal tree как **компактное покрытие префикса**. Старый префикс представляется набором непересекающихся обученных FractalMerge summaries, а исходные raw states сохраняются только для локального хвоста около текущего query tile.
+
+Это изменение attention/memory execution policy, не новый tokenizer, не новый block type и не новая модельная линия вроде DG_05.
+
+### 15.2. Параметры модели не меняются
+
+**[CODE]** В FPM не добавлены, не удалены и не переименованы trainable parameters:
+- embedding и LM head имеют прежние имена и формы;
+- каждый FractalCausalBlock содержит прежние FractalMerge, QKV, attention output, FFN, LayerNorm и residual scale;
+- rank/width/base block count остаются прежними;
+- число элементов state_dict при одинаковом model growth state не меняется.
+
+Базовый GTX1650 profile по-прежнему:
+- width=384;
+- heads=6;
+- FF multiplier=3;
+- initial blocks=4;
+- base rank=96;
+- dropout=0.05;
+- sequence_bytes=384;
+- рост width/rank остаётся прежней append-only политикой.
+
+Поэтому warm-start возможен без преобразования матриц/тензоров. Существующие weights и AdamW tensors восстанавливаются напрямую. Однако одинаковые веса при dense и FPM дают разные представления доступной истории, то есть одинаковые tensor shapes не означают одинаковую вычислительную функцию или сопоставимые старые validation scores.
+
+### 15.3. FPM задаётся тремя policy parameters
+
+В model_config добавлены/сохраняются:
+- attention_mode: dense или fractal-prefix;
+- fractal_local_window (W);
+- fractal_query_tile (T).
+
+В config этого branch:
+- attention_mode = dense;
+- fractal_local_window = 64;
+- fractal_query_tile = 128.
+
+Следовательно, FPM здесь **не включается автоматически**. Значение dense сохраняет контрольный путь. Чтобы проверить FPM, режим задаётся явно через trainer CLI или сохраняется в соответствующем model revision.
+
+Старые RFS2 checkpoints без этих policy fields загружаются как dense с W=64/T=128 по умолчанию. При этом loader реконструирует модель из metadata checkpoint, а не переопределяет сохранённую topology текущим JSON config. Простое изменение GTX1650 JSON не переводит уже сохранённую модель в FPM.
+
+### 15.4. Геометрия prefix cover
+
+Пусть:
+- W — число raw bytes, сохраняемых перед началом query tile;
+- T — длина query tile;
+- q — абсолютная позиция очередного raw byte;
+- s = floor(q/T) × T — начало его tile.
+
+Тогда граница сжатого префикса:
+
+c(q) = max(0, s − W)
+
+Пример с W=64 и T=128:
+- первый tile начинается в 0: c=0, весь этот tile остаётся raw;
+- tile с началом 128: c=64, первые 64 byte уже можно заменить prefix summary;
+- tile с началом 256: c=192, префикс [0,192) заменяется dyadic summaries, а последние 64 byte перед tile и текущий tile остаются raw.
+
+Prefix interval [0,c) раскладывается функцией _canonical_prefix_cover() на левостороннее каноническое dyadic cover:
+- каждый node aligned к размеру 2^level;
+- intervals не пересекаются;
+- объединение nodes покрывает [0,c) точно, без пробелов;
+- узлы идут слева направо;
+- число nodes не превышает число единичных битов длины префикса, то есть O(log c).
+
+Например, префикс длины 192 может быть представлен двумя блоками: один интервал длиной 128 и следующий интервал длиной 64. Это не один общий summary всего прошлого: разные части префикса представлены разными обученными поддеревьями.
+
+### 15.5. Как FPM меняет набор K/V для каждого query tile
+
+В режиме fractal-prefix forward каждого block выполняет:
+
+1. Применяет input projection и строит fractal events только до максимальной границы сжатого префикса, необходимой данному input batch.
+2. Определяет raw token event positions.
+3. Для каждого query tile строит каноническое prefix cover для cutoff этого tile.
+4. Собирает объединение summary events, используемых всеми tile covers данного batch.
+5. Проецирует Q только для raw byte events.
+6. Проецирует K/V только для raw byte events и summary events из этого объединения.
+7. Для каждого tile выбирает K/V канонического prefix cover и raw bytes от cutoff до конца текущего query tile.
+8. Строит boolean causal mask: prefix summaries доступны полностью, raw key разрешён только если его абсолютная позиция не правее соответствующего query.
+9. Выполняет scaled_dot_product_attention только для raw byte queries.
+10. Применяет attention output, residual и FFN для raw token outputs, которые идут в следующий block и затем в LM head.
+
+**Selective K/V — отдельная оптимизация.** Неиспользуемые fractal summary levels не проходят K/V projection. Summary events не имеют отдельного query-side attention/FFN output, потому что следующие blocks и LM head получают только raw byte states. Dense-reference сохраняется как контрольная реализация.
+
+Это не просто замена полной causal mask на локальную. FPM сокращает также количество K/V событий, которые реально хранятся/проецируются и доступны запросу.
+
+### 15.6. Почему в FPM нет одного глобального summary token
+
+У каждого prefix interval есть собственный node с:
+- скрытым состоянием, полученным обученным FractalMerge;
+- абсолютным right-edge timestamp;
+- recursive level;
+- проекциями key/value;
+- интервалом исходных bytes, который node покрывает неявно через canonical cover.
+
+Смысловая/геометрическая граница сохраняется в дереве: крупный node покрывает большую старую область, соседний меньший node — отдельную следующую область. Ни один byte не представлен сразу несколькими overlapping prefix entries.
+
+Позиционные признаки по-прежнему вычисляются из timestamp и level через прежний sinusoidal encoding. Новая обучаемая position table или router не добавлены.
+
+### 15.7. Prefix state для incremental generation
+
+В dense path каждый layer хранит:
+- FractalStreamStack для построения новых recursive summaries;
+- FractalKVCache, в котором raw и fractal events остаются с момента начала генерации.
+
+В FPM вместо этого каждый layer хранит FractalPrefixMemoryState:
+
+| Поле | Смысл |
+|---|---|
+| prefix_nodes | binary frontier: непересекающиеся dyadic subtrees, покрывающие весь сжатый префикс [0,prefix_length) |
+| local | deque исходных hidden/key/value entries после границы prefix |
+| prefix_length | число исходных bytes, покрытых frontier |
+| position | следующая абсолютная позиция генерации |
+| local_window/query_tile | W/T policy |
+| max_bytes/_resident_bytes | runtime memory budget и фактический учёт resident tensors |
+
+На prefill:
+- вычисляется последний cutoff для последнего input byte;
+- prefix cover reconstructs нужные pyramid nodes;
+- для каждого prefix node сохраняются hidden + K/V;
+- все raw bytes после cutoff копируются в local deque;
+- проверяется, что prefix cover точно покрывает объявленную длину и memory budget.
+
+На каждом следующем byte:
+1. Проверяется, что state.position совпадает с абсолютной позицией вызова.
+2. Вычисляется новый cutoff по текущему query tile.
+3. Если tile не сменился, local tail просто растёт на один raw entry.
+4. При продвижении cutoff старые raw entries извлекаются из deque по порядку.
+5. Каждый evicted hidden state вставляется в binary frontier: если уровень свободен, leaf сохраняется; если уровень занят, два дочерних состояния объединяются тем же обученным block.fractal operator. Carry продолжается вверх, пока не найдётся свободный уровень.
+6. Для финального merged node добавляется timestamp/level encoding и вычисляется K/V. Промежуточные merge results, которые сразу становятся дочерними для следующего carry, отдельно в K/V cache не сохраняются.
+7. Текущий raw byte получает Q/K/V и attends к prefix frontier + оставшемуся raw local tail + current byte.
+8. Новый raw hidden/K/V помещается в local deque.
+
+Таким образом, число resident K/V entries каждого layer становится O(W+T+log N), где N — длина всей уже сгенерированной последовательности. Число original bytes, представленных frontier, может быть огромным, но их resident representation — небольшой набор summary nodes.
+
+Memory budget учитывает не только key/value tensors, но также hidden states, которые понадобятся для будущих FractalMerge carries. В HELFractalInstructModel.prefill() общий cache budget делится между активными blocks. При превышении per-layer budget state выбрасывает MemoryError; FPM не обещает бесконечную память.
+
+### 15.8. FPM не делает attention бесплатным
+
+FPM уменьшает доступный key set с полной истории событий до:
+- O(log N) prefix summary nodes;
+- до W+T raw local entries.
+
+Но остаются:
+- каждый raw byte проходит embedding, QKV query, attention output, FFN и LM head;
+- при tile eviction вычисляются FractalMerge carries и K/V для новых frontier nodes;
+- SDPA работает по selected K/V и boolean mask, это не специализированный sparse CUDA kernel;
+- generation всё ещё выполняет работу на каждом новом byte;
+- prefill строит общую recursive pyramid до максимальной необходимой cutoff и union selected summary K/V.
+
+Для sequence length 384, W=64/T=128 docs оценивают около 766 events для dense path; FPM ограничивает raw key suffix примерно 192 bytes плюс несколько prefix nodes на query tile. Это оценка числа доступных events, а не benchmark throughput.
+
+**Нельзя переводить уменьшение attention interactions в тот же коэффициент ускорения всей эпохи.** FractalMerge, FFN, backward, AdamW, target-window gathering, H2D transfers, CUDA launch overhead, validation и RFS2 commits остаются. Документ ветки прямо требует измерять throughput, peak VRAM, GPU utilization, время эпохи и quality strata на конкретной SM75/PyTorch/CUDA сборке.
+
+### 15.9. Warm-start и RFS2 — что сохраняется, а что нет
+
+**Постоянное состояние остаётся в RFS2:**
+- model tensors;
+- AdamW moment tensors/steps;
+- CPU/sampler/CUDA RNG;
+- exact dataset revision and source SHA;
+- data-window cursor and training stage;
+- validation report/best revision;
+- attention policy и W/T в model_config/training_config;
+- growth history и model revision lineage.
+
+**Не сохраняется в RFS2:**
+- текущий per-layer FractalPrefixMemoryState;
+- его local deque;
+- prefix frontier hidden/K/V entries;
+- временные prefill/advance caches.
+
+Эти объекты создаются заново в памяти процесса при inference. Они не являются новой model family или checkpoint format.
+
+FPM не использует .rfsrf и не сохраняет K/V как DOMAIN_REF/TRANSFORM/residual tensors. Модельные weights остаются обычными immutable RFS2 tensor payloads с существующим FamilyGraph sparse inheritance. Python/PyTorch runtime по-прежнему загружает weights в CPU/GPU memory и выполняет neural operations.
+
+### 15.10. Переключение dense ↔ FPM: совместимость и найденный code/documentation gap
+
+Документация ветки предписывает менять attention policy на границе эпохи, чтобы весь проход данных не перемешивал разные memory policies. При изменении attention_mode/W/T:
+- старые веса загружаются без преобразования;
+- optimizer moments восстанавливаются по прежним именам/формам;
+- старый validation score сбрасывается как несопоставимый;
+- выполняется новая полная held-out validation под новой attention policy;
+- новая best revision допускается только после нового quality gate.
+
+**Проверка фактического trainer выявила важное расхождение:** код проверяет data_cursor=0 при изменении sequence_bytes, потому что тогда меняется геометрия target windows. Но при изменении только attention_mode, fractal_local_window или fractal_query_tile отдельной проверки data_cursor=0 нет. Ветка записывает новую policy, сбрасывает старый validation/best score, выполняет полную validation baseline и сохраняет новую metadata revision, но может продолжить обучение с существующего ненулевого cursor.
+
+Поэтому требование «переключать FPM только на границе эпохи» в документации строже, чем реальная проверка trainer. Это не следует скрывать: для аккуратного эксперимента использовать epoch boundary вручную; в коде данной ветки строгий guard внимания отсутствует. Sequence-byte geometry guard, напротив, реализован явно.
+
+### 15.11. Smoke tests и A/B benchmark: что проверяется и что реально произошло
+
+В ветке добавлены два инструмента.
+
+**HEL_FRACTAL_PREFIX_MEMORY_SMOKE.py** проверяет:
+- canonical prefix cover для всех длин от 0 до 2048 без перекрытий, дыр и неправильного alignment;
+- forward shape и конечность loss/градиентов;
+- отсутствие влияния будущих bytes на более ранние logits;
+- совпадение logits полного forward и prefill;
+- parity между prefill/advance и полным forward на последовательных generated bytes;
+- прохождение нескольких query-tile boundaries;
+- ограничение local deque и prefix_length/local length invariant;
+- соблюдение resident memory budget.
+
+Это небольшой тест на модели width=96, heads=6, FF=2, two blocks rank24, W=8/T=16. Он проверяет алгоритмические свойства, но не реальную скорость или пригодность target GTX1650.
+
+**HEL_FRACTAL_PREFIX_MEMORY_BENCHMARK.py**:
+- загружает один RFS2 model revision и immutable dataset revision;
+- сравнивает dense и fractal-prefix на тех же target windows;
+- запускает batch candidates (по умолчанию 4, 8, 12, 16, 20, 24, 32);
+- измеряет input bytes/s и дополнительный peak allocated/reserved memory;
+- делает forward/backward, но не optimizer.step();
+- восстанавливает CPU/CUDA RNG после каждой измеряемой конфигурации;
+- не изменяет weights, optimizer state, RFS2 revisions или external checkpoints.
+
+Следовательно, benchmark — read-only A/B throughput probe, а не полное training epoch acceptance. Даже успешный benchmark не заменяет обучение/validation под FPM.
+
+**Фактический GitHub Actions результат:**
+- Добавлен workflow .github/workflows/hel-fpm-smoke.yml, который запускает только CPU smoke на ubuntu-latest/Python 3.11.
+- Run ID: 52480848290, commit event: b30a4fdfc47e....
+- GitHub Actions job cpu-smoke завершился conclusion=failure на шаге Checkout.
+- Лог checkout пытался получить raw commit SHA как удалённый ref и получил сообщение: fatal: couldn't find remote ref b30a4fdfc47e....
+- Python setup, установка CPU PyTorch и шаг Run fractal memory smoke tests были skipped.
+- На более позднем tip 403c81a3bb97 отдельного push workflow run нет.
+
+**Правильная интерпретация:** это не провал assertions FPM и не подтверждение ошибки в математике. Это failed CI checkout; сами smoke assertions этим run не выполнялись. В этой ветке нет подтверждённого CPU smoke PASS, CUDA smoke PASS, GTX1650 A/B результатa или target Windows training. Документация самой ветки и условия принятия это также подчёркивают.
+
+### 15.12. Изменения 5 commits ветки
+
+| Коммит | Что добавлено/изменено |
+|---|---|
+| [ebe7fc3f](https://github.com/YearOR365/RFS2_Prototype/commit/ebe7fc3f9acb4cf91bc5b5074408d015fb8ca0874b67eb1351cf434ee7fee414) | Добавлен экспериментальный fractal-prefix attention/cache path с warm-start совместимостью RFS2 |
+| [10c9d592](https://github.com/YearOR365/RFS2_Prototype/commit/10c9d5921bb73cb8529c1fa6a03be9065d04103e2c15bbc7881a3b522b6848f0) | Оптимизирована сборка prefix pyramid, добавлены runtime policy diagnostics |
+| [b30a4fdf](https://github.com/YearOR365/RFS2_Prototype/commit/b30a4fdfc47ec442e3f5560b6b114696e0f4a168545913c79cb6cecd74becd65) | Добавлены CPU smoke script и GitHub Actions workflow |
+| [e5eda54a](https://github.com/YearOR365/RFS2_Prototype/commit/e5eda54a9c2c7281b20756feb0f233e228ea20d2c99231a4302fbbdca05f585b) | Исправлена форма incremental token state между blocks: нормализация [batch,width] и [batch,1,width] |
+| [403c81a3](https://github.com/YearOR365/RFS2_Prototype/commit/403c81a3bb973c1e231f57df8d585d175b01bf6da4216ccd8d38f5d41efcf425) | Исправлен import dataset family в benchmark, checkpoint interval сокращён до 1,000 шагов |
+
+### 15.13. Что заменено и чего FPM не делает
+
+**Добавлено/заменено:**
+- dense all-history K/V policy получила экспериментальную fractal-prefix alternative;
+- растущий generation KV cache заменён per-layer binary prefix frontier + bounded raw tail в режиме FPM;
+- все summary K/V заменены на selected summary nodes, реально используемые prefix covers;
+- query-side computation summary events пропускается, K/V summary events сохраняются;
+- в model_config/RFS2 записываются attention_mode/W/T, а old checkpoints остаются dense по умолчанию.
+
+**Не удалено:**
+- dense attention path остаётся в коде как контрольная/совместимая policy;
+- обычные FractalKVCache/FractalStreamStack остаются для dense generation;
+- FractalMerge, QKV/FFN/LayerNorm/LM head и trainable parameter tensor shapes остаются прежними;
+- RFS2 Archive format, tensor schemas, FamilyGraph lineage и dataset family не меняются.
+
+**Не реализовано/не доказано:**
+- content-adaptive prefix retrieval/router; текущий cover полностью геометрический;
+- sparse/fused native CUDA attention kernels;
+- compressed .rfsrf neural-weight execution;
+- сохранение FPM runtime frontier в RFS2;
+- измеренный speedup/VRAM benefit на GTX1650;
+- пройденный CPU smoke run: CI checkout failed before the test command;
+- CUDA smoke, full FPM training acceptance и full held-out comparison;
+- строгий code-level enforcement epoch-boundary при изменении только attention policy.
+
+### 15.14. Источники этой записи
+
+- [Ветка HEL Fractal Prefix Memory Evolution](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-prefix-memory-evolution-rfs2-2026-12-29)
+- [Compare: 5 commits от aggressive-batch tip](https://github.com/YearOR365/RFS2_Prototype/compare/2305fb5eb8e84a1f91c811744bda5a852202ee8ccc2856c10d0cf73d3ba25255...403c81a3bb973c1e231f57df8d585d175b01bf6da4216ccd8d38f5d41efcf425)
+- [FPM architecture and RFS2 evolution note](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-prefix-memory-evolution-rfs2-2026-12-29/docs/architecture/HEL_FRACTAL_PREFIX_MEMORY_EVOLUTION_RFS2_RU.md)
+- [FPM model implementation](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-prefix-memory-evolution-rfs2-2026-12-29/hel/fractal_instruct.py)
+- [RFS2 checkpoint/storage policy](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-prefix-memory-evolution-rfs2-2026-12-29/hel/fractal_instruct_storage.py)
+- [FPM smoke checks](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-prefix-memory-evolution-rfs2-2026-12-29/experiments/HEL_FRACTAL_PREFIX_MEMORY_SMOKE.py)
+- [Dense vs FPM read-only benchmark](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-prefix-memory-evolution-rfs2-2026-12-29/experiments/HEL_FRACTAL_PREFIX_MEMORY_BENCHMARK.py)
+- [CPU GitHub Actions workflow](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-prefix-memory-evolution-rfs2-2026-12-29/.github/workflows/hel-fpm-smoke.yml)
+- [Actual CPU smoke workflow run](https://github.com/YearOR365/RFS2_Prototype/actions/runs/52480848290)
+
+---
+
+## 16. Следующая ветка аудита
+
+Следующей будет feature/hel-fractal-selected-event-projection-rfs2-2026-12-29. До анализа нужно проверить её реального parent/merge-base относительно Prefix Memory, а затем установить, меняет ли она выбранные attention events, K/V projection, query selection или только вычислительный fast path. Отдельно проверить, сохраняется ли FPM/dense policy, какие runtime paths реально используются при training и generation, и есть ли profiler/benchmark evidence. Не объединять selected-event projection с FPM только потому, что обе оптимизации сокращают часть событий; сначала изучить diff и родословную. После проверки раздел 16 будет записан в main.
