@@ -1,0 +1,64 @@
+name: HEL Fractal Instruct static checks
+
+on:
+  push:
+    branches:
+      - feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29
+    paths:
+      - "hel/fractal_context.py"
+      - "hel/fractal_instruct.py"
+      - "hel/fractal_instruct_storage.py"
+      - "hel/fractal_rollout.py"
+      - "rfs2/hel_native_store.py"
+      - "experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py"
+      - "experiments/HEL_FRACTAL_INSTRUCT_GENERATE_RFS2.py"
+      - "experiments/HEL_FRACTAL_INSTRUCT_SELF_CONDITION_RFS2.py"
+      - ".github/workflows/hel-fractal-instruct-static-check.yml"
+  pull_request:
+    paths:
+      - "hel/fractal_context.py"
+      - "hel/fractal_instruct.py"
+      - "hel/fractal_instruct_storage.py"
+      - "hel/fractal_rollout.py"
+      - "rfs2/hel_native_store.py"
+      - "experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py"
+      - "experiments/HEL_FRACTAL_INSTRUCT_GENERATE_RFS2.py"
+      - "experiments/HEL_FRACTAL_INSTRUCT_SELF_CONDITION_RFS2.py"
+      - ".github/workflows/hel-fractal-instruct-static-check.yml"
+
+jobs:
+  python-compile:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download exact source snapshot through GitHub API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPOSITORY: ${{ github.repository }}
+          GH_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/rfs2-source.tar.gz"
+          mkdir -p "$GITHUB_WORKSPACE"
+          curl --fail --location --retry 3 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GH_REPOSITORY/tarball/$GH_SHA" \
+            --output "$archive"
+          tar -xzf "$archive" --strip-components=1 -C "$GITHUB_WORKSPACE"
+          test -f "$GITHUB_WORKSPACE/experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py"
+          test -f "$GITHUB_WORKSPACE/rfs2/hel_native_store.py"
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile HEL runtime and training code
+        run: |
+          python -m py_compile \
+            hel/fractal_context.py \
+            hel/fractal_instruct.py \
+            hel/fractal_instruct_storage.py \
+            hel/fractal_rollout.py \
+            rfs2/hel_native_store.py \
+            experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py \
+            experiments/HEL_FRACTAL_INSTRUCT_GENERATE_RFS2.py \
+            experiments/HEL_FRACTAL_INSTRUCT_SELF_CONDITION_RFS2.py
