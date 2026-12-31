@@ -37,18 +37,16 @@ def main() -> None:
 
     model, metadata, _ = load_fractal_rfs2(args.checkpoint, device=device)
     model.eval()
-    context_bytes = model.config.context_bytes
-    output = bytearray(args.prompt.encode("utf-8"))
+    prompt_bytes = args.prompt.encode("utf-8")
+    if not prompt_bytes:
+        raise ValueError("--prompt must contain at least one UTF-8 byte")
+    output = bytearray(prompt_bytes)
+    stream_state = model.new_stream_state()
+    stream_state.extend(prompt_bytes)
 
     with torch.inference_mode():
         for _ in range(args.max_new_bytes):
-            context = bytes(output[-context_bytes:])
-            if len(context) < context_bytes:
-                context = (b" " * (context_bytes - len(context))) + context
-            input_tensor = torch.tensor(
-                list(context), dtype=torch.uint8, device=device
-            ).unsqueeze(0)
-            logits = model.next_byte_logits(input_tensor)[0].float()
+            logits = model.next_byte_logits_from_state(stream_state)[0].float()
 
             if args.greedy:
                 next_byte = int(torch.argmax(logits).item())
@@ -62,6 +60,7 @@ def main() -> None:
                 next_byte = int(torch.multinomial(probabilities, 1).item())
 
             output.append(next_byte)
+            stream_state.append(next_byte)
 
     print(output.decode("utf-8", errors="replace"))
     training_state = metadata.get("training_state", {})

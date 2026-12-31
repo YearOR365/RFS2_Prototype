@@ -23,17 +23,17 @@ class HELFractalConfig:
 
     @property
     def context_levels(self) -> int:
-        return int(math.log2(self.context_bytes))
+        return (self.context_bytes - 1).bit_length()
 
     @property
     def total_levels(self) -> int:
         return self.bit_levels + self.context_levels
 
     def validate(self) -> None:
-        if self.context_bytes < 8 or self.context_bytes & (self.context_bytes - 1):
-            raise ValueError("context_bytes must be a power of two and at least 8")
-        if self.width < 16 or self.width > 512:
-            raise ValueError("width must be between 16 and 512")
+        if not isinstance(self.context_bytes, int) or self.context_bytes < 1:
+            raise ValueError("context_bytes must be a positive integer")
+        if not isinstance(self.width, int) or self.width < 8:
+            raise ValueError("width must be an integer of at least 8; there is no configured upper bound")
 
 
 class FractalComposer(nn.Module):
@@ -92,6 +92,7 @@ class HELFractalModel(nn.Module):
         super().__init__()
         config.validate()
         self.config = config
+        self._topology_version = 0
 
         self.bit_atoms = nn.Parameter(torch.randn(2, config.width) * 0.20)
         self.composer = FractalComposer(config.width, config.total_levels)
@@ -109,7 +110,11 @@ class HELFractalModel(nn.Module):
         self.context_node_residuals = nn.ParameterList(
             [
                 nn.Parameter(
-                    torch.zeros(config.context_bytes // (2 ** (level + 1)), config.width)
+                    torch.zeros(
+                        (config.context_bytes + (2 ** (level + 1)) - 1)
+                        // (2 ** (level + 1)),
+                        config.width,
+                    )
                 )
                 for level in range(config.context_levels)
             ]
@@ -127,6 +132,123 @@ class HELFractalModel(nn.Module):
 
     def config_dict(self) -> dict[str, int]:
         return asdict(self.config)
+
+    def _ensure_context_capacity(self, required_bytes: int) -> None:
+        """Grow the context tree geometrically; the configured size is not a hard ceiling."""
+        if required_bytes < 1:
+            raise ValueError("A fractal context must contain at least one byte")
+        if required_bytes <= self.config.context_bytes:
+            return
+
+        new_capacity = 1 << (required_bytes - 1).bit_length()
+        old_config = self.config
+        new_config = HELFractalConfig(
+            context_bytes=new_capacity,
+            width=old_config.width,
+        )
+        old_levels = self.composer.level_residual
+        if new_config.context_levels > old_config.context_levels:
+            expanded_levels = old_levels.detach().new_zeros(
+                (new_config.total_levels, 4, old_config.width)
+            )
+            with torch.no_grad():
+                expanded_levels[: old_levels.shape[0]].copy_(old_levels.detach())
+            self.composer.level_residual = nn.Parameter(expanded_levels)
+
+        expanded_node_residuals: list[nn.Parameter] = []
+        for level in range(new_config.context_levels):
+            node_count = (
+                new_capacity + (2 ** (level + 1)) - 1
+            ) // (2 ** (level + 1))
+            if level < len(self.context_node_residuals):
+                current = self.context_node_residuals[level]
+                if node_count <= current.shape[0]:
+                    expanded_node_residuals.append(current)
+                    continue
+                expanded = current.detach().new_zeros((node_count, old_config.width))
+                with torch.no_grad():
+                    expanded[: current.shape[0]].copy_(current.detach())
+            else:
+                expanded = self.bit_atoms.detach().new_zeros(
+                    (node_count, old_config.width)
+                )
+            expanded_node_residuals.append(nn.Parameter(expanded))
+
+        self.context_node_residuals = nn.ParameterList(expanded_node_residuals)
+        self.config = new_config
+
+    def grow_width(self, new_width: int) -> None:
+        """Expand channels while preserving old values; call only on an isolated candidate."""
+        if not isinstance(new_width, int) or new_width <= self.config.width:
+            raise ValueError("new_width must be an integer greater than the current width")
+
+        old_width = self.config.width
+        extra = new_width - old_width
+
+        atoms = self.bit_atoms.detach().new_empty((2, new_width))
+        atoms[:, :old_width].copy_(self.bit_atoms.detach())
+        atoms[:, old_width:].normal_(mean=0.0, std=0.20)
+        self.bit_atoms = nn.Parameter(atoms)
+
+        base_rule = self.composer.base_rule.detach().new_zeros((4, new_width))
+        base_rule[:, :old_width].copy_(self.composer.base_rule.detach())
+        base_rule[0, old_width:].fill_(0.85)
+        base_rule[1, old_width:].fill_(0.85)
+        base_rule[2, old_width:].fill_(0.20)
+        self.composer.base_rule = nn.Parameter(base_rule)
+
+        level_residual = self.composer.level_residual.detach().new_zeros(
+            (self.composer.level_residual.shape[0], 4, new_width)
+        )
+        level_residual[:, :, :old_width].copy_(self.composer.level_residual.detach())
+        self.composer.level_residual = nn.Parameter(level_residual)
+
+        self.bit_node_residuals = nn.ParameterList(
+            [
+                nn.Parameter(
+                    torch.cat(
+                        [value.detach(), value.detach().new_zeros((value.shape[0], extra))],
+                        dim=-1,
+                    )
+                )
+                for value in self.bit_node_residuals
+            ]
+        )
+        self.context_node_residuals = nn.ParameterList(
+            [
+                nn.Parameter(
+                    torch.cat(
+                        [value.detach(), value.detach().new_zeros((value.shape[0], extra))],
+                        dim=-1,
+                    )
+                )
+                for value in self.context_node_residuals
+            ]
+        )
+
+        self.query_gain = nn.Parameter(
+            torch.cat(
+                [self.query_gain.detach(), self.query_gain.detach().new_ones(extra)]
+            )
+        )
+        self.query_shift = nn.Parameter(
+            torch.cat(
+                [
+                    self.query_shift.detach(),
+                    self.query_shift.detach().new_full((extra,), 0.05),
+                ]
+            )
+        )
+        self.query_bias = nn.Parameter(
+            torch.cat(
+                [self.query_bias.detach(), self.query_bias.detach().new_zeros(extra)]
+            )
+        )
+        self.config = HELFractalConfig(
+            context_bytes=self.config.context_bytes,
+            width=new_width,
+        )
+        self._topology_version += 1
 
     def encode_bytes(self, byte_ids: torch.Tensor) -> torch.Tensor:
         if byte_ids.dtype not in (
@@ -183,27 +305,30 @@ class HELFractalModel(nn.Module):
     def training_loss(
         self, windows: torch.Tensor
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-        """Multi-scale continuation objective for windows shaped [batch, context+1]."""
-        expected = self.config.context_bytes + 1
-        if windows.ndim != 2 or windows.shape[1] != expected:
-            raise ValueError(f"Expected byte windows with shape [batch, {expected}]")
+        """Multi-scale continuation for [batch, context_bytes + 1], including ragged trees."""
+        if windows.ndim != 2 or windows.shape[1] < 2:
+            raise ValueError("Expected byte windows with at least one context byte and one target")
         if windows.dtype != torch.uint8:
             windows = windows.to(dtype=torch.uint8)
 
+        context_length = windows.shape[1] - 1
+        self._ensure_context_capacity(context_length)
         nodes = self.encode_bytes(windows[:, :-1])
         prototypes = self.symbol_prototypes(nodes.device)
         losses: list[torch.Tensor] = []
         scale_reports: dict[str, torch.Tensor] = {}
+        loss_scales = context_length.bit_length()
 
-        for scale in range(self.config.context_levels + 1):
+        for scale in range(loss_scales):
             span = 1 << scale
             targets = windows[:, span::span].to(dtype=torch.long)
-            if targets.shape[1] != nodes.shape[1]:
+            active_nodes = nodes[:, : targets.shape[1], :]
+            if active_nodes.shape[1] != targets.shape[1]:
                 raise RuntimeError(
-                    f"Fractal scale {span} has {nodes.shape[1]} nodes but "
-                    f"{targets.shape[1]} continuation targets"
+                    f"Fractal scale {span} has {active_nodes.shape[1]} nodes "
+                    f"but {targets.shape[1]} continuation targets"
                 )
-            logits = self.score_nodes(nodes, prototypes)
+            logits = self.score_nodes(active_nodes, prototypes)
             loss = F.cross_entropy(
                 logits.reshape(-1, 256),
                 targets.reshape(-1),
@@ -211,8 +336,11 @@ class HELFractalModel(nn.Module):
             losses.append(loss)
             scale_reports[f"span_{span}"] = loss.detach()
 
-            if scale < self.config.context_levels:
-                residual = self.context_node_residuals[scale].unsqueeze(0)
+            if scale + 1 < loss_scales:
+                node_count = (nodes.shape[1] + 1) // 2
+                if nodes.shape[1] % 2:
+                    nodes = torch.cat([nodes, torch.zeros_like(nodes[:, :1, :])], dim=1)
+                residual = self.context_node_residuals[scale][:node_count].unsqueeze(0)
                 nodes = self.composer(
                     nodes[:, 0::2, :],
                     nodes[:, 1::2, :],
@@ -220,26 +348,83 @@ class HELFractalModel(nn.Module):
                     node_residual=residual,
                 )
 
+        # A ragged final group has no power-of-two span target. Supervise its actual
+        # root separately so the model learns to use every byte in the supplied context.
+        if context_length & (context_length - 1):
+            scale = loss_scales - 1
+            while nodes.shape[1] > 1:
+                node_count = (nodes.shape[1] + 1) // 2
+                if nodes.shape[1] % 2:
+                    nodes = torch.cat([nodes, torch.zeros_like(nodes[:, :1, :])], dim=1)
+                residual = self.context_node_residuals[scale][:node_count].unsqueeze(0)
+                nodes = self.composer(
+                    nodes[:, 0::2, :],
+                    nodes[:, 1::2, :],
+                    level=self.config.bit_levels + scale,
+                    node_residual=residual,
+                )
+                scale += 1
+            root_logits = self.score_nodes(nodes, prototypes)[:, 0, :]
+            root_targets = windows[:, -1].to(dtype=torch.long)
+            root_loss = F.cross_entropy(root_logits, root_targets)
+            losses.append(root_loss)
+            scale_reports[f"span_{context_length}"] = root_loss.detach()
+
         total = torch.stack(losses).mean()
         return total, scale_reports
 
     @torch.no_grad()
     def next_byte_logits(self, context: torch.Tensor) -> torch.Tensor:
-        if context.ndim != 2 or context.shape[1] != self.config.context_bytes:
-            raise ValueError(
-                f"context must have shape [batch, {self.config.context_bytes}]"
-            )
+        """Predict from any non-empty byte context; no configured maximum length."""
+        if context.ndim != 2 or context.shape[1] < 1:
+            raise ValueError("context must have shape [batch, context_bytes>=1]")
+        self._ensure_context_capacity(context.shape[1])
         nodes = self.encode_bytes(context.to(dtype=torch.uint8))
-        for scale in range(self.config.context_levels):
-            residual = self.context_node_residuals[scale].unsqueeze(0)
+        scale = 0
+        while nodes.shape[1] > 1:
+            node_count = (nodes.shape[1] + 1) // 2
+            if nodes.shape[1] % 2:
+                nodes = torch.cat([nodes, torch.zeros_like(nodes[:, :1, :])], dim=1)
+            residual = self.context_node_residuals[scale][:node_count].unsqueeze(0)
             nodes = self.composer(
                 nodes[:, 0::2, :],
                 nodes[:, 1::2, :],
                 level=self.config.bit_levels + scale,
                 node_residual=residual,
             )
+            scale += 1
         prototypes = self.symbol_prototypes(nodes.device)
         return self.score_nodes(nodes, prototypes)[:, 0, :]
+
+    def _compose_context_pair(
+        self,
+        left: torch.Tensor,
+        right: torch.Tensor,
+        scale: int,
+        node_index: int,
+    ) -> torch.Tensor:
+        residual = self.context_node_residuals[scale][node_index]
+        return self.composer(
+            left.unsqueeze(0),
+            right.unsqueeze(0),
+            level=self.config.bit_levels + scale,
+            node_residual=residual.unsqueeze(0),
+        )[0]
+
+    def new_stream_state(self) -> "HELFractalStreamState":
+        return HELFractalStreamState(self)
+
+    @torch.no_grad()
+    def next_byte_logits_from_state(
+        self, state: "HELFractalStreamState"
+    ) -> torch.Tensor:
+        if state.model is not self:
+            raise ValueError("Stream state belongs to a different HEL Fractal model")
+        if state.topology_version != self._topology_version:
+            raise RuntimeError("Stream state is stale after a model width mutation")
+        root = state.root()
+        prototypes = self.symbol_prototypes(root.device)
+        return self.score_nodes(root.unsqueeze(0).unsqueeze(0), prototypes)[:, 0, :]
 
     def fractal_graph_manifest(self) -> dict[str, Any]:
         nodes: list[dict[str, Any]] = [
@@ -395,6 +580,95 @@ class HELFractalModel(nn.Module):
                 "dense_trainable_layers": False,
             },
         }
+
+
+class HELFractalStreamState:
+    """Incremental binary-carry context tree with O(log n) live node states."""
+
+    def __init__(self, model: HELFractalModel) -> None:
+        self.model = model
+        self.levels: list[torch.Tensor | None] = []
+        self.length = 0
+        self.topology_version = model._topology_version
+
+    @torch.no_grad()
+    def append(self, value: int) -> None:
+        if self.topology_version != self.model._topology_version:
+            raise RuntimeError("Stream state is stale after a model width mutation")
+        if isinstance(value, bool) or int(value) != value or not 0 <= int(value) <= 255:
+            raise ValueError("A stream element must be an integer byte in the range 0..255")
+
+        self.model._ensure_context_capacity(self.length + 1)
+        byte_tensor = torch.tensor(
+            [int(value)],
+            dtype=torch.uint8,
+            device=self.model.bit_atoms.device,
+        )
+        node = self.model.encode_bytes(byte_tensor)[0]
+        level = 0
+
+        while True:
+            if level == len(self.levels):
+                self.levels.append(None)
+            left = self.levels[level]
+            if left is None:
+                self.levels[level] = node.detach()
+                break
+
+            self.levels[level] = None
+            node_index = self.length // (2 ** (level + 1))
+            node = self.model._compose_context_pair(
+                left,
+                node,
+                level=level,
+                node_index=node_index,
+            ).detach()
+            level += 1
+
+        self.length += 1
+
+    def extend(self, values: bytes | bytearray | list[int]) -> None:
+        for value in values:
+            self.append(int(value))
+
+    @torch.no_grad()
+    def root(self) -> torch.Tensor:
+        if self.length < 1:
+            raise ValueError("Cannot build a context root from an empty stream")
+        if self.topology_version != self.model._topology_version:
+            raise RuntimeError("Stream state is stale after a model width mutation")
+
+        occupied = [index for index, value in enumerate(self.levels) if value is not None]
+        level = min(occupied)
+        node = self.levels[level]
+        if node is None:
+            raise RuntimeError("Fractal stream carry state is corrupt")
+
+        target_level = (self.length - 1).bit_length()
+        while level < target_level:
+            node_index = (self.length - 1) // (2 ** (level + 1))
+            node = self.model._compose_context_pair(
+                node,
+                torch.zeros_like(node),
+                level=level,
+                node_index=node_index,
+            )
+            level += 1
+
+            if level < len(self.levels) and self.levels[level] is not None:
+                node_index = (self.length - 1) // (2 ** (level + 1))
+                left = self.levels[level]
+                if left is None:
+                    raise RuntimeError("Fractal stream carry state changed unexpectedly")
+                node = self.model._compose_context_pair(
+                    left,
+                    node,
+                    level=level,
+                    node_index=node_index,
+                )
+                level += 1
+
+        return node
 
 
 def load_fractal_rfs2(

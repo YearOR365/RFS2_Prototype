@@ -37,6 +37,44 @@ def test_next_byte_logits_are_256_way_categorical_scores() -> None:
     assert torch.isfinite(logits).all()
 
 
+def test_non_power_of_two_context_has_ragged_multiscale_loss() -> None:
+    model = HELFractalModel(HELFractalConfig(context_bytes=9, width=16))
+    windows = torch.randint(0, 256, (2, 10), dtype=torch.uint8)
+    loss, reports = model.training_loss(windows)
+    assert torch.isfinite(loss)
+    assert set(reports) == {"span_1", "span_2", "span_4", "span_8", "span_9"}
+    loss.backward()
+    assert model.context_node_residuals[3].grad is not None
+
+
+def test_streaming_tree_matches_batch_tree_beyond_initial_capacity() -> None:
+    model = _small_model()
+    context = torch.randint(0, 256, (1, 37), dtype=torch.uint8)
+    state = model.new_stream_state()
+    state.extend(context[0].tolist())
+
+    streamed = model.next_byte_logits_from_state(state)
+    batched = model.next_byte_logits(context)
+    assert model.config.context_bytes >= context.shape[1]
+    assert streamed.shape == batched.shape == (1, 256)
+    assert torch.allclose(streamed, batched, atol=1e-6, rtol=1e-6)
+
+
+def test_width_can_grow_without_a_fixed_upper_bound() -> None:
+    model = _small_model()
+    old_width = model.config.width
+    old_atoms = model.bit_atoms.detach().clone()
+    old_count = model.parameter_count()
+
+    model.grow_width(520)
+
+    assert model.config.width == 520
+    assert model.parameter_count() > old_count
+    assert torch.equal(model.bit_atoms[:, :old_width], old_atoms)
+    context = torch.randint(0, 256, (1, 8), dtype=torch.uint8)
+    assert model.next_byte_logits(context).shape == (1, 256)
+
+
 def test_rfs2_checkpoint_roundtrip(tmp_path) -> None:
     model = _small_model()
     path = tmp_path / "fractal.rfs2"

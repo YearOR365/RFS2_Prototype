@@ -7120,3 +7120,48 @@ Fractal 0.1 проверяет конкретный оператор. F0 зад�
 5. Только затем расширять executor на audio perception/speech synthesis, image understanding/generation и temporal video; каждому modality нужны собственные quality, correctness и latency gates.
 
 **Рабочее правило:** §33 — архитектурный compass, §34 — точная текущая mainline implementation state. Не называй незакрытые динамику, semantic memory, multimodality, real-time или GPU training реализованными.
+
+
+
+## 35. HEL Fractal Text 0.2 — потоковый контекст и расширяемая топология в main
+
+**Дата:** 2026-12-31.  
+**Базовый main commit:** cfa04753d7bf37850b09b2f3071c5443a0ce7567bbad9d3710be0df539c238a6.  
+**Статус:** продолжение §34 в той же канонической линии; реализовано расширение контекста и каналов, но ещё не принято по quality benchmark.
+
+### 35.1. Сохранение исходной модели
+
+- Сохранён HELFractalModel из §34: бинарные byte leaves, общий FractalComposer, scale residuals, byte/context node residuals, recursive byte prototypes, multi-scale categorical byte objective.
+- Не добавлялись Transformer, attention, QKV, BPE, embedding table или dense LM head.
+- Сохранён RFS2 checkpoint loader и прежние имена обучаемых параметров. Для конфигураций §34 с power-of-two context/width прежние tensor shapes и compute graph manifest остаются прежними; обратную совместимость старых checkpoint необходимо дополнительно проверить реальным roundtrip из существующего архива.
+
+### 35.2. Убраны прежние искусственные ограничения
+
+- context_bytes теперь принимает любую положительную длину; многомасштабная цель использует полные spans 1, 2, 4, …, а неполные пары дерева заполняются нулевым правым ребёнком.
+- Для неполных длин добавлена root-loss по полному context window, чтобы обучать реальное состояние после последнего байта, а не только ближайший меньший power-of-two prefix.
+- Context capacity растёт геометрически до следующей степени двух только когда реально поступает более длинный контекст. Это allocation strategy, а не архитектурный max length.
+- Число уровней вычисляется из фактической ёмкости; width больше не имеет верхнего предела (сохранён нижний порог 8 для разных channel rolls).
+- grow_width(new_width) расширяет channel space, копирует все существующие значения в старые каналы, инициализирует новые каналы и residuals. Это структурная операция, не гарантирующая улучшения; выполнять её можно только на отдельном candidate.
+
+### 35.3. Потоковое дерево для генерации
+
+- HELFractalStreamState реализует binary-carry context tree: новый байт кодируется один раз; полные соседние поддеревья объединяются сразу; живые partial subtrees занимают O(log n) состояний.
+- Для получения root незавершённый правый путь дополняется нулевыми дочерними узлами с тем же shared composer и соответствующими node residuals.
+- next_byte_logits_from_state использует persistent state. Generator больше не обрезает prompt до последних context_bytes; каждое новое значение добавляется в состояние инкрементально.
+- Контекстная node-residual ёмкость всё ещё растёт вместе с числом адресуемых узлов. Поэтому O(log n) относится к live stream state, а не к полному размеру обучаемых residuals или checkpoint.
+
+### 35.4. Проверки и CI
+
+- Добавлены тесты для ragged context длины 9, потокового/batch equivalence после роста за исходную ёмкость и расширения width до 520 каналов.
+- SHA-256 CI checkout уже переведён предыдущим commit на загрузку main source snapshot через authenticated GitHub API; не переписывать этот механизм обратно на actions/checkout с SHA-1 init.
+- На момент этого изменения Actions CPU workflow запущен для предыдущего исправления, но этот commit должен запустить новый run. Только completed successful run подтверждает тесты.
+
+### 35.5. Что всё ещё не сделано
+
+1. Нет candidate-growth controller: baseline freeze, candidate-only training, independent RU/EN/ZH validation, untouched test, resource budget и accept/quarantine/rollback.
+2. Рост width не автоматизирован по novelty/capacity signals и не доказал прирост качества; новые каналы требуют отдельного обучения.
+3. Context node residuals выделяются по адресам дерева и могут расти линейно с числом context nodes; нужен эксперимент со sparse/typed field residuals и оценкой read/write cost.
+4. Не доказаны длительное обучение, качество генерации, GPU/GTX1650 throughput, память, resume на растущей топологии или превосходство над другими линиями.
+5. Нет F0 semantic Episode/Concept graph, provenance-aware reasoning, Critic, contradiction/uncertainty loop, audio/speech/image/video pathways и real-time multimodal runtime.
+
+**Следующий рабочий этап:** candidate-growth controller поверх этой модели; никогда не переписывать baseline weights на месте. Сначала измерить baseline, затем обучить изолированного кандидата с изменённой топологией и опубликовать его только после независимого accept gate.
