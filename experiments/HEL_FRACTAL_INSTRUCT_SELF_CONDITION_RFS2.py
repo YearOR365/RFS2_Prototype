@@ -81,7 +81,7 @@ def _answer_text(dataset: Any, record_id: int) -> tuple[list[int], str]:
     return values, bytes(values).decode("utf-8", errors="strict")
 
 
-def _dialogsum_validation_sample(
+def _primary_validation_sample(
     dataset: Any,
     *,
     primary_source_index: int,
@@ -105,7 +105,7 @@ def _dialogsum_validation_sample(
         buckets[bucket].append(record_id)
     if not any(buckets.values()):
         raise RuntimeError(
-            f"No held-out DialogSum validation records for source index {primary_source_index}"
+            f"No held-out primary source validation records for source index {primary_source_index}"
         )
 
     generator = torch.Generator(device="cpu").manual_seed(int(seed))
@@ -214,13 +214,9 @@ def _find_primary_source(dataset: Any, training_config: dict[str, Any]) -> int:
     else:
         manifest = dataset.metadata.get("source_manifest")
         if not isinstance(manifest, list) or not manifest:
-            raise RuntimeError("Dataset has no source manifest for safe DialogSum selection")
-        matches = [
-            position
-            for position, item in enumerate(manifest)
-            if "dialogsum" in str(item.get("source_id", "")).casefold()
-        ]
-        index = matches[-1] if matches else len(manifest) - 1
+            raise RuntimeError("Dataset has no source manifest for safe primary source selection")
+        # If no explicit primary-source index was saved, use the newest source.
+        index = len(manifest) - 1
     if dataset.source_indices is None:
         raise RuntimeError("Dataset lacks record source indices")
     if index < 0 or index >= int(dataset.metadata.get("source_count", index + 1)):
@@ -403,7 +399,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         sampler,
     )
 
-    validation_sample = _dialogsum_validation_sample(
+    validation_sample = _primary_validation_sample(
         dataset,
         primary_source_index=primary_source_index,
         count=args.generation_eval_examples,
@@ -464,7 +460,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     print(
         f"[SELF-CONDITION BASELINE] parent={parent_revision} "
         f"val={float(baseline_validation['mean_loss']):.5f} "
-        f"dialogsum_rougeL={baseline_generation['mean_rouge_l_f1']:.5f} "
+        f"primary_source_rougeL={baseline_generation['mean_rouge_l_f1']:.5f} "
         f"sample={len(validation_sample)}",
         flush=True,
     )
@@ -730,8 +726,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         "rollout_probability_end": args.self_conditioning_end_probability,
         "max_prefix_bytes": args.max_prefix_bytes,
         "rollout_report": report["training"],
-        "baseline_dialogsum_rouge_l_f1": baseline_generation["mean_rouge_l_f1"],
-        "candidate_dialogsum_rouge_l_f1": candidate_generation["mean_rouge_l_f1"],
+        "baseline_primary_source_rouge_l_f1": baseline_generation["mean_rouge_l_f1"],
+        "candidate_primary_source_rouge_l_f1": candidate_generation["mean_rouge_l_f1"],
         "generation_delta": generation_delta,
         "validation_gates": validation_gates,
         "acceptance_gates": acceptance_gates,
