@@ -95,3 +95,102 @@ def test_rfs2_checkpoint_roundtrip(tmp_path) -> None:
     assert metadata["training_state"]["step"] == 7
     for name, value in model.state_dict().items():
         assert torch.equal(value, restored.state_dict()[name])
+
+
+def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
+    """Exercise the real document builder, trainer, RFS2 save/load and resume path."""
+    import json
+    import sys
+
+    from experiments import HEL_FRACTAL_01_BUILD_DATA as build_data
+    from experiments import HEL_FRACTAL_01_TRAIN as trainer
+
+    raw_dir = tmp_path / "raw"
+    for language in ("ru", "en", "zh"):
+        language_dir = raw_dir / language
+        language_dir.mkdir(parents=True)
+        (language_dir / "a.txt").write_text(
+            (f"{language} document alpha. " * 8), encoding="utf-8"
+        )
+        (language_dir / "b.txt").write_text(
+            (f"{language} document beta. " * 8), encoding="utf-8"
+        )
+
+    dataset_dir = tmp_path / "dataset"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "HEL_FRACTAL_01_BUILD_DATA",
+            "--raw-dir", str(raw_dir),
+            "--out-dir", str(dataset_dir),
+            "--val-fraction", "0.25",
+            "--seed", "11",
+        ],
+    )
+    build_data.main()
+    assert (dataset_dir / "metadata.json").is_file()
+    for language in ("ru", "en", "zh"):
+        assert (dataset_dir / f"train_{language}.u8").stat().st_size >= 10
+        assert (dataset_dir / f"val_{language}.u8").stat().st_size >= 10
+
+    config_path = tmp_path / "tiny-config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "model": {"context_bytes": 8, "width": 16},
+                "training": {
+                    "device": "cpu",
+                    "seed": 19,
+                    "batch_size": 1,
+                    "steps": 1,
+                    "learning_rate": 0.001,
+                    "eval_interval": 1,
+                    "eval_batches": 1,
+                    "save_interval": 1,
+                    "progress_interval": 1,
+                    "gpu_data_limit_mb": 0,
+                    "output_dir": str(tmp_path / "checkpoints"),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    checkpoint_dir = tmp_path / "checkpoints"
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "HEL_FRACTAL_01_TRAIN",
+            "--config", str(config_path),
+            "--data-dir", str(dataset_dir),
+            "--steps", "1",
+            "--output-dir", str(checkpoint_dir),
+        ],
+    )
+    trainer.main()
+
+    latest = checkpoint_dir / "latest.rfs2"
+    best = checkpoint_dir / "best.rfs2"
+    assert latest.is_file()
+    assert best.is_file()
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "HEL_FRACTAL_01_TRAIN",
+            "--config", str(config_path),
+            "--data-dir", str(dataset_dir),
+            "--steps", "2",
+            "--resume", str(latest),
+            "--output-dir", str(checkpoint_dir),
+        ],
+    )
+    trainer.main()
+
+    restored, metadata, _ = load_fractal_rfs2(latest)
+    assert metadata["training_state"]["step"] == 2
+    assert restored.config_dict() == {"context_bytes": 8, "width": 16}
+    assert all(torch.isfinite(parameter).all() for parameter in restored.parameters())
