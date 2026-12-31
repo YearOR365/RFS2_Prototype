@@ -17,7 +17,22 @@ from experiments.HEL_FRACTAL_01_MODEL import (
     load_fractal_rfs2,
 )
 
-LANGUAGES = ("ru", "en", "zh")
+SUPPORTED_LANGUAGES = ("ru", "en", "zh")
+# Retained as the canonical language order for existing multilingual datasets.
+LANGUAGES = SUPPORTED_LANGUAGES
+
+
+def dataset_languages(metadata: dict[str, Any]) -> tuple[str, ...]:
+    languages = metadata.get("languages")
+    if not isinstance(languages, dict) or not languages:
+        raise ValueError("Dataset metadata must contain at least one language stream")
+    unknown = set(languages) - set(SUPPORTED_LANGUAGES)
+    if unknown:
+        raise ValueError(f"Unsupported dataset languages: {sorted(unknown)}")
+    selected = tuple(language for language in SUPPORTED_LANGUAGES if language in languages)
+    if not selected:
+        raise ValueError("Dataset metadata contains no supported language streams")
+    return selected
 
 
 def sha256_file(path: Path) -> str:
@@ -134,9 +149,10 @@ def load_byte_streams(
     ):
         raise ValueError("This trainer requires tokenizer-free HEL fractal byte data")
 
+    languages = dataset_languages(metadata)
     files: dict[str, tuple[Path, dict[str, Any]]] = {}
     total_bytes = 0
-    for language in LANGUAGES:
+    for language in languages:
         try:
             info = metadata["languages"][language][split]
         except (KeyError, TypeError) as exc:
@@ -212,16 +228,21 @@ def evaluate(
     was_training = model.training
     model.eval()
     report: dict[str, float] = {}
-    for language in LANGUAGES:
+    languages = tuple(streams)
+    if not languages:
+        raise ValueError("Validation requires at least one language stream")
+    for language in languages:
         values: list[float] = []
         for _ in range(eval_batches):
             windows = sample_windows(
                 streams[language], batch_size, model.config.context_bytes, device
             )
             loss, _ = model.training_loss(windows)
+            if not bool(torch.isfinite(loss.detach())):
+                raise FloatingPointError(f"Non-finite validation loss for {language}")
             values.append(float(loss.detach().cpu()))
         report[language] = sum(values) / len(values)
-    report["mean"] = sum(report.values()) / len(LANGUAGES)
+    report["mean"] = sum(report.values()) / len(languages)
     model.train(was_training)
     return report
 
@@ -249,12 +270,27 @@ def add_tensor(
 VALIDATION_HISTORY_LIMIT = 32
 
 
-def normalize_validation_history(history: Any) -> list[dict[str, int | float]]:
-    """Validate and retain only the last bounded set of RU/EN/ZH validation records."""
+def normalize_validation_history(
+    history: Any,
+    languages: tuple[str, ...] | None = None,
+) -> list[dict[str, int | float]]:
+    """Validate a bounded history for the language streams present in this corpus."""
     if history is None:
         return []
     if not isinstance(history, list):
         raise ValueError("validation_history must be a list")
+    if languages is None:
+        if history:
+            first = history[0]
+            if not isinstance(first, dict):
+                raise ValueError("validation_history[0] must be an object")
+            languages = tuple(
+                language for language in SUPPORTED_LANGUAGES if language in first
+            )
+        else:
+            languages = LANGUAGES
+    if not languages or any(language not in SUPPORTED_LANGUAGES for language in languages):
+        raise ValueError("validation history must name one or more supported languages")
 
     normalized: list[dict[str, int | float]] = []
     previous_step = 0
@@ -265,7 +301,7 @@ def normalize_validation_history(history: Any) -> list[dict[str, int | float]]:
         if type(step) is not int or step <= previous_step:
             raise ValueError("validation history steps must be positive and strictly increasing")
         record: dict[str, int | float] = {"step": step}
-        for language in (*LANGUAGES, "mean"):
+        for language in (*languages, "mean"):
             value = item.get(language)
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError(
@@ -428,12 +464,15 @@ def main() -> None:
     source_metadata = json.loads(
         (args.data_dir / "metadata.json").read_text(encoding="utf-8")
     )
+    languages = dataset_languages(source_metadata)
+    if tuple(train_streams) != languages or tuple(val_streams) != languages:
+        raise ValueError("Training and validation language streams do not match dataset metadata")
     split_hashes = {
         language: {
             "train": source_metadata["languages"][language]["train"]["sha256"],
             "validation": source_metadata["languages"][language]["validation"]["sha256"],
         }
-        for language in LANGUAGES
+        for language in languages
     }
 
     model = HELFractalModel(model_config).to(device)
@@ -461,7 +500,8 @@ def main() -> None:
         )
         bytes_seen = int(checkpoint_training.get("bytes_seen", 0))
         validation_history = normalize_validation_history(
-            checkpoint_training.get("validation_history", [])
+            checkpoint_training.get("validation_history", []),
+            languages=languages,
         )
         restore_rng(runtime_state, device)
         print(f"Resumed fractal graph from step {start_step}: {args.resume}", flush=True)
@@ -511,7 +551,7 @@ def main() -> None:
         flush=True,
     )
 
-    languages_per_step = LANGUAGES
+    languages_per_step = languages
     started = time.time()
     model.train()
 
@@ -557,7 +597,7 @@ def main() -> None:
                 "validation | "
                 + " | ".join(
                     f"{language}={validation[language]:.4f}"
-                    for language in (*LANGUAGES, "mean")
+                    for language in (*languages, "mean")
                 ),
                 flush=True,
             )
@@ -568,10 +608,11 @@ def main() -> None:
                         "step": step + 1,
                         **{
                             language: float(validation[language])
-                            for language in (*LANGUAGES, "mean")
+                            for language in (*languages, "mean")
                         },
                     },
-                ]
+                ],
+                languages=languages,
             )
             if validation["mean"] < best_validation_loss:
                 best_validation_loss = validation["mean"]

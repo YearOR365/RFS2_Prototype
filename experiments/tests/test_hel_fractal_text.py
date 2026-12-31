@@ -664,3 +664,195 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
     assert hashlib.sha256(latest.read_bytes()).hexdigest() == baseline_sha_before
 
 
+
+
+def test_rfs2_instruct_import_and_single_language_train_evolve(tmp_path, monkeypatch) -> None:
+    """Import a legacy RFS2 corpus and exercise one-language train/evolution without fake streams."""
+    import json
+    import sys
+
+    import numpy as np
+
+    from rfs2.writer import RFS2Writer
+    from experiments import (
+        HEL_FRACTAL_01_IMPORT_RFS2_DATASET as importer,
+        HEL_FRACTAL_01_TRAIN as trainer,
+        HEL_FRACTAL_01_EVOLVE as evolve,
+    )
+
+    source_records = [
+        ("### Инструкция:\nВопрос A?\n### Ответ:\nОтвет A.", 0),
+        ("### Инструкция:\nВопрос B?\n### Ответ:\nОтвет B.", 0),
+        ("### Инструкция:\nВопрос C?\n### Ответ:\nОтвет C.", 0),
+        ("### Инструкция:\nВопрос A?\n### Ответ:\nОтвет A.", 1),
+        ("### Instruction:\nСмешанный вопрос?\n### Ответ:\nОтвет HEL.", 1),
+    ]
+
+    token_parts = []
+    offsets = [0]
+    answer_ranges = []
+    split_ids = []
+    for text, split_id in source_records:
+        payload = text.encode("utf-8")
+        tokens = np.asarray([257, *payload, 256], dtype="<u2")
+        token_parts.append(tokens)
+        offsets.append(offsets[-1] + len(tokens))
+        answer_ranges.append([1, len(tokens)])
+        split_ids.append(split_id)
+
+    all_tokens = np.concatenate(token_parts).astype("<u2", copy=False)
+    source_archive = tmp_path / "source-instruct.rfs2"
+    with RFS2Writer(
+        source_archive,
+        model_metadata={"dataset_format": "test-instruct-corpus"},
+        max_chunk_bytes=64,
+        deflate_level=1,
+    ) as writer:
+        writer.add_tensor(
+            "dataset.record_offsets",
+            np.asarray(offsets, dtype="<u8").tobytes(),
+            dtype="U64",
+            shape=[len(offsets)],
+        )
+        writer.add_tensor(
+            "dataset.answer_ranges",
+            np.asarray(answer_ranges, dtype="<u8").tobytes(),
+            dtype="U64",
+            shape=[len(answer_ranges), 2],
+        )
+        writer.add_tensor(
+            "dataset.split",
+            np.asarray(split_ids, dtype=np.uint8).tobytes(),
+            dtype="U8",
+            shape=[len(split_ids)],
+        )
+        writer.add_tensor(
+            "dataset.tokens_u16",
+            all_tokens.tobytes(),
+            dtype="U16",
+            shape=[len(all_tokens)],
+        )
+        writer.finalize()
+
+    dataset_dir = tmp_path / "imported-dataset"
+    importer.import_rfs2_dataset(
+        source_archive,
+        dataset_dir,
+        test_fraction=0.34,
+        seed=17,
+    )
+    metadata = json.loads((dataset_dir / "metadata.json").read_text(encoding="utf-8"))
+    assert set(metadata["languages"]) == {"ru"}
+    assert metadata["source"]["source_split_counts"] == {
+        "train": 3,
+        "validation": 2,
+    }
+    assert metadata["source"]["cross_split_exact_duplicates_removed_from_train"] == 1
+    assert metadata["languages"]["ru"]["train"]["documents"] == 1
+    assert metadata["languages"]["ru"]["validation"]["documents"] == 2
+    assert metadata["languages"]["ru"]["test"]["documents"] == 1
+    assert metadata["languages"]["ru"]["script_profile"]["mixed"] >= 1
+
+    train_digests = {
+        row["source_sha256"]
+        for row in metadata["languages"]["ru"]["train"]["source_files"]
+    }
+    validation_digests = {
+        row["source_sha256"]
+        for row in metadata["languages"]["ru"]["validation"]["source_files"]
+    }
+    test_digests = {
+        row["source_sha256"]
+        for row in metadata["languages"]["ru"]["test"]["source_files"]
+    }
+    assert train_digests.isdisjoint(validation_digests)
+    assert train_digests.isdisjoint(test_digests)
+    assert validation_digests.isdisjoint(test_digests)
+
+    config_path = tmp_path / "ru-only-config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "model": {"context_bytes": 8, "width": 16},
+                "training": {
+                    "device": "cpu",
+                    "seed": 19,
+                    "batch_size": 1,
+                    "steps": 2,
+                    "learning_rate": 0.001,
+                    "eval_interval": 1,
+                    "eval_batches": 1,
+                    "save_interval": 1,
+                    "progress_interval": 1,
+                    "gpu_data_limit_mb": 0,
+                    "output_dir": str(tmp_path / "ru-checkpoints"),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    checkpoint_dir = tmp_path / "ru-checkpoints"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "HEL_FRACTAL_01_TRAIN",
+            "--config", str(config_path),
+            "--data-dir", str(dataset_dir),
+            "--steps", "2",
+            "--output-dir", str(checkpoint_dir),
+        ],
+    )
+    trainer.main()
+
+    latest = checkpoint_dir / "latest.rfs2"
+    best = checkpoint_dir / "best.rfs2"
+    assert latest.is_file()
+    assert best.is_file()
+    _, checkpoint_metadata, _ = load_fractal_rfs2(latest)
+    history = checkpoint_metadata["training_state"]["validation_history"]
+    assert len(history) == 2
+    assert all(set(item) == {"step", "ru", "mean"} for item in history)
+
+    evaluation_index = {"value": 0}
+
+    def deterministic_evaluation(model, batches):
+        call_index = evaluation_index["value"]
+        evaluation_index["value"] += 1
+        return (
+            {"ru": 1.0, "mean": 1.0}
+            if call_index in {0, 2}
+            else {"ru": 0.98, "mean": 0.98}
+        )
+
+    monkeypatch.setattr(evolve, "evaluate_fixed_batches", deterministic_evaluation)
+    candidate_dir = tmp_path / "ru-candidate"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "HEL_FRACTAL_01_EVOLVE",
+            "--baseline-checkpoint", str(best),
+            "--data-dir", str(dataset_dir),
+            "--output-dir", str(candidate_dir),
+            "--width", "17",
+            "--steps", "1",
+            "--batch-size", "1",
+            "--eval-batches", "1",
+            "--learning-rate", "0.001",
+            "--min-validation-improvement", "0.01",
+            "--max-language-regression", "0.02",
+            "--seed", "23",
+            "--device", "cpu",
+        ],
+    )
+    evolve.main()
+
+    report = json.loads((candidate_dir / "evolution.json").read_text(encoding="utf-8"))
+    assert report["accepted"] is True
+    assert report["checkpoint"] == "accepted.rfs2"
+    assert report["baseline_validation"] == {"ru": 1.0, "mean": 1.0}
+    assert report["candidate_validation"] == {"ru": 0.98, "mean": 0.98}
+    assert report["baseline_test"] == {"ru": 1.0, "mean": 1.0}
+    assert report["candidate_test"] == {"ru": 0.98, "mean": 0.98}
+    assert (candidate_dir / "accepted.rfs2").is_file()

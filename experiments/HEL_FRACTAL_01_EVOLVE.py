@@ -17,6 +17,7 @@ from experiments.HEL_FRACTAL_01_TRAIN import (
     FractalGraphFlow,
     load_byte_streams,
     normalize_validation_history,
+    dataset_languages,
     save_checkpoint,
     sample_windows,
     sha256_file,
@@ -52,8 +53,11 @@ def summarize_validation_plateau(
     midpoint = len(window) // 2
     early = window[:midpoint]
     late = window[midpoint:]
+    languages = tuple(language for language in LANGUAGES if language in history[0])
+    if not languages:
+        raise ValueError("Validation history does not contain language metrics")
     trends: dict[str, float] = {}
-    for language in LANGUAGES:
+    for language in languages:
         early_loss = sum(float(item[language]) for item in early) / len(early)
         late_loss = sum(float(item[language]) for item in late) / len(late)
         trends[language] = (early_loss - late_loss) / max(abs(early_loss), 1e-8)
@@ -140,7 +144,10 @@ def make_fixed_batches(
 ) -> dict[str, list[torch.Tensor]]:
     """Materialize one deterministic set so baseline/candidate see identical windows."""
     result: dict[str, list[torch.Tensor]] = {}
-    for language_index, language in enumerate(LANGUAGES):
+    languages = tuple(streams)
+    if not languages:
+        raise ValueError("Fixed evaluation requires at least one language stream")
+    for language_index, language in enumerate(languages):
         stream = streams[language]
         max_start = stream.numel() - context_bytes - 1
         if max_start < 1:
@@ -174,7 +181,10 @@ def evaluate_fixed_batches(
     was_training = model.training
     model.eval()
     report: dict[str, float] = {}
-    for language in LANGUAGES:
+    languages = tuple(batches)
+    if not languages:
+        raise ValueError("Fixed evaluation requires at least one language stream")
+    for language in languages:
         losses: list[float] = []
         for windows in batches[language]:
             loss, _ = model.training_loss(windows)
@@ -182,7 +192,7 @@ def evaluate_fixed_batches(
                 raise FloatingPointError(f"Non-finite evaluation loss for {language}")
             losses.append(float(loss.detach().cpu()))
         report[language] = sum(losses) / len(losses)
-    report["mean"] = sum(report[language] for language in LANGUAGES) / len(LANGUAGES)
+    report["mean"] = sum(report[language] for language in languages) / len(languages)
     model.train(was_training)
     return report
 
@@ -230,7 +240,7 @@ def collect_channel_diagnostics(
     hook = model.composer.register_forward_hook(capture_forward)
     try:
         model.train(was_training)
-        for language in LANGUAGES:
+        for language in batches:
             for windows in batches[language]:
                 model.zero_grad(set_to_none=True)
                 loss, _ = model.training_loss(windows)
@@ -280,7 +290,10 @@ def validation_gate(
     required_mean = baseline["mean"] * (1.0 - min_mean_improvement)
     if candidate["mean"] > required_mean:
         reasons.append("validation_mean_did_not_meet_minimum_improvement")
-    for language in LANGUAGES:
+    languages = tuple(language for language in baseline if language != "mean")
+    if not languages or set(candidate) != set(baseline):
+        raise ValueError("Baseline and candidate validation metrics must have matching languages")
+    for language in languages:
         ceiling = baseline[language] * (1.0 + max_language_regression)
         if candidate[language] > ceiling:
             reasons.append(f"validation_{language}_regression_exceeds_limit")
@@ -297,7 +310,10 @@ def test_gate(
     mean_ceiling = baseline["mean"] * (1.0 + max_language_regression)
     if candidate["mean"] > mean_ceiling:
         reasons.append("test_mean_regression_exceeds_limit")
-    for language in LANGUAGES:
+    languages = tuple(language for language in baseline if language != "mean")
+    if not languages or set(candidate) != set(baseline):
+        raise ValueError("Baseline and candidate test metrics must have matching languages")
+    for language in languages:
         ceiling = baseline[language] * (1.0 + max_language_regression)
         if candidate[language] > ceiling:
             reasons.append(f"test_{language}_regression_exceeds_limit")
@@ -311,7 +327,7 @@ def dataset_corpus_fingerprint(dataset_metadata: dict[str, Any]) -> str:
         raise ValueError("Dataset metadata has no language document inventory")
 
     documents: set[tuple[str, str]] = set()
-    for language in LANGUAGES:
+    for language in dataset_languages(dataset_metadata):
         language_data = languages.get(language)
         if not isinstance(language_data, dict):
             raise ValueError(f"Dataset metadata is missing {language} document inventory")
@@ -455,7 +471,8 @@ def main() -> None:
         raise ValueError(
             "Evolution requires HEL-FRACTAL-BYTE-DATA-v2 with document-isolated test splits"
         )
-    for language in LANGUAGES:
+    languages = dataset_languages(dataset_metadata)
+    for language in languages:
         if not isinstance(dataset_metadata.get("languages", {}).get(language, {}).get("test"), dict):
             raise ValueError(f"Missing untouched test split for {language}")
 
@@ -466,7 +483,8 @@ def main() -> None:
     )
     training_state = baseline_metadata.get("training_state", {})
     validation_history = normalize_validation_history(
-        training_state.get("validation_history", [])
+        training_state.get("validation_history", []),
+        languages=languages,
     )
     validation_plateau = summarize_validation_plateau(validation_history)
     dataset_sha256 = sha256_file(metadata_path)
@@ -495,7 +513,9 @@ def main() -> None:
         data_dir, "validation", device, 0, expected_metadata_sha256=dataset_sha256
     )
     for split_name, streams in (("train", train_streams), ("validation", validation_streams)):
-        for language in LANGUAGES:
+        if tuple(streams) != languages:
+            raise ValueError(f"{split_name} language streams do not match dataset metadata")
+        for language in languages:
             if streams[language].numel() < baseline.config.context_bytes + 2:
                 raise ValueError(
                     f"{split_name}/{language} is too short for the baseline context length"
@@ -608,7 +628,7 @@ def main() -> None:
     started = time.time()
     candidate.train()
     for step in range(args.steps):
-        language = LANGUAGES[step % len(LANGUAGES)]
+        language = languages[step % len(languages)]
         windows = sample_windows(
             train_streams[language],
             args.batch_size,
@@ -716,7 +736,7 @@ def main() -> None:
             split: dataset_metadata["languages"][language][split]["sha256"]
             for split in ("train", "validation", "test")
         }
-        for language in LANGUAGES
+        for language in languages
     }
     candidate_validation_history = normalize_validation_history(
         [
@@ -725,10 +745,11 @@ def main() -> None:
                 "step": int(training_state.get("step", 0)) + args.steps,
                 **{
                     language: float(candidate_validation[language])
-                    for language in (*LANGUAGES, "mean")
+                    for language in (*languages, "mean")
                 },
             },
-        ]
+        ],
+        languages=languages,
     )
     evolution_metadata = {
         "format": "HEL-FRACTAL-EVOLUTION-v1",
