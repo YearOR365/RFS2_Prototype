@@ -134,7 +134,7 @@ def test_evidence_verification_uses_original_bytes_and_offsets() -> None:
 
     assert verify_evidence_source(evidence, raw) == raw
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
-        verify_evidence_source(evidence, b"cat")
+        verify_evidence_source(evidence, b"x" * len(raw))
 
 
 def test_candidate_rejects_stale_revision_and_missing_approval() -> None:
