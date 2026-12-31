@@ -4,7 +4,7 @@
 
 **Дата начала аудита:** 2026-12-31  
 **Основная ветка документа:** `main`  
-**Статус:** работа начата; изучена 1 ветка из списка уникальных ветвей; остальные помечены как не изученные.
+**Статус:** аудит не завершён; изучено 19 из 31 уникальных состояний refs. Остальные ветки и отдельные исторические линии явно остаются в статусе «Не изучена» до проверки их дерева, истории и исходников.
 
 ## Правила достоверности
 
@@ -34,7 +34,7 @@
 | `feature/hel-dynamic-rfs2-native-integration-2026-12-28` | `50d29f1205` | Не изучена |
 | `feature/hel-elastic-fractal-rfs2-native-2026-12-28` | `7a6e09fbb1` | Не изучена |
 | `feature/hel-fractal-200m-2026-12-27` | `99cb2a88d1` | **Изучена — раздел 5** |
-| `feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29` | `65dc0b7e39` | Не изучена |
+| `feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29` | `65dc0b7e39` | **Изучена — раздел 19** |
 | `feature/hel-fractal-dynamic-growth-02-multiprocess-2026-12-27` | `248c022a08` | **Изучена — раздел 7** |
 | `feature/hel-fractal-dynamic-growth-03-incremental-reducer-2026-12-28` | `86d79b1a5e` | **Изучена — раздел 8** |
 | `feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28` | `f59207e014` | **Изучена — раздел 9** |
@@ -45,7 +45,7 @@
 | `feature/hel-fractal-instruct-aggressive-batch-rfs2-2026-12-29` | `2305fb5eb8` | **Изучена — раздел 13** |
 | `feature/hel-fractal-instruct-full-data-fast-rfs2-2026-12-29` | `2daaf739e9` | **Изучена — раздел 14** |
 | `feature/hel-fractal-instruct-rfs2-2026-12-28` | `b693529165` | **Изучена — раздел 11** |
-| `feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30` | `36fba59e9c` | Не изучена |
+| `feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30` | `36fba59e9c` | **Изучена — раздел 20** |
 | `feature/hel-fractal-prefix-memory-evolution-rfs2-2026-12-29` | `403c81a3bb` | **Изучена — раздел 15** |
 | `feature/hel-fractal-rfs2-native-200m-2026-12-27` | `e7baf00a88` | **Изучена — раздел 4** |
 | `feature/hel-fractal-selected-event-projection-rfs2-2026-12-29` | `18668b1d3b` | **Изучена — раздел 18** |
@@ -4438,6 +4438,242 @@ Dropout в parity tests выключен, чтобы проверить дете
 
 ---
 
-## 19. Следующая ветка аудита
+### 19. Ветка 18 — HEL Adaptive Fractal Capacity Governor: управление ёмкостью и корпусом
 
-Следующей по ancestry будет feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29: она включает selected-event tip и содержит ещё 136 commits. Её нужно исследовать отдельной большой линией: adaptive fractal capacity proposals, provenance-preserving RFS2 dataset transitions, information-pressure planner, answer-structure diversity, full-corpus growth, source-balanced curriculum, self-conditioning/rollout, growth rollback, resource preflight и validation lineage. Это уже изменение системы обучения и архитектурной эволюции, а не только FPM kernel. После неё отдельно сравнить feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30, у которой 38 commits поверх selected-event tip. Каждая ветка — отдельный раздел в main до перехода к следующей.
+**Ветка:** [feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29)  
+**Вершина:** [65dc0b7e39caa0c30964aea58063e66360e2cdce0b171f39403b003261d8c74b](https://github.com/YearOR365/RFS2_Prototype/commit/65dc0b7e39caa0c30964aea58063e66360e2cdce0b171f39403b003261d8c74b)  
+**База:** Selected-Event Projection, commit 18668b1d3b45551e6d4d334f3d502b1914fb6baf23edd91c39d14fb10176cbf8.  
+**История:** 136 коммитов поверх этой базы; 23 изменённых файла в сравнении.  
+**Статус:** экспериментальная реализация AFCG v1; реальный выигрыш качества, throughput и VRAM требует целевых A/B на корпусе и GPU.
+
+### 19.1. Что меняется, а что остаётся прежним
+
+**[CODE]** Это развитие HEL Fractal Instruct, а не новая нейросетевая архитектура. Сохраняются byte-level словарь, causal attention, FractalMerge, бинарная пирамида, FPM, selected-event path, существующий model format и RFS2 model family. Начальная конфигурация линии — 4 блока, width 384, 6 attention heads, FFN multiplier 3, FractalMerge rank 96, 6 418 948 параметров.
+
+Новая часть — управление тем, когда имеет смысл предлагать дополнительный блок, какой ширины/ранга должен быть кандидат, на каких данных его обучать и как переносить уже обученную модель на новую immutable dataset revision. Это не семантический маршрутизатор FPM и не автоматическое увеличение модели только из-за размера файла.
+
+### 19.2. Adaptive Fractal Capacity Governor (AFCG)
+
+**[CODE + DOC]** В hel/fractal_capacity.py добавлен детерминированный planner. Он выдаёт бюджет кандидатов, а не команду обязательно добавить столько блоков.
+
+Профиль датасета строится по полезным assistant-target bytes, считая EOS, после дедупликации. Используются статистические прокси:
+
+- разнообразие prompt-групп;
+- нормированная byte entropy ответов;
+- entropy domain/topic labels;
+- распределение уникальных записей по source;
+- occupancy trigram sketch;
+- вариативность длины ответов.
+
+Составной diversity signal использует веса 0.28 / 0.22 / 0.16 / 0.13 / 0.10 / 0.11 соответственно. Data-quality factor уменьшает полезную нагрузку при низком parse ratio и большом числе дублей: Q = parse_ratio × (1 − 0.35 × duplicate_ratio). Объёмный сигнал насыщается логарифмически относительно 512 MiB, поэтому увеличение файла в десять раз не даёт десятикратного capacity budget. Информационная нагрузка объединяет объём, diversity и quality через кубический корень.
+
+Затем planner использует только полную held-out validation: спрос определяется нормированной mean loss и дисбалансом short/medium/long strata. Pressure = information_load × validation_demand. Ни sampled validation, ни один только размер файла не должны разрешать рост.
+
+**Граница интерпретации:** diversity и information load — инженерные эвристики, а не измерения понимания, смысла или реальной новизны знаний. Высокая byte entropy сама по себе может соответствовать шуму.
+
+### 19.3. Предложения ширины/ранга и resource admission
+
+**[CODE]** Количество кандидатов ограничивается max-growth-rounds (код допускает диапазон 0…32). Ширина кандидата масштабируется по diversity и округляется до кратности числу attention heads; FractalMerge rank также корректируется по diversity. До создания нового блока оцениваются параметры, градиенты, два AdamW moments и activation memory. Для CUDA ресурсная политика использует configurable fraction свободной VRAM; в сохранённой конфигурации growth_vram_free_fraction = 0.90. Кандидат не выделяется, пока preflight не подтвердит допустимость.
+
+Для публикации остаются независимые gates: полная held-out validation, улучшение mean loss не менее 0.003 nats/byte, регрессия ни одной из validation strata более 0.04 и прохождение resource budget. Планировщик может предложить ноль блоков; кандидат, не прошедший проверку, не становится новой архитектурой.
+
+**Несовпадение документа и конфигурации:** architecture note в разделе 5 указывает max_growth_rounds = 8 и pressure floor = 0.18. Проверенный committed GTX1650 JSON содержит max_growth_rounds = 2 и adaptive_growth_minimum_pressure = 0.08. Поэтому для фактического запуска значения JSON/CLI имеют приоритет над этим фрагментом документации; запись не должна выдавать 8/0.18 за действующую конфигурацию.
+
+### 19.4. Composite RFS2 datasets и provenance
+
+**[CODE]** Новый multi-source preparer принимает несколько повторяющихся --source и создаёт одну immutable revision в hel.fractal-instruct.dataset. Точные prompt/answer дубликаты удаляются глобально между источниками. Совпадающие instruction prompts остаются в одной split-группе, чтобы ответы одного prompt не просачивались между train и validation.
+
+В RFS2 metadata записываются source manifest, SHA-256 исходных файлов, число уникальных записей, split-статистика и capacity profile. На уровне записей сохраняются source index (U16) и исходная строка файла (U64). Для корпуса требуется достаточная доля распознаваемых строк (нижняя граница 80%). Старый loader продолжает читать базовые dataset tensors и игнорирует дополнительные provenance tensors.
+
+Подготовка по-прежнему использует RAM для чтения/дедупликации/упаковки: это не out-of-core pipeline для корпусов, превышающих доступную память.
+
+### 19.5. Dataset transition и source-balanced curriculum
+
+**[CODE]** Обычный resume продолжает требовать точную dataset revision и source SHA. Добавлен отдельный opt-in --allow-dataset-transition. Он разрешён только с опубликованной model revision на границе эпохи (data_cursor = 0), вне незавершённого growth candidate.
+
+При переходе веса, AdamW moments, RNG и global_step сохраняются; dataset cursor сбрасывается, выполняется новая полная held-out baseline, пересчитывается capacity plan и фиксируется from/to revision+SHA в model FamilyGraph metadata. Старые dataset/model revisions не переписываются.
+
+Новая dataset campaign строится с provenance-aware curriculum: все target windows новых источников проходят полное покрытие, прежние источники остаются в replay, а hard examples отбираются с учётом source/length strata, чтобы длинные документы или один источник не занимали всю сложную выборку. В checked GTX1650 config dataset_transition_replay_ratio = 0.25, growth_hard_record_fraction = 0.20, growth_hard_replay_ratio = 0.25 и growth_full_corpus_epochs = 1. Конфигурация также задаёт один размораживаемый существующий блок и backbone LR multiplier 0.10 для последующего full-corpus growth path.
+
+Resume восстанавливает сохранённый curriculum из RFS2; если точную конфигурацию источников/окон восстановить нельзя, код должен отказать, а не молча поменять порядок или охват.
+
+### 19.6. Выравнивание train/inference context
+
+**[CODE]** Добавлены общий builder hel/fractal_context.py и rollout helper hel/fractal_rollout.py. Генератор использует ту же byte-context policy, что и training windows: target positions не должны сдвигаться из-за другого усечения контекста. Генерация учитывает BOS, prompt, предыдущие answer bytes и границы окон. UTF-8 state machine не допускает публикацию некорректного полного UTF-8 текста; self-conditioning отдельно умеет переносить неполный scalar boundary между соседними байтовыми окнами без подмены gold target.
+
+Это устраняет рассогласование «тренировались на одном контексте — генерируем из другого». Это не изменение FractalMerge/FPM геометрии и не новый tokenizer.
+
+### 19.7. Self-conditioned continuation — отдельный экспериментальный runner
+
+**[CODE]** experiments/HEL_FRACTAL_INSTRUCT_SELF_CONDITION_RFS2.py выполняет транзакционное продолжение обучения на последнем опубликованном RFS2 checkpoint. Для части подходящих окон он генерирует предыдущую часть ответа самой HEL и подставляет её в context; целевой фрагмент остаётся исходным gold target. Это exposure/self-conditioning experiment, а не RL: в коде нет reward model, policy gradient или обучения по reward.
+
+Параметры runner по умолчанию: 600 шагов, LR 2e-5, warmup 30, rollout probability от 0.10 до 0.35, generation sample 24 примера, минимум 8 реально использованных rollouts. Принятие требует полной held-out validation, отсутствия общей регрессии более 0.005, отсутствия недопустимой регрессии по strata и прироста word-level ROUGE-L свободной генерации не менее 0.005. При отклонении веса не публикуются, parent optimizer/scaler lineage и RNG восстанавливаются; создаётся metadata-only revision с исходной моделью.
+
+**[NOT VERIFIED]** Наличие runner и gates не доказывает, что конкретная HEL checkpoint прошла self-conditioning acceptance. Нужен сохранённый accepted report и соответствующая RFS2 revision.
+
+### 19.8. История и ограничения этой линии
+
+136 коммитов включают AFCG, composite dataset/provenance, boundary-safe dataset transitions, source/length-aware curriculum, тренинг на полном curriculum с hard replay, training-aligned generation, UTF-8 constrained rollout и self-conditioning. История также содержит отдельные этапы импорта/оценки внешних корпусов; финальная ветка содержит последующую очистку corpus-specific экспериментальных файлов и публичных идентификаторов источников. Поэтому нельзя считать удалённые исследовательские corpus scripts частью финального runtime.
+
+**Не изменено:** byte vocabulary, основной HEL block topology, FPM policy, selected-event math, RFS2 archive/container format. **Не доказано:** что AFCG лучше fixed growth по итоговой loss, что дополнительные блоки реально улучшили HEL, что новая curriculum дала выигрыш на целевой GPU, или что self-conditioning принята на конкретном checkpoint.
+
+### 19.9. Проверенные источники
+
+- [Ветка Adaptive Capacity](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29)
+- [Compare: 136 commits от Selected-Event Projection](https://github.com/YearOR365/RFS2_Prototype/compare/18668b1d3b45551e6d4d334f3d502b1914fb6baf23edd91c39d14fb10176cbf8...65dc0b7e39caa0c30964aea58063e66360e2cdce0b171f39403b003261d8c74b)
+- [AFCG architecture note](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29/docs/architecture/HEL_FRACTAL_ADAPTIVE_CAPACITY_EVOLUTION_RFS2_RU.md)
+- [Capacity planner](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29/hel/fractal_capacity.py)
+- [RFS2 multi-source preparer](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29/experiments/HEL_FRACTAL_INSTRUCT_PREPARE_MULTI_RFS2.py)
+- [HEL trainer](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29/experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py)
+- [Self-conditioning runner](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29/experiments/HEL_FRACTAL_INSTRUCT_SELF_CONDITION_RFS2.py)
+
+---
+
+## 20. Ветка 19 — HEL Learning Memory Evolution: долговременная семантическая память и полный growth curriculum
+
+**Ветка:** [feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30)  
+**Вершина:** [36fba59e9c7575bc4ed70e4892dc7cae4ea6e3646bb119e7c75bec855f7e257c](https://github.com/YearOR365/RFS2_Prototype/commit/36fba59e9c7575bc4ed70e4892dc7cae4ea6e3646bb119e7c75bec855f7e257c)  
+**База:** Adaptive Capacity, commit 65dc0b7e39caa0c30964aea58063e66360e2cdce0b171f39403b003261d8c74b.  
+**История:** 19 коммитов поверх Adaptive Capacity; 12 изменённых файлов.  
+**Статус:** код ingestion/retrieval реализован; финальный memory smoke workflow не прошёл проверку накопления источников. GPU/quality acceptance отсутствует.
+
+### 20.1. Это не новая нейросеть и не изменение токенизатора
+
+**[CODE + DOC]** Ветка прямо сохраняет HELFractalInstructModel, byte-level vocabulary, обучаемый FractalMerge, binary context pyramid, FPM и существующие RFS2 model checkpoints. Она не добавляет новый нейронный memory block в HEL и не меняет модельное parameter schema.
+
+Главный новый слой — отдельная долговременная семантическая память в RFS2 family hel.fractal-instruct.memory. Для неё повторно используется существующий HEL Dynamic Growth graph и RFS2GraphRepository. Получаются три независимых вида долговременного состояния:
+
+1. hel.fractal-instruct.model — модельные weights, optimizer/RNG, training cursor, validation и growth history.
+2. hel.fractal-instruct.dataset — byte IDs, offsets, answer ranges, split, source provenance и dataset profile.
+3. hel.fractal-instruct.memory — граф понятий/поверхностей/связей, контексты документов и предложений, source hashes и evidence spans.
+
+Model checkpoint не становится автоматически базой фактов. Dataset не превращается в память без отдельного graph-ingestion запуска. Memory graph не заменяет веса HEL.
+
+### 20.2. Как устроена memory graph
+
+**[CODE]** Ветка не создала отдельные модули fractal_memory.py или fractal_learning_memory.py. Она использует hel/rfs2_graph.py, hel/dynamic_growth_rfs2.py и RFS2 lazy graph view из существующей линии DG05.
+
+В RFS2 graph tables сохраняются, среди прочего:
+
+- training_sources: source_id, source SHA-256, language, split, last_epoch и byte_count;
+- surface/domain index и sense candidates;
+- document/paragraph/sentence contexts и их members;
+- OBSERVES, PRECEDES и другие graph edges;
+- composite units, pair observations и feature weights;
+- контекстные source spans с byte_start/byte_end.
+
+DG05 ingestion разбивает документ на предложения и токены, создаёт surface/domain nodes, контексты и membership, наблюдает упорядоченные связи, формирует composite units и уточняет relation/feature weights. Это структурный графовый механизм; в этой реализации нельзя называть его vector database или retrieval по Transformer embeddings.
+
+RFS2GraphRepository записывает graph deltas/snapshots как immutable revisions семейства. При восстановлении используется bounded lazy view по lineage; граф не экспортируется в отдельный pickle/SQLite как каноническое хранилище.
+
+### 20.3. Первичная синхронизация корпуса в memory family
+
+**[CODE]** Новый experiments/HEL_FRACTAL_INSTRUCT_SYNC_MEMORY_RFS2.py:
+
+1. Загружает точную immutable dataset revision из hel.fractal-instruct.dataset.
+2. Берёт только dataset.train_ids. Validation records в очередь не попадают.
+3. Проверяет BOS, answer offsets, EOS и корректный UTF-8.
+4. Формирует text из serialized prompt + assistant answer, source_id как content-addressed SHA-256 с language prefix, и source_sha256 для содержимого.
+5. Сохраняет dataset revision, record_id и manifest hash в staging queue metadata.
+6. Вызывает существующий experiments.HEL_DG_05_TRAIN_RFS2 с family ID hel.fractal-instruct.memory.
+
+JSONL queue — временный воспроизводимый staging input, а не каноническая память. При успешном завершении очередь удаляется; если обучение графа падает, очередь и metadata сохраняются для точного retry. Фактическое состояние графа, связи и lineage коммитятся в RFS2.
+
+### 20.4. Добавление следующего корпуса в существующую память
+
+**[CODE]** DG05 trainer получил --allow-queue-transition. Новый queue SHA не принимается автоматически. Переход разрешается только при одновременном выполнении условий:
+
+- явно передан --allow-queue-transition;
+- предыдущая очередь имеет committed epoch_complete revision;
+- next_document_index равен saved total_documents;
+- новая очередь и dataset manifest проходят SHA/provenance checks.
+
+При переходе в progress metadata записываются from/to queue SHA, from/to dataset manifest SHA, старое и новое число documents, completed epoch и transition policy. Новая очередь начинает следующий абсолютный epoch с cursor 0. Каждый batch коммитится как immutable RFS2 delta revision; завершение эпохи фиксируется отдельной metadata-only revision.
+
+Таким образом, graph memory задумана как append/evolution lineage, а не перезаписываемый mutable JSONL индекс.
+
+### 20.5. Retrieval при генерации HEL
+
+**[CODE]** experiments/HEL_FRACTAL_INSTRUCT_GENERATE_RFS2.py теперь по умолчанию смотрит в experiments/hel_fractal_instruct_rfs2/memory_store, family hel.fractal-instruct.memory. Можно отключить retrieval через --no-memory или запросить конкретную graph revision.
+
+Путь запроса:
+
+1. Graph state получает prompt и language.
+2. inspect_text определяет surface/domain IDs.
+3. _expand_domains добавляет связанные узлы по feature weights и PRECEDES/HAS_SENSE edges; у feature links есть минимальный порог веса.
+4. retrieve_evidence находит sentence contexts, ранжирует их по числу совпавших доменов, затем выбирает ограниченное число свидетельств.
+5. Возвращаются sentence text, neighboring sentences, source_id, source SHA, byte span и matched-domain count.
+6. При обычном prompt formatting генератор добавляет evidence в отдельный контекстный блок с инструкцией использовать его как справочный материал и не выдумывать отсутствующие факты.
+
+Если memory store отсутствует, отчёт показывает not-initialized; если family пустая — empty; если память выключена — disabled. Это полезно: генератор не должен утверждать, что использовал знания, когда граф не инициализирован. Режим --raw-prompt оставляет prompt без добавленного wrapper/evidence context.
+
+**Граница механизма:** это извлечение и подстановка текстовых фрагментов в prompt, а не обновление neural weights во время генерации, не онлайн-обучение и не доказательство корректности/полноты каждого возвращённого фрагмента.
+
+### 20.6. Изменения в growth candidate training
+
+**[CODE]** Ветка усилила механизм роста из предыдущего Adaptive Capacity:
+
+- candidate pool теперь включает все training target windows плюс дополнительное предъявление hard windows; hard examples усиливают сложные места, но не заменяют полный корпус;
+- число candidate steps достаточно для прохода полного пула (с учётом growth_full_data_epochs);
+- по умолчанию размораживается последний существующий HEL block вместе с новым Fractal block/head/norm;
+- backbone получает LR multiplier 0.10, новый candidate group — полный candidate LR;
+- исторические AdamW moments размороженного backbone сохраняются;
+- старые frozen blocks переводятся в eval mode, чтобы dropout не менял их представления;
+- при принятии candidate optimizer groups очищаются от retired output norm/head;
+- при отклонении удаляются candidate block и его optimizer group, затем восстанавливаются snapshots backbone weights и его AdamW state.
+
+Последний пункт критичен: частично размороженный backbone изменяется во время обучения кандидата, поэтому rollback только нового блока был бы неполным. Ветка явно добавляет восстановление и backbone weights, и AdamW moments.
+
+Проверенный GTX1650 config дополняет обучение параметрами growth_full_data_epochs = 1, growth_backbone_unfreeze_blocks = 1, growth_backbone_lr_multiplier = 0.10, growth_hard_example_oversample = 1.
+
+### 20.7. Более строгий evidence gate для capacity
+
+**[CODE]** В hel/fractal_capacity.py growth proposals теперь запрещаются для legacy dataset, если профиль построен только по приближённому размеру. Для ненулевого proposal budget требуется profile_confidence = measured и assistant_target_bytes_basis = deduplicated-assistant-target-bytes-including-eos. Иначе planner возвращает 0 с причиной measured-dataset-profile-required.
+
+Это более строгий gate: недостаточно знать приблизительный token count; измеренный provenance-preserving профиль должен быть записан вместе с dataset revision.
+
+### 20.8. Plain-text pretraining split fix
+
+**[CODE]** Оба instruction preparers исправлены для записей plain-text continuation. У таких документов синтетический prompt один и тот же ("Продолжи текст"). Если группировать split только по hash(prompt), все документы получают одну split identity и корпус может схлопнуться в одну partition.
+
+Теперь instruction examples по-прежнему группируются по prompt hash, а plain-text docs получают split identity из prompt + separator + document content. Точные prompt/answer duplicates удаляются до split. Это исправление data split, оно не меняет модельные веса и не меняет byte tokenizer.
+
+### 20.9. Prefill/decode timing diagnostics
+
+**[CODE]** Последний commit добавляет perf_counter timing для model.prefill и incremental decode; на CUDA измерения синхронизируются до чтения wall clock. В output/report печатаются prefill input byte-tokens/s (включая BOS), decode generated byte-tokens/s и output bytes/s, prefill/decode/total seconds, device/GPU и cache state. EOS не включается в число generated bytes.
+
+Это диагностический лог, а не результат A/B: в ветке нет доказательства, что memory retrieval повысил качество, уменьшил latency или ускорил работу GTX1650. Retrieval сам по себе добавляет работу graph query и дополнительные prompt bytes.
+
+### 20.10. Фактическая проверка и найденная проблема
+
+**[EXPERIMENT — FAILURE]** Финальный GitHub Actions run на branch tip 36fba59e завершился failure: [run 52708731592](https://github.com/YearOR365/RFS2_Prototype/actions/runs/52708731592), job cpu-smoke.
+
+Из job log и smoke source подтверждено:
+
+- первоначальная подготовка dataset и первичный memory import прошли достаточно далеко, чтобы тест перейти к проверке второго dataset transition;
+- проверка наличия ровно одного queue transition прошла;
+- затем проверка training_sources завершилась AssertionError: в graph statistics получено 30, тогда как test ожидал 19 train records второй composite dataset;
+- до последующей проверки epoch_complete и graph query тест не дошёл.
+
+**[NOT VERIFIED]** Причина расхождения 30 vs 19 по одному логу не установлена. Нельзя объявлять его безвредной ошибкой самого smoke-test или, наоборот, доказанным повреждением графа без отдельного разбора row accounting и повторного запуска после исправления. Также не подтверждён полный successful end-to-end memory transition/retrieval workflow на финальном commit.
+
+### 20.11. Что добавлено, что не заменено
+
+**Добавлено:** отдельная RFS2 semantic memory family; детерминированная train-only ingestion queue; source-addressed graph nodes; immutable graph queue transitions; автоматический evidence retrieval в генераторе; full-pool growth candidate training; частичное размораживание backbone с пониженным LR; полноценный rollback backbone и AdamW; measured-profile gate; корректная split identity для plain-text documents; prefill/decode telemetry.
+
+**Не заменено и не изменено:** HEL neural architecture, byte vocabulary/special IDs, FractalMerge, FPM window/tile semantics, selected-event projection, RFS2 model family и base dataset tensor schema. Memory graph не внедрён внутрь нейросети; он работает как отдельный retrieval context source.
+
+**Не доказано:** полная успешность append memory transition, генерационное качество с retrieval, реальный прирост HEL от новых блоков, стабильность self-conditioning/growth на целевом GPU и итоговый throughput. CPU smoke failure не является acceptance.
+
+### 20.12. Проверенные источники
+
+- [Ветка Learning Memory Evolution](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30)
+- [Compare: 19 commits поверх Adaptive Capacity](https://github.com/YearOR365/RFS2_Prototype/compare/65dc0b7e39caa0c30964aea58063e66360e2cdce0b171f39403b003261d8c74b...36fba59e9c7575bc4ed70e4892dc7cae4ea6e3646bb119e7c75bec855f7e257c)
+- [Learning-memory architecture note](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30/docs/architecture/HEL_FRACTAL_LEARNING_MEMORY_EVOLUTION_RFS2_RU.md)
+- [Memory sync / queue builder](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30/experiments/HEL_FRACTAL_INSTRUCT_SYNC_MEMORY_RFS2.py)
+- [Memory smoke test](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30/experiments/HEL_FRACTAL_INSTRUCT_MEMORY_SMOKE_RFS2.py)
+- [Generator with semantic retrieval](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30/experiments/HEL_FRACTAL_INSTRUCT_GENERATE_RFS2.py)
+- [RFS2 graph implementation](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30/hel/rfs2_graph.py)
+- [DG05 graph trainer with queue transitions](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30/experiments/HEL_DG_05_TRAIN_RFS2.py)
+- [Final memory smoke failure](https://github.com/YearOR365/RFS2_Prototype/actions/runs/52708731592)
+
