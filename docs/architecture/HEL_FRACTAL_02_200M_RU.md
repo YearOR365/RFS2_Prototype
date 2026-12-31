@@ -87,7 +87,8 @@ experiments/HEL_FRACTAL_02_200M_GTX1650.json
 Команда запуска из корня проекта:
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
 $Python = Join-Path $Repo ".venv-hel311\Scripts\python.exe"
 Set-Location $Repo
 $ErrorActionPreference = "Continue"
