@@ -233,3 +233,11 @@ HEL не является синонимом RFS2. INT4 и CUDA в HEL — оп�
 - The first slice is a data/provenance contract only. It does not implement semantic inference, MDL-based birth, split/merge, uncertainty calibration, Critic, retrieval ranking, lifecycle/GC, or automatic training.
 - The CPU workflow runs the whole `experiments/tests` directory so semantic graph tests are not silently omitted.
 - See `docs/architecture/HEL_SEMANTIC_MEMORY_CORE_RU.md` and §43 in `HEL_RFS2_TECHNICAL_LEDGER_RU.md`.
+
+
+### HEL Semantic Memory — evidence inspection / abstention follow-up
+
+- После §45 доступен `inspect_surface_candidates`: он перепроверяет актуальный lexical candidate set, сверяет полный source SHA-256/byte_count и возвращает точные Evidence byte spans; без исходных bytes evidence остаётся unavailable.
+- В context inspection входят только direct Relations, закреплённые за переданным Episode; graph traversal и filtering кандидатов не выполняются.
+- `evaluate_surface_ambiguity` abstains при нескольких кандидатах, непроверенном Evidence или противоречивых прямых context Relations. Один проверенный lexical candidate передаётся на external review; автоматического Concept selection нет.
+- Код и четыре regression tests находятся в PR #4 (`hel/semantic-evidence-abstention`); CPU workflow run `53035224757` завершился success. До merge это не является mainline functionality.

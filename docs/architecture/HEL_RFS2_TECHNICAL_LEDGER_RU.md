@@ -7627,3 +7627,53 @@ Added a semantic fixture with two distinct English Concepts sharing the surface 
 - Проверены: exact NFC/casefold matching, all-candidate preservation, Episode focus hint without filtering, unknown Episode rejection и not-found response.
 - Предыдущий lookup run `53033708072` имел 24 pass и 2 fail только из-за пропущенного test import; import исправлен в commit `83ba0f19`, повторный полный suite прошёл.
 - Статус §45: CPU-verified как read-only lexical candidate API. Semantic disambiguation, learned ranker, uncertainty calibration и reasoning отсутствуют.
+
+
+
+## 46. HEL Semantic Memory — evidence inspection и conservative abstention
+
+**Дата:** 2026-12-31.  
+**База main:** `7f61948db84381f3a9cdd42f3b578225c8fdc67f734f3acc2c17307d3cd5832a`.  
+**Code/test commit:** `69c72f729b084e343e222c6d26eee60acf4b9ad3ab5200710833c7b9e1813b03` (PR #4, branch `hel/semantic-evidence-abstention`).  
+**CPU Actions run:** `53035224757` — completed/success.  
+**Статус:** CPU-verified в PR-ветке; main не менялась. Схема SemanticGraph и RFS2 payload не менялись.
+
+### 46.1. Evidence inspection
+
+- Добавлен `inspect_surface_candidates(graph, lookup, source_bytes_by_id=None)`.
+- Перед инспекцией API пересчитывает lexical lookup по текущему graph и отвергает подменённый/устаревший candidate list.
+- Если caller передал исходные байты, для каждого Evidence проверяются полный `source_byte_count` и SHA-256 исходного документа; только после обеих проверок возвращается точный byte span.
+- Если исходные bytes не переданы, Evidence остаётся со статусом `source_unavailable`; excerpt не создаётся и не выдаётся за проверенный.
+- В candidate view попадают его собственные matching SurfaceForm evidence refs. В context view — Evidence указанного Episode.
+- Relations ограничены непосредственными рёбрами, которые одновременно привязаны к этому Episode и непосредственно касаются проверяемого candidate. Обход графа, транзитивный вывод и candidate filtering не выполняются.
+
+### 46.2. Conservative ambiguity gate
+
+- Добавлен `evaluate_surface_ambiguity(inspection)`.
+- Ноль lexical candidates → `abstain`.
+- Несколько candidates → `abstain`; одиночная explicit context hint не превращает неоднозначный список в resolved Concept.
+- Любое непроверенное Evidence → `abstain`.
+- Наличие `supports` и `contradicts` для одного subject/predicate/object среди direct context relations → `abstain`; IDs обоих конфликтующих relations возвращаются отдельно.
+- Единственный lexical candidate с полностью проверенными Evidence и без конфликта получает только `review_required`, но `selected_concept_id` всегда равен null. Для semantic truth требуется внешний evaluator/reviewer.
+- API не использует learned ranking, similarity, confidence aggregation или автоматический Concept selection.
+
+### 46.3. Regression и CI
+
+Проверены:
+1. exact byte spans после проверки SHA-256 и source length;
+2. отказ при tampered source bytes с тем же размером;
+3. включение только direct relation текущего Episode и сохранение остальных lexical candidates;
+4. abstention при single context hint, нескольких candidates и недостающих source bytes;
+5. review_required для одного полностью проверенного lexical candidate без автоматического выбора;
+6. abstention при одновременных supports/contradicts на одном relation triple.
+
+CPU workflow PR #4:
+- source snapshot download — success;
+- dependency installation — success;
+- `python -m compileall -q hel experiments` — success;
+- `python -m pytest -q experiments/tests` — success;
+- workflow run `53035224757` — completed/success.
+
+### 46.4. Ограничения и следующий шаг
+
+Это source-backed inspection + conservative policy, а не semantic resolver и не независимый Critic. Relation relevance пока ограничена явной привязкой к одному Episode и непосредственными рёбрами. Не реализованы learned candidate ranking, calibrated uncertainty, cross-episode evidence aggregation, automatic disambiguation и semantic reasoning. Следующий этап — отдельные cross-context fixtures и независимая оценка precision/abstention на новых document corpora; ни один из этих шагов не должен удалять исходные кандидаты или ослаблять provenance.

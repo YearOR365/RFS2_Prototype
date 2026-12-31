@@ -40,14 +40,14 @@ python -m pytest -q experiments/tests
 
 - MDL-driven Concept birth и reuse acceptance на независимых эпизодах;
 - split/merge с redirects и семантической проверкой сохранения смысла;
-- retrieval/query/context resolver;
-- ambiguity candidates, calibrated uncertainty/abstention и contradiction resolution;
+- полноценный semantic retrieval/ranking и context resolver; реализованы только exact SurfaceForm lookup и source-backed inspection;
+- learned/calibrated uncertainty, semantic ambiguity resolution и contradiction resolution; реализован только консервативный deterministic abstention gate;
 - independent Critic, mutation quarantine и rollback controller;
 - lifecycle transitions, retention, leases и safe garbage collection;
 - полноценная интеграция cognitive graph с Fractal Text executor и training objectives;
 - native typed/columnar RFS2 graph backend и parity/migration из DG_04 SQLite.
 
-Следующий этап — независимые semantic gate fixtures для cross-context reuse, ambiguity и contradiction, затем только после них контролируемые split/merge proposals. Source Evidence остаётся неизменным при любом будущем forgetting/GC.
+Следующий этап — независимые semantic gate fixtures для cross-context reuse и измерение precision/abstention на новых корпусах; затем только после них контролируемые split/merge proposals. Текущий abstention gate не является semantic resolver. Source Evidence остаётся неизменным при любом будущем forgetting/GC.
 
 
 ## Ambiguity and contradiction fixtures
@@ -58,3 +58,15 @@ The semantic tests intentionally allow two Concepts to share the same observed `
 ## Read-only SurfaceForm candidate lookup
 
 `lookup_surface_candidates(graph, form, language, context_episode_id=None)` performs NFC + casefold exact lexical matching and returns every candidate with its Concept ID, lifecycle, matching SurfaceForms and Evidence IDs. If an Episode is provided, its declared focus concepts and participant roles are returned as a separate `contextual_concept_ids` hint. The context never filters the candidate list or upgrades it to a resolved truth. Status is `not_found`, `unique` or `ambiguous`; contextual status reports whether an Episode supplied an explicit candidate hint. This is a deterministic lookup primitive, not a learned resolver, semantic similarity search or reasoning step.
+
+
+
+## Source-backed candidate inspection и conservative abstention
+
+`inspect_surface_candidates(graph, lookup, source_bytes_by_id=None)` проверяет, что lookup соответствует текущему graph. При наличии полных source bytes сверяются source byte count и SHA-256 до извлечения точного byte span. Если bytes не переданы, evidence получает статус `source_unavailable`; фрагмент не выдаётся за проверенный.
+
+Для context Episode показываются его Evidence и только непосредственные Relations, привязанные к этому Episode и касающиеся candidate. Транзитивного обхода или удаления конкурирующих candidates нет.
+
+`evaluate_surface_ambiguity(inspection)` возвращает `abstain` при отсутствии кандидатов, нескольких lexical candidates, непроверенном Evidence или конфликтующих supports/contradicts. Единственный полностью проверенный lexical candidate получает `review_required`, но API всегда оставляет `selected_concept_id=null`. Это детерминированная политика отказа/передачи на внешний review, не learned resolver и не semantic reasoning.
+
+CPU acceptance для реализации в PR #4: run `53035224757` — completed/success; full `experiments/tests` suite и compileall прошли. Изменение находится в PR branch до merge.

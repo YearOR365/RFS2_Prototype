@@ -14,6 +14,8 @@ from hel.semantic_memory import (
     Relation,
     SemanticGraph,
     SurfaceForm,
+    evaluate_surface_ambiguity,
+    inspect_surface_candidates,
     lookup_surface_candidates,
     commit_candidate,
     create_empty_graph,
@@ -351,6 +353,224 @@ def test_surface_lookup_rejects_unknown_context_and_reports_missing_form() -> No
             context_episode_id="missing-episode",
         )
 
+
+
+def _ambiguous_bank_context_graph() -> SemanticGraph:
+    graph = _committed_graph()
+    candidate = MutationCandidate(
+        candidate_id="candidate-bank-inspection",
+        base_revision=graph.revision,
+        proposed_at="2026-12-31T10:02:00+00:00",
+        rationale="Attach ambiguous bank senses to exact source evidence and one explicit episode.",
+        evidence=(
+            _evidence("ev-bank-finance", "doc-bank-finance", b"financial bank", "en"),
+            _evidence("ev-bank-river", "doc-bank-river", b"river bank", "en"),
+            _evidence("ev-bank-context", "doc-bank-context", b"banking context", "en"),
+        ),
+        concepts=(
+            Concept(
+                concept_id="concept-bank-finance",
+                kind="sense",
+                evidence_ids=("ev-bank-finance",),
+                surface_forms=(SurfaceForm("bank", "en", ("ev-bank-finance",)),),
+            ),
+            Concept(
+                concept_id="concept-bank-river",
+                kind="sense",
+                evidence_ids=("ev-bank-river",),
+                surface_forms=(SurfaceForm("bank", "en", ("ev-bank-river",)),),
+            ),
+        ),
+        episodes=(
+            Episode(
+                episode_id="episode-bank-context",
+                evidence_ids=("ev-bank-finance", "ev-bank-context"),
+                observed_at="2026-12-31T10:02:00+00:00",
+                task="context-inspection",
+                focus_concept_ids=("concept-bank-finance",),
+                participant_roles=(EpisodeRole("focus", "concept-bank-finance"),),
+                previous_episode_ids=("episode-1",),
+                discourse_context="An explicit finance context; the other lexical candidate remains present.",
+            ),
+        ),
+        relations=(
+            Relation(
+                relation_id="relation-bank-finance-dog",
+                subject_concept_id="concept-bank-finance",
+                predicate="associated_with",
+                object_concept_id="concept-dog",
+                evidence_ids=("ev-bank-context",),
+                polarity="supports",
+                confidence=0.8,
+                episode_id="episode-bank-context",
+            ),
+        ),
+    )
+    approval = MutationApproval(
+        candidate_id=candidate.candidate_id,
+        approved=True,
+        approved_by="independent-evaluator-v1",
+        decided_at="2026-12-31T10:03:00+00:00",
+        validation_report_sha256=hashlib.sha256(b"bank-inspection-report").hexdigest(),
+        validation_dataset_sha256=hashlib.sha256(b"bank-inspection-holdout").hexdigest(),
+        rationale="Preserve explicit evidence and keep the two senses unresolved.",
+    )
+    return commit_candidate(graph, candidate, approval)
+
+
+def test_surface_inspection_verifies_exact_spans_and_direct_context_relations() -> None:
+    graph = _ambiguous_bank_context_graph()
+    lookup = lookup_surface_candidates(
+        graph, "BANK", "en", context_episode_id="episode-bank-context"
+    )
+    sources = {
+        "doc-bank-finance": b"financial bank",
+        "doc-bank-river": b"river bank",
+        "doc-bank-context": b"banking context",
+    }
+
+    inspection = inspect_surface_candidates(
+        graph, lookup, source_bytes_by_id=sources
+    )
+    assert inspection.graph_id == graph.graph_id
+    assert inspection.graph_revision == graph.revision
+    assert len(inspection.candidates) == 2
+
+    by_concept = {item.match.concept_id: item for item in inspection.candidates}
+    finance = by_concept["concept-bank-finance"]
+    river = by_concept["concept-bank-river"]
+    assert finance.evidence[0].status == "verified"
+    assert finance.evidence[0].excerpt_bytes == b"financial bank"
+    assert river.evidence[0].excerpt_bytes == b"river bank"
+    assert len(finance.relations) == 1
+    assert finance.relations[0].relation.relation_id == "relation-bank-finance-dog"
+    assert finance.relations[0].evidence[0].excerpt_bytes == b"banking context"
+    assert river.relations == ()
+    assert inspection.context is not None
+    assert {item.evidence_id for item in inspection.context.evidence} == {
+        "ev-bank-finance",
+        "ev-bank-context",
+    }
+
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        inspect_surface_candidates(
+            graph,
+            lookup,
+            source_bytes_by_id={
+                **sources,
+                "doc-bank-finance": b"financiaL bank",
+            },
+        )
+
+
+def test_abstention_gate_never_resolves_ambiguous_or_unverified_candidates() -> None:
+    graph = _ambiguous_bank_context_graph()
+    lookup = lookup_surface_candidates(
+        graph, "bank", "en", context_episode_id="episode-bank-context"
+    )
+    complete = inspect_surface_candidates(
+        graph,
+        lookup,
+        source_bytes_by_id={
+            "doc-bank-finance": b"financial bank",
+            "doc-bank-river": b"river bank",
+            "doc-bank-context": b"banking context",
+        },
+    )
+    decision = evaluate_surface_ambiguity(complete)
+    assert decision.decision == "abstain"
+    assert decision.selected_concept_id is None
+    assert set(decision.candidate_ids) == {
+        "concept-bank-finance",
+        "concept-bank-river",
+    }
+    assert "context_hint_is_not_resolution" in decision.reason_codes
+
+    incomplete = inspect_surface_candidates(
+        graph, lookup, source_bytes_by_id={"doc-bank-finance": b"financial bank"}
+    )
+    incomplete_decision = evaluate_surface_ambiguity(incomplete)
+    assert incomplete_decision.decision == "abstain"
+    assert "evidence_not_verified" in incomplete_decision.reason_codes
+    assert set(incomplete_decision.unverified_evidence_ids) >= {
+        "ev-bank-river",
+        "ev-bank-context",
+    }
+
+
+def test_abstention_gate_requires_review_for_one_verified_candidate() -> None:
+    graph = _committed_graph()
+    lookup = lookup_surface_candidates(graph, "dog", "en", context_episode_id="episode-1")
+    inspection = inspect_surface_candidates(
+        graph,
+        lookup,
+        source_bytes_by_id={
+            "doc-en-1": b"dog",
+            "doc-ru-1": "собака".encode("utf-8"),
+            "doc-en-2": b"animal",
+        },
+    )
+    decision = evaluate_surface_ambiguity(inspection)
+    assert decision.decision == "review_required"
+    assert decision.selected_concept_id is None
+    assert decision.candidate_ids == ("concept-dog",)
+    assert decision.reason_codes == (
+        "single_lexical_match_requires_external_semantic_validation",
+    )
+
+
+def test_abstention_gate_detects_contradictory_context_relations() -> None:
+    graph = _committed_graph()
+    candidate = MutationCandidate(
+        candidate_id="candidate-dog-contradiction",
+        base_revision=graph.revision,
+        proposed_at="2026-12-31T10:02:00+00:00",
+        rationale="Preserve an opposing observation for the same context relation.",
+        evidence=(
+            _evidence("ev-dog-contradiction", "doc-dog-contradiction", b"not an animal", "en"),
+        ),
+        relations=(
+            Relation(
+                relation_id="relation-dog-is-not-animal",
+                subject_concept_id="concept-dog",
+                predicate="is_a",
+                object_concept_id="concept-animal",
+                evidence_ids=("ev-dog-contradiction",),
+                polarity="contradicts",
+                confidence=0.4,
+                episode_id="episode-1",
+            ),
+        ),
+    )
+    approval = MutationApproval(
+        candidate_id=candidate.candidate_id,
+        approved=True,
+        approved_by="independent-evaluator-v1",
+        decided_at="2026-12-31T10:03:00+00:00",
+        validation_report_sha256=hashlib.sha256(b"contradiction-report").hexdigest(),
+        validation_dataset_sha256=hashlib.sha256(b"contradiction-holdout").hexdigest(),
+        rationale="Retain both polarities and require abstention.",
+    )
+    updated = commit_candidate(graph, candidate, approval)
+    lookup = lookup_surface_candidates(updated, "dog", "en", context_episode_id="episode-1")
+    inspection = inspect_surface_candidates(
+        updated,
+        lookup,
+        source_bytes_by_id={
+            "doc-en-1": b"dog",
+            "doc-ru-1": "собака".encode("utf-8"),
+            "doc-en-2": b"animal",
+            "doc-dog-contradiction": b"not an animal",
+        },
+    )
+    decision = evaluate_surface_ambiguity(inspection)
+    assert decision.decision == "abstain"
+    assert "contradictory_context_relations" in decision.reason_codes
+    assert set(decision.conflicting_relation_ids) == {
+        "relation-dog-is-animal",
+        "relation-dog-is-not-animal",
+    }
+    assert decision.selected_concept_id is None
 
 def test_graph_rejects_dangling_relations_and_invalid_evidence_spans() -> None:
     graph = _committed_graph()
