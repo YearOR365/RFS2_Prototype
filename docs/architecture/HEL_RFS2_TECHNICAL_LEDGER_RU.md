@@ -6914,3 +6914,147 @@ Guide также различает Windows Job Object hard caps и soft admissi
 - [F2 read-only discovery module](https://github.com/YearOR365/RFS2_Prototype/blob/main/rfs2/fractal_discovery.py)
 - [W16.5–W16.9 runtime source](https://github.com/YearOR365/RFS2_Prototype/tree/main/rfs2)
 
+
+## 33. Сквозная сверка архитектур HEL: утраченные функции, линии замещения и порядок восстановления целостности
+
+**Дата анализа:** 2026-12-31.  
+**Основание:** сопоставлены 31 уникальное состояние refs, описанные в разделах 2–32, branch ancestry/compare links, исходные архитектурные документы Fractal 0.1 и Dynamic Growth F0, а также документы Instruct, FPM, AFCG, Learning Memory Evolution, RFS2-native graph и W16.10.  
+**Тип записи:** аналитический синтез. В этом разделе исходники моделей не менялись; выводы не означают, что ветви объединены или приняты в main.
+
+### 33.1. Итоговый диагноз
+
+В репозитории развивались не одна последовательная реализация HEL, а несколько параллельных архитектурных линий с разными целями и несовпадающими контрактами. Их нельзя свести к одной цепочке «следующая версия заменяет предыдущую».
+
+В исходных материалах следует различать два ориентира:
+
+1. **HEL Fractal Learning Engine 0.1** — первый исполняемый прототип рекурсивной byte-модели. Один общий FractalComposer повторно используется в битовом дереве и дереве контекста; scale residual и node-local residual позволяют локально адаптировать разные масштабы и узлы. Обучение использует multi-scale next-byte loss. Это проверяемая гипотеза о рекурсивном вычислительном ядре, а не готовый общий помощник.
+2. **HEL Dynamic Growth F0** — более широкий целевой контракт HEL: изменяемый граф представлений и знаний без обязательной фиксированной ширины/глубины; Episode, Concept, контекст, отношения, evidence/provenance, reuse, split/merge, lifecycle/forgetting, неопределённость и контролируемые мутации. Сам документ прямо обозначен как архитектурный контракт, а не код готовой системы.
+
+Fractal 0.1 проверяет конкретный оператор. F0 задаёт системную архитектуру. Поздние ветви развивали генеративную языковую модель, графовую память и RFS2 storage преимущественно раздельно. Поэтому главный разрыв проекта — не отсутствие ещё одной оптимизации, а отсутствие завершённого контракта между когнитивным ядром, генератором, памятью и долговременным хранилищем.
+
+**Текущее положение main:** на проверенной вершине main `0558aab16c1b` присутствуют RFS2 core/runtime и документация/артефакты аудита, но в дереве main нет активных исходников изученных HEL-моделей `hel/fractal_instruct.py`, `hel/elastic_fractal.py`, `hel/rfs2_graph.py` и исходного `experiments/HEL_FRACTAL_01_MODEL.py`. Feature-ветви фиксируют исследовательские состояния; их наличие в GitHub не означает, что эти реализации интегрированы или доступны из main.
+
+### 33.2. Функции, которые были удалены или ослаблены в конкретных преемниках
+
+| Функция/механизм | Что было в ранней линии | Что произошло позднее | Статус вывода |
+|---|---|---|---|
+| Узловая специализация рекурсивного оператора | Fractal 0.1 имела отдельные node-local residuals наряду с общим оператором и scale residuals | Финальная Fractal 0.2 сосредоточилась на общих source matrices и relation kernels, оставив небольшие level biases; прежние node-local residuals отсутствуют | Реально удалённый механизм в этой модели-линии; влияние на качество не измерено сравнительным экспериментом |
+| Адресная адаптация контекста в Fractal 0.2 | Первая 200M-итерация имела low-rank факторы по 257 source addresses и low-rank operator corrections для уровней/отношений | Refactor удалил `leaf_domain_left`, `bit_shared_right`, `level_left`, `level_right` и position coupling; параметры стали глобально разделяемыми | Подтверждённое архитектурное упрощение/утрата адресной специализации, не доказанная регрессия качества |
+| Multi-scale continuation objective | Fractal 0.1/0.2 обучали предсказание следующего byte на нескольких рекурсивных масштабах | Instruct сместила основную цель на masked assistant-answer bytes и EOS, используя prompt как conditioning context | Не случайная потеря, а сознательная смена обучаемого навыка; старый multi-scale objective не был сохранён как основной критерий Instruct |
+| Чистая рекурсивная генерация без attention | В Fractal 0.1/0.2 рекурсивная композиция была центральным вычислением; Transformer-style attention отсутствовал | Instruct добавила causal multi-head attention, QKV, LayerNorm, FFN, embeddings и LM head вокруг FractalMerge | Fractal стала подсистемой контекстного представления внутри Transformer-подобного LM, а не единственным принципом генерации |
+| Динамическая топология знания | F0 предусматривает reuse, split/merge, новизну, candidate mutation и lifecycle | DG_01 реализовал более узкое создание senses и повторяющихся ordered composites; полноценные Episode/Concept, MDL novelty, broad semantic mutation и rollback journal отсутствуют | Большая часть исходной функции осталась контрактом, а не runtime |
+| Богатый контекст | F0 включает task/focus/entities/discourse/time/history/constraints/evidence | DG_01 реально использует document/paragraph/sentence и локальные dyadic lexical features | Контекст существенно уже целевого; не эквивалентен полноценному дискурсивному/событийному контексту |
+| Межъязыковые Concepts | F0 допускает связывание разных языковых форм с одним понятием на основании ролей и evidence | DG_01 создаёт sense для конкретной surface form; надёжное cross-lingual concept induction не подтверждено | Незавершённая функция, а не удалённая реализованная функция |
+| Доказательное reasoning/critic/uncertainty | F0 предусматривает supporting/contradicting evidence, калибровку неопределённости, independent checks и critic | Реализованные линии в основном обеспечивают retrieval, lexical relation scoring, validation gates и общий candidate scaffold | Целевая когнитивная способность не подтверждена; retrieval/validation не равны reasoning/critic |
+| Контекст памяти в генераторе | Идея — устойчивый граф знаний и адресуемые эпизоды, которые генератор использует структурно | Instruct/Learning Memory Evolution передают отобранные предложения во внешний текстовый блок prompt | Функция частично вынесена во внешний retrieval; семантический граф не встроен в нейронные веса и не исполняется как reasoning engine |
+
+**Ключевое уточнение:** формулировка «функция потеряна» в таблице означает, что она отсутствует в конкретном позднем преемнике или не реализована в итоговом runtime. Это не утверждение, что исходный код удалён из всех feature-веток. Также нельзя приписывать этим изменениям ухудшение качества без контролируемого A/B.
+
+### 33.3. Что именно увело развитие от F0
+
+1. **Фиксированная цель 200M.** Fractal 0.2 привязала архитектуру к ширине 4080 и примерно 200M параметрам. F0, наоборот, говорит, что число параметров — производная величина от реально используемых уникальных payloads, а не входной design target. В F0 отдельно запрещено назначать 200M или другую фиксированную величину целевым размером сети.
+2. **Рост neural backbone вместо открытого роста доменов.** Instruct поддерживает append-only width/rank/depth growth и candidate gates. Это контролируемое расширение нейросети, но не динамическое рождение/разделение/объединение смысловых доменов по MDL/evidence.
+3. **Смещение роли Fractal.** В Instruct FractalMerge формирует summary events для causal attention. Attention/FFN остаются основными neural modules; чистая рекурсивная модель перестаёт быть полной архитектурой генератора.
+4. **Смена обучающей цели.** Assistant-target training полезен для инструкционного ответа, но заменяет исходный byte continuation/multi-scale learning как доминирующий training contract.
+5. **Память стала внешним retrieval.** Dynamic graph подаёт предложения и evidence в prompt; модель не оперирует всем семантическим графом как встроенной структурой понятий/отношений.
+6. **Разделение контуров без доказанной интеграции.** RFS2-native graph, Fractal Executor, memory retrieval и generation связываются в application code, но не образуют одну завершённую и принятую систему. Для ряда ветвей обучение, миграция, inference, benchmark или HEL-specific CI не выполнялись.
+
+### 33.4. Карта замещения: что является преемником, а что — отдельной линией
+
+| Линии/версии | Реальная связь | Что считать преемником |
+|---|---|---|
+| Fractal 0.1 → Fractal 0.2 shared-kernel 200M | Общая рекурсивная byte-мотивация, другая параметризация и contract; 0.2 не является обычным resume checkpoint 0.1 | Отдельная модельная итерация, не доказанная универсальная замена |
+| Multi-Field 200M | Альтернативный вариант с множеством полей/адресных residuals | Не считать принятым преемником: линия остановлена до полноценного обучения/acceptance |
+| DG_01 → DG_02 → DG_03 → DG_04 | Последовательная линия развития графовой памяти/обучения: worker isolation, reducer, очереди, checkpoints, resource planning | Да, это одна линия Dynamic Growth execution, но не нейросеть Fractal |
+| DG_05 | Добавление read-only graph-link/text continuation и retrieval | Не заменяет полноценную causal LM и не доказывает свободную генерацию |
+| DG_04 SQLite → RFS2-native graph | План и код перехода от SQLite canonical graph к typed RFS2 revisions | Целевая замена storage backend; полная физическая миграция и end-to-end acceptance не подтверждены |
+| Fractal 0.2 / Elastic Fractal | Разные генеративные byte-архитектуры; Elastic имеет отдельные experts, embedding table и deterministic language routing | Альтернативная модельная гипотеза; не считать Elastic версией 0.2 |
+| Elastic Fractal → Fractal Instruct | Instruct branch ответвилась от Elastic tip в Git, но добавила отдельную causal instruction LM и другой model/checkpoint contract | Git-родство не означает сохранения Elastic model architecture; это отдельный генеративный runtime |
+| Instruct v1 → full-data-fast → adaptive-batch → aggressive-batch | Общая модельная линия; эволюция coverage, resume, validation и batch calibration | Последовательные варианты одного Instruct training lineage |
+| FPM / Tile Fusion / Selected Event Projection | Меняется представление префикса, event layout и вычислительный путь; tensor shapes в FPM не менялись | Оптимизации той же Instruct, не новая модель и не возвращение к Fractal 0.1 |
+| AFCG / Learning Memory Evolution | Планирование capacity/corpus и внешняя долговременная память вокруг Instruct | Надстройки/подсистемы; neural model architecture в основном не заменяют |
+| F2 / F3 / F4 | Discovery, lossless reference/transform и controlled-loss compute prototypes для хранения/весов | Отдельная RFS2 weight/compute линия; это не семантическая память HEL и не готовый Fractal executor |
+
+### 33.5. Восстановление целостности: рекомендуемый технический порядок
+
+Порядок сформирован по зависимостям и риску, а не по простоте реализации. Это рекомендации к будущему плану работ, не выполненные изменения.
+
+**P0 — зафиксировать архитектурный целевой контракт.**
+- Утвердить границы HEL Cognitive Core, Fractal/Language Executor, Semantic Memory, RFS2 storage/runtime и Critic/Evaluator.
+- Явно решить, является ли целевой генератор чисто рекурсивным, Instruct/attention или набором сменных executors; не называть одну модель преемником другой без сравнительной приёмки.
+- Зафиксировать, какие F0-инварианты обязательны: переменная структура, отсутствие заданного target parameter count, evidence/provenance, разделение storage/compute/cognition.
+
+**P1 — вернуть минимальное семантическое ядро F0.**
+- Ввести полноценные Episode и Concept с source identity, byte spans, provenance, validity и временными атрибутами.
+- Реализовать межъязыковые Concept links, ролевые/событийные связи, task/focus/discourse context.
+- Реализовать proposal → independent evidence → accept/reject → versioned commit для reuse/split/merge/new domain.
+- Добавить uncertainty/abstention, contradiction tracking и независимый critic/evaluator.
+- Сохранить уникальные исходные evidence; forgetting/GC проводить только через lifecycle/reachability, не как эвристическое удаление знаний.
+
+**P2 — зафиксировать генератор и провести честное сравнение модельных линий.**
+- Сопоставить Fractal 0.1, Fractal 0.2, Elastic и Instruct на одинаковых хешированных корпусах, фиксированных split и едином hardware profile.
+- Отдельно измерять RU/EN/ZH; byte loss, instruction-answer quality, semantic relation tasks, ambiguity, transfer, provenance-grounded QA, uncertainty и regression.
+- Сравнить ablation локальных residuals и address factors на идентичных данных/шаге/бюджете, чтобы проверить цену их удаления.
+- Добавить независимый final test, не использовать sampled validation как доказательство качества.
+- До выбора архитектуры не оптимизировать под условный размер параметров или отдельный benchmark.
+
+**P3 — закрыть RFS2-native migration и долговременную память.**
+- На реальном SQLite snapshot выполнить read-only parity audit до/после миграции: domain IDs, relations, evidence, contexts, source hashes, byte offsets и sparse weights.
+- Подтвердить queue/cursor resume, dataset transitions и graph retrieval.
+- Реализовать streaming compaction/retention и измерить read amplification/RAM на длинных lineage.
+- Устранить повторное чтение JSONL очереди с начала для каждого batch; сохранить устойчивый byte offset/cursor и доказать корректность resume.
+- Не удалять legacy SQLite/архивы до подтверждённой parity и восстановления из RFS2.
+
+**P4 — обеспечить атомарную публикацию и concurrency correctness.**
+- Интегрировать ServingGenerationRuntime с фактическим production Executor и private Target model.
+- Проверить конкурентных readers, Reader seek/read/cache safety, cancellation, rollback, idempotent retirement и cleanup retry.
+- Доказывать snapshot visibility: старый запрос видит Base, новый — Target; частичное обновление модели недопустимо.
+- Прогнать fault matrix в реальном W16.5–W16.9 path, а не только на изолированных coordinator prototypes.
+
+**P5 — закрыть core correctness/security/CI.**
+- Согласовать Writer chunk-size policy с Reader limits или требовать явный matching reader budget; покрыть round-trip на boundary values.
+- Расширить path filters GitHub Actions для writer/reader/format/codecs и HEL/RFS2 integration surfaces.
+- Устранить чувствительные локальные metadata/path findings в tracked files и report artifacts; повторить сканирование всех refs.
+- Сделать source pins неизменяемыми на уровне конкретного commit SHA и обеспечить, чтобы CI действительно запускал tests, а не завершался до checkout/test.
+- Сформировать единый минимальный тестовый набор: format integrity, lineage, migration parity, model checkpoint/resume, generation, memory, publication/concurrency.
+
+**P6 — только после этого: сжатые веса, F4/F5, GPU и perf.**
+- Сначала завершить F3/F4 round-trip/quality contracts и реальные тесты; не считать approximate tensor error гарантом network output quality.
+- Не смешивать F2 discovery shortlist с encoder, DOMAIN_REF со смысловой идентичностью или компактное хранение с ускорением FLOPs.
+- F5 GPU kernels и F7 global planner остаются будущими стадиями; INT4 CUDA runtime является отдельным экспериментом и не подтверждает ускорение/приёмку HEL Fractal.
+- Оптимизировать уже выбранный и проверенный executor, а не использовать GPU/perf эксперименты как замену незавершённому когнитивному ядру.
+
+### 33.6. Целевая карта ролей для дальнейшего проектирования
+
+Предлагаемое разделение ответственности (не описание уже завершённой интеграции):
+
+- **HEL Cognitive Core:** цель запроса, контекст, понятия, отношения, provenance, evidence, противоречия и неопределённость.
+- **Fractal/Language Executor:** сменный вычислительный и генеративный backend; рекурсивная композиция должна быть самостоятельной проверяемой гипотезой, а Instruct/attention — отдельной альтернативой.
+- **Semantic Memory:** долгоживущий граф Episode/Concept/relations/evidence, retrieval и versioned mutation lifecycle. Retrieval не должен подменять reasoning.
+- **Critic/Evaluator:** независимая проверка ответа, candidate и изменения графа; safety/quality/regression/resource gates.
+- **RFS2:** immutable payloads, revisions, tensor lineage, provenance, integrity, recovery и bounded lazy access; RFS2 не должен сам становиться семантическим интерпретатором.
+- **Serving Runtime:** private candidate construction, atomic generation publication, request leases и deferred retirement.
+
+### 33.7. Практические оговорки и открытые риски
+
+- Этот синтез построен по изученным branch-tip состояниям и зафиксированному на 2026-12-31 составу refs. Позднее изменившиеся refs требуют нового аудита.
+- Наличие кода не равно успешному runtime. Для Fractal 0.2, Elastic и Dynamic RFS2-native ряда обязательные целевые training/migration/generation/benchmark проверки не подтверждены.
+- Full-data validation Instruct — сильнее sampled monitor, но не независимый третий final test set; целевые Windows/GPU training acceptance не доказаны.
+- FPM/Selected Event Projection меняют вычислительный путь, но не возвращают удалённые node-local/address residuals и не превращают attention в семантическую память.
+- W16.10 содержит реальные частичные fault probes и полезные serving prototypes, но не закрывает атомарность конкурентного inference и полную production integration.
+- В RFS2 Core известен Writer/Reader chunk limit mismatch; CI path coverage неполная; security scan общего W16.10 state завершился с findings локальной metadata.
+- Следовательно, нельзя объявлять весь проект прошедшим интеграционные тесты или любую из модельных линий безусловно принятой.
+
+### 33.8. Основные документы для продолжения работы
+
+- [HEL Fractal Learning Engine 0.1](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-training-prototype-2026-12-27/docs/architecture/HEL_FRACTAL_LEARNING_ENGINE_RU.md)
+- [HEL Dynamic Growth F0 — архитектурный контракт](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-design-2026-12-27/docs/architecture/HEL_FRACTAL_DYNAMIC_GROWTH_RU.md)
+- [HEL Fractal 0.2 shared-kernel model](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-rfs2-native-200m-2026-12-27/experiments/HEL_FRACTAL_02_200M_MODEL.py)
+- [HEL Fractal Instruct model](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-instruct-rfs2-2026-12-28/hel/fractal_instruct.py)
+- [HEL Dynamic RFS2-native graph](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-dynamic-rfs2-native-integration-2026-12-28/hel/rfs2_graph.py)
+- [HEL Elastic Fractal model](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-elastic-fractal-rfs2-native-2026-12-28/hel/elastic_fractal.py)
+- [HEL Learning Memory Evolution](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30/docs/architecture/HEL_FRACTAL_LEARNING_MEMORY_EVOLUTION_RFS2_RU.md)
+- [F2–F4 Fractal weights/compute roadmap](https://github.com/YearOR365/RFS2_Prototype/blob/feature/fractal-pattern-discovery/docs/roadmap/RFS2_FRACTAL_WEIGHTS_COMPUTE_TRACK_RU.md)
+- [W16.10 Runtime Hardening report](https://github.com/YearOR365/RFS2_Prototype/blob/3e06a5b9fb03425c0d6ea65733a406a62ff6d6a626521cad6b49189cca9d1552/docs/reports/w16_10/W16_10_RUNTIME_HARDENING_RU.md)
+
+**Рабочая опора для следующих проходов:** считать §33 сводным архитектурным ориентиром; при изменении кода проверять его выводы против конкретной ветки/commit, помечать решения как сохранённые, заменённые или не реализованные и не смешивать экспериментальную линию с принятой реализацией.
