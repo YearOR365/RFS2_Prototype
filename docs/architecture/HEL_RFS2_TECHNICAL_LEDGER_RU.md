@@ -4,7 +4,7 @@
 
 **Дата начала аудита:** 2026-12-31  
 **Основная ветка документа:** `main`  
-**Статус:** аудит не завершён; изучено 30 из 31 уникальных состояний refs. Осталось проверить исходную базовую вершину main (e82e996d08…); она будет записана отдельным разделом до объявления аудита завершённым.
+**Статус:** изучено 31 из 31 уникальных состояний refs на момент инвентаризации 2026-12-31. Все 43 branch refs сгруппированы по 31 уникальной вершине; 13 имён с одной вершиной проверены как одна общая линия. Это завершает аудит именно зафиксированных branch-tip состояний, но не означает, что выполнены все тесты/эксперименты проекта или что позднее изменившиеся refs уже повторно проверены.
 
 ## Правила достоверности
 
@@ -56,12 +56,12 @@
 | `feature/hel-rfs2-native-store-core-2026-12-28` | `338bfe0284` | **Изучена — раздел 21** |
 | `feature/rfs2-family-compute-graph-2026-12-26` | `e1271f203b` | **Изучена — раздел 3** |
 | `hel/int4-cuda-runtime-integration` | `df7822c4a5` | **Изучена — раздел 29** |
-| `main` | `e82e996d08` | База для этого документа; не является самой новой HEL-веткой |
+| `main` | `e82e996d08` | **Изучена — раздел 32 (исходный baseline)** |
 | `rfs2-core-validation-2026-12-29` | `224266a14b` | **Изучена — раздел 30** |
 
 ### 1.2. Имена веток с одной и той же вершиной
 
-Следующие 13 refs все указывают на один commit `3e06a5b9...`: `hel/int4-cuda-sm75-prototype`, `rfs2/master-roadmap`, `rfs2/unified-project`, `rfs2/w16-10-d-fault-hardening`, `rfs2/w16-10-e1-rfs2-production-bridge`, `rfs2/w16-10-e2-gpu-accelerated-bridge`, `rfs2/w16-10-e2-verified-baseline`, `rfs2/w16-10-e3-gpu-sha256`, `rfs2/w16-10-e3-source-intake`, `rfs2/w16-10-e-torch-executor-integration`, `rfs2/w16-10-f-serving-hardening`, `rfs2/w16-10-runtime-hardening`, `tmp/archive-content-inspection-20261218`. Они будут проверяться как общая вершина плюс исторические отличия, если такие имеются, а не как 13 независимых версий.
+Следующие 13 refs все указывают на один commit `3e06a5b9...`: `hel/int4-cuda-sm75-prototype`, `rfs2/master-roadmap`, `rfs2/unified-project`, `rfs2/w16-10-d-fault-hardening`, `rfs2/w16-10-e1-rfs2-production-bridge`, `rfs2/w16-10-e2-gpu-accelerated-bridge`, `rfs2/w16-10-e2-verified-baseline`, `rfs2/w16-10-e3-gpu-sha256`, `rfs2/w16-10-e3-source-intake`, `rfs2/w16-10-e-torch-executor-integration`, `rfs2/w16-10-f-serving-hardening`, `rfs2/w16-10-runtime-hardening`, `tmp/archive-content-inspection-20261218`. Они проверены как одна общая вершина плюс её единая история, а не как 13 независимых версий.
 
 **Статус общей вершины:** изучено — раздел 31. Все 13 refs имеют один и тот же commit SHA и одно дерево; их нельзя считать 13 независимыми состояниями кода.
 
@@ -6703,4 +6703,214 @@ Security scan run 50646919748 на этой общей вершине завер
 - [Security policy](https://github.com/YearOR365/RFS2_Prototype/blob/3e06a5b9fb03425c0d6ea65733a406a62ff6d6a626521cad6b49189cca9d1552/security/SECURITY_RU.md)
 - [Security scanner](https://github.com/YearOR365/RFS2_Prototype/blob/3e06a5b9fb03425c0d6ea65733a406a62ff6d6a626521cad6b49189cca9d1552/security/scan_repository.py)
 - [E3 local Windows CUDA validation log (failed build; no tests ran)](https://github.com/YearOR365/RFS2_Prototype/blob/3e06a5b9fb03425c0d6ea65733a406a62ff6d6a626521cad6b49189cca9d1552/outputs/w16_10_runtime_hardening/e3/RFS2_W16_10_E3_CUDA_VALIDATION_20261218_191417_322.log)
+
+## 32. Ветка 30 — исходный main baseline e82e996d: RFS2 Core, W15/W16, HEL DG04 guide и F2 discovery
+
+**Ветка:** [main](https://github.com/YearOR365/RFS2_Prototype/tree/main) на момент начала аудита.  
+**Вершина:** [e82e996d08eee5ec06599114f98a0b285d45b56d0d8309b4a28ee347285ef5d6](https://github.com/YearOR365/RFS2_Prototype/commit/e82e996d08eee5ec06599114f98a0b285d45b56d0d8309b4a28ee347285ef5d6), 2026-12-28 09:19:15 UTC.  
+**Родитель:** 6263ab725232fd4a327f516ec22ac682fd918a965954762b76bd787c4d6eee7e.  
+**Собственный commit:** добавлен только документ docs/architecture/HEL_DG_04_TRAINING_GUIDE_RU.md — 169 строк изменений.  
+**История относительно общей вершины 3e06a5b9:** 48 commits впереди, 12 изменённых файлов. Это развитие канонической mainline до исходного baseline: security-audit, unified static audit, архитектурные документы, F2 read-only discovery и её CLI/budget/provenance hardening, затем DG04 guide.  
+**Статус:** исходный baseline статически изучен. Он содержит RFS2 Archive/Family/Recursive Family и W15/W16 исходники, но не является готовым HEL production package или завершённым serving stack. В собственном последнем commit baseline добавлена только документация; код DG04 в этой точке не поставляется как готовая локальная реализация.
+
+### 32.1. Что представляет собой эта точка main
+
+**[GIT + DOC]** Это первая зафиксированная каноническая main вершина, относительно которой журнал начал сопоставлять разошедшиеся HEL/RFS2 feature refs. Она уже включает три большие линии:
+
+1. **RFS2 storage core:** .rfs2 archive, codecs, Reader/Writer, Safetensors adapter.
+2. **Versioned model weights:** Family Base + bytewise XOR Delta; отдельный RFSRF1 recursive family graph; W15/W16 CPU/GPU runtime.
+3. **HEL experiments and F2 research:** HEL INT4/GTX1650 экспериментальные материалы, W16.10 hardening evidence, F2 read-only pattern discovery и архитектурный roadmap.
+
+В 48 commits между общей вершиной 3e06a5b9 и этим baseline в main были добавлены/обновлены 12 файлов. Самые крупные изменения этой mainline:
+- security audit workflow и deduplication branch scans;
+- единый static source audit RFS2;
+- архитектурная память и Master/Development roadmaps;
+- F2 fractal discovery как read-only source analysis;
+- публичный lazy API для discovery, CLI, content digests, source identity, search/input budgets и корректное поведение при truncation;
+- финальное уточнение provenance/residual contract;
+- HEL DG04 installation/resume guide.
+
+Это не одна новая модель или один encoder. Это интегрированная инфраструктурная точка с несколькими исследовательскими треками разной степени готовности.
+
+### 32.2. Базовый бинарный формат .rfs2
+
+**[CODE]** rfs2/format.py, writer.py, reader.py и codecs.py составляют отдельный single-model tensor archive:
+
+- magic: RFS2 CRLF 1A LF;
+- format version: major 2, minor 0;
+- fixed header: 96 bytes, little-endian;
+- header CRC32 расположен на byte offset 84;
+- footer marker: RFS2END! плюс 32-byte SHA-256 digest;
+- body состоит из canonical JSON manifest, encoded tensor chunks и canonical JSON chunk index;
+- поддерживаемые dtype включают BOOL, signed/unsigned integer types и F16/BF16/F32/F64;
+- базовые codecs: RAW и DEFLATE.
+
+Format constants ограничивают manifest и index по 64 MiB, tensor entries — 2 000 000, chunks — 8 000 000. Writer по умолчанию использует chunk size 4 MiB и DEFLATE level 6.
+
+RFS2Writer поддерживает как add_tensor() для уже материализованного буфера, так и add_tensor_stream() для последовательности byte blocks. Потоковый вход повторно режется на dtype-aligned chunks, считает tensor SHA-256, а физические identical chunks deduplicate по raw digest + codec. При ошибке добавления одного tensor Writer truncates spool до checkpoint и удаляет созданные для неудачного tensor chunks из индекса, чтобы можно было продолжить запись остальных корректных tensors.
+
+Finalization собирает manifest/index, пишет body digest/footer во временный файл, вызывает flush()/fsync() и публикует через os.replace(). Это снижает риск частично записанного финального имени; само по себе это не доказывает crash durability на любой файловой системе или fsync каталога.
+
+RFS2Reader проверяет header/CRC, геометрию секций, manifest/index schema, dtype/shape/nbytes, chunk IDs/offsets/ranges, ссылки tensors на chunks и footer marker. На каждом chunk decode проверяются SHA-256 и CRC32; целый tensor SHA проверяется при полном чтении. Полная body integrity проверяется отдельным вызовом verify_integrity() или verify_all(), а не только фактом успешного открытия Reader.
+
+**Важный предел baseline:** Writer принимает любой положительный max_chunk_bytes, тогда как Reader default max_chunk_raw_bytes равен 64 MiB. Значит, caller может записать chunk больше 64 MiB и получить архив, который default Reader отклонит при metadata admission. Это несогласованность Writer/Reader контрактов; отдельный expected-failure test позднее зафиксирован в §30.
+
+### 32.3. Два различных семейных формата: Family XOR и RFSRF1
+
+**[CODE]** Baseline содержит два различных решения, которые нельзя объединять под словом Family.
+
+**RFS2 Family XOR** находится в rfs2/family.py и хранится внутри стандартного .rfs2:
+- вход — два Safetensors checkpoint: Base и Target;
+- tensor names, dtype и shape должны полностью совпадать;
+- физически сохраняются Base tensor и bytewise XOR Delta;
+- metadata связывает logical tensor name, version labels, dtype/shape/size и Base/Target/Delta SHA-256;
+- проверка реконструирует Target как Base XOR Delta по блокам и сверяет все три хеша;
+- источник открывается read-only, чтение выполняется блоками, что позволяет не держать целиком два исходных checkpoint в Python heap.
+
+Это строго LOSSLESS representation на уровне исходных bytes. XOR не является floating-point subtraction или обучаемым преобразованием; он сохраняет точные биты, включая special values и integer/bool payloads. На этой версии Family — пара Base/Target, а не общий произвольный N-version branching graph. Изменение tensor schema не поддерживается.
+
+**RFS Recursive Family Graph RFSRF1** находится в rfs2/recursive_family.py и является отдельным .rfsrf container:
+- magic RFSRF1 CRLF, собственный header/manifest/payload и SHA-256 footer;
+- graph nodes: SPLIT, LEAF, XOR, REF;
+- SPLIT рекурсивно разбивает tensor region;
+- LEAF сохраняет RAW/DEFLATE tile с reversible transform;
+- XOR восстанавливает Target region из Base и Delta;
+- REF переиспользует уже существующий exact leaf;
+- writer умеет принимать NumPy tensor pairs и Safetensors source slices;
+- для leaf сравниваются reversible transforms и выбирается закодированный вариант; encoded leaf проверяется обратным decode и exact equality;
+- reader проверяет footer/manifest, версии, graph DAG, offsets, shapes, dtype, hashes и может читать отдельные regions либо итерировать tensor blocks;
+- RFSRecursiveFamilyRuntime использует persistent Reader и ограниченный LRU decoded-leaf cache; W16.2 может потреблять streamed rows/blocks для linear projections.
+
+RFSRF1 на baseline также ориентирован на две версии base/target; он не является .rfs2 Family и не является .rfsrec. Append/N-version branching, cross-archive source anchors и полноценная serving publication в этом формате не следует считать реализованными на основании наличия graph reader.
+
+**Отдельно .rfsrec:** rfs2/w16_recursive_codec.py реализует RFSRC1 recursive matrix codec с reversible transforms/leaf encoding и собственным reader/writer. Это третий самостоятельный форматный трек; он не заменяет .rfsrf и не входит автоматически в .rfs2 manifest.
+
+### 32.4. Safetensors adapter и CPU streaming runtime
+
+**[CODE]** rfs2/safetensors_adapter.py реализует:
+- потоковый импорт Safetensors tensors в .rfs2;
+- extraction одного tensor в raw bytes с JSON descriptor sidecar;
+- сравнение исходного Safetensors с .rfs2 через tensor names, dtype, shape и SHA-256.
+
+rfs2/runtime.py содержит CPU reference для линейной операции по Family chunks. Weight rows потребляются по мере прихода: chunk, который заканчивается посередине строки, удерживает ограниченный carry buffer; завершённый row block переводится в FP32 и передаётся в torch.nn.functional.linear. Полная weight matrix не собирается в памяти целиком.
+
+Это не значит, что весь inference memory constant: runtime держит input tensor, bias целиком, список output blocks до torch.cat() и временный weight block. Это узкий streaming linear primitive, а не полный Transformer Executor, не KV-cache runtime и не serving server. Stored dtype остаётся прежним; FP32 — compute choice.
+
+### 32.5. W15/W16 — resident model update path
+
+**[CODE + DOC]** В baseline уже присутствуют W15 и W16 modules:
+- W15 — развитие от low-level CPU/GPU operations к модельному execution path и GPT-NeoX/Pythia integration experiments;
+- W16.0 — recursive codec и low-rank probe;
+- W16.2 — загрузка model parameters из recursive family graph и streamed linear integration;
+- W16.5 — adaptive batched delta application, decode workers и parameter-level validation atomicity;
+- W16.6 — pinned host/device transfer;
+- W16.7 — tiled GPU XOR application и adaptive decode worker scheduler;
+- W16.8 — GPU-resident provenance/rollback path;
+- W16.9 — chunk-level GPU SHA-256 trust/integrity path с sidecar metadata.
+
+Архив и форматы для W16.5–W16.9 не меняются в каждом overlay; это runtime execution path поверх RFSRF1. W16.5 сначала готовит и проверяет отдельный tensor target до parameter.copy_(), W16.7 ускоряет XOR для resident CUDA parameters в ограниченных tiles, W16.8 сокращает host transfer в GPU-resident path, W16.9 проверяет независимые chunks на GPU и связывает их с ожидаемыми graph/source hashes.
+
+**Граница:** параметр-level validation/rollback не равнозначен атомарной публикации целой версии модели для параллельных запросов. W16.2 legacy path поочерёдно изменяет параметры одного model object; immutable Serving Generation, request leases, multi-process convergence и durable commit — отдельные задачи. Детали доказательств и failed/passed stage boundaries приведены в §31; не повышать status до production только из-за наличия модулей W16.5–W16.9.
+
+### 32.6. F2 Fractal Pattern Discovery в исходном main
+
+**[CODE + DOC]** К baseline main относится rfs2/fractal_discovery.py — read-only analyzer для поиска потенциально повторяющихся/похожих блоков checkpoint weights. Публичный lazy API экспортирован из rfs2/__init__.py; CLI умеет открывать checkpoint/группы blocks, проверять источники и выдавать machine-readable discovery report.
+
+F2:
+- сравнивает точные совпадения по digest и затем bytes;
+- строит дешёвые sampled/signature/LSH candidates для approximate shortlist;
+- рассматривает ограниченные reversible source transforms;
+- считает estimated storage cost, reference/residual overhead и отчётные метрики;
+- имеет лимиты input bytes, block count, candidate count и pair evaluations; если поиск урезан бюджетом, report должен показывать search_truncated;
+- использует provenance/checkpoint identity и region identity, чтобы не путать источники;
+- интегрирует существующий W16 low-rank probe как отдельную диагностическую возможность.
+
+**Главное ограничение:** F2 в baseline — анализатор, а не RFSRF2 writer. Он не пишет новый archive, не изменяет tensor, не запускает native operator и не доказывает runtime speedup. Approximate/controlled-loss candidates остаются analysis-only и без явного error budget не должны автоматически становиться encoder-eligible. Специфический roadmap на самой вершине помечает F2 как static prototype: реальные discovery reports и acceptance ещё не выполнены.
+
+Не переносить в исходный baseline возможности F3 DOMAIN_REF/residual writer и F4 RFSRF3_APPROX_BLOCK/CPU operators: эти этапы находятся в более поздней отдельной feature-линии (§28).
+
+### 32.7. HEL DG 0.4: что обещает guide и чего нет в main tree
+
+**[DOC / NOT VERIFIED]** Собственный последний commit e82e996d добавил docs/architecture/HEL_DG_04_TRAINING_GUIDE_RU.md. Это инструкция по установке, возобновлению, мониторингу и восстановлению Windows DG 0.4 Adaptive Resource Executor, а не исполняемый DG04 trainer.
+
+Guide описывает задуманное поведение:
+- resource planner смотрит logical CPU/current load, доступную RAM, system commit и свободную CUDA VRAM;
+- планирует до 75% текущего доступного resource budget на порцию документов;
+- default worker mode — auto, число процессов ограничивается CPU/RAM;
+- большие feature_weights не копируются в каждую worker DB, а разделяются как read-only на время порции;
+- worker shards строятся параллельно, но canonical graph изменяется одним serial SQLite reducer;
+- CUDA используется для sparse relation gradient chunks; tokenization, contexts и SQLite graph mutation остаются CPU;
+- после порции сохраняется latest.rfs2, sidecar family/resource metadata и training log;
+- recovery предписывает сохранить подтверждённый DG03 checkpoint с document cursor 8/57 и не продолжать из незавершённых DG02 shards.
+
+Guide также различает Windows Job Object hard caps и soft admission-only режим; отсутствие Job Object enforcement нельзя считать установленным hard memory cap.
+
+**Критический clean-checkout gap:** команды guide скачивают runtime-файлы из отдельной ветки feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28, включая HEL_DG_01…HEL_DG_04 scripts, config и rfs2/family_graph.py. Эти DG04 source files не входят в дерево main e82e996d. Поэтому из одного baseline checkout нельзя выполнить описанный DG04 pipeline без внешней загрузки указанной feature-ветки. Не путать наличие инструкции с наличием кода.
+
+Документ прямо отмечает: программные тесты и обучение на целевой Windows-машине не запускались; совместимость Job Object, CUDA и долгосрочного reducer поведения требовала пользовательского запуска.
+
+### 32.8. Что в baseline уже подтверждено и что оставалось открытым
+
+**Подтверждено исходниками:**
+- .rfs2 v2.0 container primitives, RAW/DEFLATE, chunk/tensor hashes и CRC;
+- Safetensors streaming import/extract/compare;
+- pairwise RFS2 Family Base + exact XOR Delta;
+- отдельный RFSRF1 split/leaf/xor/ref graph и region Reader;
+- W15/W16 CPU/GPU runtime modules до W16.9;
+- read-only F2 discovery source, CLI and bounded search controls;
+- HEL INT4/SM75 experiment materials and saved local A/B reports.
+
+**Оставалось открытым или не подтверждено для этого baseline:**
+- единый root tests/ suite отсутствует; тесты распределены по experimental workstreams;
+- нет pyproject.toml/единого build manifest; нет standalone hel/ или core/mistral/ production package в tree;
+- нет гарантии clean-checkout воспроизводимости HEL 3B application path;
+- RFS2Reader использует общий seekable file handle/cursor и не объявляет compound seek/read/cache path thread-safe;
+- RFSRecursiveFamilyReader также использует shared file handle/cache; отдельный concurrency acceptance на этом baseline не приведён;
+- общий Serving Generation catalog/atomic model pointer, request-scoped Executor leases и multi-process recovery не приняты;
+- F2 discovery не имеет воспроизводимых real-checkpoint acceptance reports;
+- F3/F4 native compute, GPU domain-ref operations, token/context/KV-cache domains остаются roadmap, а не реализованным baseline;
+- branch-specific security workflow для main завершился FAIL на 11 findings категории windows-user-path, найденных в DG04 guide. Значения путей в журнал не переносить; сам тип находок показывает, что guide был опубликован с локальными Windows path metadata и нуждался в sanitization.
+
+### 32.9. Проверки и evidence на этой точке
+
+**[NOT VERIFIED / CI]**
+- Для commit e82e996d GitHub Actions API вернул один run Security scan (run ID 52264746268), завершившийся **FAIL**.
+- В логе scanner сообщил 11 findings, все относящиеся к категории windows-user-path в docs/architecture/HEL_DG_04_TRAINING_GUIDE_RU.md. Конкретные значения не копируются в журнал.
+- Этот workflow — security/privacy scan, а не Python unit tests, RFS2 round-trip suite или CUDA build.
+- В корне нет выделенного test suite для всего RFS2; позднее отдельная ветка добавила focused core tests/workflow (§30).
+- В DG04 guide tests/training on target Windows explicitly not run.
+- Unified static source audit прямо указывает, что в пределах того аудита не запускались Python imports/tests, MSVC/NVCC compilation, CUDA tests или benchmarks. Это ограничение конкретного source-audit evidence, не утверждение, что никакие более ранние W15/W16 user runs вообще никогда не выполнялись.
+
+### 32.10. Роль baseline в общей эволюции
+
+Этот main snapshot — исходная интеграционная точка журнала, а не самая новая HEL модель. Последующие feature refs разошлись по разным направлениям: Dynamic Growth/DG05, HEL Fractal byte model, Fractal Instruct, RFS2-native HEL store, Elastic Fractal, Fractal F2–F4, INT4 CUDA и core validation CI.
+
+При сравнении веток важно сохранять именно эту последовательность:
+- сначала baseline RFS2 Archive / Family / RFSRF / W15–W16;
+- затем F2 read-only discovery в mainline;
+- затем отдельные Fractal F3/F4 и HEL model/graph branches;
+- затем native HEL memory migration и новые serving/runtime experiments.
+
+Состояния F3/F4 или HEL Fractal Instruct из поздних веток не являются свойствами main e82e996d. Аналогично, 20.64× INT4 user-run benchmark или W16.10-D/E prototypes не превращают baseline в production serving platform.
+
+### 32.11. Проверенные источники
+
+- [Исходный main baseline commit](https://github.com/YearOR365/RFS2_Prototype/commit/e82e996d08eee5ec06599114f98a0b285d45b56d0d8309b4a28ee347285ef5d6)
+- [README RFS2](https://github.com/YearOR365/RFS2_Prototype/blob/main/README_RU.md)
+- [Project Architecture](https://github.com/YearOR365/RFS2_Prototype/blob/main/docs/architecture/PROJECT_ARCHITECTURE_RU.md)
+- [RFS2 Architecture Memory](https://github.com/YearOR365/RFS2_Prototype/blob/main/docs/architecture/RFS2_ARCHITECTURE_MEMORY_RU.md)
+- [RFS2 unified static source audit](https://github.com/YearOR365/RFS2_Prototype/blob/main/docs/reports/RFS2_UNIFIED_STATIC_SOURCE_AUDIT_RU.md)
+- [RFS2 development plan](https://github.com/YearOR365/RFS2_Prototype/blob/main/docs/roadmap/RFS2_DEVELOPMENT_PLAN_RU.md)
+- [RFS2 master roadmap](https://github.com/YearOR365/RFS2_Prototype/blob/main/docs/roadmap/RFS2_MASTER_ROADMAP_RU.md)
+- [Fractal weights/compute roadmap and F2 status](https://github.com/YearOR365/RFS2_Prototype/blob/main/docs/roadmap/RFS2_FRACTAL_WEIGHTS_COMPUTE_TRACK_RU.md)
+- [HEL DG 0.4 Windows training guide](https://github.com/YearOR365/RFS2_Prototype/blob/main/docs/architecture/HEL_DG_04_TRAINING_GUIDE_RU.md)
+- [RFS2 binary format](https://github.com/YearOR365/RFS2_Prototype/blob/main/rfs2/format.py)
+- [RFS2 Writer](https://github.com/YearOR365/RFS2_Prototype/blob/main/rfs2/writer.py)
+- [RFS2 Reader](https://github.com/YearOR365/RFS2_Prototype/blob/main/rfs2/reader.py)
+- [RFS2 Family XOR](https://github.com/YearOR365/RFS2_Prototype/blob/main/rfs2/family.py)
+- [RFSRF1 Recursive Family Writer/Reader](https://github.com/YearOR365/RFS2_Prototype/blob/main/rfs2/recursive_family.py)
+- [Safetensors adapter](https://github.com/YearOR365/RFS2_Prototype/blob/main/rfs2/safetensors_adapter.py)
+- [CPU streaming runtime](https://github.com/YearOR365/RFS2_Prototype/blob/main/rfs2/runtime.py)
+- [F2 read-only discovery module](https://github.com/YearOR365/RFS2_Prototype/blob/main/rfs2/fractal_discovery.py)
+- [W16.5–W16.9 runtime source](https://github.com/YearOR365/RFS2_Prototype/tree/main/rfs2)
 
