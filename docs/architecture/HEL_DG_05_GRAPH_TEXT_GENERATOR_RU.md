@@ -58,7 +58,8 @@ DG 0.5 использует существующие веса для автор�
 
 Или напрямую:
 
-    $Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+    $Repo = "$env:RFS2_REPO"
+    if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
     $Python = Join-Path $Repo ".venv-hel311\Scripts\python.exe"
     $Database = Join-Path $Repo "experiments\hel_dynamic_growth_04\domain_graph.sqlite3"
     & $Python -u -m experiments.HEL_DG_05_GENERATOR --database $Database --language ru --prompt "Солнце" --max-tokens 40 --top-k 20 --temperature 0.8 --seed 42
