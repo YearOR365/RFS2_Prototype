@@ -127,8 +127,9 @@ def test_test_claim_prevents_reopening_same_holdout(tmp_path) -> None:
 
     first = claim_untouched_test(tmp_path, "a" * 64, "b" * 64, 32)
     assert first.is_file()
+    # A different baseline SHA must not permit reopening the same dataset holdout.
     with pytest.raises(RuntimeError, match="already been claimed"):
-        claim_untouched_test(tmp_path, "a" * 64, "b" * 64, 64)
+        claim_untouched_test(tmp_path, "c" * 64, "b" * 64, 64)
 
 
 def test_rfs2_checkpoint_roundtrip(tmp_path) -> None:
@@ -310,3 +311,67 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
     assert quarantined.config.width == 17
     assert quarantine_metadata["evolution"]["accepted"] is False
     assert quarantine_metadata["evolution"]["baseline_checkpoint_sha256"] == baseline_sha_before
+
+    # Force a successful paired evaluation to exercise the one-time test path.
+    import pytest
+
+    baseline_metrics = {"ru": 1.0, "en": 1.1, "zh": 1.2, "mean": 1.1}
+    improved_metrics = {"ru": 0.98, "en": 1.07, "zh": 1.16, "mean": 1.07}
+
+    def deterministic_evaluation(model, batches):
+        return baseline_metrics if model.config.width == 16 else improved_metrics
+
+    monkeypatch.setattr(evolve, "evaluate_fixed_batches", deterministic_evaluation)
+    accepted_dir = tmp_path / "candidate-accepted"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "HEL_FRACTAL_01_EVOLVE",
+            "--baseline-checkpoint", str(latest),
+            "--data-dir", str(dataset_dir),
+            "--output-dir", str(accepted_dir),
+            "--width", "17",
+            "--steps", "1",
+            "--batch-size", "1",
+            "--eval-batches", "1",
+            "--learning-rate", "0.001",
+            "--min-validation-improvement", "0.01",
+            "--max-language-regression", "0.02",
+            "--seed", "29",
+            "--device", "cpu",
+        ],
+    )
+    evolve.main()
+
+    accepted_report = json.loads(
+        (accepted_dir / "evolution.json").read_text(encoding="utf-8")
+    )
+    assert accepted_report["accepted"] is True
+    assert accepted_report["checkpoint"] == "accepted.rfs2"
+    assert (accepted_dir / "accepted.rfs2").is_file()
+    accepted_model, accepted_metadata, _ = load_fractal_rfs2(
+        accepted_dir / "accepted.rfs2"
+    )
+    assert accepted_model.config.width == 17
+    assert accepted_metadata["evolution"]["accepted"] is True
+    assert accepted_metadata["evolution"]["baseline_parameter_digest_before"] == (
+        accepted_metadata["evolution"]["baseline_parameter_digest_after"]
+    )
+    assert hashlib.sha256(latest.read_bytes()).hexdigest() == baseline_sha_before
+
+    dataset_sha = hashlib.sha256((dataset_dir / "metadata.json").read_bytes()).hexdigest()
+    claims = list((dataset_dir / ".hel_fractal_test_claims").glob("*.json"))
+    assert len(claims) == 1
+    assert claims[0].name == f"{dataset_sha}.json"
+
+    # Promoting this candidate would create a new baseline SHA, but the same
+    # dataset test remains consumed across the entire model lineage.
+    with pytest.raises(RuntimeError, match="already been claimed"):
+        evolve.claim_untouched_test(
+            dataset_dir,
+            "f" * 64,
+            dataset_sha,
+            24,
+        )
+

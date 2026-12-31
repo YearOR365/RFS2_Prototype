@@ -136,14 +136,17 @@ def claim_untouched_test(
     if claims_dir.is_symlink():
         raise ValueError("Test claim directory must not be a symlink")
     claims_dir.mkdir(mode=0o700, exist_ok=True)
-    claim_path = claims_dir / f"{baseline_sha256}-{dataset_sha256}.json"
+    # A dataset's untouched test is consumed once across the entire evolution
+    # lineage, not once per baseline. A promoted candidate must not reopen the
+    # same holdout under its new checkpoint SHA.
+    claim_path = claims_dir / f"{dataset_sha256}.json"
     payload = {
         "format": "HEL-FRACTAL-TEST-CLAIM-v1",
         "baseline_checkpoint_sha256": baseline_sha256,
         "dataset_metadata_sha256": dataset_sha256,
         "candidate_width": candidate_width,
         "claimed_unix_time": int(time.time()),
-        "policy": "one independent test opening per baseline checkpoint and dataset manifest",
+        "policy": "one independent test opening per dataset manifest across all baseline checkpoints",
     }
     try:
         with claim_path.open("x", encoding="utf-8") as stream:
@@ -151,8 +154,8 @@ def claim_untouched_test(
             stream.write("\n")
     except FileExistsError as exc:
         raise RuntimeError(
-            "The untouched test has already been claimed for this baseline/dataset pair. "
-            "Create a fresh document-level dataset before evaluating another candidate."
+            "The untouched test has already been claimed for this dataset manifest. "
+            "Create a fresh document-level dataset before any later evolution attempt."
         ) from exc
     return claim_path
 
@@ -176,13 +179,24 @@ def main() -> None:
     parser.add_argument("--device", type=str, default="auto")
     args = parser.parse_args()
 
-    baseline_path = args.baseline_checkpoint.expanduser().resolve(strict=True)
-    if baseline_path.is_symlink() or not baseline_path.is_file():
-        raise ValueError("Baseline checkpoint must be a regular, non-symlink file")
-    data_dir = args.data_dir.expanduser().resolve(strict=True)
-    if data_dir.is_symlink() or not data_dir.is_dir():
-        raise ValueError("Dataset directory must be a regular, non-symlink directory")
-    output_dir = args.output_dir.expanduser().resolve()
+    baseline_input = args.baseline_checkpoint.expanduser()
+    if baseline_input.is_symlink():
+        raise ValueError("Baseline checkpoint must not be a symlink")
+    baseline_path = baseline_input.resolve(strict=True)
+    if not baseline_path.is_file():
+        raise ValueError("Baseline checkpoint must be a regular file")
+
+    data_input = args.data_dir.expanduser()
+    if data_input.is_symlink():
+        raise ValueError("Dataset directory must not be a symlink")
+    data_dir = data_input.resolve(strict=True)
+    if not data_dir.is_dir():
+        raise ValueError("Dataset path must be a directory")
+
+    output_input = args.output_dir.expanduser()
+    if output_input.is_symlink():
+        raise ValueError("Candidate output directory must not be a symlink")
+    output_dir = output_input.resolve()
     if output_dir == baseline_path or output_dir == baseline_path.parent:
         raise ValueError("Candidate output must not overwrite or equal the baseline checkpoint")
     if not 0.0 <= args.min_validation_improvement <= 0.5:

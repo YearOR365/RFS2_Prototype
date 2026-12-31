@@ -7225,3 +7225,52 @@ The added test is deliberately separate from the generation equivalence test. It
 ## 36.2. Интеграционный тест: исправление fixture threshold
 
 Первый run для полного candidate runner завершил compileall и 10 из 11 тестов успешно. Сам evolve runner отказал до запуска candidate потому, что интеграционный fixture передал `--min-validation-improvement=0.99`, превышающее штатный верхний лимит 0.5. Это намеренный input validation runner, а не модельная ошибка. Fixture скорректирован на максимально строгий допустимый порог 0.5; после этого тест должен проходить полный candidate train/quarantine/RFS2 сценарий.
+
+
+## 37. HEL Fractal Text 0.3 — усиление защиты untouched-test и end-to-end acceptance
+
+Дата: 2026-12-31.  
+База main: 0af31c2cfb43369906bac9c5fed63c96b9f4ad59b5b2915759df4e862f01f2b3.  
+Тип изменения: correctness/security tightening текущего §36; новую модель и ветку не создаёт.  
+Статус: добавлены код и end-to-end regression; конкретный Actions run этого commit требуется проверить.
+
+### 37.1. Одноразовый test — на весь dataset, а не на пару checkpoint/dataset
+
+В §36 claim filename был связан одновременно с SHA baseline и SHA dataset. Это оставляло лазейку: принятый candidate мог стать новым baseline, получить новый checkpoint SHA и открыть тот же untouched test повторно. Повторные поколения постепенно использовали бы test как tuning signal.
+
+Исправлено:
+- claim file теперь адресуется только SHA-256 dataset manifest;
+- policy — ровно одно test-opening для всего manifest вне зависимости от baseline checkpoint и candidate width;
+- после любого открытия test тот же dataset manifest нельзя использовать для дальнейшего evolution, включая новый baseline;
+- если validation не прошла, test не загружается и claim не создаётся;
+- для следующего evolution требуется новый документно-раздельный набор и новый manifest SHA.
+Claim создаётся через exclusive file creation open("x"), поэтому два конкурирующих процесса не могут одновременно зарезервировать один manifest. Файл claim должен сохраняться вместе с dataset; его удаление вручную обходит одноразовую политику.
+
+### 37.2. Проверка symlink до canonicalization
+
+Evolution runner раньше проверял is_symlink() уже после Path.resolve(), когда ссылка могла быть превращена в путь целевого файла. Проверка перенесена до resolve для baseline checkpoint, dataset directory и candidate output directory.
+
+### 37.3. Интеграционный тест evolution runner
+
+Расширен tiny-corpus train/checkpoint/resume test:
+1. Кандидат, проваливший validation, сохраняется в quarantine; test claim отсутствует.
+2. Успешный validation candidate оценивается на untouched test и принимается только при отсутствии mean/per-language регрессии.
+3. Проверяется сохранность исходного baseline checkpoint по SHA-256 и неизменность baseline parameter digest.
+4. Проверяется RFS2 metadata accepted candidate и единый claim-файл dataset_manifest_sha256.json.
+5. Попытка открыть тот же manifest с другим baseline SHA отвергается.
+
+Числа validation/test в CPU integration test подменяются deterministic fake evaluator только для проверки orchestration, переходов и изоляции. Это не benchmark языкового качества. Настоящие loss значения на реальном корпусе и пользовательском GPU остаются отдельным исследованием.
+
+### 37.4. CI provenance
+
+HEL Fractal workflow загружает source archive по GITHUB_SHA, а не по mutable main. Каждый run тем самым привязан к commit, который его инициировал. Успех подтверждается только по завершённому workflow этого конкретного SHA.
+
+### 37.5. Оставшиеся ограничения
+
+- Width proposal всё ещё задаётся явно аргументом --width; автоматического novelty/capacity trigger нет.
+- Candidate evolution меняет только width, а не рождает/делит/сливает semantic fields.
+- Acceptance — только byte-continuation objective gate; он не доказывает text quality, reasoning, semantic grounding или transfer.
+- Нет F0 Episode/Concept memory, provenance-aware reasoning, Critic/uncertainty/contradiction loop, audio/speech/image/video или real-time multimodal runtime.
+- Нет автоматического serving promotion; accepted checkpoint предназначен для ручного review и отдельного управляемого ввода.
+
+Следующий приоритет: после прохождения этого end-to-end теста провести контролируемое реальное RU/EN/ZH candidate-evolution на пользовательском корпусе; сохранить baseline/candidate logits/loss, sample generations, throughput, RAM/VRAM, wall time и resource budget. Затем строить adaptive proposal controller над уже проверяемым gate, не открывая один и тот же holdout повторно.

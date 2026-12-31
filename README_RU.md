@@ -22,7 +22,7 @@
 5. [Отчёты W16.10](docs/reports/w16_10/) — результаты, аудиты и evidence-ссылки.
 6. [Правила репозитория](docs/governance/RFS2_REPOSITORY_HYGIENE_RU.md) — структура, ветки и evidence policy.
 7. [Fractal Core — модельные веса и вычисления](docs/roadmap/RFS2_FRACTAL_WEIGHTS_COMPUTE_TRACK_RU.md) — F0–F8 и интеграция с готовыми W15/W16-компонентами.
-8. [HEL Fractal Text Core](docs/architecture/HEL_FRACTAL_TEXT_CORE_RU.md) — каноническая не-Transformer byte-level модель 0.1.
+8. [HEL Fractal Text Core](docs/architecture/HEL_FRACTAL_TEXT_CORE_RU.md) — каноническая не-Transformer byte-level модель 0.3 с потоковым контекстом и проверяемой эволюцией кандидатов.
 
 ## Структура
 
@@ -51,8 +51,8 @@
 
 - В rfs2/ находится действующий Python namespace: archive primitives, Family, Reader/Runtime, W15/W16 modules и CUDA integrity component.
 - W16.10-D/E/E1/E2/E3/F содержит исходники, тесты, runners, source pins и design prototypes; наличие кода не доказывает production multi-process serving.
-- `hel/` содержит каноническую package-точку HEL Fractal Text 0.1, перенесённую из проверенной feature lineage. Сопровождающие trainer/data/generation entrypoints расположены в `experiments/HEL_FRACTAL_01_*`.
-- Это первый исполняемый byte-level baseline, а не уже завершённая динамическая/самоизменяющаяся модель. Контекст и ширина пока ограничены исходной конфигурацией.
+- `hel/` содержит каноническую package-точку HEL Fractal Text 0.3: рекурсивный byte-level executor без Transformer/attention, потоковое дерево контекста и расширяемую ширину. Сопровождающие train/data/generation/evolution entrypoints расположены в `experiments/HEL_FRACTAL_01_*`.
+- Для HEL Fractal Text реализованы streaming context, динамическое расширение width и изолированный candidate evolution с document-level validation/untouched-test для RU/EN/ZH. Это экспериментальная text-модель; автоматический semantic growth, F0 memory, independent Critic, мультимодальность и serving promotion не реализованы.
 - Историческая HEL Ministral 3B / INT4 application line и HEL Fractal Text — разные executor lineages; их нельзя смешивать.
 - Мультимодальные аудио/речь/изображения/видео, F0 semantic memory и real-time serving пока не реализованы.
 - Тесты находятся внутри experimental workstreams. Единого корневого tests/ suite сейчас нет.

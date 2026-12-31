@@ -1,4 +1,4 @@
-# HEL Fractal Text Core — каноническая линия 0.1
+# HEL Fractal Text Core — каноническая линия 0.3
 
 **Статус:** перенесённый в main первый исполняемый text-only baseline; исследовательская модель, не production-система.
 **Архитектурная опора:** технический журнал HEL/RFS2 §33 и оригинальный исходный код HEL Fractal Learning Engine 0.1 (§2).
@@ -84,3 +84,5 @@ Evolution runner не меняет baseline. Он копирует модель,
 Результат записывается как `accepted.rfs2` или `quarantine.rfs2` вместе с `evolution.json`; checkpoint содержит provenance и evolution decision. Даже accepted означает только прохождение заданного byte-loss gate, а не доказательство лучшего понимания или когнитивных способностей. Serving pointer и текущий baseline runner автоматически не переключаются: promotion остаётся отдельной контролируемой операцией.
 
 Legacy datasets v1 остаются валидны для обычного обучения/resume. Candidate evolution для них запрещён, потому что в них нет отдельного untouched test.
+
+Защита от повторного использования holdout: резерв теста создаётся по SHA-256 всего dataset manifest, а не по паре checkpoint+dataset. Принятый кандидат, ставший следующим baseline, поэтому не может повторно открыть тот же test набор. Для следующего эволюционного цикла требуется новый document-level корпус с новым manifest SHA. Если validation провалилась, test не читается и claim не создаётся.

@@ -212,3 +212,15 @@ HEL не является синонимом RFS2. INT4 и CUDA в HEL — оп�
 - Архитектурная опора — технический журнал §33 и исходный анализ Fractal 0.1 в §2.
 
 Текущая реализация всё ещё фиксирует context_bytes как power-of-two и width 16–512. В ней нет автоматического динамического роста model topology, candidate quarantine, Episode/Concept semantic memory, независимого Critic и мультимодальных audio/image/video pathways. Следующее изменение должно расширить эту же mainline модель, не подменять её Transformer/Instruct архитектурой.
+
+
+## 12. HEL Fractal Text 0.3 — проверяемая эволюция
+
+- main содержит §36: HEL Fractal Text 0.3 с document-level train/validation/untouched-test для RU/EN/ZH и отдельным evolution runner.
+- Candidate — глубокая копия baseline; only candidate получает grow_width и FractalGraphFlow updates. Baseline parameter digest проверяется до/после.
+- Candidate сначала проходит deterministic paired validation windows. При неуспехе untouched test не открывается.
+- Claim создаётся atomically по SHA-256 dataset manifest. Один manifest допускает только одно открытие test для всей линии baseline/candidate, а не одно на checkpoint version. Для следующего эволюционного цикла нужен новый document-level dataset.
+- Acceptance означает только выполнение заданного byte-loss gate, не понимание/семантическую компетентность. Нет автоматического serving promotion, semantic fields или multimodal executor.
+- CPU CI для commit 448c977 прошёл compileall и test suite. Каждый последующий SHA должен иметь собственный successful run.
+
+Продолжать с §33 как architecture compass и §§34–37 как исходной реализации. Не начинать параллельную модель и не заменять fractal executor Transformer/Instruct.

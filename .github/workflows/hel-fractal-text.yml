@@ -36,7 +36,10 @@ jobs:
           import urllib.request
           import zipfile
 
-          url = "https://api.github.com/repos/YearOR365/RFS2_Prototype/zipball/main"
+          url = (
+              "https://api.github.com/repos/YearOR365/RFS2_Prototype/zipball/"
+              + os.environ["GITHUB_SHA"]
+          )
           request = urllib.request.Request(
               url,
               headers={
