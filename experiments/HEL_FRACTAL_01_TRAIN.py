@@ -1,0 +1,547 @@
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import time
+from pathlib import Path
+from typing import Any
+
+import torch
+
+from rfs2.writer import RFS2Writer
+from experiments.HEL_FRACTAL_01_MODEL import (
+    HELFractalConfig,
+    HELFractalModel,
+    load_fractal_rfs2,
+)
+
+LANGUAGES = ("ru", "en", "zh")
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(4 * 1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+class FractalGraphFlow:
+    """Cross-scale gradient flow for a shared rule and its level residuals.
+
+    No Adam, AdamW, momentum buffers or per-parameter variance estimates are used.
+    Shared-rule parameters follow the aggregate autograd gradient. Scale residuals
+    additionally receive a local energy penalty and a discrete scale-Laplacian term.
+    """
+
+    def __init__(
+        self,
+        *,
+        base_rule_lr_scale: float,
+        residual_lr_scale: float,
+        residual_l2: float,
+        scale_coupling: float,
+        max_grad_norm: float,
+    ) -> None:
+        self.base_rule_lr_scale = base_rule_lr_scale
+        self.residual_lr_scale = residual_lr_scale
+        self.residual_l2 = residual_l2
+        self.scale_coupling = scale_coupling
+        self.max_grad_norm = max_grad_norm
+
+    def step(self, model: HELFractalModel, learning_rate: float) -> float:
+        grad_norm = torch.nn.utils.clip_grad_norm_(
+            model.parameters(), self.max_grad_norm
+        )
+
+        with torch.no_grad():
+            for name, parameter in model.named_parameters():
+                if parameter.grad is None:
+                    continue
+
+                gradient = parameter.grad
+                if name == "composer.level_residual":
+                    residual = parameter
+                    if residual.shape[0] > 1:
+                        laplacian = torch.empty_like(residual)
+                        laplacian[0] = residual[0] - residual[1]
+                        laplacian[-1] = residual[-1] - residual[-2]
+                        if residual.shape[0] > 2:
+                            laplacian[1:-1] = (
+                                2.0 * residual[1:-1]
+                                - residual[:-2]
+                                - residual[2:]
+                            )
+                    else:
+                        laplacian = torch.zeros_like(residual)
+
+                    direction = (
+                        gradient
+                        + self.residual_l2 * residual
+                        + self.scale_coupling * laplacian
+                    )
+                    parameter.add_(
+                        direction,
+                        alpha=-learning_rate * self.residual_lr_scale,
+                    )
+                elif name == "composer.base_rule":
+                    parameter.add_(
+                        gradient,
+                        alpha=-learning_rate * self.base_rule_lr_scale,
+                    )
+                elif name.startswith(("bit_node_residuals.", "context_node_residuals.")):
+                    direction = gradient + self.residual_l2 * parameter
+                    parameter.add_(
+                        direction,
+                        alpha=-learning_rate * self.residual_lr_scale,
+                    )
+                elif name == "logit_scale":
+                    parameter.add_(gradient, alpha=-learning_rate * 0.1)
+                    parameter.clamp_(math.log(0.5), math.log(32.0))
+                else:
+                    parameter.add_(gradient, alpha=-learning_rate)
+
+        return float(grad_norm.detach().cpu())
+
+
+def load_config(path: Path) -> dict[str, Any]:
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict) or not isinstance(value.get("model"), dict) or not isinstance(value.get("training"), dict):
+        raise ValueError("Config must contain model and training objects")
+    return value
+
+
+def load_byte_streams(
+    data_dir: Path,
+    split: str,
+    device: torch.device,
+    gpu_data_limit_bytes: int,
+    expected_metadata_sha256: str | None = None,
+) -> tuple[dict[str, torch.Tensor], str, int]:
+    metadata_path = data_dir / "metadata.json"
+    if metadata_path.is_symlink() or not metadata_path.is_file():
+        raise FileNotFoundError(f"Dataset metadata is missing or unsafe: {metadata_path}")
+    metadata_sha = sha256_file(metadata_path)
+    if expected_metadata_sha256 and metadata_sha != expected_metadata_sha256:
+        raise ValueError("Dataset metadata SHA-256 differs from the resumed checkpoint")
+
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    if metadata.get("format") != "HEL-FRACTAL-BYTE-DATA-v1":
+        raise ValueError("This trainer requires tokenizer-free HEL fractal byte data")
+
+    files: dict[str, tuple[Path, dict[str, Any]]] = {}
+    total_bytes = 0
+    for language in LANGUAGES:
+        try:
+            info = metadata["languages"][language][split]
+        except (KeyError, TypeError) as exc:
+            raise ValueError(f"Missing {language}/{split} byte stream metadata") from exc
+        relative_path = Path(str(info["file"]))
+        if relative_path.is_absolute() or ".." in relative_path.parts:
+            raise ValueError(f"Unsafe dataset file reference for {language}/{split}")
+        root = data_dir.resolve(strict=True)
+        candidate = root / relative_path
+        if candidate.is_symlink():
+            raise ValueError(f"Dataset stream must not be a symlink: {candidate}")
+        path = candidate.resolve(strict=True)
+        if root not in path.parents or not path.is_file():
+            raise FileNotFoundError(f"Byte stream is missing or outside dataset root: {candidate}")
+        if path.stat().st_size != int(info["bytes"]):
+            raise ValueError(f"Byte stream size mismatch: {path}")
+        if sha256_file(path) != info["sha256"]:
+            raise ValueError(f"Byte stream SHA-256 mismatch: {path}")
+        total_bytes += path.stat().st_size
+        files[language] = (path, info)
+
+    resident = device.type == "cuda" and total_bytes <= gpu_data_limit_bytes
+    streams: dict[str, torch.Tensor] = {}
+    for language, (path, info) in files.items():
+        stream = torch.from_file(
+            str(path),
+            shared=False,
+            size=int(info["bytes"]),
+            dtype=torch.uint8,
+        )
+        if resident:
+            stream = stream.to(device=device)
+        streams[language] = stream
+
+    location = "CUDA resident" if resident else "CPU memory-mapped"
+    print(f"{split} data: {total_bytes:,} bytes; storage={location}", flush=True)
+    return streams, metadata_sha, total_bytes
+
+
+def sample_windows(
+    stream: torch.Tensor,
+    batch_size: int,
+    context_bytes: int,
+    target_device: torch.device,
+) -> torch.Tensor:
+    max_start = stream.numel() - context_bytes - 1
+    if max_start <= 0:
+        raise ValueError(
+            f"Stream contains fewer than {context_bytes + 2} bytes"
+        )
+    sample_device = stream.device
+    starts = torch.randint(
+        0,
+        max_start + 1,
+        (batch_size,),
+        device=sample_device,
+    )
+    offsets = torch.arange(context_bytes + 1, device=sample_device)
+    windows = stream[starts[:, None] + offsets[None, :]]
+    if windows.device != target_device:
+        windows = windows.to(device=target_device, non_blocking=True)
+    return windows
+
+
+@torch.no_grad()
+def evaluate(
+    model: HELFractalModel,
+    streams: dict[str, torch.Tensor],
+    device: torch.device,
+    batch_size: int,
+    eval_batches: int,
+) -> dict[str, float]:
+    was_training = model.training
+    model.eval()
+    report: dict[str, float] = {}
+    for language in LANGUAGES:
+        values: list[float] = []
+        for _ in range(eval_batches):
+            windows = sample_windows(
+                streams[language], batch_size, model.config.context_bytes, device
+            )
+            loss, _ = model.training_loss(windows)
+            values.append(float(loss.detach().cpu()))
+        report[language] = sum(values) / len(values)
+    report["mean"] = sum(report.values()) / len(LANGUAGES)
+    model.train(was_training)
+    return report
+
+
+def add_tensor(
+    writer: RFS2Writer,
+    name: str,
+    tensor: torch.Tensor,
+    *,
+    dtype: str,
+    purpose: str,
+) -> None:
+    cpu = tensor.detach().to(device="cpu").contiguous()
+    raw = cpu.numpy().tobytes(order="C")
+    writer.add_tensor(
+        name,
+        raw,
+        dtype=dtype,
+        shape=list(cpu.shape),
+        codec="deflate",
+        metadata={"purpose": purpose},
+    )
+
+
+def save_checkpoint(
+    path: Path,
+    model: HELFractalModel,
+    *,
+    step: int,
+    best_validation_loss: float,
+    bytes_seen: int,
+    config: dict[str, Any],
+    dataset_metadata_sha256: str,
+    dataset_split_hashes: dict[str, dict[str, str]],
+    optimizer_config: dict[str, float],
+    device: torch.device,
+) -> None:
+    model_metadata = {
+        "model_format": "HEL-FRACTAL-MODEL",
+        "model_version": "0.1.0",
+        "architecture": "recursive-fractal-byte-composition",
+        "model_config": model.config_dict(),
+        "representation_graph": model.fractal_graph_manifest(),
+        "training_state": {
+            "step": int(step),
+            "best_validation_loss": float(best_validation_loss),
+            "bytes_seen": int(bytes_seen),
+            "optimizer": "FractalGraphFlow",
+            "optimizer_config": optimizer_config,
+            "dataset_metadata_sha256": dataset_metadata_sha256,
+            "dataset_split_hashes": dataset_split_hashes,
+            "training_config": config["training"],
+            "precision": "FP32",
+        },
+        "design_constraints": {
+            "transformer": False,
+            "attention": False,
+            "bpe": False,
+            "dense_trainable_layers": False,
+            "adamw": False,
+            "weights_are": "shared_recursive_operator_plus_scale_residual_graph",
+        },
+    }
+
+    with RFS2Writer(
+        path,
+        model_metadata=model_metadata,
+        max_chunk_bytes=1024 * 1024,
+        deflate_level=1,
+    ) as writer:
+        for name, parameter in model.state_dict().items():
+            add_tensor(
+                writer,
+                f"param.{name}",
+                parameter,
+                dtype="F32",
+                purpose="trainable_fractal_model_parameter",
+            )
+
+        add_tensor(
+            writer,
+            "state.rng.cpu",
+            torch.get_rng_state(),
+            dtype="U8",
+            purpose="resume_random_state",
+        )
+        if device.type == "cuda":
+            add_tensor(
+                writer,
+                "state.rng.cuda.0",
+                torch.cuda.get_rng_state(device),
+                dtype="U8",
+                purpose="resume_cuda_random_state",
+            )
+        writer.finalize()
+
+
+def restore_rng(runtime_state: dict[str, torch.Tensor], device: torch.device) -> None:
+    cpu_state = runtime_state.get("state.rng.cpu")
+    if cpu_state is not None:
+        torch.set_rng_state(cpu_state.cpu())
+    cuda_state = runtime_state.get("state.rng.cuda.0")
+    if device.type == "cuda" and cuda_state is not None:
+        torch.cuda.set_rng_state(cuda_state.cpu(), device=device)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Train the RFS2-native HEL recursive fractal model prototype."
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=Path("experiments/HEL_FRACTAL_01_GTX1650.json"),
+    )
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=Path("experiments/hel_fractal_01/data"),
+    )
+    parser.add_argument("--steps", type=int)
+    parser.add_argument("--resume", type=Path)
+    parser.add_argument("--output-dir", type=Path)
+    args = parser.parse_args()
+
+    raw_config = load_config(args.config)
+    model_config = HELFractalConfig(**raw_config["model"])
+    model_config.validate()
+    train_config = dict(raw_config["training"])
+
+    requested_device = str(train_config.get("device", "auto"))
+    if requested_device == "auto":
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        device = torch.device(requested_device)
+    if device.type == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("CUDA was requested but is not available")
+
+    seed = int(train_config.get("seed", 42))
+    torch.manual_seed(seed)
+    if device.type == "cuda":
+        torch.cuda.manual_seed_all(seed)
+
+    total_steps = int(args.steps or train_config.get("steps", 20000))
+    if total_steps <= 0:
+        raise ValueError("--steps must be positive")
+
+    gpu_limit = int(train_config.get("gpu_data_limit_mb", 512)) * 1024 * 1024
+    train_streams, dataset_sha, _ = load_byte_streams(
+        args.data_dir, "train", device, gpu_limit
+    )
+    val_streams, val_dataset_sha, _ = load_byte_streams(
+        args.data_dir, "validation", device, gpu_limit
+    )
+    if dataset_sha != val_dataset_sha:
+        raise ValueError("Training and validation metadata changed during loading")
+
+    source_metadata = json.loads(
+        (args.data_dir / "metadata.json").read_text(encoding="utf-8")
+    )
+    split_hashes = {
+        language: {
+            "train": source_metadata["languages"][language]["train"]["sha256"],
+            "validation": source_metadata["languages"][language]["validation"]["sha256"],
+        }
+        for language in LANGUAGES
+    }
+
+    model = HELFractalModel(model_config).to(device)
+    start_step = 0
+    best_validation_loss = float("inf")
+    bytes_seen = 0
+
+    if args.resume:
+        resumed_model, checkpoint_metadata, runtime_state = load_fractal_rfs2(
+            args.resume, device=device
+        )
+        if resumed_model.config_dict() != model.config_dict():
+            raise ValueError("Resume checkpoint model architecture differs from config")
+        checkpoint_training = checkpoint_metadata.get("training_state", {})
+        if checkpoint_training.get("dataset_metadata_sha256") != dataset_sha:
+            raise ValueError(
+                "Resume checkpoint belongs to a different dataset manifest. "
+                "Refusing an implicit data change."
+            )
+        model = resumed_model
+        start_step = int(checkpoint_training.get("step", 0))
+        best_validation_loss = float(
+            checkpoint_training.get("best_validation_loss", float("inf"))
+        )
+        bytes_seen = int(checkpoint_training.get("bytes_seen", 0))
+        restore_rng(runtime_state, device)
+        print(f"Resumed fractal graph from step {start_step}: {args.resume}", flush=True)
+
+    if start_step >= total_steps:
+        raise ValueError(
+            f"Checkpoint step {start_step} already reaches requested final step {total_steps}"
+        )
+
+    optimizer_config = {
+        "base_rule_lr_scale": float(train_config.get("base_rule_lr_scale", 0.5)),
+        "residual_lr_scale": float(train_config.get("residual_lr_scale", 0.5)),
+        "residual_l2": float(train_config.get("residual_l2", 0.0005)),
+        "scale_coupling": float(train_config.get("scale_coupling", 0.002)),
+        "max_grad_norm": float(train_config.get("max_grad_norm", 1.5)),
+    }
+    flow = FractalGraphFlow(**optimizer_config)
+    batch_size = int(train_config.get("batch_size", 128))
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive")
+
+    eval_interval = int(train_config.get("eval_interval", 200))
+    save_interval = int(train_config.get("save_interval", 200))
+    eval_batches = int(train_config.get("eval_batches", 8))
+    progress_interval = int(train_config.get("progress_interval", 20))
+    if min(eval_interval, save_interval, eval_batches, progress_interval) <= 0:
+        raise ValueError("Evaluation, save and progress intervals must be positive")
+
+    output_dir = Path(args.output_dir or train_config.get(
+        "output_dir", "experiments/hel_fractal_01/checkpoints"
+    ))
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    print(
+        f"HEL Fractal 0.1 | device={device} | precision=FP32 | "
+        f"parameters={model.parameter_count():,}",
+        flush=True,
+    )
+    print(
+        f"Context={model.config.context_bytes} bytes | width={model.config.width} | "
+        f"recursive_levels={model.config.total_levels} | batch={batch_size}",
+        flush=True,
+    )
+    print(
+        "Architecture: recursive binary graph / shared operator / scale residuals; "
+        "Transformer=False, Attention=False, BPE=False, AdamW=False",
+        flush=True,
+    )
+
+    languages_per_step = LANGUAGES
+    started = time.time()
+    model.train()
+
+    for step in range(start_step, total_steps):
+        language = languages_per_step[step % len(languages_per_step)]
+        windows = sample_windows(
+            train_streams[language], batch_size, model.config.context_bytes, device
+        )
+        model.zero_grad(set_to_none=True)
+        loss, scale_losses = model.training_loss(windows)
+        if not bool(torch.isfinite(loss.detach())):
+            raise FloatingPointError(f"Non-finite fractal loss at step {step + 1}")
+        loss.backward()
+
+        progress = step / max(1, total_steps)
+        warmup = min(1.0, (step + 1) / 100.0)
+        learning_rate = (
+            float(train_config.get("learning_rate", 0.02))
+            * warmup
+            * (0.25 + 0.75 * math.sqrt(max(0.0, 1.0 - progress)))
+        )
+        grad_norm = flow.step(model, learning_rate)
+        bytes_seen += batch_size * model.config.context_bytes
+
+        if (step + 1) % progress_interval == 0 or step == start_step:
+            elapsed = time.time() - started
+            scale_text = " ".join(
+                f"{name}={float(value.detach().cpu()):.3f}"
+                for name, value in scale_losses.items()
+            )
+            print(
+                f"step {step + 1}/{total_steps} | lang={language} | "
+                f"loss={float(loss.detach().cpu()):.4f} | grad={grad_norm:.3f} | "
+                f"lr={learning_rate:.5f} | elapsed={elapsed:.1f}s | {scale_text}",
+                flush=True,
+            )
+
+        if (step + 1) % eval_interval == 0 or step + 1 == total_steps:
+            validation = evaluate(
+                model, val_streams, device, batch_size, eval_batches
+            )
+            print(
+                "validation | "
+                + " | ".join(
+                    f"{language}={validation[language]:.4f}"
+                    for language in (*LANGUAGES, "mean")
+                ),
+                flush=True,
+            )
+            if validation["mean"] < best_validation_loss:
+                best_validation_loss = validation["mean"]
+                save_checkpoint(
+                    output_dir / "best.rfs2",
+                    model,
+                    step=step + 1,
+                    best_validation_loss=best_validation_loss,
+                    bytes_seen=bytes_seen,
+                    config=raw_config,
+                    dataset_metadata_sha256=dataset_sha,
+                    dataset_split_hashes=split_hashes,
+                    optimizer_config=optimizer_config,
+                    device=device,
+                )
+                print("Saved best fractal RFS2 model.", flush=True)
+
+        if (step + 1) % save_interval == 0 or step + 1 == total_steps:
+            save_checkpoint(
+                output_dir / "latest.rfs2",
+                model,
+                step=step + 1,
+                best_validation_loss=best_validation_loss,
+                bytes_seen=bytes_seen,
+                config=raw_config,
+                dataset_metadata_sha256=dataset_sha,
+                dataset_split_hashes=split_hashes,
+                optimizer_config=optimizer_config,
+                device=device,
+            )
+            print("Saved latest fractal RFS2 model.", flush=True)
+
+    print(f"Fractal training finished at step {total_steps}.", flush=True)
+    print(f"RFS2 checkpoints: {output_dir.resolve()}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

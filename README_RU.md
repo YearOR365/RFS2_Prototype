@@ -22,12 +22,14 @@
 5. [Отчёты W16.10](docs/reports/w16_10/) — результаты, аудиты и evidence-ссылки.
 6. [Правила репозитория](docs/governance/RFS2_REPOSITORY_HYGIENE_RU.md) — структура, ветки и evidence policy.
 7. [Fractal Core — модельные веса и вычисления](docs/roadmap/RFS2_FRACTAL_WEIGHTS_COMPUTE_TRACK_RU.md) — F0–F8 и интеграция с готовыми W15/W16-компонентами.
+8. [HEL Fractal Text Core](docs/architecture/HEL_FRACTAL_TEXT_CORE_RU.md) — каноническая не-Transformer byte-level модель 0.1.
 
 ## Структура
 
 ```text
 .
 ├── rfs2/                         # ядро: Archive, Family, Reader/Runtime, codecs, CUDA integrity
+├── hel/                          # HEL Fractal byte model package (shared recursive composer)
 ├── experiments/
 │   ├── w16_10_runtime_hardening/ # W16.10 prototypes, tests, runners, source pins
 │   └── hel_int4_cuda_sm75/       # HEL INT4 CUDA prototype, benchmarks and tests
@@ -49,7 +51,10 @@
 
 - В rfs2/ находится действующий Python namespace: archive primitives, Family, Reader/Runtime, W15/W16 modules и CUDA integrity component.
 - W16.10-D/E/E1/E2/E3/F содержит исходники, тесты, runners, source pins и design prototypes; наличие кода не доказывает production multi-process serving.
-- HEL представлен экспериментальными файлами в experiments/; отдельного законченного hel/ package в дереве пока нет.
+- `hel/` содержит каноническую package-точку HEL Fractal Text 0.1, перенесённую из проверенной feature lineage. Сопровождающие trainer/data/generation entrypoints расположены в `experiments/HEL_FRACTAL_01_*`.
+- Это первый исполняемый byte-level baseline, а не уже завершённая динамическая/самоизменяющаяся модель. Контекст и ширина пока ограничены исходной конфигурацией.
+- Историческая HEL Ministral 3B / INT4 application line и HEL Fractal Text — разные executor lineages; их нельзя смешивать.
+- Мультимодальные аудио/речь/изображения/видео, F0 semantic memory и real-time serving пока не реализованы.
 - Тесты находятся внутри experimental workstreams. Единого корневого tests/ suite сейчас нет.
 - Workflow definitions имеются, но commit без опубликованных workflow runs/status checks нельзя обозначать как CI PASS.
 - Два исторических Windows download launchers и PowerShell runner пока используют анонимные raw/codeload URL; перед переводом репозитория в Private их нужно заменить на загрузку через GitHub API с пользовательским токеном/GitHub CLI. W16.10 source-intake workflow уже использует authenticated Contents API.

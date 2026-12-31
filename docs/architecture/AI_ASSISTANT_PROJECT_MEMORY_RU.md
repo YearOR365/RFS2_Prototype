@@ -1,8 +1,8 @@
 # Рабочая памятка ИИ-ассистенту по проекту RFS2
 
-**Версия памятки:** 1.1  
-**Составлена:** 2026-12-25  
-**Последняя сверенная точка main перед обновлением памятки:** 16c63334e34cbd31de1a440605e8598ad505dff47c518871c6b3f5057d7bbaac (25.12.2026)  
+**Версия памятки:** 1.2  
+**Составлена:** 2026-12-31  
+**Последняя сверенная базовая точка main перед переносом HEL Fractal 0.1:** 0df346c3734871d9f8cd2d518ce3909a11df271574167e1f275d34fb7e7a21fc (31.12.2026)  
 **Назначение:** быстро восстановить смысл проекта и его реальные границы в будущих технических сессиях.  
 **Важно:** это навигационная рабочая память, а не замена архитектурной спецификации, тестового отчёта или проверки актуального кода.
 
@@ -57,6 +57,7 @@ HEL не является синонимом RFS2. INT4 и CUDA в HEL — оп�
 | rfs2/recursive_family.py | Прототип RFS Recursive Family Graph и общий recursive leaf partition helper |
 | rfs2/fractal_discovery.py | Read-only F2 Pattern Discovery prototype, переиспользующий готовые RFS2/W16 helpers |
 | rfs2/runtime.py | Экспериментальные потоковые CPU-примитивы |
+| hel/fractal_text.py | HEL Fractal 0.1 recursive byte model; shared composer, scale/node residuals, similarity over recursively derived byte prototypes |
 | rfs2/w15_*, rfs2/w16_* | Эволюция Reader/Runtime, CPU/GPU data path и integrity |
 | rfs2/cuda/ | CUDA-компонент chunk SHA-256 |
 | experiments/w16_10_runtime_hardening/ | Fault probes, transactions, leases, coordinator/serving prototypes |
@@ -155,7 +156,7 @@ HEL не является синонимом RFS2. INT4 и CUDA в HEL — оп�
 2. **Family schema evolution.** Нужны добавленные/удалённые тензоры, изменившиеся shape/dtype, несколько версий, цепочки и ветвления.
 3. **Reproducible project setup.** На момент архитектурного аудита не было root pyproject.toml, общего корневого tests/ или единого build/test manifest.
 4. **CI scope.** Workflow-файл не означает, что workflow запускался. Часть workflow targeted и привязана к экспериментальным веткам/path filters; нет полной общей CPU/unit/integration/CUDA CI matrix для всех слоёв.
-5. **HEL clean checkout.** Перенести фактические runtime/model sources и интеграцию в воспроизводимый компонент, не полагаясь на локальные пути и не смешивая его с общим RFS2 core.
+5. **HEL Fractal Text.** Первая Fractal 0.1 модель теперь находится в каноническом hel/ package и имеет clean-checkout tests/workflow. Динамический topology growth и снятие fixed context/width limits остаются следующей реализационной задачей. Исторический Ministral/INT4 path по-прежнему отдельный и требует собственной clean-checkout проверки.
 6. **Serving lifecycle.** Отдельно доказать durable catalog, atomic publication, CAS/fencing, request/stream leases, multi-process convergence, worker restart/recovery, retirement cleanup и rollback на нескольких процессах. Process-local prototype PASS не равен production serving.
 7. **Cold-load performance.** Диагностировать чтение graph/base, decode, CPU staging, H2D/D2H, cache и integrity. Холодная загрузка должна сравниваться с тем же source checkpoint и одинаковым scope измерений.
 8. **Format stability.** Зафиксировать версии схем, совместимость и migration прежде, чем объявлять стабильный release.
@@ -200,3 +201,14 @@ HEL не является синонимом RFS2. INT4 и CUDA в HEL — оп�
 7. Лишь затем расширять общую архитектуру на tokens, hierarchical context, shared KV-cache и native operations over compact representation.
 
 **Основной принцип:** сейчас ценнее сделать уже существующие Archive → Family → Runtime → Executor → Serving слои цельными, воспроизводимыми и проверяемыми, чем добавлять новые экспериментальные направления.
+
+
+## 10. HEL Fractal Text 0.1 — актуальный mainline contract
+
+- Канонический код: hel/fractal_text.py; compatibility import: experiments/HEL_FRACTAL_01_MODEL.py.
+- Trainer/data/generation: experiments/HEL_FRACTAL_01_TRAIN.py, HEL_FRACTAL_01_BUILD_DATA.py, HEL_FRACTAL_01_GENERATE.py.
+- Model checkpoints используют RFS2 v2.0 tensor leaves и compute graph metadata.
+- CPU regression tests: experiments/tests/test_hel_fractal_text.py; workflow: .github/workflows/hel-fractal-text.yml. Наличие workflow не равно CI PASS — проверять runs и status у текущего commit.
+- Архитектурная опора — технический журнал §33 и исходный анализ Fractal 0.1 в §2.
+
+Текущая реализация всё ещё фиксирует context_bytes как power-of-two и width 16–512. В ней нет автоматического динамического роста model topology, candidate quarantine, Episode/Concept semantic memory, независимого Critic и мультимодальных audio/image/video pathways. Следующее изменение должно расширить эту же mainline модель, не подменять её Transformer/Instruct архитектурой.

@@ -9,7 +9,7 @@
 
 **RFS2 — Recursive Fractal Storage 2** — архитектура рекурсивного фрактального представления, хранения, сжатия, адресации, связывания, выборочного восстановления и использования данных ИИ.
 
-HEL — отдельный модельный Executor / прикладной стек на базе Ministral 3B. Он должен стать одним из потребителей общего RFS2 Runtime, но не является синонимом RFS2. В текущем репозитории HEL представлен экспериментами и integration material, а не завершённым самостоятельным production package.
+HEL — зонтичное имя модельного проекта, не синоним RFS2. Историческая HEL application line включала Executor на базе Ministral 3B; HEL Fractal Learning Engine 0.1 была отдельной tokenizer-free рекурсивной модельной гипотезой. На актуальном main пакет `hel/` содержит её первую каноническую text-only реализацию, перенесённую из проверенной feature lineage. Это исследовательская модель, не Ministral, не Instruct и не production-ready.
 
 ## 2. Архитектурная схема
 
@@ -50,7 +50,8 @@ HEL — отдельный модельный Executor / прикладной с
 | Reader / Runtime | `rfs2/runtime.py`, `reader.py`, `w15_*`, `w16_*` | Selective read, delta apply, transfer, GPU-resident и integrity workstreams. |
 | CUDA integrity | `rfs2/cuda/sha256_chunks.cpp`, `sha256_chunks.cu` | CUDA SHA-256 chunk component; acceptance относится только к точному commit/config. |
 | W16.10 | `experiments/w16_10_runtime_hardening/` | Fault probes, transaction/lease/coordinator prototypes, E1/E2/E3 bridges, tests, source pins, runners. |
-| HEL INT4/CUDA | `experiments/hel_int4_cuda_sm75/` | HEL-specific packed INT4 operator, C++/CUDA extension, tests and benchmarks. |
+| HEL INT4/CUDA | `experiments/hel_int4_cuda_sm75/` | HEL-specific packed INT4 operator, C++/CUDA extension, tests and benchmarks; historical Ministral application lineage. |
+| HEL Fractal Text 0.1 | `hel/fractal_text.py`, `experiments/HEL_FRACTAL_01_*.py` | Shared recursive byte composer, scale and node residuals, multi-scale continuation, FractalGraphFlow and RFS2 model checkpoint; original fixed-context prototype. |
 | Evidence | `outputs/` | Saved measurements, traces, source audits, validation logs. |
 | CI | `.github/workflows/` | Targeted workflow definitions, не полноценная общая CI matrix. |
 
@@ -79,7 +80,7 @@ Ministral 3B INT4 .rfs2 archive + separate SFT LoRA artifact
 
 Зафиксированные экспериментальные параметры: groupwise symmetric INT4, group size 128; 98 quantized projections и 31 lossless tensor; LoRA хранится отдельным artifact. Fused Tile8/SM75 имеет узкую eligibility и fallback; Tile16 остаётся benchmark candidate.
 
-**Фактический integration gap:** в дереве есть HEL CUDA extension и experiment scripts, но нет отдельного root `hel/` или `core/mistral/` package. HEL README ссылается на `core/mistral/int4_quantizer.py` и `core/mistral/int4_runtime.py`, отсутствующие в tracked tree. Поэтому clean-checkout воспроизводимость этого пути пока не подтверждена.
+**Граница исторической Ministral integration:** HEL CUDA extension и experiment scripts остаются отдельной application lineage; новый `hel/` пакет реализует HEL Fractal 0.1 и не делает отсутствующие `core/mistral/int4_quantizer.py` и `core/mistral/int4_runtime.py` доступными. Старый Ministral path требует отдельной clean-checkout проверки.
 
 ## 6. Целевой контракт RFS2 Runtime ↔ HEL ↔ Serving
 
@@ -164,3 +165,17 @@ docs/
 7. После этого расширять систему на token/context/KV domains и native compressed operations.
 
 См. [Research Vision](RFS2_RESEARCH_VISION_AND_ROADMAP_RU.md) и [Master Roadmap](../roadmap/RFS2_MASTER_ROADMAP_RU.md).
+
+
+## 12. HEL Fractal Text — канонический mainline baseline
+
+На main перенесён исходный HEL Fractal Learning Engine 0.1 из feature commit `bc811c720456...` в пакет `hel/`. Это прямое продолжение byte-level non-Transformer гипотезы из технического журнала §2 и архитектурной сверки §33, не продолжение Instruct/Transformer.
+
+- UTF-8 byte → восемь упорядоченных бинарных листьев.
+- Единый shared ordered composer на bit-tree и context-tree.
+- Scale residuals и node-local residuals внутренних узлов.
+- Рекурсивные byte prototypes и similarity readout без отдельного dense LM head.
+- Multi-scale byte continuation loss и FractalGraphFlow без Adam/AdamW.
+- RFS2 v2.0 checkpoint содержит параметры, compute graph manifest, train state, dataset provenance и RNG state.
+
+Ограничение этой канонической первой версии: context_bytes пока power-of-two и width ограничен исходным диапазоном 16–512. Динамический рост topology, multimodal pathways и semantic memory пока не приняты. См. [HEL Fractal Text Core](HEL_FRACTAL_TEXT_CORE_RU.md). 

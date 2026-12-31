@@ -7058,3 +7058,65 @@ Fractal 0.1 проверяет конкретный оператор. F0 зад�
 - [W16.10 Runtime Hardening report](https://github.com/YearOR365/RFS2_Prototype/blob/3e06a5b9fb03425c0d6ea65733a406a62ff6d6a626521cad6b49189cca9d1552/docs/reports/w16_10/W16_10_RUNTIME_HARDENING_RU.md)
 
 **Рабочая опора для следующих проходов:** считать §33 сводным архитектурным ориентиром; при изменении кода проверять его выводы против конкретной ветки/commit, помечать решения как сохранённые, заменённые или не реализованные и не смешивать экспериментальную линию с принятой реализацией.
+
+
+## 34. HEL Fractal Text 0.1 — перенос исходного фрактального ядра в канонический main
+
+**Дата:** 2026-12-31.  
+**Базовый main commit:** `0df346c3734871d9f8cd2d518ce3909a11df271574167e1f275d34fb7e7a21fc`.  
+**Источник архитектуры:** feature commit `bc811c7204563936c0adabe86401a25e4cb34cf91c67dfa665f59c55b428fe37`, описанный в §2.  
+**Статус:** первый исполняемый Fractal byte-model baseline интегрируется в main; язык/качество, длительное обучение и пользовательский GPU пока не приняты.
+
+### 34.1. Прямая преемственность
+
+Вместо создания очередной feature-ветки исходная Fractal Learning Engine 0.1 переносится в канонический main как пакет `hel/`. Кодовая линия берётся непосредственно из проверенной версии §2, сохраняя её историю и формулировку архитектуры. Исторические ветки не объявляются слитыми целиком; в main переносится указанный минимальный модельный/runtime subset.
+
+### 34.2. Сохранённые механизмы
+
+- Каждый UTF-8 byte раскладывается на восемь упорядоченных binary leaves.
+- Один общий FractalComposer повторно используется на каждом bit/context tree scale.
+- Left/right/cross дочерние сигналы различаются; cyclic channel shifts 1/3/5 и tanh остаются частью оператора.
+- Scale residuals и node-local residuals присутствуют в bit-tree и context-tree.
+- 256 byte prototypes строятся тем же рекурсивным кодером; отдельной обучаемой byte embedding table и dense trainable linear LM head нет.
+- Categorical cross-entropy измеряется на рекурсивных spans 1,2,4,..., context_bytes.
+- FractalGraphFlow использует прямое обновление градиента и отдельные правила для shared/scale/node residuals; Adam/AdamW и их moment buffers отсутствуют.
+- Генерация autoregressive: модель предсказывает следующий raw byte; checkpoint — RFS2 2.0.
+
+### 34.3. Фактические ограничения первой mainline реализации
+
+Это честная исходная версия 0.1, а не уже завершённая динамическая система:
+- context_bytes должен быть степенью двух, не меньше 8;
+- width ограничен исходной конфигурацией 16–512;
+- число scale и node residuals следует конфигурации и заранее построенному tree;
+- нет автоматического добавления/слияния полей, candidate quarantine или topology rewrite.
+Эти пределы являются пробелом реализации, а не окончательным архитектурным целевым контрактом. Следующий этап должен снимать их через доказуемый context curriculum и безопасный рост topology, сохраняя общий оператор.
+
+### 34.4. Состав mainline пакета
+
+- `hel/fractal_text.py` — перенесённый HELFractalConfig / HELFractalModel / FractalComposer / RFS2 model loader.
+- `hel/__init__.py` — package entrypoint.
+- `experiments/HEL_FRACTAL_01_MODEL.py` — backward-compatible import shim для исходных trainer/generator entrypoints.
+- `experiments/HEL_FRACTAL_01_BUILD_DATA.py` — document-level RU/EN/ZH UTF-8 byte corpus builder с SHA-256 metadata.
+- `experiments/HEL_FRACTAL_01_TRAIN.py` — FractalGraphFlow trainer и RFS2 latest/best checkpoints с RNG + dataset provenance.
+- `experiments/HEL_FRACTAL_01_GENERATE.py` — raw-byte text generation.
+- `experiments/HEL_FRACTAL_01_GTX1650.json` — исходная конфигурация обучения.
+- `experiments/tests/test_hel_fractal_text.py` — new CPU tests для forward, multi-scale loss/gradients и RFS2 checkpoint roundtrip.
+- `.github/workflows/hel-fractal-text.yml` — targeted CPU workflow; проверка фактического run ещё требуется.
+
+### 34.5. Evidence и нерешённые вопросы
+
+Исходный feature source документирует 23,425 параметров для width=128/context=128 и отмечает, что обучение на пользовательской GTX1650 и тесты при добавлении прототипа ранее не выполнялись. Этот факт сохранён: конфигурация GTX1650 не является benchmark или доказанным optimum. После переноса обязательны:
+1. получить реальный GitHub Actions run и разбирать каждую ошибку;
+2. долгий train на разрешённом корпусе, с отдельными RU/EN/ZH validation и untouched test;
+3. измерить loss per scale, generation quality, throughput, wall-clock, RAM/VRAM, сохранение/resume;
+4. сравнить node/scale residual ablations и одинаковый data split с альтернативными model lineages.
+
+### 34.6. Следующее развитие по §33
+
+1. Снять ограничение фиксированного power-of-two context; ввести streaming/prefix state с context curriculum.
+2. Перевести scale/node residuals в адресуемую динамическую topology, где новые параметры появляются только для реально принятых структур.
+3. Реализовать field growth как изолированный candidate: freeze backbone → candidate-only train → independent full validation/test → accept или quarantine/rollback.
+4. После текстового baseline восстановить F0 semantic core: Episode/Concept, relationships, provenance/evidence, contradictions, uncertainty, reuse/split/merge/forgetting и independent Critic.
+5. Только затем расширять executor на audio perception/speech synthesis, image understanding/generation и temporal video; каждому modality нужны собственные quality, correctness и latency gates.
+
+**Рабочее правило:** §33 — архитектурный compass, §34 — точная текущая mainline implementation state. Не называй незакрытые динамику, semantic memory, multimodality, real-time или GPU training реализованными.
