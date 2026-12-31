@@ -348,13 +348,9 @@ def main() -> None:
         torch.cuda.manual_seed_all(args.seed)
         torch.cuda.reset_peak_memory_stats(device)
 
-    baseline_digest_before = model_digest(baseline)
-    candidate = copy.deepcopy(baseline)
-    candidate.grow_width(args.width)
-    candidate.to(device)
-
+    estimated_candidate_parameters = baseline.parameter_count_for_width(args.width)
     estimated_state_bytes = (
-        baseline.parameter_count() + 2 * candidate.parameter_count()
+        baseline.parameter_count() + 2 * estimated_candidate_parameters
     ) * 4
     estimated_state_mib = estimated_state_bytes / (1024 * 1024)
     if estimated_state_mib > args.max_model_state_mib:
@@ -362,6 +358,19 @@ def main() -> None:
             f"Estimated baseline+candidate parameter/gradient state is "
             f"{estimated_state_mib:.1f} MiB, over the {args.max_model_state_mib:.1f} MiB budget"
         )
+
+    # Only allocate after the projected parameter/gradient state passes the budget.
+    baseline_digest_before = model_digest(baseline)
+    candidate = copy.deepcopy(baseline)
+    candidate.grow_width(args.width)
+    actual_candidate_parameters = candidate.parameter_count()
+    if actual_candidate_parameters != estimated_candidate_parameters:
+        raise RuntimeError(
+            "Preflight parameter estimate differs from grown candidate: "
+            f"predicted {estimated_candidate_parameters}, "
+            f"actual {actual_candidate_parameters}"
+        )
+    candidate.to(device)
 
     val_batches = make_fixed_batches(
         validation_streams,

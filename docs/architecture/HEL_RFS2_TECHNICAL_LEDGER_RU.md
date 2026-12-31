@@ -7350,3 +7350,41 @@ Test claim теперь адресуется этому fingerprint. Парам�
 ### 39.4. Исправление deterministic evaluator fixture
 
 Второй run на commit `7f910ff` показал, что mock evaluator нельзя привязывать к числу каналов: candidate width 17 первого поколения становится baseline width 17 следующего поколения. Попытка исправить это через множества ширин сделала candidate 17 ошибочно baseline и в первом поколении, что искусственно остановило тест до принятия кандидата. Fixture теперь моделирует последовательность вызовов acceptance pipeline: baseline-validation → candidate-validation → baseline-test → candidate-test, затем baseline-validation → candidate-validation второго поколения. Поэтому первый candidate может быть принят, а второй (width 17 → 22) проходит validation, но корректно quarantines на одноразовом corpus holdout без чтения test.
+
+
+
+## 40. HEL Fractal Text 0.3 — memory budget preflight before candidate allocation
+
+**Дата:** 2026-12-31.  
+**База main:** 7d8ba76c17204a3871228a7577161bead67824b16a1e711e6d38e472d44250c6.  
+**Тип изменения:** correctness/resource-safety fix в текущем evolution runner; новую модель или архитектурную ветку не создаёт.  
+**Статус:** добавлены estimator, preflight reorder и regression tests; Actions для нового commit должны завершиться успешно.
+
+### 40.1. Найденный риск
+
+Evolution runner раньше выполнял copy.deepcopy(baseline), grow_width(target_width) и candidate.to(device), а только потом оценивал max_model_state_mib. Для слишком большого width процесс мог выделить чрезмерную память или завершиться OOM до собственного resource gate.
+
+### 40.2. Точная оценка до allocation
+
+В HELFractalModel.parameter_count_for_width(new_width) добавлен аналитический подсчёт параметров:
+- width-independent scalar parameters учитываются отдельно;
+- все остальные trainable tensors обязаны иметь последний dimension равный текущему width;
+- число элементов на один канал суммируется и умножается на proposed width;
+- при появлении параметра с другой формой helper завершает расчёт ошибкой, а не даёт заниженную оценку.
+
+В evolution runner порядок теперь следующий:
+1. рассчитать target parameter count без копирования модели;
+2. оценить baseline + candidate + candidate gradient state в FP32;
+3. сравнить с --max-model-state-mib;
+4. только после успешного preflight выполнить deepcopy, grow_width и device placement;
+5. сравнить фактический parameter count с прогнозом и отказать при несовпадении.
+
+Эта оценка ограничивает parameter/gradient state, а не всю VRAM: activation peak, allocator fragmentation и runtime buffers остаются отдельными измерениями; при CUDA их peak memory также записывается после фактического прогона.
+
+### 40.3. Regression
+
+- Проверить точное совпадение прогнозного и фактического parameter count на width 17, 24 и 520.
+- В end-to-end runner test задать почти нулевой state budget и заменить copy.deepcopy на failing sentinel. Ожидается MemoryError до попытки allocation.
+- Остальные evolution gates, one-time source-corpus holdout и baseline immutability сохраняются.
+
+**Не объявлять resource safety абсолютной:** preflight закрывает позднюю проверку model/gradient state, но не гарантирует, что заданная нагрузка помещается в доступную память с учётом activation peak и runtime.

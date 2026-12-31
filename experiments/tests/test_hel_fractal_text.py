@@ -47,6 +47,15 @@ def test_non_power_of_two_context_has_ragged_multiscale_loss() -> None:
     assert model.context_node_residuals[3].grad is not None
 
 
+def test_parameter_count_for_width_matches_actual_growth() -> None:
+    model = _small_model()
+    for target_width in (17, 24, 520):
+        expected = model.parameter_count_for_width(target_width)
+        candidate = __import__("copy").deepcopy(model)
+        candidate.grow_width(target_width)
+        assert candidate.parameter_count() == expected
+
+
 def test_streaming_tree_matches_batch_tree_beyond_initial_capacity() -> None:
     model = _small_model()
     context = torch.randint(0, 256, (1, 37), dtype=torch.uint8)
@@ -288,6 +297,32 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
     from experiments import HEL_FRACTAL_01_EVOLVE as evolve
 
     baseline_sha_before = hashlib.sha256(latest.read_bytes()).hexdigest()
+
+    # A tiny explicit state budget must reject before any candidate deepcopy.
+    with monkeypatch.context() as budget_patch:
+        budget_patch.setattr(
+            evolve.copy,
+            "deepcopy",
+            lambda *_args, **_kwargs: pytest.fail(
+                "candidate allocation occurred before memory preflight"
+            ),
+        )
+        budget_patch.setattr(
+            sys,
+            "argv",
+            [
+                "HEL_FRACTAL_01_EVOLVE",
+                "--baseline-checkpoint", str(latest),
+                "--data-dir", str(dataset_dir),
+                "--output-dir", str(tmp_path / "over-budget"),
+                "--width", "17",
+                "--max-model-state-mib", "0.000001",
+                "--device", "cpu",
+            ],
+        )
+        with pytest.raises(MemoryError, match="over the"):
+            evolve.main()
+
     candidate_dir = tmp_path / "candidate-run"
     monkeypatch.setattr(
         sys,

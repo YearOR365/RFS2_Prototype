@@ -130,6 +130,32 @@ class HELFractalModel(nn.Module):
     def parameter_count(self) -> int:
         return sum(p.numel() for p in self.parameters() if p.requires_grad)
 
+    def parameter_count_for_width(self, new_width: int) -> int:
+        """Predict exact trainable parameter count for a channel-width change.
+
+        All current trainable tensors are either width-independent scalars or have
+        the channel dimension last. Fail closed if a future parameter breaks this
+        contract, rather than underestimating a pre-allocation memory budget.
+        """
+        if not isinstance(new_width, int) or new_width < 1:
+            raise ValueError("new_width must be a positive integer")
+
+        fixed_parameters = 0
+        parameters_per_channel = 0
+        for name, parameter in self.named_parameters():
+            if not parameter.requires_grad:
+                continue
+            if parameter.ndim == 0:
+                fixed_parameters += parameter.numel()
+            elif parameter.shape[-1] == self.config.width:
+                parameters_per_channel += parameter.numel() // self.config.width
+            else:
+                raise RuntimeError(
+                    f"Cannot safely predict width scaling for parameter {name} "
+                    f"with shape {tuple(parameter.shape)}"
+                )
+        return fixed_parameters + parameters_per_channel * new_width
+
     def config_dict(self) -> dict[str, int]:
         return asdict(self.config)
 
