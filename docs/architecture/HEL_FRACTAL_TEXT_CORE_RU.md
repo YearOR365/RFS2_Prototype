@@ -76,7 +76,8 @@ Context growth may occur while decoding under `torch.inference_mode()`. The allo
 ```bash
 python -m experiments.HEL_FRACTAL_01_BUILD_DATA --raw-dir <raw-root> --out-dir <dataset-dir> --val-fraction 0.05 --test-fraction 0.05
 python -m experiments.HEL_FRACTAL_01_TRAIN --config experiments/HEL_FRACTAL_01_GTX1650.json --data-dir <dataset-dir> --steps 20000
-python -m experiments.HEL_FRACTAL_01_EVOLVE --baseline-checkpoint <best.rfs2> --data-dir <dataset-dir> --output-dir <candidate-run-dir> --width 160 --steps 1000
+python -m experiments.HEL_FRACTAL_01_EVOLVE --baseline-checkpoint <best.rfs2> --data-dir <dataset-dir> --output-dir <candidate-run-dir> --steps 1000
+# Optional: --width 160 (explicit) or omit it to use automatic +25% growth.
 ```
 
 Evolution runner не меняет baseline. Он копирует модель, увеличивает width только в candidate и обучает только candidate через FractalGraphFlow. Сравнение baseline/candidate использует одни и те же заранее зафиксированные окна validation; для каждого языка RU/EN/ZH проверяется допустимый предел регрессии и требуемое улучшение среднего validation loss. При провале validation test не открывается. Только после прохождения validation одноразово резервируется untouched test для данной пары baseline checkpoint + dataset manifest; baseline и candidate оцениваются на тех же test windows. Повторно использовать тот же test для следующего кандидата запрещено — нужен новый document-level корпус.
@@ -89,3 +90,8 @@ Legacy datasets v1 остаются валидны для обычного об�
 
 
 Evolution runner also refuses to write candidate artifacts inside the dataset directory. Once a dataset manifest's test has been consumed by an earlier generation, later candidates may still train and pass validation, but they are quarantined without reopening test; a fresh document-level corpus is required.
+
+
+### Автоматическое предложение ширины каналов
+
+Если параметр `--width` не задан, evolution runner предлагает следующий размер как `max(current_width + 1, ceil(current_width × growth_factor))`; по умолчанию коэффициент равен 1.25. Его можно менять через `--growth-factor` (1.01–4.0). Явная `--width` отключает авто-предложение и остаётся удобной для сравнительных экспериментов. Предложение записывается в RFS2 evolution metadata и `evolution.json`. Оно не гарантирует прироста: кандидат всё равно должен пройти validation и один untouched test. Ограничение запуска задаётся оценкой памяти/градиентного состояния и ресурсами машины, а не заранее заданным глобальным числом каналов. Это пока геометрическая эвристика, не обученная novelty-policy.

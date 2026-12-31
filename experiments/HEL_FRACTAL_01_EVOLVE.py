@@ -4,6 +4,7 @@ import argparse
 import copy
 import hashlib
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -20,6 +21,15 @@ from experiments.HEL_FRACTAL_01_TRAIN import (
     sha256_file,
 )
 from experiments.HEL_FRACTAL_01_MODEL import load_fractal_rfs2
+
+
+def propose_width(current_width: int, growth_factor: float = 1.25) -> int:
+    """Choose one geometric width-growth step; resource budgets remain the real ceiling."""
+    if type(current_width) is not int or current_width < 8:
+        raise ValueError("current_width must be an integer of at least 8")
+    if not math.isfinite(growth_factor) or not 1.01 <= growth_factor <= 4.0:
+        raise ValueError("growth_factor must be between 1.01 and 4.0")
+    return max(current_width + 1, math.ceil(current_width * growth_factor))
 
 
 def model_digest(model: torch.nn.Module) -> str:
@@ -206,7 +216,13 @@ def main() -> None:
     parser.add_argument("--baseline-checkpoint", type=Path, required=True)
     parser.add_argument("--data-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--width", type=int, required=True)
+    parser.add_argument(
+        "--width",
+        type=int,
+        default=None,
+        help="Explicit target width; omit to use automatic geometric growth.",
+    )
+    parser.add_argument("--growth-factor", type=float, default=1.25)
     parser.add_argument("--steps", type=int, default=1000)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--learning-rate", type=float, default=0.005)
@@ -282,6 +298,21 @@ def main() -> None:
             "Baseline checkpoint was trained on a different dataset manifest. "
             "Do not compare candidates across silently changed corpora."
         )
+    if not math.isfinite(args.growth_factor) or not 1.01 <= args.growth_factor <= 4.0:
+        raise ValueError("--growth-factor must be between 1.01 and 4.0")
+    if args.width is None:
+        growth_proposal = {
+            "mode": "automatic_geometric",
+            "factor": args.growth_factor,
+            "target_width": propose_width(baseline.config.width, args.growth_factor),
+        }
+        args.width = growth_proposal["target_width"]
+    else:
+        growth_proposal = {
+            "mode": "explicit",
+            "factor": None,
+            "target_width": args.width,
+        }
     if args.width <= baseline.config.width:
         raise ValueError(
             f"Candidate width {args.width} must exceed baseline width {baseline.config.width}"
@@ -464,6 +495,7 @@ def main() -> None:
     }
     evolution_metadata = {
         "format": "HEL-FRACTAL-EVOLUTION-v1",
+        "growth_proposal": growth_proposal,
         "baseline_checkpoint_sha256": baseline_sha256,
         "baseline_parameter_digest_before": baseline_digest_before,
         "baseline_parameter_digest_after": baseline_digest_after,
@@ -512,6 +544,7 @@ def main() -> None:
         "dataset_corpus_sha256": corpus_sha256,
         "baseline_config": baseline.config_dict(),
         "candidate_config": candidate.config_dict(),
+        "growth_proposal": growth_proposal,
         "training": train_config,
         "baseline_validation": baseline_validation,
         "candidate_validation": candidate_validation,

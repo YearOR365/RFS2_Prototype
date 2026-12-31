@@ -92,6 +92,19 @@ def test_context_growth_inside_inference_mode_remains_trainable() -> None:
     assert torch.isfinite(model.context_node_residuals[0].grad).all()
 
 
+def test_automatic_width_proposal_has_no_fixed_global_ceiling() -> None:
+    import pytest
+
+    from experiments.HEL_FRACTAL_01_EVOLVE import propose_width
+
+    assert propose_width(16, 1.25) == 20
+    assert propose_width(128, 1.25) == 160
+    assert propose_width(520, 1.25) == 650
+    assert propose_width(4096, 1.5) == 6144
+    with pytest.raises(ValueError):
+        propose_width(16, 1.0)
+
+
 def test_evolution_acceptance_gate_is_multilingual() -> None:
     from experiments.HEL_FRACTAL_01_EVOLVE import validation_gate, test_gate
 
@@ -395,10 +408,10 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
         "argv",
         [
             "HEL_FRACTAL_01_EVOLVE",
-            "--baseline-checkpoint", str(latest),
+            "--baseline-checkpoint", str(accepted_dir / "accepted.rfs2"),
             "--data-dir", str(dataset_dir),
             "--output-dir", str(repeated_dir),
-            "--width", "18",
+            "--growth-factor", "1.25",
             "--steps", "1",
             "--batch-size", "1",
             "--eval-batches", "1",
@@ -415,6 +428,12 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
     )
     assert repeated_report["accepted"] is False
     assert repeated_report["checkpoint"] == "quarantine.rfs2"
+    assert repeated_report["growth_proposal"] == {
+        "mode": "automatic_geometric",
+        "factor": 1.25,
+        "target_width": 22,
+    }
+    assert repeated_report["candidate_config"]["width"] == 22
     assert repeated_report["baseline_test"] is None
     assert repeated_report["candidate_test"] is None
     assert repeated_report["test_decision"]["test_opened"] is False

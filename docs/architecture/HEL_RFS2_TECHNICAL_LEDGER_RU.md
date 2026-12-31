@@ -7315,3 +7315,26 @@ Test claim теперь адресуется этому fingerprint. Парам�
 - Claim registry хранится внутри каталога dataset. Удаление registry или перенос корпуса без него обходит локальную одноразовую политику; для долгосрочного/командного применения нужен внешний append-only registry.
 - Fingerprint использует SHA исходных файлов, поэтому правки содержимого создают новое corpus identity; проект не пытается автоматически семантически распознавать переписанные дубликаты.
 - Сам claim блокирует повторное открытие, но не заменяет независимую проверку реального качества модели.
+
+
+
+## 39. HEL Fractal Text 0.3 — автоматическое предложение роста каналов
+
+**База main:** 789476cb94b53b78c0cb582715fa23d29b932369dd2a06be33722be50bd6d89e.  
+**Тип изменения:** продолжение §36–§38 в том же canonical mainline; отдельной модели или ветки не создаёт.  
+**Статус:** proposal policy и regression tests добавлены; ожидают проверки Actions на этом commit.
+
+### 39.1. Автоматический proposal
+
+- `--width` у evolution runner теперь необязателен. Без него определяется `target_width = max(current_width + 1, ceil(current_width × growth_factor))`.
+- Default `growth_factor=1.25`; доступная настройка `--growth-factor` лежит в диапазоне 1.01–4.0.
+- Явный `--width` остаётся override для абляций и сравнительных прогонов.
+- Предложение фиксируется в RFS2 evolution metadata и `evolution.json`: mode, factor, target width.
+- Это одна геометрическая эвристика для старта адаптации, не обученная policy и не утверждение, что всякое расширение полезно.
+
+### 39.2. Ограничения
+
+- Истинный потолок задаётся physical RAM/VRAM, параметрами/градиентным состоянием и явным resource budget; глобального архитектурного max width нет.
+- Любой proposal остаётся candidate-only. Baseline не изменяется.
+- Validation и document-corpus fingerprint one-time test claim продолжают действовать; неуспешный/повторный кандидат сохраняется в quarantine.
+- Дальнейший шаг — заменить или дополнить геометрическую эвристику наблюдаемыми сигналами saturation residual gradients, channel utilization и validation plateau; измерить их на одинаковом корпусе и hardware.
