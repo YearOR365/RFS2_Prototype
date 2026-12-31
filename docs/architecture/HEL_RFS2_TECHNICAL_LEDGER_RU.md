@@ -200,3 +200,369 @@
 7. Остальные HEL/RFS2 feature-ветки из карты выше — в порядке их фактической генеалогии, не только по дате в названии.
 
 Этот журнал не завершён, пока каждая уникальная ветка не будет проверена на предмет собственных изменений и отличий от её базового commit. Ветви с одинаковой вершиной будут сравнены по ancestry/merge-base, чтобы не потерять изменения, которые могли появиться раньше общего tip.
+
+
+## 3. Ветка 2 — RFS2 Family Compute Graph + HEL Runtime
+
+**Ветка:** [feature/rfs2-family-compute-graph-2026-12-26](https://github.com/YearOR365/RFS2_Prototype/tree/feature/rfs2-family-compute-graph-2026-12-26)  
+**Вершина:** [e1271f203b5e](https://github.com/YearOR365/RFS2_Prototype/commit/e1271f203b5e7bb9ea40dba7c2dcba126625f03aed7bc6d9dee8d1cb15de5f20)  
+**Связь:** от этой вершины ответвилась первая изученная HEL Fractal Learning Engine 0.1. Это её инфраструктурная родительская ветка.  
+**Масштаб истории:** сравнение с main показало 527 коммитов впереди и 1 позади общего предка. Это большая интеграционная история, не один изолированный коммит. Просмотрены исходники ключевых слоёв, implementation-status документ и группы коммитов по назначению. Это не заявление о ручном построчном прочтении каждого из 527 коммитов.
+
+### 3.1. Что это за версия и как она соотносится с HEL Fractal 0.1
+
+**[CODE]** Главный результат этой ветки — не замена алгоритма HEL Fractal 0.1, а создание общей инфраструктуры данных, вычислений, агентов, моделей и serving, в которую разные модели подключаются через единые контракты.
+
+В этой ветке появился и отдельный языковой эксперимент **HEL-LM-Zero 0.1** — decoder-only Transformer с нулевой инициализацией. Это самостоятельная ветвь исследования языковой основы, а не новая реализация FractalComposer. Поэтому на этом этапе сосуществуют как минимум две существенно разные модельные идеи:
+
+- **HEL Fractal Learning Engine 0.1:** рекурсивное byte-level представление и собственная FractalGraphFlow оптимизация (см. раздел 2).
+- **HEL-LM-Zero 0.1:** небольшой decoder-only Transformer, обучаемый с нуля на локальном Byte-Level BPE токенизаторе (см. раздел 3.15).
+
+**[NOT VERIFIED]** Наличие обеих реализаций не доказывает, что одна из них лучше другой, что они объединены в одну нейросеть или что одна стала финальной архитектурой HEL. Это разные исполняемые пути с разными целями и параметризациями.
+
+### 3.2. В RFS2 нужно различать четыре разных формата/слоя
+
+Слово RFS2 в проекте обозначает систему из нескольких взаимодействующих, но не взаимозаменяемых механизмов.
+
+| Слой | Формат/модуль | Назначение |
+|---|---|---|
+| Общий архив тензоров | .rfs2, RFS2Writer/Reader | Хранить логические тензоры, metadata, chunk index и контроль целостности |
+| Рекурсивное семейство тензоров | .rfsrf, RFSRecursiveFamilyWriter/Reader | Хранить несколько версий тензоров как граф split/leaf/xor/ref, с lossless payload и адресуемыми регионами |
+| Семейство Base/Delta внутри обычного RFS2 | RFS2-FAMILY-XOR | Хранить базовые тензоры и дельты; логическая Target-версия восстанавливается как Base XOR Delta |
+| Граф вычислений и ссылок на данные | RFS2-FAMILY-GRAPH | Описывать, какие компоненты читают/пишут данные, от каких операций зависят и какие агенты/модели исполняются |
+
+**[CODE]** Эти форматы не следует называть одним и тем же архивом. RFS2-FAMILY-GRAPH — типизированный граф/sidecar manifest, а не сжатый тензорный архив. .rfsrf — отдельный формат с собственными magic/header/footer, не подмена стандартного .rfs2. RFS2-FAMILY-XOR использует обычный .rfs2 как физический контейнер. Комментарий в recursive_family.py прямо фиксирует, что RFSRF независим от существующих .rfs2 и .rfsrec; старые форматы остаются читаемыми.
+
+### 3.3. Стандартный контейнер .rfs2 версии 2.0
+
+**[CODE]** Реализация: rfs2/format.py, rfs2/writer.py, rfs2/reader.py, rfs2/codecs.py.
+
+**Структура и запись:**
+- Формат имеет версию 2.0, фиксированный 96-байтовый header, magic RFS2 и footer marker RFS2END! с SHA-256 digest тела архива.
+- Manifest хранит описания логических тензоров; index связывает tensor chunks с расположением в архиве. Сериализация metadata каноническая: стабильный порядок ключей, без NaN/Infinity.
+- Данные сохраняются bounded chunks, а не одним неограниченным буфером. Есть потоковая запись tensor blocks; writer принимает крупный тензор через iterable блоков и повторно разбивает вход на чанки ограниченного размера с выравниванием по размеру элемента.
+- Для chunk dedup используется raw SHA-256 вместе с codec identity. Повторный эквивалентный chunk может ссылаться на уже записанный payload, вместо повторной физической записи.
+- В базовой codec registry этого формата присутствуют raw и deflate. Трансформационные предикторы рекурсивного семейства относятся к RFSRF/другому codec path, а не означают, что любой .rfs2 автоматически кодирует тензор фрактальным деревом.
+- Writer использует временный spool/payload файл и атомарную публикацию итогового архива: файл финализируется, синхронизируется и перемещается на целевой путь только после успешной сборки. При ошибке потоковой записи очищаются добавленные в рамках неудачной операции куски/ссылки.
+
+**Чтение и целостность:**
+- Reader проверяет magic, версию, header CRC, границы файла и metadata, корректность типов/размеров/форм тензоров, chunk ranges, отсутствие недопустимых разрывов/пересечений и совпадение суммарных размеров.
+- При чтении chunk проверяется его SHA-256 и CRC32; целый логический tensor проверяется по собственному SHA-256. Полная integrity-проверка дополнительно проверяет footer SHA-256.
+- Большие integrity scans идут блоками, с передачей request context для deadline/cancellation, physical read budget и memory reservations. В этой ветке metadata parsing тоже получает тот же request context, а не выполняется вне ограничений запроса.
+- Ограничения на размер manifest/index, количество тензоров и чанков — часть формата и проверки безопасности, а не настройка качества модели.
+
+**Итог:** .rfs2 — универсальный контейнер тензорных данных с bounded chunking, dedup и integrity checks. Сам по себе он не означает ни обучение модели, ни выполнение сжатых весов GPU-kernel-ом, ни автоматическое изменение архитектуры.
+
+### 3.4. Рекурсивный family archive .rfsrf — отдельный lossless путь версий весов
+
+**[CODE]** Реализация в rfs2/recursive_family.py; в исходниках указан W16.1 prototype. Формат имеет magic RFSRF1, manifest RFS-RECURSIVE-FAMILY, version 1 и 32-байтовый SHA-256 footer. Его задача — совместно представить base/target versions тензоров, переиспользуя одинаковые области и записывая разности там, где это выгодно.
+
+**Построение графа:**
+- Тензор рекурсивно разбивается по самой длинной оси примерно пополам, пока регион не укладывается в leaf_bytes. Есть ограничение глубины графа и максимального rank тензора.
+- Граф содержит четыре операции: split (разбиение региона), leaf (закодированный payload), xor (восстановить Target из Base и Delta) и ref (повторно использовать идентичный ранее записанный leaf).
+- На каждом конечном регионе builder кодирует Base, bytewise XOR Delta и полный Target. Для Target выбирается XOR только когда размер сжатой Delta плюс оценка overhead графового узла (96 байт) меньше размера полного Target leaf; иначе пишется полный Target leaf.
+- Dedup leaf делается по dtype + shape + raw SHA-256. Перед записью результат leaf-кодирования декодируется обратно и побайтно сверяется с источником.
+- Для leaf пробуются трансформации, после которых применяется DEFLATE. По умолчанию поиск sampled: варианты оцениваются на образце (64 KiB по умолчанию), выбираются кандидаты и обязательно добавляется identity-control; затем выбранные варианты проверяются на полном leaf. Есть exhaustive режим, более дорогой. Это lossless схема: результат проходит raw SHA/CRC checks.
+
+**Чтение:**
+- При открытии проверяется footer SHA-256 и валидируется manifest, version lineage и DAG зависимостей без циклов.
+- Запрос прямоугольного региона проходит только по пересекающимся split-ветвям и leaf; не требуется заранее декодировать весь tensor.
+- Декодированные leaf могут храниться в ограниченном LRU cache; Reader учитывает leaf decode, cache hits, node visits и число декодированных raw bytes.
+- Есть блочная итерация tensor и проверка полного tensor hash в конце потока.
+- RFSRecursiveFamilyRuntime держит Reader открытым между операциями, чтобы не повторять открытие архива, сканирование footer и загрузку manifest для каждой проекции.
+- stream_linear() может считать матрично-векторную проекцию по потоку весовых блоков, не материализуя всю матрицу целиком.
+
+**Граница:** RFSRF — lossless storage + region access + повторное использование версий. Из факта его наличия не следует, что HEL Fractal 0.1 уже использует .rfsrf для своих обучаемых весов или что выполнение модели всегда идёт непосредственно по сжатым leaves. Это отдельный storage/runtime adapter; конкретная модель должна быть к нему подключена.
+
+### 3.5. RFS2-FAMILY-XOR — Base/Delta, но не тот же алгоритм, что RFSRF
+
+**[CODE/DOC]** Provider rfs2_family_xor в rfs2/family_providers.py читает специальный family layout, размещённый в стандартном .rfs2:
+- логические Base и Target descriptors сопоставляются с физическими Base/Delta tensors;
+- логический Target восстанавливается побайтно как Base XOR Delta;
+- блоки Base и Delta выравниваются при потоковом чтении, а результат ограничивается block budget;
+- проверяются manifest, schema, physical tensor hashes и logical hash;
+- если Base и Target имеют одинаковый SHA-256, может использоваться прямой REF/одинаковая ссылка без физического Delta tensor.
+
+Это ещё один вариант семейного хранения, отличный от RFSRF: у него другой manifest contract и другой physical layout. Он не меняет стандартный .rfs2 header/container contract.
+
+### 3.6. Типизированный Family Graph: разделение данных и вычислений
+
+**[CODE]** Реализация: rfs2/family_graph.py. Граф имеет RFS2-FAMILY-GRAPH schema version 1 и канонический JSON envelope с SHA-256. Он хранит revision, parent_revision, metadata, nodes и typed edges; fork() создаёт новую ревизию, глубоко копируя структуру и указывая исходную ревизию как parent. Запись sidecar atomic через временный файл/fsync/replace.
+
+**Data nodes** — ссылки на объекты, а не исполняемый код:
+- tensor_ref, artifact_ref, token_ref, context_ref, kv_cache_ref, state_ref;
+- ссылка описывает provider, URI, key, version, data_kind, при необходимости dtype/shape/SHA-256, writable flag, metadata и provenance;
+- tensor_ref обязан иметь dtype и shape; hash и размеры проверяются схемой.
+
+**Compute nodes:**
+- operation, agent, expert, router, model_executor;
+- содержат executor_id, capabilities, config/resources, version, provenance; agent/expert дополняются agent_id/version/status, quality score, artifact SHA;
+- executor_id — идентификатор callback, который приложение явно зарегистрировало в runtime. Это не python import path и не команда выполнить код из graph JSON.
+
+**Основные отношения:**
+- Data lineage: DATA_DERIVES_FROM, DATA_VERSION_OF.
+- Data I/O: READS, WRITES, PRODUCES.
+- Compute/control: DEPENDS_ON, CALLS, HANDOFF_TO.
+- Роутинг: ROUTES_TO от router к agent/expert.
+- Семантика направления важна: reader DEPENDS_ON writer означает, что сначала выполняется writer (target), затем reader (source). Само наличие READS/WRITES не создаёт порядок выполнения.
+- WRITE/PRODUCES разрешены только к data-ref, отмеченному как writable. Контрольный DAG и data-lineage DAG валидируются отдельно на отсутствие циклов. Лимиты графа ограничивают размер node/edge collections.
+
+**Итог:** Family Graph описывает зависимость вычислений и ссылки на данные. Он не заменяет tensor archive и не содержит произвольный сериализованный Python.
+
+### 3.7. Immutable catalog и lifecycle: graph revisions и agents
+
+**FamilyGraphCatalog — [CODE]:**
+- Ревизия идентифицируется family_id + revision, хранит parent revision, URI, SHA-256 graph file, status, gates и provenance.
+- URI разрешается только внутри явно allowlisted graph roots.
+- Регистрация сначала проверяет graph и parent lineage; уже существующая ревизия неизменяема. Повторно использовать ту же identity с другим hash/URI нельзя.
+- Lifecycle: candidate → validated либо rejected → published → deprecated. Валидация требует evidence и шести обязательных boolean gates: graph_schema, data_refs, compute_dag, agent_versions, resource_budget, security.
+- Только revision со всеми gates=True допускается к публикации. Публикация помечает прежнюю active revision deprecated; rollback может восстановить прежнюю проверенную revision.
+- Это в первую очередь process-local catalog с атомарным JSON persistence; в этой ветке ещё нет распределённого CAS/fencing или multi-host coordinator.
+
+**AgentCatalog — [CODE]:**
+- AgentVersion закрепляет agent_id/version, executor_id, artifact URI + SHA-256, capabilities, resources, quality score, provenance и validation evidence.
+- Candidate создаётся только с явными артефактом и происхождением; повторное использование agent_id/version с другим содержимым не допускается.
+- Шесть gate names: provenance, schema, held_out_quality, regression, safety, resource_budget. Все должны быть True для статуса validated/publishable.
+- publish переключает active version, прежняя становится deprecated; rollback активирует ранее прошедшую gates версию. Pinned serving generation может продолжить использовать retained deprecated version, пока версия прошла исходные gates.
+- Каталог использует lock и atomic JSON persistence, но не является распределённой системой каталогов.
+
+### 3.8. Data providers и lazy access
+
+**[CODE]** rfs2/family_providers.py, rfs2/blob_provider.py, rfs2/builtin_providers.py реализуют explicit provider adapters:
+- rfsrf — lazy view в .rfsrf, включая version и region;
+- rfs2 — lazy tensor view стандартного .rfs2;
+- rfs2_family_xor — lazy Base/Delta reconstruction;
+- blob — локальные бинарные объекты (artifact/token/context/KV/state и подобные), если blob roots отдельно разрешены.
+
+Общие требования:
+- пути архива/файла должны оставаться внутри configured allowlisted roots; URI path traversal и symlink escape не допускаются;
+- reader pools открывают архив один раз и переиспользуют reader/cache;
+- views предоставляют iter_blocks(), а не обязаны загружать весь tensor;
+- schema/hash сверяются с graph data-ref metadata; полное содержимое и logical SHA проверяются в подходящем полном read path;
+- физические чтения, временные буферы и eager materialization учитываются в общем request budget; provider получает request context для cancellation/deadline/read/memory budget.
+
+Lazy view — контракт чтения, а не обещание, что все downstream executors работают без материализации. Конкретный executor может вызвать read_bytes/read_numpy и материализовать объект; стоимость такого действия должна пройти через provider reservations.
+
+### 3.9. Bounded streaming operations
+
+**[CODE]** rfs2/streaming_ops.py реализует двумерный streaming linear operation W @ x над lazy tensor views:
+- CPU reference path использует NumPy, ограниченные row-aligned blocks, преобразование матричного блока и вектора в float32, matrix-vector multiply и сборку результирующего вектора.
+- При наличии output_sink результат можно отдавать блоками, не выделяя полный output vector.
+- Есть max_block_bytes и max_output_bytes; vector materialization, float copy, row-block pending buffers, output и scratch buffers учитываются в ExecutionContext.
+- Accelerator callback получает исходные view/vector без автоматического преобразования в NumPy и сам отвечает за device decode, allocation, synchronization и device-memory safety. Callback должен соблюдать свой лимит CUDA-памяти; request memory reservations HEL остаются заявленными оценками.
+- make_streaming_linear_executor() создаёт доверенный graph executor; его можно зарегистрировать через HELRuntime.
+
+**Не путать:** эта streaming операция — generic матричная проекция над внешним tensor-view. Она не доказывает наличие специализированного native fractal kernel для HEL Fractal, не является self-attention и не заменяет train step.
+
+### 3.10. ComputeGraphRuntime: безопасное и ограниченное исполнение графа
+
+**[CODE]** rfs2/compute_runtime.py содержит:
+- ExecutorRegistry — явный allowlist callables; регистрация executor identity неизменяема, callback concurrency по умолчанию 1.
+- DataProviderRegistry — явный allowlist reader/writer callbacks; по умолчанию callback concurrency 1, можно увеличить только для потокобезопасной реализации.
+- ComputeGraphRuntime — проверяет граф, запускает compute-node entrypoint, сначала выполняет declared control dependencies, получает declared READS views, вызывает зарегистрированный executor, обрабатывает declared WRITES/PRODUCES через ExecutionProduct.
+- Agent/Expert node нельзя выполнить, пока он не опубликован и его artifact SHA, executor ID, capabilities, quality/resources не совпадают с AgentCatalog. Для pinned request проверяется точная версия из ServingGeneration.
+- Executor metadata никогда не загружает/не исполняет callback автоматически: callback должен быть зарегистрирован приложением после старта процесса.
+
+**Request-wide ExecutionBudget** разделяется между узлами и фазами. В коде присутствуют лимиты на nodes, depth, executor calls, wall time, estimated memory, trace events, router candidates, data reads, data writes и parallelism. Стандартные значения в ExecutionBudget: 256 nodes, depth 32, 128 calls, 30 секунд, 8 GiB заявленной working memory, 20 000 trace events, 4096 router candidates, 4096 reads, 4096 writes и max_parallelism 4. Это дефолтный контракт кода, не универсальная настройка production для каждой модели.
+
+**Параллельное исполнение — [CODE]:**
+- Реализован bounded work-first fork/join по независимым control dependencies и выбранным MoE-экспертам. Caller thread выполняет одну ветку сам; дополнительные worker threads создаются только при получении слота из общего request-local semaphore. Вложенные fork groups делят один semaphore, поэтому общая параллельность остаётся ограниченной одним request budget.
+- Перед параллельным запуском сравниваются объявленные READS/WRITES/PRODUCES ресурсов, достижимых из sibling branches. Write↔write или write↔read conflict ведёт к последовательному исполнению группы в стабильном порядке; read↔read может исполняться параллельно.
+- Это анализ graph-declared provider+URI+key+version, а не универсальная блокировка физических файлов. Неописанные внешние side effects и provider aliases этим механизмом не обнаруживаются.
+- Shared DAG dependency защищается single-flight: один поток реально исполняет узел, другие ждут ту же выдачу или ту же ошибку, а не запускают второй раз.
+- При первой ошибке новые ветки прекращают запуск, существующие workers должны остановиться на ближайшей проверке context cancellation/deadline, вызывающий поток делает join. Python callback, не опрашивающий context, принудительно остановить нельзя.
+- Trace содержит metadata-only events; итоговый порядок стабилизируется по узлам, поэтому это не точная глобальная временная шкала всех конкурентных событий.
+- Executor/provider callback ограничен своим concurrency gate; случайно безопасным для параллельного запуска он не считается.
+
+**Честная граница:** реализован bounded concurrent graph scheduler, но не distributed scheduler и не hardware telemetry. Memory budget использует resource estimates и request reservations, не снимает фактические показатели процесса или VRAM allocator.
+
+### 3.11. MoE router — baseline интерпретируемый, не обучаемый
+
+**[CODE]** rfs2/moe.py:
+1. Кандидат обязан быть published и available.
+2. Hard filters проверяют требуемые capabilities, minimum quality/reliability и предельные latency/memory/cost.
+3. Для прошедших фильтры считается прозрачная взвешенная сумма component scores: capability, quality, latency efficiency, memory efficiency, cost efficiency, reliability.
+4. Результат сортируется детерминированно по score, quality, reliability и устойчивому ID/version tie-break, затем выбирается top-k.
+5. Все отклонённые кандидаты получают объяснение, почему исключены.
+
+Это **не learned gating network**: нет обучаемых роутер-весов, которые сами учатся маршрутизации. RouteWeights — явно настроенные deployment policy coefficients. Задача запроса может ужесточать filters, но не менять pinned scoring policy. Полный hash роутинг-конфигурации и normalized weights входит в ServingGeneration pin.
+
+### 3.12. HEL Cognitive Runtime — слой управления вокруг подключённых моделей
+
+**[CODE]** Ветка соединяет граф, зарегистрированные модели, память, контекст, serving и обучение под одним HELRuntime. Это control/runtime слой; он не превращает автоматически любой подключённый backend в новую нейросетевую архитектуру.
+
+**HELRuntime — единый application facade:**
+- создаёт FamilyGraphCatalog, AgentCatalog, HELMemoryCatalog, ContextCatalog, ImprovementPlanner, KVCacheCatalog, HELServingRegistry;
+- регистрирует built-in archive/blob providers, ExecutorRegistry, DataProviderRegistry, MoERouter и ComputeGraphRuntime;
+- держит TokenizerRegistry, ModalityAdapterRegistry, ModalityPipeline, HELController, HELService, LearningPipeline;
+- имеет согласованный lifecycle для graph/agent/serving deployment, requests, backend binding, checkpoint и shutdown;
+- возвращает metadata-only runtime status, включая missing executors/providers/writers/tokenizers/modality adapters и состояние readiness active generation.
+
+**Tokenizers и modality adapters:**
+- TokenizerRegistry хранит immutable tokenizer_id/version с artifact SHA-256 и vocab cardinality. Модельный контракт проверяет exact tokenizer identity/hash/vocab size.
+- Из коробки встроен Text UTF-8 adapter. Registry допускает image/audio/video/document/structured adapters, но полноценные image/audio/video encoders/decoders не поставляются этой веткой: application должен явно зарегистрировать свои trusted handlers.
+- Для каждой ModelContract фиксируются именно те modality adapter identities, которые использует конкретная модель; изменение уже закреплённого adapter set требует нового model contract.
+
+**ModelContract / ModelExecutorAdapter:**
+- ModelContract связывает model_id/version, tokenizer ID/version/hash/vocab, архитектуру и KV-cache compatibility; может включать modality adapter manifest и конкретные tensor bindings.
+- ModelExecutorAdapter создаёт model_executor node и оборачивает backend как зарегистрированный executor.
+- Serving/activation/dispatch проверяют контракт, tokenizer и modality availability. Не допускается silent замена backend под прежним model ID/version.
+
+**ContextCatalog:**
+- Сегмент содержит owner_scope, source_id, kind, ссылку на физические данные, tokenizer identity, token_start/token_count, content hash, summary/tags/priority/provenance и derived_from lineage.
+- Pack собирает контекст внутри token budget, поддерживает обязательные segment IDs, tags all/any, лимит числа сегментов, исключает перекрывающиеся token spans одного источника и родительские сегменты, если выбран их derived summary.
+- Compaction создаёт новый summary segment с явной ссылкой на предыдущие segments, сохраняет source/tokenizer identity и provenance. Это каталог ссылок и правил выбора, не самодостаточный semantic vector database.
+
+**MemoryCatalog:**
+- Типы: working, episodic, semantic, skill. Запись указывает на data_ref плюс summary, tags, source_refs, owner_scope, confidence и provenance.
+- Working memory требует TTL; её удаление по expiration предусмотрено. Promotion в episodic/semantic/skill — отдельная операция, которая сохраняет provenance/связь promoted_from и не выполняется автоматически.
+- Search на этом уровне — фильтрация по kind, owner_scope, tags и confidence ordering; это не embedding-based semantic retrieval engine. В graph nodes память попадает как внешние data references.
+
+**ImprovementPlanner:**
+- Неудачные задачи могут оставлять compact FailureSignal с capability gap, critic/quality info, source refs, pinned versions и ограниченным metadata-only execution trace.
+- Повторяющиеся схожие сигналы могут породить SkillProposal после заданного support threshold (в примере документации — минимум 3).
+- Наличие сигнала не запускает обучение само: proposal и создание кандидата — отдельные явные вызовы. Raw prompt/payload не копируется автоматически в failure ledger.
+
+**HELController:**
+- Принимает HELTask, reasoning graph entrypoint и optional critic entrypoint.
+- Исполняет ограниченный цикл reasoning → critic → refine, использует общий request budget по wall time/executor calls, task/memory/context refs и pinned agent versions.
+- Reflection реализована внешним bounded controller loop, граф вычислений остаётся ацикличным.
+- Останавливается на accepted result либо лимите циклов. Опциональная запись episodic output требует явного remember_output_ref; сам ответ не добавляется в веса модели.
+
+### 3.13. KV cache, serving generations и model pinning
+
+**KVCacheCompatibility — [CODE]:**
+Совместимость cache закрепляет model_id/version, architecture, tokenizer_id/version/artifact SHA/vocab, layer_count, num_kv_heads, head_dim, dtype, RoPE scheme/config SHA, attention layout, adapter-set SHA и cache format. Из них строится compatibility key. Snapshot содержит owner_scope, request id, prefix SHA, sequence length, data_ref, expiry и parent cache id. При продвижении snapshot lineage и sequence length проверяются.
+
+**Ограничение:** каталог умеет хранить metadata snapshots и owner-scoped renewable leases, но реальные efficient K/V tensor payload layout, физическое чтение/запись и измеренное accounting требуют backend integration. Lease state process-local и не восстанавливается при перезапуске.
+
+**ServingGeneration — [CODE]:**
+- неизменяемо закрепляет family graph revision + graph SHA/URI, model id/version + ModelContract SHA, exact agent version map, route_policy_id + route_policy SHA и input/output modalities;
+- сначала candidate, затем validation gates и отдельная активация;
+- активный generation выдаёт owner/request-scoped lease. Длинные операции могут renew lease; при переключении новая generation активируется, прежняя draining, а после завершения leases может retire;
+- rollback переключает активную generation на ранее validated generation;
+- запрос остаётся привязан к своей generation и её graph/agent pins, даже если active deployment уже сменился.
+
+**HELService** перед dispatch проверяет graph catalog URI/hash/revision, entrypoints и их reachability, model contract, exact tokenizer and adapter bindings, route policy hash и agent artifact/executor identity. Отсутствующий provider/executor/tokenizer или несовпадающий pin блокирует выполнение, а не исправляется молча.
+
+### 3.14. Persistent checkpoint HELRuntime — cross-catalog commit boundary
+
+**[CODE]** Это отдельный механизм сохранения control-plane state HEL; он не равен сохранению model weights в .rfs2 и не равен checkpoint оптимизатора HEL Fractal trainer.
+
+При наличии state_dir HELRuntime:
+1. Через deployment/checkpoint barrier запрещает новые requests/configuration transitions и ждёт завершения активных запросов.
+2. Сохраняет согласованный набор каталогов: agents, FamilyGraph revisions, memory, context, improvement ledger, serving generations, KV-cache snapshots.
+3. Собирает файлы в новую staging directory, считает SHA-256 файлов, синхронизирует содержимое и переносит в новый checkpoint directory.
+4. Пишет manifest с format/schema/checkpoint_id, каталогом snapshot, normalized MoE weights и hashes файлов. Manifest заверяется своим SHA-256 и становится одним атомарным указателем текущего состояния.
+5. Хранит previous manifest для last-good recovery; при восстановлении проверяются manifest/file hashes и cross-catalog graph/agent/serving relationships.
+6. Symlink/path escapes для manifest/checkpoint directories отклоняются. Garbage collection старых snapshots разрешён только при подтверждённой directory durability; если filesystem/platform не подтверждает fsync/write-through rename, старые checkpoints сохраняются, а не удаляются на риск потери последней рабочей точки.
+7. Ошибка commit после in-memory mutation переводит текущий runtime в fail-closed состояние: процесс должен быть перезапущен с последнего committed checkpoint. Это не тихий откат текущих объектов в RAM.
+
+**Что не входит в этот checkpoint:**
+- Python executor/provider/trainer/evaluator callbacks, tokenizer backend objects и model backend instances не десериализуются из JSON. Их нужно повторно зарегистрировать после запуска процесса.
+- Живые serving/KV leases process-local; они не восстанавливаются как active leases после рестарта.
+- Это локальный согласованный checkpoint одного HEL process, не distributed transaction across hosts/processes.
+
+### 3.15. HEL-LM-Zero 0.1 — отдельная собственная языковая модель
+
+**[CODE + DOC]** В той же ветке добавлен experiments/HEL_LM_ZERO_01_MODEL.py. Документ HEL_LM_ZERO_DESIGN_RU.md формулирует цель: обучать базовую языковую модель с нуля, независимо от Ministral/pretrained weights, чтобы отдельно измерить собственное качество HEL. Это небольшой стенд под GPU примерно 4 GB, не финальный масштаб cognitive system.
+
+**Архитектура из кода:**
+- Decoder-only Transformer.
+- ModelConfig: n_layers=6, n_heads=8, d_model=256, d_ff=1024, max_seq_len=512 (профиль обучения использует seq_len=256).
+- RMSNorm, Pre-Norm residual blocks.
+- Causal multi-head self-attention через torch.nn.functional.scaled_dot_product_attention с causal mask.
+- RoPE applied to Q/K.
+- SwiGLU FFN: silu(gate(x)) * up(x), затем down projection.
+- Token embedding и LM head tied/shared parameter.
+- Byte-Level BPE tokenizer; tokenizer vocabulary обучается локально на RU/EN/ZH материалах, а не загружается из чужой pretrained модели.
+
+**Training profile из HEL_LM_ZERO_01_GTX1650.json:**
+- micro-batch 1 × gradient accumulation 16;
+- seq_len 256, model max sequence 512;
+- AdamW, initial LR 0.0003, min LR 0.00003, weight decay 0.1;
+- warmup 100 steps, cosine-style decay по training script, grad clip 1.0;
+- FP16 + GradScaler при CUDA, evaluation каждые 250 шагов по 20 iterations, checkpoint latest каждые 500, best checkpoint при улучшении validation mean;
+- seed 42, device auto, workers 0.
+
+**Обучение:** trainer получает локальные token streams, случайно выбирает последовательности длиной seq_len + 1, строит x/y next-token pairs, чередует языки RU/EN/ZH, gradient accumulation, optimizer AdamW, безопасно сохраняет checkpoint с model/optimizer/config/scaler/token count и tokenizer SHA. В resume проверяется tokenizer hash. Checkpoint читается через torch.load(weights_only=True), а не unrestricted pickle loading.
+
+**Границы этой модели:**
+- Это маленькая general language-model baseline, не instruction-tuned chatbot и не сама HEL Fractal архитектура.
+- Наличие backend/trainer/evaluator-кода и примеров регистрации не является доказательством успешного обучения на GTX1650.
+- Реальные checkpoint/tokenizer/обучающие файлы не входят в этот RFS2 implementation branch как готовая model release; local artifacts должны быть предоставлены отдельно.
+- Independent held-out evaluation должна использовать отдельные источники/хэши, не совпадающие с train. В design note отдельно запрещено считать тот же validation split, использованный для выбора лучшего checkpoint, независимым held-out gate.
+- Без external safety evaluator safety gate остаётся False; создание candidate не должно вести к publish автоматически.
+
+### 3.16. LearningPipeline — candidate training без автоматической публикации
+
+**[CODE]** rfs2/learning_pipeline.py реализует orchestration contract:
+1. TrainingSource проверяет source identity, URI, SHA, license, attribution и допустимые purposes (training / fine_tuning).
+2. EvaluationSource отдельно проверяет source identity, URI, SHA, license и purpose (evaluation / validation).
+3. Training/evaluation source IDs и content SHA-256 обязаны быть раздельными; любое пересечение запрещает candidate run.
+4. Registered trainer callback создаёт artifact + hash + training report.
+5. Registered evaluator callback проверяет candidate и возвращает metrics + gate evidence.
+6. Quality score ниже configured minimum принудительно опускает held_out_quality gate.
+7. Candidate добавляется в AgentCatalog только после того, как trainer/evaluator result полностью сформирован и провалидирован.
+8. Публикация — отдельная ручная операция publish_candidate(), доступная только validated candidate.
+
+Для HEL-LM-Zero есть отдельные trusted trainer/evaluator callbacks в hel/learning_hel_lm_zero.py; trainer запускает существующий локальный trainer subprocess-ом с ограниченными путями/аргументами, evaluator сравнивает candidate с parent на независимых held-out streams и проверяет источники/manifest overlap. Однако эти callbacks и held-out artifacts должны быть реально зарегистрированы/подготовлены приложением. В исходном implementation-status зафиксировано, что обучение/evaluation и создание candidate в GitHub pass не запускались.
+
+### 3.17. Что добавлено в этой ветке — ключевые этапы по истории
+
+Ниже — опорные коммиты в хронологической логике работ, не полный список 527 коммитов:
+
+| Подсистема/этап | Что внесено | Коммит |
+|---|---|---|
+| Типизированный Family Graph | Data refs, compute nodes, typed edges, отдельная валидация DAG | [d3ea86ee](https://github.com/YearOR365/RFS2_Prototype/commit/d3ea86ee) |
+| Baseline MoE | Deterministic budget-aware capability router | [dd14b961](https://github.com/YearOR365/RFS2_Prototype/commit/dd14b961) |
+| Lazy archive providers | RFS2/RFSRF data views and provider bundle | [a0765d5e](https://github.com/YearOR365/RFS2_Prototype/commit/a0765d5e) |
+| HEL memory/learning | Reference-only memory + provenance-gated LearningPipeline | [3d74b029](https://github.com/YearOR365/RFS2_Prototype/commit/3d74b029), [4989fae4](https://github.com/YearOR365/RFS2_Prototype/commit/4989fae4) |
+| Model contract | ModelContract and graph tensor/model adapter | [8a494c75](https://github.com/YearOR365/RFS2_Prototype/commit/8a494c75) |
+| KV cache | Compatibility-aware snapshot/catalog and renewable leases | [593bd373](https://github.com/YearOR365/RFS2_Prototype/commit/593bd373) |
+| Serving | End-to-end serving facade with pinned graph generations | [690e88a2](https://github.com/YearOR365/RFS2_Prototype/commit/690e88a2) |
+| Graph revisions | Immutable FamilyGraphCatalog and publication/rollback lifecycle | [b61650fa](https://github.com/YearOR365/RFS2_Prototype/commit/b61650fa) |
+| Atomic runtime checkpoint | Global HELRuntime catalog commit boundary and restore | [b5eff64c](https://github.com/YearOR365/RFS2_Prototype/commit/b5eff64c) |
+| Local model backend | Verified local-only Transformers causal-LM/tokenizer adapter | [4b1fd100](https://github.com/YearOR365/RFS2_Prototype/commit/4b1fd100) |
+| Streaming compute | Bounded streaming linear W @ x over lazy tensor views | [67233c52](https://github.com/YearOR365/RFS2_Prototype/commit/67233c52) |
+| Parallel DAG | Bounded parallel DAG branch execution | [28430169](https://github.com/YearOR365/RFS2_Prototype/commit/28430169) |
+| HEL-LM-Zero | Native model backend and initial cognitive starter sources | [40646827](https://github.com/YearOR365/RFS2_Prototype/commit/40646827), [b614b798](https://github.com/YearOR365/RFS2_Prototype/commit/b614b798) |
+
+### 3.18. Что было удалено, заменено или намеренно не реализовано
+
+**[REMOVED/REPLACED — verified boundary]:**
+- В этой ветке нет подтверждения, что стандартные .rfs2 или .rfsrec были заменены на .rfsrf; наоборот, код прямо сохраняет старые форматы. RFSRF и Family XOR добавлены как дополнительные варианты storage.
+- HEL Fractal 0.1 не была переписана в Transformer. HEL-LM-Zero добавлена как самостоятельная модельная линия; FractalComposer и FractalGraphFlow остаются спецификой Fractal-ветки.
+- Arbitrary code execution/import из graph metadata не является допустимой моделью исполнения: callback ids разрешаются только через explicit registry. Это ключевое security ограничение новой архитектуры.
+- Начальные текстовые/local backend пути не дают автоматически image/audio/video encoders; adapters должны быть зарегистрированы явно.
+
+**[NOT IMPLEMENTED / NOT VERIFIED]:**
+- Learned MoE gating — нет, router deterministic and configured.
+- Distributed/multi-host graph catalog, agent catalog, checkpoint coordinator, lease store и fencing — нет, state/leases in-process.
+- Реальное аппаратное измерение RAM/VRAM — нет; estimates и reservations.
+- Полноценные modality encoders/decoders — нет, только registry contracts и Text UTF-8 built-in.
+- Полное физическое KV-cache tensor layout/write/read/accounting — остаётся backend integration.
+- Реальный deployment-specific trainer/evaluator для произвольных специалистов не реализован как единая универсальная train algorithm; LearningPipeline вызывает registered callbacks. HEL-LM-Zero callback существует отдельно.
+- В implementation status ветки сказано: тесты не добавлялись и не запускались, а deployment persistence/restart acceptance на целевой машине не выполнялся. Следовательно, нельзя записывать production PASS или заявлять, что все механизмы уже operationally proven.
+
+### 3.19. Исходники и документы, проверенные для этой записи
+
+- [Ветка RFS2 Family Compute Graph](https://github.com/YearOR365/RFS2_Prototype/tree/feature/rfs2-family-compute-graph-2026-12-26)
+- [RFS2 Family Computation Graph architecture](https://github.com/YearOR365/RFS2_Prototype/blob/feature/rfs2-family-compute-graph-2026-12-26/docs/architecture/RFS2_FAMILY_COMPUTATION_GRAPH_RU.md)
+- [RFS2/HEL implementation status](https://github.com/YearOR365/RFS2_Prototype/blob/feature/rfs2-family-compute-graph-2026-12-26/docs/architecture/RFS2_FAMILY_COMPUTATION_GRAPH_IMPLEMENTATION_STATUS_RU.md)
+- [RFS2 archive format/writer/reader](https://github.com/YearOR365/RFS2_Prototype/tree/feature/rfs2-family-compute-graph-2026-12-26/rfs2)
+- [Recursive Family format and runtime](https://github.com/YearOR365/RFS2_Prototype/blob/feature/rfs2-family-compute-graph-2026-12-26/rfs2/recursive_family.py)
+- [Family Graph schema](https://github.com/YearOR365/RFS2_Prototype/blob/feature/rfs2-family-compute-graph-2026-12-26/rfs2/family_graph.py)
+- [Compute runtime](https://github.com/YearOR365/RFS2_Prototype/blob/feature/rfs2-family-compute-graph-2026-12-26/rfs2/compute_runtime.py)
+- [Lazy providers](https://github.com/YearOR365/RFS2_Prototype/blob/feature/rfs2-family-compute-graph-2026-12-26/rfs2/family_providers.py)
+- [HELRuntime](https://github.com/YearOR365/RFS2_Prototype/blob/feature/rfs2-family-compute-graph-2026-12-26/hel/runtime.py)
+- [HELController](https://github.com/YearOR365/RFS2_Prototype/blob/feature/rfs2-family-compute-graph-2026-12-26/hel/controller.py)
+- [LearningPipeline](https://github.com/YearOR365/RFS2_Prototype/blob/feature/rfs2-family-compute-graph-2026-12-26/rfs2/learning_pipeline.py)
+- [HEL-LM-Zero model](https://github.com/YearOR365/RFS2_Prototype/blob/feature/rfs2-family-compute-graph-2026-12-26/experiments/HEL_LM_ZERO_01_MODEL.py)
+- [HEL-LM-Zero design](https://github.com/YearOR365/RFS2_Prototype/blob/feature/rfs2-family-compute-graph-2026-12-26/docs/architecture/HEL_LM_ZERO_DESIGN_RU.md)
+
+---
+
+## 4. Следующая ветка аудита
+
+Следующей будет feature/hel-fractal-rfs2-native-200m-2026-12-27 — её нужно рассматривать отдельно от первой 0.1 ветки: выяснить, как меняется архитектура Fractal, что означает 200M в её реальном config/code, как устроена совместимость/хранение весов в RFS2 и какие старые механизмы остаются/перестают использоваться. После её разбора раздел 4 будет записан в main до начала следующей ветки.
