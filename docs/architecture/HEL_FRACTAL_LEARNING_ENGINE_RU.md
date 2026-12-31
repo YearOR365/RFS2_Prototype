@@ -109,7 +109,8 @@ Data builder:
 
 PowerShell:
 
-    $Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+    $Repo = "$env:RFS2_REPO"
+    if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
     $Python = Join-Path $Repo ".venv-hel311\Scripts\python.exe"
     Set-Location $Repo
     & $Python -m experiments.HEL_FRACTAL_01_BUILD_DATA --raw-dir "$Repo\experiments\hel_from_scratch_starter\data\raw" --out-dir "$Repo\experiments\hel_fractal_01\data" --val-fraction 0.05
@@ -118,7 +119,8 @@ PowerShell:
 
 ## 7. Запуск обучения с нуля
 
-    $Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+    $Repo = "$env:RFS2_REPO"
+    if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
     $Python = Join-Path $Repo ".venv-hel311\Scripts\python.exe"
     Set-Location $Repo
     & $Python -u -m experiments.HEL_FRACTAL_01_TRAIN --config experiments\HEL_FRACTAL_01_GTX1650.json --data-dir experiments\hel_fractal_01\data --steps 20000 --output-dir experiments\hel_fractal_01\checkpoints 2>&1 | Tee-Object -FilePath experiments\hel_fractal_01\training.log
