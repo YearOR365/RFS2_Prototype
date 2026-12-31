@@ -60,13 +60,11 @@ Base-training checkpoints contain current model tensors, AdamW first/second mome
 
 **Important boundary:** the current neural executor loads the requested logical tensors into PyTorch CPU/GPU memory before computation. It does not yet execute GEMM directly against a compressed DOMAIN_REF/LOW_RANK/SPARSE RFS2 weight representation. That is a later RFS2 fractal-weight codec and native-operator milestone, not something this prototype should claim.
 
-## 4. Russian instruction dataset
+## 4. Prepared instruction corpus
 
-Input source:
+The public training documentation keeps upstream corpus identities and local source paths out of the repository. The exact source manifest, immutable revision, file hashes, split declarations and rights metadata remain in the local RFS2 dataset provenance.
 
-datasets/raw/russian_instructions_2_cleaned.jsonl
-
-The preparer reads the source once and recognizes common JSONL layouts:
+The generic preparer reads a user-selected local JSONL source once and recognizes common layouts:
 
 - Alpaca-style instruction/input/output;
 - prompt/completion, question/answer, query/response;
@@ -79,7 +77,7 @@ The split is grouped by prompt identity: the same prompt cannot leak between tra
 
 The parser refuses to create a dataset if fewer than 80% of non-empty rows match supported schemas. This is a guard against silently training on a tiny accidental subset. If it refuses, inspect a few JSONL records and extend the explicit field mapping; do not lower the guard just to force a run.
 
-The prepared dataset is committed to RFS2 and reused by later training runs. The source JSONL is left in place and is never deleted or rewritten.
+The prepared dataset is committed to the immutable RFS2 dataset family and reused by later training runs. Source-specific identifiers and manifests remain in the local dataset provenance rather than in public documentation.
 
 ## 5. Initial GTX 1650 profile and size
 
@@ -129,7 +127,7 @@ Prepare the dataset:
     Set-Location 'C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI'
     $Python = '.\.venv-hel311\Scripts\python.exe'
     $env:PYTHONUTF8 = '1'
-    & $Python -u -m experiments.HEL_FRACTAL_INSTRUCT_PREPARE_RFS2 --source '.\datasets\raw\russian_instructions_2_cleaned.jsonl'
+    & $Python -u -m experiments.HEL_FRACTAL_INSTRUCT_PREPARE_RFS2 --source '.\datasets\raw\<local-instruction-corpus>.jsonl'
     if ($LASTEXITCODE -ne 0) { throw 'RFS2 dataset preparation failed; see the error above.' }
 
 Start clean training (uses a new, dedicated RFS2 model store and refuses to overwrite an existing one):
@@ -174,29 +172,29 @@ This does **not** create a second model architecture and does not replace the re
 - At every normal 192-byte boundary (for `sequence_bytes=384`), rollout rebuilds the exact context and creates a fresh `prefill()` state. The same UTF-8 state machine remains live across the boundary; a target window may begin in the middle of a multi-byte UTF-8 scalar because the training objective is byte-native.
 - If the generated prefix has the expected byte length and its bytes are visible in the selected context, only that context is substituted in the batch. The gold target bytes and EOS labels are never changed, moved or sampled from the model.
 
-The rollout is bounded to one selected DialogSum training window per optimizer batch, with a gradually increasing selection probability (10% to 35% by default) and no more than 384 generated prefix bytes. The first target window has no prior answer history and is not eligible. Early predicted EOS, a short rollout or a context in which the generated history would not be visible causes a safe skip; it never creates fabricated target labels. Previous-source replay windows continue to train with their normal teacher-forced contexts.
+The rollout is bounded to one selected primary source training window per optimizer batch, with a gradually increasing selection probability (10% to 35% by default) and no more than 384 generated prefix bytes. The first target window has no prior answer history and is not eligible. Early predicted EOS, a short rollout or a context in which the generated history would not be visible causes a safe skip; it never creates fabricated target labels. Previous-source replay windows continue to train with their normal teacher-forced contexts.
 
 ### Quality gate and RFS2 transaction
 
-Before and after fine-tuning, the runner scores the same deterministic, length-stratified DialogSum validation prompts using the same seeds and sampling settings. It reports word-level ROUGE-L F1, generated/reference length ratio and EOS rate. It also evaluates the **entire** held-out byte-validation split, including every saved source/length stratum.
+Before and after fine-tuning, the runner scores the same deterministic, length-stratified primary source validation prompts using the same seeds and sampling settings. It reports word-level ROUGE-L F1, generated/reference length ratio and EOS rate. It also evaluates the **entire** held-out byte-validation split, including every saved source/length stratum.
 
 A candidate is published only when all gates pass:
 
 1. Full held-out teacher-forced validation completes.
 2. Global validation loss does not regress by more than the configured 0.005 nats/byte.
 3. No existing validation stratum regresses by more than the configured 0.04 nats/byte.
-4. Mean free-running DialogSum ROUGE-L F1 improves by at least 0.005 on the same fixed validation sample.
+4. Mean free-running primary source ROUGE-L F1 improves by at least 0.005 on the same fixed validation sample.
 5. At least eight self-conditioned rollouts were actually used in training; attempted but skipped rollouts do not count.
 
 If any gate fails, candidate weights and changed AdamW moments are discarded. The script restores the parent's durable CPU/CUDA RNG and sampler state, then commits a metadata-only RFS2 revision that inherits the exact parent weights and optimizer tensors and records the rejected experiment. The parent's immutable archive remains unchanged. The stage writes only one final RFS2 revision after validation; interruption before that commit leaves the parent model usable. The separate JSON report is an experiment report, not a second model checkpoint.
 
-The default runner starts from the **latest** quality-approved revision, because it contains the DialogSum adaptation. A rejected experiment leaves the latest model weights unchanged. An accepted experiment creates a new latest revision; the `best` pointer changes only if the new full validation loss also beats the existing best loss. Inspect the printed acceptance result and ROUGE/validation deltas before choosing `latest` for generation.
+The default runner starts from the **latest** quality-approved revision, because it contains the primary source adaptation. A rejected experiment leaves the latest model weights unchanged. An accepted experiment creates a new latest revision; the `best` pointer changes only if the new full validation loss also beats the existing best loss. Inspect the printed acceptance result and ROUGE/validation deltas before choosing `latest` for generation.
 
 Run from the existing Windows project root after copying the new modules and script:
 
     & $Python -u -m experiments.HEL_FRACTAL_INSTRUCT_SELF_CONDITION_RFS2 --steps 600 --batch-size 24 --device cuda --seed 20261230
 
-The script intentionally has no separate `--revision` selector: it appends to the latest RFS2 lineage and refuses to create a parallel model branch. The current model must be the same DialogSum `dataset-v000004` lineage with its optimizer moments available. It reads AMP policy from the checkpoint; the current GTX 1650 checkpoint remains FP32. The official DialogSum test split is not used for training or acceptance.
+The script intentionally has no separate `--revision` selector: it appends to the latest RFS2 lineage and refuses to create a parallel model branch. The current model must be the same primary source `dataset-v000004` lineage with its optimizer moments available. It reads AMP policy from the checkpoint; the current GTX 1650 checkpoint remains FP32. The official primary source test split is not used for training or acceptance.
 
 A CPU smoke is available:
 
@@ -206,7 +204,7 @@ This is a controlled exposure-bias experiment, not a guarantee of coherent gener
 
 ## 9. Known limitations / what is not claimed
 
-- This is a new small experimental language model, not a pretrained large language model. A 24 MB corpus does not guarantee high-quality general assistant behaviour; quality depends on record count, diversity, correctness and training.
+- This is a new small experimental language model, not a pretrained large language model. A small training corpus does not guarantee high-quality general assistant behaviour; quality depends on record count, diversity, correctness and training.
 - Auto batch selection performs no-optimizer-update forward/backward probes after loading the exact model and AdamW state. In the GTX 1650 profile, `batch_size=0` enables runtime selection and `auto_batch_max_size=128` sets the upper bound. The ordered candidates are 1, 2, 4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 56, 64, 80, 96, 112 and 128, additionally capped by the available training-window count. Five timed input/forward/backward repetitions are measured per safe candidate. The probe allows up to 75% of currently free VRAM for the measured extra peak while retaining at least 25% as headroom, stops on the first budget failure/OOM, and chooses the smallest measured batch within 1% of best throughput. Do not pass `--batch-size` unless deliberately overriding the adaptive selector.
 - Target-window batches are assembled with vectorized CPU tensor indexing and pinned-memory transfers instead of a Python loop over each row. RFS2 persists token IDs as compact U16; the loader views those same two-byte values as signed int16 in RAM because all current IDs are 0–258 and PyTorch's eager CPU kernels support int16 indexing more consistently. This does not change the RFS2 archive or increase the token tensor's RAM footprint. PyTorch uses all visible CPU logical cores by default (cpu_threads=0); the GPU performs model forward/backward and AdamW updates.
 - The base learning-rate schedule is keyed to consumed target windows, not the number of optimizer calls. Changing batch size therefore does not restart warmup or distort epoch/cosine progress. The GTX 1650 profile sets the batch-related LR scale cap to 1.0, so increasing the batch does not raise the learning rate; AdamW moments and the exact next-window cursor are retained. The code allows a user-configured cap up to 1.25 for later controlled experiments, but the default profile does not use it.
