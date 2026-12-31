@@ -7748,3 +7748,55 @@ CLI принимает только independent_test split и отказывае
 - Fractal Text model, её обучение/веса и RFS2 graph payload schema не затронуты.
 
 **Следующий необходимый шаг:** провести evaluation на новом независимо размеченном документном корпусе; опубликовать manifest/cases hashes, annotation policy, per-language and ambiguity-class breakdown, abstention precision/recall/F1 и false-negative cases. Только после анализа реальных ошибок решать, нужна ли дальнейшая relation/context policy. До такого эксперимента не объявлять Semantic Memory resolver-ом и не начинать parallel model branch.
+
+
+## 48. HEL Fractal Text — read-only multi-scale checkpoint diagnostics
+
+**Дата:** 2027-01-01.  
+**База main:** `8e4197f20ddc108fa9ad0dbd0424af8df3b27b1b905ca20195eb937c7ca5b34b`.  
+**Тип изменения:** read-only diagnostic tooling для существующей Fractal Text 0.3 mainline; neural architecture, training objective, checkpoint tensor schema и candidate-growth policy не меняются.  
+**Статус:** source and regression tests added; CPU workflow for the resulting commit is the acceptance gate. Real checkpoint diagnostic is still a user-run experiment.
+
+### 48.1. Причина
+
+User-run generation on the RU-only checkpoint produced invalid UTF-8 and repeated byte `0xD0`. A separate validation audit sampled 512 fixed 128-byte contexts and showed that the model predicted only `0xD0` for all 512 next-byte targets; the top-1 accuracy equalled the most-frequent-target baseline (0.30664). A further train/validation scale audit showed single-byte collapse on spans 16/64/128 on both splits, with very limited prediction diversity already visible on shorter scales.
+
+These observations justify a diagnosis of the saved checkpoint. They do not, on their own, identify whether the dominant cause is recursive representation collapse, the readout/prototypes, optimization, or their interaction. No architectural cause is declared proven by these metrics.
+
+### 48.2. Read-only diagnostic CLI
+
+Added `experiments/HEL_FRACTAL_01_DIAGNOSE.py`. The command:
+- loads an existing HEL Fractal RFS2 checkpoint without creating an optimizer or writing model weights;
+- verifies the checkpoint's dataset-manifest SHA and the selected train/validation stream SHA against checkpoint provenance;
+- reads only `train` or `validation`; `test` is rejected before checkpoint or dataset I/O and is never opened;
+- samples deterministic unique fixed-length windows, reporting seed, sample counts and source hashes without embedding local filesystem paths in the report;
+- reconstructs the canonical multi-scale objective and reports per-span cross-entropy, per-scale byte perplexity, top-1 accuracy, frequency baseline, predictive entropy, top-1 probability, prediction diversity and target/prediction histograms;
+- collects per-`FractalComposer` level preactivation/output RMS, output standard deviation, `tanh` saturation/slope fractions and channel utilization;
+- measures per-scale gradient norms for shared operator, scale residuals, byte/context node residuals, atoms and readout parameters, without applying an update;
+- reports root-representation pairwise dispersion, the 256 byte-prototype pairwise similarity summary, residual parameter RMS ratios and effective logit scale;
+- optionally performs inference-only residual ablations (`scale`, `bit-node`, `context-node`, all). It restores the original state and verifies the exact parameter digest before/after.
+
+A JSON report records checkpoint/dataset/split hashes, configuration, selected split, diagnostics and the explicit marker `holdout_accessed=false`. The script is diagnostic, not a new evaluator of semantic ability or free-generation quality.
+
+### 48.3. Regression coverage
+
+Added `experiments/tests/test_hel_fractal_diagnostics.py`:
+1. Reconstructed diagnostic loss matches the canonical model `training_loss` for power-of-two and ragged context lengths.
+2. Per-scale gradients and composer-level hooks are exercised on a small CPU model.
+3. Inference-only ablations restore the exact original parameter digest.
+4. Model train/eval mode is restored and the diagnostic does not mutate parameters.
+5. Fixed-window sampling is reproducible and samples without replacement.
+6. A request to diagnose `test` is rejected before file I/O.
+
+The suite is intended to complement the canonical Fractal Text tests and does not change `HELFractalModel`, `FractalComposer`, `FractalGraphFlow`, training loss or RFS2 checkpoint format.
+
+### 48.4. Interpretation limits and next experiment
+
+- High `tanh` saturation or high root cosine similarity is a diagnostic signal, not proof by itself that information is irrecoverably lost.
+- Inference ablation measures the immediate effect of zeroing residuals in one existing checkpoint. It does not predict the result of training a new model without those residuals.
+- Gradient norms are local, sample-dependent measurements; they are not a ranking of architectural value.
+- Per-span metrics are deliberately kept separate. The arithmetic mean of multi-scale losses must not be presented as conventional next-byte perplexity.
+- The diagnostic must not use the test split, and it must not be used to tune a candidate against an already-consumed holdout.
+- No changes to the recursive operator, normalization, loss weighting, or architecture are proposed by this tooling commit. Those require a separate candidate-only experiment with unchanged baseline, exact provenance, validation and one-time untouched-test policy from §§36–42.
+
+**Next step:** run this diagnostic against the user's `best.rfs2` and matching dataset on the target environment, retain the JSON report, and decide the next isolated candidate only from the measured activation/gradient/ablation evidence. Do not edit the existing checkpoint in place.
