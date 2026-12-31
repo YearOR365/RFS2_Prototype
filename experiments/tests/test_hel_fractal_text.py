@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import pytest
 import torch
 
@@ -112,6 +113,57 @@ def test_automatic_width_proposal_has_no_fixed_global_ceiling() -> None:
     assert propose_width(4096, 1.5) == 6144
     with pytest.raises(ValueError):
         propose_width(16, 1.0)
+
+
+def test_adaptive_growth_factor_responds_to_channel_pressure() -> None:
+    from experiments.HEL_FRACTAL_01_EVOLVE import adaptive_growth_factor
+
+    low = {
+        "channel_utilization": 0.20,
+        "active_gradient_fraction": 0.20,
+        "saturation_fraction": 0.05,
+    }
+    medium = {
+        "channel_utilization": 0.70,
+        "active_gradient_fraction": 0.60,
+        "saturation_fraction": 0.10,
+    }
+    high = {
+        "channel_utilization": 0.95,
+        "active_gradient_fraction": 0.90,
+        "saturation_fraction": 0.70,
+    }
+    assert adaptive_growth_factor(low) == 1.05
+    assert adaptive_growth_factor(medium) == 1.25
+    assert adaptive_growth_factor(high) == 1.50
+
+
+def test_channel_diagnostics_are_finite_and_do_not_update_weights() -> None:
+    import copy
+
+    from experiments.HEL_FRACTAL_01_EVOLVE import (
+        collect_channel_diagnostics,
+        model_digest,
+    )
+
+    model = _small_model()
+    windows = torch.randint(0, 256, (2, 9), dtype=torch.uint8)
+    batches = {language: [windows] for language in ("ru", "en", "zh")}
+    before = model_digest(model)
+    diagnostics = collect_channel_diagnostics(model, batches)
+
+    assert diagnostics["width"] == 16.0
+    for key in (
+        "channel_utilization",
+        "active_gradient_fraction",
+        "saturation_fraction",
+    ):
+        assert 0.0 <= diagnostics[key] <= 1.0
+    assert diagnostics["activation_rows"] > 0
+    assert diagnostics["gradient_rows"] > 0
+    assert math.isfinite(diagnostics["activation_rms_mean"])
+    assert math.isfinite(diagnostics["gradient_rms_mean"])
+    assert model_digest(model) == before
 
 
 def test_evolution_acceptance_gate_is_multilingual() -> None:
@@ -450,7 +502,6 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
             "--baseline-checkpoint", str(accepted_dir / "accepted.rfs2"),
             "--data-dir", str(dataset_dir),
             "--output-dir", str(repeated_dir),
-            "--growth-factor", "1.25",
             "--steps", "1",
             "--batch-size", "1",
             "--eval-batches", "1",
@@ -467,12 +518,15 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
     )
     assert repeated_report["accepted"] is False
     assert repeated_report["checkpoint"] == "quarantine.rfs2"
-    assert repeated_report["growth_proposal"] == {
-        "mode": "automatic_geometric",
-        "factor": 1.25,
-        "target_width": 22,
-    }
-    assert repeated_report["candidate_config"]["width"] == 22
+    proposal = repeated_report["growth_proposal"]
+    assert proposal["mode"] == "automatic_channel_diagnostics"
+    assert proposal["factor"] in {1.05, 1.10, 1.25, 1.50}
+    assert proposal["target_width"] == max(
+        18,
+        math.ceil(17 * proposal["factor"]),
+    )
+    assert proposal["channel_diagnostics"]["width"] == 17.0
+    assert repeated_report["candidate_config"]["width"] == proposal["target_width"]
     assert repeated_report["baseline_test"] is None
     assert repeated_report["candidate_test"] is None
     assert repeated_report["test_decision"]["test_opened"] is False

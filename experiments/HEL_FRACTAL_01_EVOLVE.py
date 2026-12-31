@@ -32,6 +32,34 @@ def propose_width(current_width: int, growth_factor: float = 1.25) -> int:
     return max(current_width + 1, math.ceil(current_width * growth_factor))
 
 
+def adaptive_growth_factor(diagnostics: dict[str, float]) -> float:
+    """Map measured channel pressure to a conservative next-width proposal."""
+    keys = (
+        "channel_utilization",
+        "active_gradient_fraction",
+        "saturation_fraction",
+    )
+    values: dict[str, float] = {}
+    for key in keys:
+        value = float(diagnostics[key])
+        if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+            raise ValueError(f"{key} must be finite and between 0 and 1")
+        values[key] = value
+
+    pressure = (
+        0.40 * values["channel_utilization"]
+        + 0.40 * values["active_gradient_fraction"]
+        + 0.20 * values["saturation_fraction"]
+    )
+    if pressure >= 0.80:
+        return 1.50
+    if pressure >= 0.50:
+        return 1.25
+    if pressure <= 0.25:
+        return 1.05
+    return 1.10
+
+
 def model_digest(model: torch.nn.Module) -> str:
     digest = hashlib.sha256()
     for name, tensor in sorted(model.state_dict().items()):
@@ -98,6 +126,88 @@ def evaluate_fixed_batches(
     report["mean"] = sum(report[language] for language in LANGUAGES) / len(LANGUAGES)
     model.train(was_training)
     return report
+
+
+def collect_channel_diagnostics(
+    model: torch.nn.Module,
+    batches: dict[str, list[torch.Tensor]],
+) -> dict[str, float]:
+    """Measure composer activity and backpropagated channel gradients on train-only probes."""
+    width = int(model.config.width)
+    activation_square_sum = torch.zeros(width, dtype=torch.float64, device="cpu")
+    gradient_square_sum = torch.zeros(width, dtype=torch.float64, device="cpu")
+    activation_rows = 0
+    gradient_rows = 0
+    saturated_values = 0
+    was_training = model.training
+
+    def capture_forward(
+        _module: torch.nn.Module,
+        _inputs: tuple[torch.Tensor, ...],
+        output: torch.Tensor,
+    ) -> None:
+        nonlocal activation_rows, saturated_values
+        if not isinstance(output, torch.Tensor) or output.shape[-1] != width:
+            raise RuntimeError("FractalComposer diagnostic received an unexpected output shape")
+        flattened = output.detach().reshape(-1, width).to(
+            device="cpu", dtype=torch.float64
+        )
+        activation_square_sum.add_(flattened.square().sum(dim=0))
+        activation_rows += int(flattened.shape[0])
+        saturated_values += int((flattened.abs() >= 0.95).sum().item())
+
+        if output.requires_grad:
+            def capture_gradient(gradient: torch.Tensor) -> torch.Tensor:
+                nonlocal gradient_rows
+                grad_flat = gradient.detach().reshape(-1, width).to(
+                    device="cpu", dtype=torch.float64
+                )
+                gradient_square_sum.add_(grad_flat.square().sum(dim=0))
+                gradient_rows += int(grad_flat.shape[0])
+                return gradient
+
+            output.register_hook(capture_gradient)
+
+    hook = model.composer.register_forward_hook(capture_forward)
+    try:
+        model.train(was_training)
+        for language in LANGUAGES:
+            for windows in batches[language]:
+                model.zero_grad(set_to_none=True)
+                loss, _ = model.training_loss(windows)
+                if not bool(torch.isfinite(loss.detach())):
+                    raise FloatingPointError(
+                        f"Non-finite diagnostic loss for {language}"
+                    )
+                loss.backward()
+    finally:
+        hook.remove()
+        model.zero_grad(set_to_none=True)
+        model.train(was_training)
+
+    if activation_rows < 1 or gradient_rows < 1:
+        raise RuntimeError("No composer activations or gradients were collected")
+
+    activation_rms = torch.sqrt(activation_square_sum / activation_rows)
+    gradient_rms = torch.sqrt(gradient_square_sum / gradient_rows)
+    activation_threshold = max(float(activation_rms.max().item()) * 0.02, 1e-8)
+    gradient_threshold = max(float(gradient_rms.max().item()) * 0.02, 1e-12)
+    return {
+        "width": float(width),
+        "channel_utilization": float(
+            (activation_rms > activation_threshold).to(torch.float64).mean().item()
+        ),
+        "active_gradient_fraction": float(
+            (gradient_rms > gradient_threshold).to(torch.float64).mean().item()
+        ),
+        "saturation_fraction": float(
+            saturated_values / (activation_rows * width)
+        ),
+        "activation_rms_mean": float(activation_rms.mean().item()),
+        "gradient_rms_mean": float(gradient_rms.mean().item()),
+        "activation_rows": float(activation_rows),
+        "gradient_rows": float(gradient_rows),
+    }
 
 
 def validation_gate(
@@ -222,7 +332,12 @@ def main() -> None:
         default=None,
         help="Explicit target width; omit to use automatic geometric growth.",
     )
-    parser.add_argument("--growth-factor", type=float, default=1.25)
+    parser.add_argument(
+        "--growth-factor",
+        type=float,
+        default=None,
+        help="Override the diagnostic growth factor when --width is omitted (1.01 to 4.0).",
+    )
     parser.add_argument("--steps", type=int, default=1000)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--learning-rate", type=float, default=0.005)
@@ -298,22 +413,14 @@ def main() -> None:
             "Baseline checkpoint was trained on a different dataset manifest. "
             "Do not compare candidates across silently changed corpora."
         )
-    if not math.isfinite(args.growth_factor) or not 1.01 <= args.growth_factor <= 4.0:
+    if args.growth_factor is not None and (
+        not math.isfinite(args.growth_factor)
+        or not 1.01 <= args.growth_factor <= 4.0
+    ):
         raise ValueError("--growth-factor must be between 1.01 and 4.0")
-    if args.width is None:
-        growth_proposal = {
-            "mode": "automatic_geometric",
-            "factor": args.growth_factor,
-            "target_width": propose_width(baseline.config.width, args.growth_factor),
-        }
-        args.width = growth_proposal["target_width"]
-    else:
-        growth_proposal = {
-            "mode": "explicit",
-            "factor": None,
-            "target_width": args.width,
-        }
-    if args.width <= baseline.config.width:
+    if args.width is not None and args.growth_factor is not None:
+        raise ValueError("--growth-factor is only valid when --width is omitted")
+    if args.width is not None and args.width <= baseline.config.width:
         raise ValueError(
             f"Candidate width {args.width} must exceed baseline width {baseline.config.width}"
         )
@@ -330,6 +437,48 @@ def main() -> None:
                 raise ValueError(
                     f"{split_name}/{language} is too short for the baseline context length"
                 )
+
+    channel_diagnostics: dict[str, float] | None = None
+    if args.width is None:
+        if args.growth_factor is None:
+            diagnostic_batches = make_fixed_batches(
+                train_streams,
+                baseline.config.context_bytes,
+                args.batch_size,
+                max(1, min(args.eval_batches, 2)),
+                args.seed + 25000,
+                device,
+            )
+            channel_diagnostics = collect_channel_diagnostics(
+                baseline,
+                diagnostic_batches,
+            )
+            selected_growth_factor = adaptive_growth_factor(channel_diagnostics)
+            proposal_mode = "automatic_channel_diagnostics"
+        else:
+            selected_growth_factor = args.growth_factor
+            proposal_mode = "automatic_geometric_override"
+        args.width = propose_width(
+            baseline.config.width,
+            selected_growth_factor,
+        )
+        growth_proposal = {
+            "mode": proposal_mode,
+            "factor": selected_growth_factor,
+            "target_width": args.width,
+            "channel_diagnostics": channel_diagnostics,
+        }
+    else:
+        growth_proposal = {
+            "mode": "explicit",
+            "factor": None,
+            "target_width": args.width,
+            "channel_diagnostics": None,
+        }
+    if args.width <= baseline.config.width:
+        raise ValueError(
+            f"Candidate width {args.width} must exceed baseline width {baseline.config.width}"
+        )
 
     output_dir.mkdir(parents=True, exist_ok=True)
     expected_outputs = (

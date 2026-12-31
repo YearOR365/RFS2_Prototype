@@ -7394,3 +7394,35 @@ Evolution runner раньше выполнял copy.deepcopy(baseline), grow_wid
 ## 40.4. Исправление fixture в memory-preflight test
 
 CPU run для commit `4446894` прошёл compileall и 12 тестов; единственный fail — `UnboundLocalError` в новом интеграционном тесте resource preflight: локальный `import pytest` находился после первого использования `pytest.raises` внутри той же функции. Импорт перенесён на module level, локальные импорты удалены. Расчёт параметров и fail-before-deepcopy в traceback не были причиной отказа; повторный CPU workflow обязателен для подтверждения.
+
+
+
+## 41. Диагностически управляемый рост фрактальной ширины
+
+**База main:** a8ccc0762bae07074bdcbe6edfa975814e2005fb87e27c603adc589a30c96ddc.  
+**Тип изменения:** расширение §39; новый branch или альтернативная модель не создаётся.  
+**Статус:** добавлена измерительная политика; CPU CI и настоящие GPU/corpus measurements обязательны до использования в длительной эволюции.
+
+### 41.1. Источники signals
+
+- На фиксированных deterministic train-only windows для каждого RU/EN/ZH ставится временный forward hook на общий `FractalComposer`.
+- Считаются RMS активности на канал, доля каналов выше относительного порога 2%, RMS градиента composer outputs и доля saturating `tanh` значений с абсолютным значением не ниже 0.95.
+- Перед сбором и после него параметры не обновляются; backward запускается только для измерения channel gradients. Hook снимается в `finally`, градиенты очищаются, исходный train/eval mode восстанавливается.
+- Validation и test не участвуют в выборе размера; они остаются только acceptance gates.
+
+### 41.2. Proposal policy
+
+Pressure = `0.40 × channel_utilization + 0.40 × active_gradient_fraction + 0.20 × saturation_fraction`.
+
+- pressure ≥0.80 → factor 1.50
+- pressure ≥0.50 → factor 1.25
+- pressure ≤0.25 → factor 1.05
+- прочие значения → factor 1.10
+
+При отсутствии `--width` и `--growth-factor` runner собирает diagnostics и выбирает коэффициент автоматически. `--growth-factor` override только коэффициента; `--width` полностью задаёт explicit target. Исходные signals и proposal сохраняются в RFS2 и JSON report.
+
+### 41.3. Ограничения
+
+- Это прозрачная эвристика на channel signals, не learned controller и не доказательство, что рост повысит качество.
+- Исторический validation plateau пока не входит в score: training checkpoint сохраняет best validation scalar, но не полноценную временную траекторию. Следующий шаг — сохранять ограниченную per-language validation history и использовать plateau только как сигнал к предложению mutation, а не как замену независимому gate.
+- Реальные threshold/factors предстоит оценить на полноценном документном RU/EN/ZH корпусе и целевом GPU. CPU tests проверяют корректность сбора и детерминированность policy, не её эффективность.
