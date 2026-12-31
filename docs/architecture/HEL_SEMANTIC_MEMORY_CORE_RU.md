@@ -53,3 +53,8 @@ python -m pytest -q experiments/tests
 ## Ambiguity and contradiction fixtures
 
 The semantic tests intentionally allow two Concepts to share the same observed `bank/en` SurfaceForm when their Evidence differs. They do not auto-merge those Concepts. The graph also retains `supports` and `contradicts` Relation records for the same subject/predicate/object without collapsing either one. This is only faithful storage of competing observations; a context resolver, calibrated uncertainty policy and independent contradiction evaluator remain future work.
+
+
+## Read-only SurfaceForm candidate lookup
+
+`lookup_surface_candidates(graph, form, language, context_episode_id=None)` performs NFC + casefold exact lexical matching and returns every candidate with its Concept ID, lifecycle, matching SurfaceForms and Evidence IDs. If an Episode is provided, its declared focus concepts and participant roles are returned as a separate `contextual_concept_ids` hint. The context never filters the candidate list or upgrades it to a resolved truth. Status is `not_found`, `unique` or `ambiguous`; contextual status reports whether an Episode supplied an explicit candidate hint. This is a deterministic lookup primitive, not a learned resolver, semantic similarity search or reasoning step.

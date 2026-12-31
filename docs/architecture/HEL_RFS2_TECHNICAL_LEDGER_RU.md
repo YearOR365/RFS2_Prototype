@@ -7584,3 +7584,29 @@ Added a semantic fixture with two distinct English Concepts sharing the surface 
 ### 44.5. Branch-head cleanup выполнен
 
 Все 25 refs, отмеченные security scan как содержащие `windows-user-path`, получили отдельные fast-forward commits, меняющие только документационные строки с локальным workspace на `$env:RFS2_REPO` и явную проверку переменной. Число изменённых path-bearing строк по batch results — около 310. Source code, weights, checkpoints, training results и branch ancestry не менялись. Повторный scan по полному набору refs является окончательной проверкой; до его завершения §44 remediation не считать security-accepted.
+
+
+
+## 45. Read-only contextual SurfaceForm lookup
+
+**База main:** 0d7012a545f5721fdac78b706ded2e95cc523396087097514d5ef24d756ee0e3.  
+**Тип изменения:** read-only API поверх Semantic Memory v1; graph schema и RFS2 payload format не меняются.  
+**Статус:** добавлен exact lookup с сохранением всех неоднозначных кандидатов; нужен CPU CI.
+
+### 45.1. API
+
+- `lookup_surface_candidates(graph, form, language, context_episode_id=None)` выполняет NFC + casefold exact match по SurfaceForms.
+- Каждый результат сохраняет Concept ID, kind, lifecycle, matching SurfaceForms и связанные Evidence IDs.
+- Статусы: `not_found`, `unique`, `ambiguous`.
+- При переданном Episode его explicit `focus_concept_ids` и `participant_roles` попадают в отдельный `contextual_concept_ids` / `context_status`.
+- Контекстный hint никогда не удаляет других кандидатов и не превращает список в единственный ответ. Он только показывает, какие варианты явно упомянуты в Episode.
+- Не используется semantic similarity, learned ranking, relation traversal, confidence calibration или external model.
+
+### 45.2. Проверки
+
+- `BANK` и `bank` дают одинаковое NFC/casefold lexical lookup.
+- Один и тот же `bank/en` возвращает два разные Concept IDs и оба Evidence refs.
+- Episode focus может подсветить один candidate, но полный список остаётся ambiguous.
+- Неизвестный Episode отклоняется; отсутствующая форма возвращает `not_found`.
+
+**Ограничение:** это candidate retrieval только по явной форме. Следующий шаг — relation/context-aware evidence inspection и отдельный ambiguity/abstention evaluator; не выбирать единственный Concept автоматически.

@@ -262,6 +262,95 @@ def test_ambiguous_surface_forms_and_contradicting_relations_are_preserved() -> 
     assert updated.revision == 2
 
 
+def test_surface_lookup_returns_all_candidates_and_only_adds_context_hints() -> None:
+    graph = _committed_graph()
+    candidate = MutationCandidate(
+        candidate_id="candidate-bank-context",
+        base_revision=graph.revision,
+        proposed_at="2026-12-31T10:02:00+00:00",
+        rationale="Add two evidence-backed bank senses and an episode with explicit focus.",
+        evidence=(
+            _evidence("ev-bank-finance", "doc-bank-finance", b"financial bank", "en"),
+            _evidence("ev-bank-river", "doc-bank-river", b"river bank", "en"),
+        ),
+        concepts=(
+            Concept(
+                concept_id="concept-bank-finance",
+                kind="sense",
+                evidence_ids=("ev-bank-finance",),
+                surface_forms=(SurfaceForm("Bank", "en", ("ev-bank-finance",)),),
+            ),
+            Concept(
+                concept_id="concept-bank-river",
+                kind="sense",
+                evidence_ids=("ev-bank-river",),
+                surface_forms=(SurfaceForm("bank", "en", ("ev-bank-river",)),),
+            ),
+        ),
+        episodes=(
+            Episode(
+                episode_id="episode-bank-finance",
+                evidence_ids=("ev-bank-finance",),
+                observed_at="2026-12-31T10:02:00+00:00",
+                task="lexical-observation",
+                focus_concept_ids=("concept-bank-finance",),
+                previous_episode_ids=("episode-1",),
+                discourse_context="A finance-related context explicitly focuses on one sense.",
+            ),
+        ),
+    )
+    approval = MutationApproval(
+        candidate_id=candidate.candidate_id,
+        approved=True,
+        approved_by="independent-evaluator-v1",
+        decided_at="2026-12-31T10:03:00+00:00",
+        validation_report_sha256=hashlib.sha256(b"surface-report").hexdigest(),
+        validation_dataset_sha256=hashlib.sha256(b"surface-holdout").hexdigest(),
+        rationale="Preserve candidates and attach only an explicit context hint.",
+    )
+    updated = commit_candidate(graph, candidate, approval)
+
+    all_candidates = lookup_surface_candidates(updated, "BANK", "EN")
+    contextual = lookup_surface_candidates(
+        updated,
+        "bank",
+        "en",
+        context_episode_id="episode-bank-finance",
+    )
+
+    assert all_candidates.status == "ambiguous"
+    assert {item.concept_id for item in all_candidates.candidates} == {
+        "concept-bank-finance",
+        "concept-bank-river",
+    }
+    assert contextual.status == "ambiguous"
+    assert contextual.context_status == "single_candidate_hint"
+    assert contextual.contextual_concept_ids == ("concept-bank-finance",)
+    assert {item.concept_id for item in contextual.candidates} == {
+        "concept-bank-finance",
+        "concept-bank-river",
+    }
+    assert {
+        item.evidence_ids[0] for item in contextual.candidates
+    } == {"ev-bank-finance", "ev-bank-river"}
+
+
+def test_surface_lookup_rejects_unknown_context_and_reports_missing_form() -> None:
+    graph = _committed_graph()
+
+    missing = lookup_surface_candidates(graph, "unknown", "en")
+    assert missing.status == "not_found"
+    assert missing.context_status == "not_provided"
+
+    with pytest.raises(ValueError, match="Unknown context episode"):
+        lookup_surface_candidates(
+            graph,
+            "dog",
+            "en",
+            context_episode_id="missing-episode",
+        )
+
+
 def test_graph_rejects_dangling_relations_and_invalid_evidence_spans() -> None:
     graph = _committed_graph()
     broken = Relation(

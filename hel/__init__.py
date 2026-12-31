@@ -13,8 +13,11 @@ from .semantic_memory import (
     Relation,
     SemanticGraph,
     SurfaceForm,
+    SurfaceLookup,
+    SurfaceMatch,
     commit_candidate,
     create_empty_graph,
+    lookup_surface_candidates,
     validate_graph,
 )
 from .semantic_rfs2 import load_semantic_graph, save_semantic_graph
@@ -29,8 +32,11 @@ __all__ += [
     "Relation",
     "SemanticGraph",
     "SurfaceForm",
+    "SurfaceLookup",
+    "SurfaceMatch",
     "commit_candidate",
     "create_empty_graph",
+    "lookup_surface_candidates",
     "load_semantic_graph",
     "save_semantic_graph",
     "validate_graph",

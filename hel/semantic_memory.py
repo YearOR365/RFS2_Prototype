@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import re
+import unicodedata
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime
 from typing import Any
@@ -360,6 +361,110 @@ class SemanticGraph:
             ):
                 raise ValueError(f"graph {field_name} has invalid record types")
             object.__setattr__(self, field_name, tuple(value))
+
+
+@dataclass(frozen=True, slots=True)
+class SurfaceMatch:
+    """One exact lexical candidate with its own concept identity and evidence."""
+
+    concept_id: str
+    kind: str
+    lifecycle: str
+    matching_forms: tuple[SurfaceForm, ...]
+    evidence_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SurfaceLookup:
+    """Read-only candidate list; contextual hints never remove other candidates."""
+
+    query_form: str
+    language: str
+    candidates: tuple[SurfaceMatch, ...]
+    context_episode_id: str | None = None
+    contextual_concept_ids: tuple[str, ...] = ()
+
+    @property
+    def status(self) -> str:
+        if not self.candidates:
+            return "not_found"
+        return "unique" if len(self.candidates) == 1 else "ambiguous"
+
+    @property
+    def context_status(self) -> str:
+        if self.context_episode_id is None:
+            return "not_provided"
+        if not self.contextual_concept_ids:
+            return "no_explicit_candidate_match"
+        if len(self.contextual_concept_ids) == 1:
+            return "single_candidate_hint"
+        return "multiple_candidate_hints"
+
+
+def lookup_surface_candidates(
+    graph: SemanticGraph,
+    form: str,
+    language: str,
+    *,
+    context_episode_id: str | None = None,
+) -> SurfaceLookup:
+    """Return all exact lexical candidates and a separate explicit context hint.
+
+    Unicode NFC + casefold normalizes surface matching. Context comes only from
+    an Episode's declared focus/participant roles. It annotates candidates but
+    never filters them or claims that one meaning is correct.
+    """
+    validate_graph(graph)
+    query_form = _require_text(form, "surface query")
+    query_language = _require_language(language, "surface query language")
+    normalized_query = unicodedata.normalize("NFC", query_form).casefold()
+
+    context_concepts: set[str] = set()
+    if context_episode_id is not None:
+        _require_id(context_episode_id, "context_episode_id")
+        episode = next(
+            (item for item in graph.episodes if item.episode_id == context_episode_id),
+            None,
+        )
+        if episode is None:
+            raise ValueError(f"Unknown context episode: {context_episode_id}")
+        context_concepts.update(episode.focus_concept_ids)
+        context_concepts.update(role.concept_id for role in episode.participant_roles)
+
+    matches: list[SurfaceMatch] = []
+    contextual: list[str] = []
+    for concept in graph.concepts:
+        matching_forms = tuple(
+            surface
+            for surface in concept.surface_forms
+            if surface.language == query_language
+            and unicodedata.normalize("NFC", surface.form).casefold() == normalized_query
+        )
+        if not matching_forms:
+            continue
+        evidence_ids = tuple(
+            sorted({evidence_id for item in matching_forms for evidence_id in item.evidence_ids})
+        )
+        matches.append(
+            SurfaceMatch(
+                concept_id=concept.concept_id,
+                kind=concept.kind,
+                lifecycle=concept.lifecycle,
+                matching_forms=matching_forms,
+                evidence_ids=evidence_ids,
+            )
+        )
+        if concept.concept_id in context_concepts:
+            contextual.append(concept.concept_id)
+
+    matches.sort(key=lambda item: item.concept_id)
+    return SurfaceLookup(
+        query_form=query_form,
+        language=query_language,
+        candidates=tuple(matches),
+        context_episode_id=context_episode_id,
+        contextual_concept_ids=tuple(sorted(contextual)),
+    )
 
 
 def create_empty_graph(graph_id: str, created_at: str) -> SemanticGraph:
