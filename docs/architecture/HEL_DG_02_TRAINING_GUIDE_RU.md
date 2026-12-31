@@ -29,7 +29,8 @@
 Открой PowerShell и выполни блок целиком. Он скачивает только перечисленные файлы в проект и не меняет корпус:
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
 $Branch = "feature/hel-fractal-dynamic-growth-02-multiprocess-2026-12-27"
 $Base = "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/$Branch"
 
@@ -64,7 +65,8 @@ foreach ($Relative in $Files) {
 Сначала рекомендую оставить восемь workers — Windows и остальные процессы сохранят примерно четыре логических потока для системы, поскольку executor запускает максимум восемь отдельных Python processes.
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
 Set-Location $Repo
 
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\experiments\HEL_DG_02_RUN.ps1" -Epochs 3 -Workers 8 -OutputDir "experiments\hel_dynamic_growth_02"
@@ -73,7 +75,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\experiments\HEL_D
 В отдельном окне просмотр журнала:
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
 Get-Content "$Repo\experiments\hel_dynamic_growth_02\training.log" -Tail 40 -Wait
 ~~~
 
@@ -84,7 +87,8 @@ Get-Content "$Repo\experiments\hel_dynamic_growth_02\training.log" -Tail 40 -Wai
 Если у DG 0.1 появился полный latest.rfs2, продолжай из него, сохраняя новую рабочую папку DG 0.2:
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
 Set-Location $Repo
 
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\experiments\HEL_DG_02_RUN.ps1" -Epochs 3 -Workers 8 -OutputDir "experiments\hel_dynamic_growth_02" -Resume "experiments\hel_dynamic_growth_run02\latest.rfs2"
