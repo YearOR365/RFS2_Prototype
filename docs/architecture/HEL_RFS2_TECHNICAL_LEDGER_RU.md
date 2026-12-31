@@ -38,7 +38,7 @@
 | `feature/hel-fractal-dynamic-growth-02-multiprocess-2026-12-27` | `248c022a08` | Не изучена |
 | `feature/hel-fractal-dynamic-growth-03-incremental-reducer-2026-12-28` | `86d79b1a5e` | Не изучена |
 | `feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28` | `f59207e014` | Не изучена |
-| `feature/hel-fractal-dynamic-growth-design-2026-12-27` | `2e3b694187` | Не изучена |
+| `feature/hel-fractal-dynamic-growth-design-2026-12-27` | `2e3b694187` | **Изучена — раздел 6** |
 | `feature/hel-fractal-evaluation-2026-12-27` | `68175f159c` | Не изучена |
 | `feature/hel-fractal-generator-01-graph-decoder-2026-12-28` | `49d9ccfdde` | Не изучена |
 | `feature/hel-fractal-instruct-adaptive-batch-rfs2-2026-12-29` | `16bc025666` | Не изучена |
@@ -93,6 +93,8 @@
 `parent = tanh(aL * roll(left,1) + aR * roll(right,3) + aC * roll(left*right,5) + bias + scale_residual + node_residual)`
 
 **Параметры, подтверждённые кодом:** два бинарных атома; общая матрица/набор коэффициентов `composer.base_rule` формы [4,width]; `composer.level_residual` формы [total_levels,4,width]; byte-tree residuals для уровней с 4, 2 и 1 узлом; context-tree residuals для каждого внутреннего узла каждого уровня; параметры query gain/shift/bias и scalar logit scale.
+
+Фактический trainable parameter count по numel() всех nn.Parameter — **23,425** при этой конфигурации. Это не 200M и не 200M-ветки: число складывается из shared binary atoms, общего composer, scale/node residuals и небольшого readout.
 
 На финальном состоянии этой ветки конфигурация по умолчанию: `context_bytes=128`, `width=128`; уровней битового дерева 3, контекстных уровней 7, всего 10 уровней? **Уточнение:** `context_levels = log2(128) = 7`, `bit_levels = 3`, следовательно `total_levels = 10`. Это число масштабов оператора; prediction loss покрывает spans 1,2,4,8,16,32,64,128 байт.
 
@@ -1103,3 +1105,278 @@ Review рекомендует следующий порядок до новог�
 ## 6. Следующая ветка аудита
 
 Следующей по архитектурной линии будет feature/hel-fractal-dynamic-growth-design-2026-12-27. Её нужно исследовать отдельно от уже рассмотренных статических 200M вариантов: что именно означает динамический рост/изменение топологии, как устроены candidate/rollback, как он связан с RFS2 representations и какие механизмы действительно дошли до исполняемого кода. Раздел будет записан в main до перехода к следующей ветке.
+
+ 
+## 6. Ветка 5 — HEL Fractal Dynamic Growth 0.1: variable semantic/context graph (CPU + SQLite)
+
+**Ветка:** [feature/hel-fractal-dynamic-growth-design-2026-12-27](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-dynamic-growth-design-2026-12-27)  
+**Tip:** [2e3b6941879b](https://github.com/YearOR365/RFS2_Prototype/commit/2e3b6941879b477257671e9164c7a92ccf4149449aa482a642cb02ead9bff30a), 2026-12-27 20:08:41 UTC.  
+**Прямая база:** HEL Fractal Learning Engine 0.1 tip bc811c720456... Сравнение базы с tip показывает ровно **25 новых коммитов**, без commits позади базы; в дереве compare все девять файлов этой линии добавлены, удалений/изменений старых файлов Fractal 0.1 нет.  
+**Итог:** это отдельная параллельная экспериментальная линия, добавленная рядом с Fractal byte model, а не замена её архитектуры. Она повторно использует подготовленные Fractal byte-data streams, но реализует другой вид обучения — динамический граф языковых форм, контекстов, смысловых кандидатов и отношений.  
+**Статус документов ветки:** F0 — архитектурный контракт; F1 — статическая карта RFS2 integration; F2 — discovery design/roadmap. Дополнительно в ветке есть исполняемый прототип HEL_DG_01 (модель, trainer, query, launcher), но он покрывает только ограниченную часть будущей архитектуры. Код статически изучен; документы этой ветки указывают, что тесты и обучение в этой исследовательской линии не запускались.
+
+### 6.1. Самое важное различие: это не нейросеть Fractal 0.1
+
+Название HEL Fractal Dynamic Growth легко принять за обновление HEL_FRACTAL_01_MODEL.py, но код показывает другой объект:
+
+| HEL Fractal Learning Engine 0.1 | HEL Fractal Dynamic Growth 0.1 |
+|---|---|
+| HELFractalModel / PyTorch nn.Module | HELDynamicGraph / SQLite database |
+| UTF-8 byte → 8 bit leaves → shared binary composer | Unicode-aware surface forms → senses / contexts / composites |
+| Fixed width=128, context 128 | Нет глобального vector width; переменный SQL graph |
+| Trainable dense-vector residuals and composer parameters | Sparse scalar relation weights, создаваемые по мере появления отношений |
+| Multi-scale next-byte cross entropy | Online logistic updates для domain-role-feature relationships |
+| FractalGraphFlow с autograd | Собственное обновление одного scalar relation weight |
+| Byte continuation generation | Context lookup + evidence retrieval |
+| .rfs2 хранит отдельные FP32 model tensors и metadata | .rfs2 содержит один U8 payload со SQLite snapshot |
+
+Эта ветка не добавляет новые слои к нейронной Fractal 0.1 и не обучает её composer. Она использует experiments/hel_fractal_01/data как источник исходных документных потоков, но загружает/обрабатывает их через собственный SQLite trainer. В HEL_DG_01_MODEL.py нет наследования от HELFractalModel, нет nn.Parameter, нет PyTorch forward, нет byte logits и нет генератора следующего токена.
+
+### 6.2. Разделение проекта: F0, F1, F2 и исполняемый DG_01
+
+Эти документы имеют разный статус и не должны восприниматься как четыре уже завершённых runtime-компонента.
+
+| Слой | Документ/код | Реальное содержание |
+|---|---|---|
+| F0 — архитектурный контракт | HEL_FRACTAL_DYNAMIC_GROWTH_RU.md | Принципы динамических доменов, evidence, MDL, контекста и жизненного цикла |
+| F1 — RFS2 map | HEL_FRACTAL_DYNAMIC_GROWTH_RFS2_MAP_RU.md | Статическая карта точек интеграции и границ текущих RFS2 readers/writers |
+| F2 — Discovery design | HEL_FRACTAL_DYNAMIC_GROWTH_F2_AND_ROADMAP_RU.md | Формат Semantic Discovery, кандидаты, независимые evidence, MDL, mutation lifecycle и этапы F3–F8 |
+| DG_01 executable prototype | HEL_DG_01_MODEL.py, TRAIN.py, QUERY.py | CPU/SQLite-граф с surface/sense/context/composite domains и sparse scalar relation learning |
+
+Документ F0 прямо говорит, что это не готовая модель и не заявление о реализованных RFS2 возможностях. F1 назван статической картой; исходники тогда только читались. F2 road map сообщает, что исполняемого Semantic Discovery ещё нет. Наличие DG_01 кода не означает, что F2 discovery или весь lifecycle из F0 были реализованы.
+
+### 6.3. Фактическая схема данных DG_01
+
+**[CODE]** experiments/HEL_DG_01_MODEL.py, HELDynamicGraph._initialize_schema() создаёт SQLite schema version 2. Главные таблицы:
+
+| Таблица | Назначение |
+|---|---|
+| domains | Все идентификаторы доменов, kind, label, language, status, support_count, created_epoch/time |
+| surface_index | Индекс нормализованной surface form по языку |
+| senses | Sense domains, привязанные к одной surface form |
+| context_records | Document / paragraph / sentence records с parent, source id/hash и byte offsets |
+| context_members | Позиции surface/base_unit/recursive unit в конкретном sentence context |
+| domain_edges | Направленные рёбра с edge_type, role, ordinal, count и weight |
+| composites | Отображение упорядоченной пары дочерних доменов в новый composite domain |
+| pair_candidates, pair_observations, candidate_sources | Кандидаты повторяющихся последовательных пар и их occurrence provenance |
+| sense_candidates, sense_candidate_sources, sense_candidate_occurrences | Provisional sense proposals и подтверждения по документам/позициям |
+| feature_weights | Разреженные обучаемые scalar weights для (domain_id, role, feature_domain_id) |
+| training_sources | Source id, SHA, language, split, last epoch, byte count |
+| meta | Graph format/schema marker и текущие параметры прогресса |
+
+**Критически важно:** в реальной SQLite schema нет готовых таблиц concepts, episodes, rules, procedures, transformations, residual_payloads, graph_revisions, mutation_proposals или rollback_journal, как это предполагается более широкими проектными документами. Это компактный прототип конкретного семантико-контекстного графа. Слова Episode/Concept в F0/F2 — целевые типы архитектуры, а не все реализованные сущности DG_01.
+
+Реальные domains.kind в ingestion path включают:
+- surface — нормализованная наблюдаемая форма;
+- boundary — BOS/EOS;
+- context.document, context.paragraph, context.sentence;
+- sense — контекстно выделенный смысл конкретной surface form;
+- composite — повторяющаяся упорядоченная композиция двух доменов.
+
+Это не общий произвольный типизированный граф всех знаний и событий, описанный в F0.
+
+### 6.4. Сегментация и хранение контекста
+
+**[CODE]**
+- normalize_surface() выполняет Unicode NFC + casefold().
+- tokenize_surface() не использует BPE и фиксированный vocabulary. Последовательности букв/чисел в письменностях с пробелами идут как lexical runs; Han/Kana диапазоны изначально разбиваются на отдельные примитивные символы; combining marks прикрепляются к поверхностной единице; пунктуация сохраняется как surface signal.
+- Параграфы разделяются по пустым строкам; предложения — по заданным punctuation/newline boundaries (в т.ч. . ! ? 。 ！ ？ ؟). Это собственный сегментатор, а не полноценный языковой парсер.
+- Исходный document/paragraph/sentence context сохраняет source_id, source_sha256, язык и byte offsets. Sentence text хранится в context_records.content; document/paragraph records в текущем коде создаются без собственного content payload.
+- Для каждой исходной surface occurrence пишется context_members entry с role surface, а выбранная интерпретация записывается отдельно как base_unit. После рекурсивной композиции в context добавляется role unit.
+- Source evidence не уничтожается при композиции: первичные surface members остаются в БД, а composite units записываются дополнительно.
+
+**Ограничение контекста:** архитектурный F0 говорит о task/focus/entities/discourse/time/history graph. DG_01 фактически хранит document→paragraph→sentence hierarchy и dyadic lexical neighbors внутри предложения. В нём нет полноценной модели диалоговых задач, сущностей, временных событий, причинных рёбер, намерений или межрепличного контекста. Контекст не фиксирован по числу байтов, но реально используемый контекст — текущая sentence sequence и её границы.
+
+### 6.5. Реальное обучение sense domains
+
+**[CODE]** Sense learning — не абстрактный semantic understanding и не новый нейронный слой. Это конкретная процедура:
+
+1. Для surface occurrence строятся left/right context features.
+2. Дополнительно строятся dyadic shells на расстояниях 1, 2, 4, 8, ... до длины предложения. Роли записываются как left, right, left@2, right@2, left@4, right@4 и так далее. Вне sequence доступны специальные BOS/EOS boundary domains на непосредственной границе.
+3. Кандидат уникален по surface_domain_id, непосредственным left/right domain IDs и полной context_signature из dyadic features.
+4. Для кандидата накапливаются occurrences (source_id, byte_start) и distinct sources.
+5. Если sense_min_occurrences и sense_min_documents достигнуты, _promote_sense_candidate() создаёт новый sense domain, связанный с исходной surface node через HAS_SENSE, переписывает соответствующие base_unit occurrences на новый selected domain и сохраняет provenance.
+6. Уже существующие senses оцениваются через среднее значение sparse relation weights для текущих контекстных признаков; если лучший fit ниже min_sense_fit, формируется новый provisional candidate, а не форсируется выбор одного смысла.
+
+В конфиге по умолчанию:
+- sense_min_occurrences=4;
+- sense_min_documents=2;
+- min_sense_fit=-0.12.
+
+Это локальное контекстное различение одной поверхностной формы. Оно не создаёт общую Concept node для разных слов/языков и не доказывает перенос смысла между RU/EN/ZH.
+
+### 6.6. Реальное рекурсивное создание composite domains
+
+**[CODE]** Composite growth — второй реально работающий механизм добавления доменов.
+
+- В каждой sentence последовательности _observe_pair() накапливает ordered pairs соседних base/recursive units. Одна observation уникальна по candidate_id + source_id + byte_start.
+- promote_composites() ищет повторяющиеся ordered pairs, проверяет support count и distinct source count.
+- По умолчанию конфиг требует pair_min_occurrences=3 и pair_min_documents=2; в promotion code дополнительно соблюдается support_count > 2.
+- После подтверждения создаётся новый composite domain. В таблицу composites добавляется точная ordered mapping (left_domain_id,right_domain_id) → composite_domain_id; создаются два COMPOSES edges с ролями left и right.
+- В следующем проходе _compose_units() greedily заменяет уже известные соседние пары на composite domain; процесс повторяется, пока есть новые применимые известные пары.
+- Вложенная композиция возможна, так как дочерние элементы следующего уровня могут сами быть composite domains. Новая глубина определяется обнаруженными повторяющимися парами.
+
+**Что это не означает:** promote_composites() не является semantic merge. Дочерние домены не удаляются, не сливаются destructively и остаются в графе. Это добавление нового reusable ordered composite поверх существующих доменов. Оно также не является F0 MDL-based Semantic Discovery: текущий критерий — повторяемость и количество независимых source documents, без полноценного независимого semantic error profile и cost report.
+
+### 6.7. Разреженные обучаемые параметры и optimizer
+
+**[CODE]** Единственные обучаемые параметры DG_01 — записи feature_weights, по одной scalar value на ключ (domain_id, role, feature_domain_id). Это не плотная матрица embeddings и не тензорная neural layer.
+
+Обновление в _update_weight():
+- p = sigmoid(weight);
+- gradient = target - p - l2 * weight;
+- new_weight = clamp(weight + learning_rate * rate_scale * gradient, -8, +8);
+- для target=1/0 обновляются positive_count/negative_count;
+- новые relation rows создаются только при первом наблюдении соответствующей комбинации.
+
+_train_relations():
+- положительно обучает фактически наблюдавшиеся контекстные связи;
+- добавляет один configured negative sample (если последовательность достаточно длинная);
+- выбирает негативную позицию на dyadic distance × 2 и исключает совпадение с current/actual domain;
+- для композиционного уровня применяет rate_scale=0.5, чтобы он обучался мягче базовых surface relations.
+
+**Оптимизатор:** собственное online logistic gradient update; нет PyTorch autograd, SGD optimizer object, Adam/AdamW, momentum, variance estimates или optimizer checkpoint states. Параметр relation_parameters в metadata — это число строк feature_weights, то есть число разреженных scalar relations, а не число neural weights в обычном смысле.
+
+### 6.8. Ingestion, trainer, evaluation и query
+
+**Trainer** (experiments/HEL_DG_01_TRAIN.py):
+- читает metadata.json формата HEL-FRACTAL-BYTE-DATA-v1;
+- проверяет manifest hash, размеры потоков и SHA-256 train streams;
+- восстанавливает document boundaries из source_files и utf8_bytes_in_stream; проверяет separators, source SHA и UTF-8 decoding;
+- документы RU/EN/ZH обрабатываются последовательно; один document проходит внутри SQLite transaction;
+- за epoch ingestion обрабатывает все перечисленные train documents по всем трём языкам;
+- после epoch запускается promote_composites(), затем пишется checkpoint;
+- --resume восстанавливает SQLite snapshot, проверяет тот же dataset manifest SHA и продолжает со следующего epoch. Это epoch resume, а не возврат к лучшим весам по validation.
+
+**Evaluation:** evaluate_validation() вызывает только evaluate_coverage(), считающий known_surface_rate = known_surfaces / total_surfaces на validation documents. Это лексическое покрытие словаря/поверхностей, а не semantic accuracy, correctness of senses, quality of relations, response quality или независимый HEL competence score. Validation выполняется после training epochs и не участвует в автоматическом принятии/отклонении обученной graph revision.
+
+**Query** (experiments/HEL_DG_01_QUERY.py):
+- известные surface forms разрешаются по языку;
+- choose_sense() выбирает active sense по среднему fit sparse context features; неизвестная форма возвращается со статусом unseen;
+- _expand_domains() расширяет seed domains по положительным feature_weights и по PRECEDES/HAS_SENSE edges;
+- retrieve_evidence() ищет sentence contexts с совпадающими surface/domain IDs, сортирует по числу совпавших surface/domain nodes и возвращает оригинальный sentence text плюс соседние sentences и source offsets;
+- CLI поддерживает query по SQLite DB или по восстановленному .rfs2 checkpoint и interactive loop.
+
+**Итог:** это context-conditioned evidence retrieval с ранним sense assignment, не свободная генерация текста, не полноценное рассуждение и не чат-модель. DG_01 не имеет byte generator, LM head, EOS objective, instruction training или доказательства общего semantic understanding.
+
+### 6.9. Что именно означает «динамический рост» в реально работающем коде
+
+Реально реализованы:
+- создание новых surface и boundary domains;
+- создание document/paragraph/sentence context records;
+- создание provisional sense candidates и promotion в новые sense domains;
+- создание повторно используемых composite domains по подтверждённым ordered pairs;
+- создание новых sparse feature_weights при появлении relation;
+- накопление support counts, source provenance и context occurrence references.
+
+Не реализованы в HEL_DG_01:
+- F0 Episode как отдельная полноценная domain type/таблица;
+- общий Concept learning между различными surface forms или языками;
+- semantic relation discovery широкого типа (subject/predicate/object, cause/effect, entity/time/intent etc.);
+- F2 residual novelty analysis с supporting/contradicting evidence envelope;
+- MDL/cost comparison между reuse/leaf/domain dependency;
+- candidate proposal workflow и независимые quality gates для каждой мутации;
+- semantic split операции существующих domains;
+- equivalence merge двух доменов;
+- prune/tombstone/Garbage Collection с dependency/lease checks;
+- транзакционная публикация новой semantic graph revision и quality-triggered rollback;
+- CPU/GPU working-set planner, lazy parameter-domain resolver и native RFS2 compute над компактными refs.
+
+Есть метод promote_safe_dormancy(), но его реальное действие узкое: он может пометить surface rows со статусом provisional и слишком малым support как dormant; он **не удаляет** домены или payloads. Стандартный HEL_DG_01_TRAIN.py этот метод не вызывает. Следовательно, это не рабочий pruning pipeline.
+
+**Rollback:** context document ingestion использует SQLite transaction; это защищает целостность одной операции записи. Epoch checkpoint позволяет вручную восстановить сохранённое состояние. Но validation не включает семантический quality gate и trainer не откатывает граф автоматически при ухудшении. Это не эквивалент rollback manager, описанного в F0/F2.
+
+### 6.10. RFS2 persistence: точный wire path DG_01
+
+**[CODE]** save_rfs2_checkpoint() сохраняет не нейронные параметры по отдельности, а согласованный SQLite snapshot всего HEL Dynamic Domain Graph:
+
+1. SQLite connection.backup() создаёт snapshot database.
+2. Считается sqlite_snapshot_bytes и SHA-256 самого snapshot.
+3. Standard RFS2Writer создаёт .rfs2 archive с metadata:
+   - model_format = HEL-FRACTAL-DYNAMIC-GROWTH;
+   - checkpoint schema version 1;
+   - graph format HEL-FRACTAL-DYNAMIC-DOMAIN-GRAPH, schema version 2;
+   - tensor name hel.dynamic_domain_graph.sqlite;
+   - parameter_count = число feature_weights rows;
+   - domain count, graph statistics, epoch, dataset manifest SHA, config и graph payload SHA.
+4. В archive записывается ровно один logical tensor: SQLite snapshot как U8 byte stream; chunk max 4 MiB, deflate level 6.
+5. Создаётся sibling .family.json с FamilyGraph revision epoch-XXXXXXXX и parent revision epoch-(N-1), typed data refs на archive и U8 graph tensor и model_executor node hel.dynamic_growth.cpu_graph.v1.
+6. Executor node только **объявлен**: metadata field executor_status = declared_not_yet_registered_in_runtime. В training guide также прямо сказано, что branch не регистрирует новые DataProvider/Executor handlers в общем ComputeGraphRuntime; используются прямой HEL loader и SQLite executor.
+
+restore_rfs2_checkpoint():
+- запускает RFS2Reader.verify_integrity();
+- проверяет checkpoint format/version, tensor name и U8 dtype;
+- потоково пишет tensor в temporary SQLite file;
+- проверяет размер и SHA-256;
+- проверяет SQLite PRAGMA quick_check, graph format и schema version;
+- только затем заменяет destination DB.
+
+**Граница:** это валидный путь хранения и восстановления SQLite graph payload в обычном .rfs2. Это не .rfsrf, не RFS2-FAMILY-XOR, не RFS2 DOMAIN_REF graph и не native Fractal weight compute. Сам .family.json не запускает граф без зарегистрированного executor/provider.
+
+**Versioning caveat:** sidecar использует epoch revision/parent labels, но тренер по умолчанию сохраняет одно имя latest.rfs2 и один sibling .family.json. RFS2Writer.finalize() публикует новый архив через atomic os.replace; в стандартном запуске это заменяет предыдущий файл по тому же пути. Поэтому не следует считать эти epoch labels полноценным сохранением всей immutable revision history или готовой автоматической rollback chain. Для возврата к предыдущему epoch нужен сохранённый внешний checkpoint/copy.
+
+### 6.11. F0/F1/F2 target design — что остаётся за пределами DG_01
+
+**F0 (architecture contract):**
+- Episode, Surface, Concept, Relation, Rule/Procedure, Composite, Residual;
+- смысл как подтверждённый профиль отношений/ролей/инвариантов, а не vector similarity;
+- динамический context subgraph из цели, фокуса, сущностей, ролей, времени, истории, provenance и неопределённости;
+- поиск лучшего существующего объяснения, residual novelty, Episode-only vs reusable structural novelty vs Conceptual novelty;
+- MDL comparison старого и предложенного графа с учётом payload/refs/transforms/residual/evidence/compute/decode cost;
+- versioned Birth/Reuse/Split/Merge/Prune proposal; old revision active until independent gates pass; tombstones/GC only after dependency/lease/retention checks.
+
+**F1 (RFS2 map):**
+- существующий RFS2 FractalPatternDiscoverer анализирует tensor blocks и имеет ANALYSIS_ONLY status; он не является semantic concept discovery;
+- .rfsrf REF — точная идентичность payload, не смысловая похожесть;
+- старый RFSRF1 поддерживает SPLIT/LEAF/XOR/REF, но не DOMAIN_REF/TRANSFORM/RESIDUAL semantics;
+- обычный .rfs2 metadata JSON не является исполняемым графом;
+- рекомендуемый первый безопасный путь — отдельный HEL-level graph artifact и обычные поддерживаемые RFS2 payloads + registered HEL executor.
+
+**F2 + roadmap:** описывает future Semantic Discovery candidates (EXACT_REUSE, STRUCTURAL_REUSE, DOMAIN_DEPENDENCY, ABSTRACTION, CONTEXT_SPLIT, EQUIVALENCE_MERGE, EPISODE_ONLY, DORMANCY_CANDIDATE, PRUNE_CANDIDATE), независимость evidence, novelty/noise handling, MDL gates, transactional Growth Manager и stages F3–F8. Сам roadmap явно указывает: Semantic Discovery, Growth Manager и новая HEL model **ещё не реализованы**; wire formats не изменялись; tests/training не запускались.
+
+### 6.12. История 25 коммитов этой ветки — что добавлялось
+
+Сравнение с базой Fractal 0.1 показало 25 branch-only commits. Хронология сгруппирована по изменениям:
+
+| Коммит(ы) | Что добавлено/изменено |
+|---|---|
+| [a5f6b999](https://github.com/YearOR365/RFS2_Prototype/commit/a5f6b999) | F0: контракт динамического fractal/domain growth |
+| [0638e404](https://github.com/YearOR365/RFS2_Prototype/commit/0638e404) | F1: карта интеграции HEL domains с RFS2 |
+| [c3a916ef](https://github.com/YearOR365/RFS2_Prototype/commit/c3a916ef) | F2: discovery candidates и lifecycle design |
+| [93ff47c4](https://github.com/YearOR365/RFS2_Prototype/commit/93ff47c4) | Добавлен исполняемый HELDynamicGraph: SQLite schema, surface/context graph, sparse relational learning, repeated pair observations |
+| [1ace301d](https://github.com/YearOR365/RFS2_Prototype/commit/1ace301d), [2f6a4306](https://github.com/YearOR365/RFS2_Prototype/commit/2f6a4306), [a38e2337](https://github.com/YearOR365/RFS2_Prototype/commit/a38e2337) | Защищены ingestion/sense promotion; сохранение исходного surface evidence при композиции; unresolved sense candidates остаются контекстными |
+| [e66012b4](https://github.com/YearOR365/RFS2_Prototype/commit/e66012b4) | Добавлен trainer по документам для variable semantic domain graph |
+| [a93d1d6e](https://github.com/YearOR365/RFS2_Prototype/commit/a93d1d6e) | Добавлен RFS2 checkpoint + Family Compute Graph sidecar |
+| [f081035c](https://github.com/YearOR365/RFS2_Prototype/commit/f081035c), [380ffd7f](https://github.com/YearOR365/RFS2_Prototype/commit/380ffd7f) | Контекст документа сохраняется один раз между эпохами; добавлен context graph query interface |
+| [c8caa9ac](https://github.com/YearOR365/RFS2_Prototype/commit/c8caa9ac), [27cae57f](https://github.com/YearOR365/RFS2_Prototype/commit/27cae57f) | Добавлены growth profile config и PowerShell launcher |
+| [b48dee26](https://github.com/YearOR365/RFS2_Prototype/commit/b48dee26) | Training guide с ограничениями и статусом прототипа |
+| [c3c45c5c](https://github.com/YearOR365/RFS2_Prototype/commit/c3c45c5c), [53a51905](https://github.com/YearOR365/RFS2_Prototype/commit/53a51905) | Bounded composite labels, portable sidecar paths, безопасные source paths и запрет случайной перезаписи |
+| [aac97c25](https://github.com/YearOR365/RFS2_Prototype/commit/aac97c25), [0a5a341e](https://github.com/YearOR365/RFS2_Prototype/commit/0a5a341e), [71a8ec84](https://github.com/YearOR365/RFS2_Prototype/commit/71a8ec84) | Добавлены dyadic context relations; неизвестные surface positions сохраняются в multiscale positions; sense candidates различаются по полной context signature |
+| [ec7d8be0](https://github.com/YearOR365/RFS2_Prototype/commit/ec7d8be0), [5fcad176](https://github.com/YearOR365/RFS2_Prototype/commit/5fcad176) | Контекстная семантика и recursive context shells описаны в документации/checkpoint metadata |
+| [0a9e57ae](https://github.com/YearOR365/RFS2_Prototype/commit/0a9e57ae), [b1f6d2a6](https://github.com/YearOR365/RFS2_Prototype/commit/b1f6d2a6) | Проверки восстановленного payload/query lookup; immediate context domains разрешаются до sense learning |
+| [2c923f3b](https://github.com/YearOR365/RFS2_Prototype/commit/2c923f3b), [2e3b6941](https://github.com/YearOR365/RFS2_Prototype/commit/2e3b6941) | Добавлены in-document progress callbacks и сообщения о document/sentence progress в trainer |
+
+### 6.13. Что было удалено/заменено в этой ветке
+
+- По сравнению с родительским Fractal 0.1 tip никаких старых файлов/компонентов не удалено: compare показывает только 9 добавленных файлов. Neural Fractal 0.1 остаётся рядом.
+- Вместо обучения dense Fractal byte composer эта отдельная линия добавляет SQLite domain graph и online sparse relation weights. Это параллельный исполнитель, а не миграция старых нейронных checkpoint.
+- Использование корпуса Fractal 0.1 повторяется, но byte-level representation и model weights Fractal 0.1 в DG_01 не загружаются.
+- Не реализованы и не могли быть «удалены» из кода, потому что это ещё целевые механизмы F0/F2: полноценные Concept/Episode semantics, residual/MDL discovery, semantic split/merge, transactional prune/GC, general RFS2 DOMAIN_REF, native compute, generic runtime registration и automated quality rollback.
+
+### 6.14. Источники этой записи
+
+- [Ветка HEL Fractal Dynamic Growth](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-dynamic-growth-design-2026-12-27)
+- [Сравнение 25 commits с HEL Fractal 0.1](https://github.com/YearOR365/RFS2_Prototype/compare/bc811c7204563936c0adabe86401a25e4cb34cf91c67dfa665f59c55b428fe37...2e3b6941879b477257671e9164c7a92ccf4149449aa482a642cb02ead9bff30a)
+- [F0 dynamic growth contract](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-design-2026-12-27/docs/architecture/HEL_FRACTAL_DYNAMIC_GROWTH_RU.md)
+- [F1 RFS2 integration map](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-design-2026-12-27/docs/architecture/HEL_FRACTAL_DYNAMIC_GROWTH_RFS2_MAP_RU.md)
+- [F2 discovery and roadmap](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-design-2026-12-27/docs/roadmap/HEL_FRACTAL_DYNAMIC_GROWTH_F2_AND_ROADMAP_RU.md)
+- [DG_01 model and SQLite schema](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-design-2026-12-27/experiments/HEL_DG_01_MODEL.py)
+- [DG_01 trainer](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-design-2026-12-27/experiments/HEL_DG_01_TRAIN.py)
+- [DG_01 query interface](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-design-2026-12-27/experiments/HEL_DG_01_QUERY.py)
+- [DG_01 training guide](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-dynamic-growth-design-2026-12-27/docs/architecture/HEL_DG_01_TRAINING_GUIDE_RU.md)
+
+---
+
+## 7. Следующая ветка аудита
+
+Следующей будет feature/hel-fractal-dynamic-growth-02-multiprocess-2026-12-27. Её нужно сравнить именно с DG_01, а не с нейронной Fractal 0.1: проверить, как добавлено multiprocessing, какие границы транзакций и merge/reducer semantics используются, как устроена детерминированность, checkpoint lineage и что остаётся общим с SQLite прототипом. До окончания проверки эту ветку нельзя считать улучшением только по названию. После разбора раздел 7 будет записан в main.
