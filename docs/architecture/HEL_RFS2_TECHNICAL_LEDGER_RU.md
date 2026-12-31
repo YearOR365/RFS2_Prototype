@@ -7179,3 +7179,37 @@ Fractal 0.1 проверяет конкретный оператор. F0 зад�
 Generation uses `torch.inference_mode()`; context capacity can grow during prompt ingestion or during byte-by-byte decoding. PyTorch tensors allocated while inference mode is active are inference tensors and are not suitable as newly trainable parameters in later fine-tuning. `_ensure_context_capacity` now temporarily disables inference mode only during topology allocation, then returns to the caller's mode. A regression test grows a short-context model to 37 bytes under inference mode, checks that all parameters remain normal tensors, then backpropagates through a longer-context loss and verifies gradients on dynamically added context residuals.
 
 The added test is deliberately separate from the generation equivalence test. It checks a lifecycle property: inference must not silently poison future learning. The current successful run 53027061869 tested the earlier candidate controller/trainer additions and the existing 7 tests; this new regression requires its own Actions run.
+
+
+
+## 36. HEL Fractal Text 0.3 — документно-изолированная эволюция кандидатов
+
+**База main:** eb39bb4c58e5f0f0add2971a2d8f65b5c32fd06f587482a6825df759a6bf5ac8.  
+**Статус:** добавлен механизм обучения структурного кандидата и независимого multilingual acceptance; длительная эволюция и реальные benchmark ещё не выполнены.
+
+### 36.1. Корпус с тремя независимыми split
+
+- Dataset builder выпускает `HEL-FRACTAL-BYTE-DATA-v2`: train, validation и untouched test для каждого языка RU/EN/ZH.
+- Split выполняется по документам. Документы с идентичным SHA-256 содержимого группируются и остаются в одном split, чтобы не допустить прямого duplicate leakage.
+- Trainer принимает как старый v1, так и новый v2 формат. Evolution runner требует v2 и не принимает обычный train/validation-only corpus.
+- При меньшем чем три количестве уникальных документов на язык builder отказывается собирать корпус вместо ложного заявления о независимом test.
+
+### 36.2. Candidate-only learning
+
+- Новый `experiments/HEL_FRACTAL_01_EVOLVE.py` загружает RFS2 baseline и вычисляет SHA-256 checkpoint + digest всех параметров.
+- Baseline копируется; `grow_width` вызывается на candidate. Только candidate получает градиенты и FractalGraphFlow updates.
+- Есть оценка памяти parameter + gradient state и лимит, заданный пользователем; CUDA peak allocation записывается отдельно.
+- Для baseline/candidate создаются одинаковые фиксированные validation windows для RU/EN/ZH. Validation gate требует среднего улучшения и соблюдения per-language regression bounds.
+- При провале validation test не открывается. При успехе validation atomically резервируется одна проверка test на сочетание baseline checkpoint SHA и dataset manifest SHA. Повторное открытие того же test для другого кандидата запрещено.
+- На untouched test baseline и candidate получают те же окна; test gate запрещает per-language и mean регрессию выше установленного допуска.
+- Кандидат всегда сохраняется отдельно: `accepted.rfs2` или `quarantine.rfs2`; baseline не перезаписывается. В RFS2 manifest добавляется evolution metadata, отдельно пишется полный `evolution.json`. Автоматическое serving/pointer promotion не выполняется.
+
+### 36.3. Семантика принятия и пределы
+
+- Acceptance означает улучшение byte-level continuation loss по заданному протоколу. Это ещё не доказательство лучшей языковой генерации, semantics, reasoning или transfer.
+- Ширина пока растёт по явной команде пользователя (target width), а не автоматически по novelty/capacity signals.
+- Candidate controller пока меняет channel width; semantic fields, split/merge concepts, sparse residual allocation и critic ещё не реализованы.
+- Повторяемые эволюционные попытки должны использовать новый корпус с новым untouched test; иначе acceptance loop начинает косвенно подгоняться к контрольной выборке.
+- Никакой model checkpoint не становится production/serving generation автоматически.
+
+**Проверки:** добавлены тесты three-way document split, duplicate-safe provenance и multilingual gate. Обязателен полноценный CPU workflow, включая train→RFS2 checkpoint→resume integration, candidate gate tests и compileall.

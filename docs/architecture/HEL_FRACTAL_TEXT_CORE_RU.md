@@ -66,3 +66,21 @@ python -m experiments.HEL_FRACTAL_01_GENERATE --checkpoint <checkpoint.rfs2> --p
 ### Inference and later learning
 
 Context growth may occur while decoding under `torch.inference_mode()`. The allocator temporarily disables inference mode while creating new trainable residual parameters, so later fine-tuning can still compute gradients through those parameters. A regression test covers growth during inference followed by a training backward pass. Inference-only stream vectors are runtime state, not persistent trainable weights.
+
+
+## Самоэволюция через изолированные кандидаты — этап 0.3
+
+Подготовка корпуса теперь создаёт три document-level набора: `train`, `validation` и `test`. Формат метаданных — `HEL-FRACTAL-BYTE-DATA-v2`; точные byte-identical документы группируются до split, чтобы одинаковый документ не оказался по обе стороны границы. Старые v1 наборы по-прежнему читаются обычным trainer, но evolution runner требует v2.
+
+Запуск:
+```bash
+python -m experiments.HEL_FRACTAL_01_BUILD_DATA --raw-dir <raw-root> --out-dir <dataset-dir> --val-fraction 0.05 --test-fraction 0.05
+python -m experiments.HEL_FRACTAL_01_TRAIN --config experiments/HEL_FRACTAL_01_GTX1650.json --data-dir <dataset-dir> --steps 20000
+python -m experiments.HEL_FRACTAL_01_EVOLVE --baseline-checkpoint <best.rfs2> --data-dir <dataset-dir> --output-dir <candidate-run-dir> --width 160 --steps 1000
+```
+
+Evolution runner не меняет baseline. Он копирует модель, увеличивает width только в candidate и обучает только candidate через FractalGraphFlow. Сравнение baseline/candidate использует одни и те же заранее зафиксированные окна validation; для каждого языка RU/EN/ZH проверяется допустимый предел регрессии и требуемое улучшение среднего validation loss. При провале validation test не открывается. Только после прохождения validation одноразово резервируется untouched test для данной пары baseline checkpoint + dataset manifest; baseline и candidate оцениваются на тех же test windows. Повторно использовать тот же test для следующего кандидата запрещено — нужен новый document-level корпус.
+
+Результат записывается как `accepted.rfs2` или `quarantine.rfs2` вместе с `evolution.json`; checkpoint содержит provenance и evolution decision. Даже accepted означает только прохождение заданного byte-loss gate, а не доказательство лучшего понимания или когнитивных способностей. Serving pointer и текущий baseline runner автоматически не переключаются: promotion остаётся отдельной контролируемой операцией.
+
+Legacy datasets v1 остаются валидны для обычного обучения/resume. Candidate evolution для них запрещён, потому что в них нет отдельного untouched test.

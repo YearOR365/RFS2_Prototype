@@ -92,6 +92,34 @@ def test_context_growth_inside_inference_mode_remains_trainable() -> None:
     assert torch.isfinite(model.context_node_residuals[0].grad).all()
 
 
+def test_evolution_acceptance_gate_is_multilingual() -> None:
+    from experiments.HEL_FRACTAL_01_EVOLVE import validation_gate, test_gate
+
+    baseline = {"ru": 1.0, "en": 1.1, "zh": 1.2, "mean": 1.1}
+    improved = {"ru": 0.98, "en": 1.07, "zh": 1.16, "mean": 1.07}
+    assert validation_gate(
+        baseline,
+        improved,
+        min_mean_improvement=0.01,
+        max_language_regression=0.02,
+    )["passed"]
+    assert test_gate(
+        baseline,
+        improved,
+        max_language_regression=0.02,
+    )["passed"]
+
+    regressed_ru = {"ru": 1.10, "en": 1.0, "zh": 1.0, "mean": 1.033}
+    decision = validation_gate(
+        baseline,
+        regressed_ru,
+        min_mean_improvement=0.0,
+        max_language_regression=0.02,
+    )
+    assert not decision["passed"]
+    assert "validation_ru_regression_exceeds_limit" in decision["reasons"]
+
+
 def test_rfs2_checkpoint_roundtrip(tmp_path) -> None:
     model = _small_model()
     path = tmp_path / "fractal.rfs2"
@@ -132,6 +160,9 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
         (language_dir / "b.txt").write_text(
             (f"{language} document beta. " * 8), encoding="utf-8"
         )
+        (language_dir / "c.txt").write_text(
+            (f"{language} document gamma. " * 8), encoding="utf-8"
+        )
 
     dataset_dir = tmp_path / "dataset"
     monkeypatch.setattr(
@@ -150,6 +181,20 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
     for language in ("ru", "en", "zh"):
         assert (dataset_dir / f"train_{language}.u8").stat().st_size >= 10
         assert (dataset_dir / f"val_{language}.u8").stat().st_size >= 10
+        assert (dataset_dir / f"test_{language}.u8").stat().st_size >= 10
+    dataset_metadata = json.loads((dataset_dir / "metadata.json").read_text(encoding="utf-8"))
+    assert dataset_metadata["format"] == "HEL-FRACTAL-BYTE-DATA-v2"
+    for language in ("ru", "en", "zh"):
+        split_sets = {
+            split: {
+                item["source"]
+                for item in dataset_metadata["languages"][language][split]["source_files"]
+            }
+            for split in ("train", "validation", "test")
+        }
+        assert split_sets["train"].isdisjoint(split_sets["validation"])
+        assert split_sets["train"].isdisjoint(split_sets["test"])
+        assert split_sets["validation"].isdisjoint(split_sets["test"])
 
     config_path = tmp_path / "tiny-config.json"
     config_path.write_text(

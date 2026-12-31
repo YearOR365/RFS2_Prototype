@@ -1,0 +1,470 @@
+from __future__ import annotations
+
+import argparse
+import copy
+import hashlib
+import json
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+import torch
+
+from experiments.HEL_FRACTAL_01_TRAIN import (
+    LANGUAGES,
+    FractalGraphFlow,
+    load_byte_streams,
+    save_checkpoint,
+    sample_windows,
+    sha256_file,
+)
+from experiments.HEL_FRACTAL_01_MODEL import load_fractal_rfs2
+
+
+def model_digest(model: torch.nn.Module) -> str:
+    digest = hashlib.sha256()
+    for name, tensor in sorted(model.state_dict().items()):
+        cpu = tensor.detach().to(device="cpu").contiguous()
+        digest.update(name.encode("utf-8"))
+        digest.update(str(tuple(cpu.shape)).encode("ascii"))
+        digest.update(str(cpu.dtype).encode("ascii"))
+        digest.update(cpu.numpy().tobytes(order="C"))
+    return digest.hexdigest()
+
+
+def make_fixed_batches(
+    streams: dict[str, torch.Tensor],
+    context_bytes: int,
+    batch_size: int,
+    batches: int,
+    seed: int,
+    device: torch.device,
+) -> dict[str, list[torch.Tensor]]:
+    """Materialize one deterministic set so baseline/candidate see identical windows."""
+    result: dict[str, list[torch.Tensor]] = {}
+    for language_index, language in enumerate(LANGUAGES):
+        stream = streams[language]
+        max_start = stream.numel() - context_bytes - 1
+        if max_start < 1:
+            raise ValueError(
+                f"{language} stream needs at least {context_bytes + 2} bytes "
+                "for fixed-context evaluation"
+            )
+        generator = torch.Generator(device="cpu")
+        generator.manual_seed(seed + 1009 * language_index)
+        offsets = torch.arange(context_bytes + 1, dtype=torch.long)
+        language_batches: list[torch.Tensor] = []
+        for _ in range(batches):
+            starts = torch.randint(
+                0,
+                max_start + 1,
+                (batch_size,),
+                generator=generator,
+                device="cpu",
+            )
+            windows = stream[starts[:, None] + offsets[None, :]]
+            language_batches.append(windows.to(device=device, non_blocking=True))
+        result[language] = language_batches
+    return result
+
+
+@torch.no_grad()
+def evaluate_fixed_batches(
+    model: torch.nn.Module,
+    batches: dict[str, list[torch.Tensor]],
+) -> dict[str, float]:
+    was_training = model.training
+    model.eval()
+    report: dict[str, float] = {}
+    for language in LANGUAGES:
+        losses: list[float] = []
+        for windows in batches[language]:
+            loss, _ = model.training_loss(windows)
+            if not bool(torch.isfinite(loss)):
+                raise FloatingPointError(f"Non-finite evaluation loss for {language}")
+            losses.append(float(loss.detach().cpu()))
+        report[language] = sum(losses) / len(losses)
+    report["mean"] = sum(report[language] for language in LANGUAGES) / len(LANGUAGES)
+    model.train(was_training)
+    return report
+
+
+def validation_gate(
+    baseline: dict[str, float],
+    candidate: dict[str, float],
+    *,
+    min_mean_improvement: float,
+    max_language_regression: float,
+) -> dict[str, Any]:
+    reasons: list[str] = []
+    required_mean = baseline["mean"] * (1.0 - min_mean_improvement)
+    if candidate["mean"] > required_mean:
+        reasons.append("validation_mean_did_not_meet_minimum_improvement")
+    for language in LANGUAGES:
+        ceiling = baseline[language] * (1.0 + max_language_regression)
+        if candidate[language] > ceiling:
+            reasons.append(f"validation_{language}_regression_exceeds_limit")
+    return {"passed": not reasons, "reasons": reasons}
+
+
+def test_gate(
+    baseline: dict[str, float],
+    candidate: dict[str, float],
+    *,
+    max_language_regression: float,
+) -> dict[str, Any]:
+    reasons: list[str] = []
+    mean_ceiling = baseline["mean"] * (1.0 + max_language_regression)
+    if candidate["mean"] > mean_ceiling:
+        reasons.append("test_mean_regression_exceeds_limit")
+    for language in LANGUAGES:
+        ceiling = baseline[language] * (1.0 + max_language_regression)
+        if candidate[language] > ceiling:
+            reasons.append(f"test_{language}_regression_exceeds_limit")
+    return {"passed": not reasons, "reasons": reasons}
+
+
+def claim_untouched_test(
+    data_dir: Path,
+    baseline_sha256: str,
+    dataset_sha256: str,
+    candidate_width: int,
+) -> Path:
+    """Atomically reserve this baseline/test pairing for one final acceptance check."""
+    claims_dir = data_dir / ".hel_fractal_test_claims"
+    if claims_dir.is_symlink():
+        raise ValueError("Test claim directory must not be a symlink")
+    claims_dir.mkdir(mode=0o700, exist_ok=True)
+    claim_path = claims_dir / f"{baseline_sha256}-{dataset_sha256}.json"
+    payload = {
+        "format": "HEL-FRACTAL-TEST-CLAIM-v1",
+        "baseline_checkpoint_sha256": baseline_sha256,
+        "dataset_metadata_sha256": dataset_sha256,
+        "candidate_width": candidate_width,
+        "claimed_unix_time": int(time.time()),
+        "policy": "one independent test opening per baseline checkpoint and dataset manifest",
+    }
+    try:
+        with claim_path.open("x", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+    except FileExistsError as exc:
+        raise RuntimeError(
+            "The untouched test has already been claimed for this baseline/dataset pair. "
+            "Create a fresh document-level dataset before evaluating another candidate."
+        ) from exc
+    return claim_path
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Train and evaluate an isolated HEL Fractal topology candidate."
+    )
+    parser.add_argument("--baseline-checkpoint", type=Path, required=True)
+    parser.add_argument("--data-dir", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--width", type=int, required=True)
+    parser.add_argument("--steps", type=int, default=1000)
+    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--learning-rate", type=float, default=0.005)
+    parser.add_argument("--eval-batches", type=int, default=8)
+    parser.add_argument("--min-validation-improvement", type=float, default=0.002)
+    parser.add_argument("--max-language-regression", type=float, default=0.01)
+    parser.add_argument("--max-model-state-mib", type=float, default=1024.0)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--device", type=str, default="auto")
+    args = parser.parse_args()
+
+    baseline_path = args.baseline_checkpoint.expanduser().resolve(strict=True)
+    if baseline_path.is_symlink() or not baseline_path.is_file():
+        raise ValueError("Baseline checkpoint must be a regular, non-symlink file")
+    data_dir = args.data_dir.expanduser().resolve(strict=True)
+    if data_dir.is_symlink() or not data_dir.is_dir():
+        raise ValueError("Dataset directory must be a regular, non-symlink directory")
+    output_dir = args.output_dir.expanduser().resolve()
+    if output_dir == baseline_path or output_dir == baseline_path.parent:
+        raise ValueError("Candidate output must not overwrite or equal the baseline checkpoint")
+    if not 0.0 <= args.min_validation_improvement <= 0.5:
+        raise ValueError("--min-validation-improvement must be between 0 and 0.5")
+    if not 0.0 <= args.max_language_regression <= 0.5:
+        raise ValueError("--max-language-regression must be between 0 and 0.5")
+    if args.steps < 1 or args.batch_size < 1 or args.eval_batches < 1:
+        raise ValueError("steps, batch-size and eval-batches must be positive")
+    if args.learning_rate <= 0 or args.max_model_state_mib <= 0:
+        raise ValueError("learning-rate and max-model-state-mib must be positive")
+
+    requested_device = args.device
+    if requested_device == "auto":
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        device = torch.device(requested_device)
+    if device.type == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("CUDA was requested but is not available")
+
+    metadata_path = data_dir / "metadata.json"
+    if metadata_path.is_symlink() or not metadata_path.is_file():
+        raise FileNotFoundError("Dataset metadata is missing or unsafe")
+    dataset_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    if dataset_metadata.get("format") != "HEL-FRACTAL-BYTE-DATA-v2":
+        raise ValueError(
+            "Evolution requires HEL-FRACTAL-BYTE-DATA-v2 with document-isolated test splits"
+        )
+    for language in LANGUAGES:
+        if not isinstance(dataset_metadata.get("languages", {}).get(language, {}).get("test"), dict):
+            raise ValueError(f"Missing untouched test split for {language}")
+
+    baseline_sha256 = sha256_file(baseline_path)
+    baseline, baseline_metadata, runtime_state = load_fractal_rfs2(
+        baseline_path,
+        device=device,
+    )
+    training_state = baseline_metadata.get("training_state", {})
+    dataset_sha256 = sha256_file(metadata_path)
+    if training_state.get("dataset_metadata_sha256") != dataset_sha256:
+        raise ValueError(
+            "Baseline checkpoint was trained on a different dataset manifest. "
+            "Do not compare candidates across silently changed corpora."
+        )
+    if args.width <= baseline.config.width:
+        raise ValueError(
+            f"Candidate width {args.width} must exceed baseline width {baseline.config.width}"
+        )
+
+    train_streams, _, _ = load_byte_streams(
+        data_dir, "train", device, 0, expected_metadata_sha256=dataset_sha256
+    )
+    validation_streams, _, _ = load_byte_streams(
+        data_dir, "validation", device, 0, expected_metadata_sha256=dataset_sha256
+    )
+    for split_name, streams in (("train", train_streams), ("validation", validation_streams)):
+        for language in LANGUAGES:
+            if streams[language].numel() < baseline.config.context_bytes + 2:
+                raise ValueError(
+                    f"{split_name}/{language} is too short for the baseline context length"
+                )
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    expected_outputs = (
+        "accepted.rfs2",
+        "quarantine.rfs2",
+        "candidate.pending.rfs2",
+        "evolution.json",
+    )
+    if any((output_dir / name).exists() for name in expected_outputs):
+        raise FileExistsError(
+            "Candidate output directory already contains a result; use a fresh directory per evolution run"
+        )
+
+    torch.manual_seed(args.seed)
+    if device.type == "cuda":
+        torch.cuda.manual_seed_all(args.seed)
+        torch.cuda.reset_peak_memory_stats(device)
+
+    baseline_digest_before = model_digest(baseline)
+    candidate = copy.deepcopy(baseline)
+    candidate.grow_width(args.width)
+    candidate.to(device)
+
+    estimated_state_bytes = (
+        baseline.parameter_count() + 2 * candidate.parameter_count()
+    ) * 4
+    estimated_state_mib = estimated_state_bytes / (1024 * 1024)
+    if estimated_state_mib > args.max_model_state_mib:
+        raise MemoryError(
+            f"Estimated baseline+candidate parameter/gradient state is "
+            f"{estimated_state_mib:.1f} MiB, over the {args.max_model_state_mib:.1f} MiB budget"
+        )
+
+    val_batches = make_fixed_batches(
+        validation_streams,
+        baseline.config.context_bytes,
+        args.batch_size,
+        args.eval_batches,
+        args.seed + 50000,
+        device,
+    )
+    baseline_validation = evaluate_fixed_batches(baseline, val_batches)
+
+    flow = FractalGraphFlow(
+        base_rule_lr_scale=0.5,
+        residual_lr_scale=0.5,
+        residual_l2=0.0005,
+        scale_coupling=0.002,
+        max_grad_norm=1.5,
+    )
+    started = time.time()
+    candidate.train()
+    for step in range(args.steps):
+        language = LANGUAGES[step % len(LANGUAGES)]
+        windows = sample_windows(
+            train_streams[language],
+            args.batch_size,
+            candidate.config.context_bytes,
+            device,
+        )
+        candidate.zero_grad(set_to_none=True)
+        loss, _ = candidate.training_loss(windows)
+        if not bool(torch.isfinite(loss.detach())):
+            raise FloatingPointError(f"Non-finite candidate loss at step {step + 1}")
+        loss.backward()
+        progress = step / max(1, args.steps)
+        warmup = min(1.0, (step + 1) / 50.0)
+        learning_rate = args.learning_rate * warmup * (
+            0.25 + 0.75 * max(0.0, 1.0 - progress) ** 0.5
+        )
+        flow.step(candidate, learning_rate)
+
+    candidate_validation = evaluate_fixed_batches(candidate, val_batches)
+    validation_decision = validation_gate(
+        baseline_validation,
+        candidate_validation,
+        min_mean_improvement=args.min_validation_improvement,
+        max_language_regression=args.max_language_regression,
+    )
+
+    test_decision: dict[str, Any] | None = None
+    baseline_test: dict[str, float] | None = None
+    candidate_test: dict[str, float] | None = None
+    test_claim_path: str | None = None
+    accepted = False
+    decision_reasons = list(validation_decision["reasons"])
+
+    if validation_decision["passed"]:
+        claim = claim_untouched_test(
+            data_dir,
+            baseline_sha256,
+            dataset_sha256,
+            args.width,
+        )
+        test_claim_path = claim.relative_to(data_dir).as_posix()
+        test_streams, _, _ = load_byte_streams(
+            data_dir, "test", device, 0, expected_metadata_sha256=dataset_sha256
+        )
+        test_batches = make_fixed_batches(
+            test_streams,
+            baseline.config.context_bytes,
+            args.batch_size,
+            args.eval_batches,
+            args.seed + 90000,
+            device,
+        )
+        baseline_test = evaluate_fixed_batches(baseline, test_batches)
+        candidate_test = evaluate_fixed_batches(candidate, test_batches)
+        test_decision = test_gate(
+            baseline_test,
+            candidate_test,
+            max_language_regression=args.max_language_regression,
+        )
+        decision_reasons.extend(test_decision["reasons"])
+        accepted = bool(test_decision["passed"])
+    else:
+        decision_reasons.append("untouched_test_not_opened_because_validation_failed")
+
+    baseline_digest_after = model_digest(baseline)
+    if baseline_digest_after != baseline_digest_before:
+        raise RuntimeError("Baseline model parameters changed during candidate evolution")
+
+    elapsed_seconds = time.time() - started
+    peak_gpu_mib = (
+        torch.cuda.max_memory_allocated(device) / (1024 * 1024)
+        if device.type == "cuda"
+        else None
+    )
+    optimizer_config = {
+        "base_rule_lr_scale": 0.5,
+        "residual_lr_scale": 0.5,
+        "residual_l2": 0.0005,
+        "scale_coupling": 0.002,
+        "max_grad_norm": 1.5,
+    }
+    train_config = {
+        "device": str(device),
+        "seed": args.seed,
+        "batch_size": args.batch_size,
+        "steps": args.steps,
+        "learning_rate": args.learning_rate,
+        "optimizer": "FractalGraphFlow",
+        "candidate_only_updates": True,
+    }
+    split_hashes = {
+        language: {
+            split: dataset_metadata["languages"][language][split]["sha256"]
+            for split in ("train", "validation", "test")
+        }
+        for language in LANGUAGES
+    }
+    evolution_metadata = {
+        "format": "HEL-FRACTAL-EVOLUTION-v1",
+        "baseline_checkpoint_sha256": baseline_sha256,
+        "baseline_parameter_digest_before": baseline_digest_before,
+        "baseline_parameter_digest_after": baseline_digest_after,
+        "dataset_metadata_sha256": dataset_sha256,
+        "candidate_validation": candidate_validation,
+        "baseline_validation": baseline_validation,
+        "candidate_test": candidate_test,
+        "baseline_test": baseline_test,
+        "validation_decision": validation_decision,
+        "test_decision": test_decision,
+        "accepted": accepted,
+        "reasons": decision_reasons,
+        "test_claim": test_claim_path,
+        "estimated_parameter_and_gradient_state_mib": estimated_state_mib,
+        "peak_cuda_allocated_mib": peak_gpu_mib,
+        "elapsed_seconds": elapsed_seconds,
+    }
+
+    output_path = output_dir / "candidate.pending.rfs2"
+    save_checkpoint(
+        output_path,
+        candidate,
+        step=int(training_state.get("step", 0)) + args.steps,
+        best_validation_loss=candidate_validation["mean"],
+        bytes_seen=int(training_state.get("bytes_seen", 0))
+        + args.steps * args.batch_size * candidate.config.context_bytes,
+        config={"model": candidate.config_dict(), "training": train_config},
+        dataset_metadata_sha256=dataset_sha256,
+        dataset_split_hashes=split_hashes,
+        optimizer_config=optimizer_config,
+        device=device,
+        evolution_metadata=evolution_metadata,
+    )
+
+    final_name = "accepted.rfs2" if accepted else "quarantine.rfs2"
+    final_path = output_dir / final_name
+    os.replace(output_path, final_path)
+    report = {
+        "format": "HEL-FRACTAL-EVOLUTION-REPORT-v1",
+        "accepted": accepted,
+        "checkpoint": final_name,
+        "checkpoint_sha256": sha256_file(final_path),
+        "baseline_checkpoint_sha256": baseline_sha256,
+        "dataset_metadata_sha256": dataset_sha256,
+        "baseline_config": baseline.config_dict(),
+        "candidate_config": candidate.config_dict(),
+        "training": train_config,
+        "baseline_validation": baseline_validation,
+        "candidate_validation": candidate_validation,
+        "validation_decision": validation_decision,
+        "baseline_test": baseline_test,
+        "candidate_test": candidate_test,
+        "test_decision": test_decision,
+        "test_claim": test_claim_path,
+        "baseline_parameter_digest_before": baseline_digest_before,
+        "baseline_parameter_digest_after": baseline_digest_after,
+        "estimated_parameter_and_gradient_state_mib": estimated_state_mib,
+        "peak_cuda_allocated_mib": peak_gpu_mib,
+        "elapsed_seconds": elapsed_seconds,
+        "reasons": decision_reasons,
+        "publication": "checkpoint accepted for manual promotion only; no serving alias or baseline pointer is changed",
+    }
+    report_path = output_dir / "evolution.json"
+    report_path.write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
+
+
+if __name__ == "__main__":
+    main()

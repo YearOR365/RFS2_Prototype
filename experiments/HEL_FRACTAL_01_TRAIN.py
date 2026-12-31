@@ -128,7 +128,10 @@ def load_byte_streams(
         raise ValueError("Dataset metadata SHA-256 differs from the resumed checkpoint")
 
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-    if metadata.get("format") != "HEL-FRACTAL-BYTE-DATA-v1":
+    if metadata.get("format") not in (
+        "HEL-FRACTAL-BYTE-DATA-v1",
+        "HEL-FRACTAL-BYTE-DATA-v2",
+    ):
         raise ValueError("This trainer requires tokenizer-free HEL fractal byte data")
 
     files: dict[str, tuple[Path, dict[str, Any]]] = {}
@@ -255,10 +258,11 @@ def save_checkpoint(
     dataset_split_hashes: dict[str, dict[str, str]],
     optimizer_config: dict[str, float],
     device: torch.device,
+    evolution_metadata: dict[str, Any] | None = None,
 ) -> None:
     model_metadata = {
         "model_format": "HEL-FRACTAL-MODEL",
-        "model_version": "0.1.0",
+        "model_version": "0.2.0",
         "architecture": "recursive-fractal-byte-composition",
         "model_config": model.config_dict(),
         "representation_graph": model.fractal_graph_manifest(),
@@ -282,6 +286,9 @@ def save_checkpoint(
             "weights_are": "shared_recursive_operator_plus_scale_residual_graph",
         },
     }
+
+    if evolution_metadata is not None:
+        model_metadata["evolution"] = evolution_metadata
 
     with RFS2Writer(
         path,
