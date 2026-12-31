@@ -17,7 +17,8 @@ DG 0.2 сводил worker-графы только после завершени
 Открой PowerShell и выполни блок целиком:
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
 $Branch = "feature/hel-fractal-dynamic-growth-03-incremental-reducer-2026-12-28"
 $Base = "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/$Branch"
 
@@ -54,7 +55,8 @@ HEL_DG_02_EXECUTOR.py и rfs2/family_graph.py включены в загрузк
 Запускай DG 0.3 в новой директории:
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
 Set-Location $Repo
 
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\experiments\HEL_DG_03_RUN.ps1" -Epochs 3 -Workers 8 -OutputDir "experiments\hel_dynamic_growth_03"
@@ -63,7 +65,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\experiments\HEL_D
 В другом окне PowerShell смотри лог (в новом окне заново объяви $Repo):
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
 Get-Content "$Repo\experiments\hel_dynamic_growth_03\training.log" -Tail 40 -Wait
 ~~~
 
@@ -83,14 +86,16 @@ Get-Content "$Repo\experiments\hel_dynamic_growth_03\training.log" -Tail 40 -Wai
 После остановки не удаляй рабочую папку. Сначала проверь:
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
 Test-Path "$Repo\experiments\hel_dynamic_growth_03\latest.rfs2"
 ~~~
 
 Если результат True, возобнови из последнего checkpoint в ту же выходную папку:
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
 Set-Location $Repo
 
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\experiments\HEL_DG_03_RUN.ps1" -Epochs 3 -Workers 8 -OutputDir "experiments\hel_dynamic_growth_03" -Resume "experiments\hel_dynamic_growth_03\latest.rfs2"
