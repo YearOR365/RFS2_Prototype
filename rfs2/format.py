@@ -22,6 +22,8 @@ FOOTER_SIZE = FOOTER_STRUCT.size
 
 MAX_MANIFEST_SIZE = 64 * 1024 * 1024
 MAX_INDEX_SIZE = 64 * 1024 * 1024
+# Keep the writer's largest emitted chunk compatible with the default reader.
+DEFAULT_MAX_CHUNK_RAW_BYTES = 64 * 1024 * 1024
 MAX_TENSORS = 2_000_000
 MAX_CHUNKS = 8_000_000
 
