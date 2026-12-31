@@ -48,3 +48,8 @@ python -m pytest -q experiments/tests
 - native typed/columnar RFS2 graph backend и parity/migration из DG_04 SQLite.
 
 Следующий этап — независимые semantic gate fixtures для cross-context reuse, ambiguity и contradiction, затем только после них контролируемые split/merge proposals. Source Evidence остаётся неизменным при любом будущем forgetting/GC.
+
+
+## Ambiguity and contradiction fixtures
+
+The semantic tests intentionally allow two Concepts to share the same observed `bank/en` SurfaceForm when their Evidence differs. They do not auto-merge those Concepts. The graph also retains `supports` and `contradicts` Relation records for the same subject/predicate/object without collapsing either one. This is only faithful storage of competing observations; a context resolver, calibrated uncertainty policy and independent contradiction evaluator remain future work.
