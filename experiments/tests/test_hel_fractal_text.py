@@ -375,3 +375,37 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
             24,
         )
 
+    # A new generation can pass validation but must be quarantined because the
+    # dataset-level holdout was consumed by the earlier accepted candidate.
+    repeated_dir = tmp_path / "candidate-after-holdout"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "HEL_FRACTAL_01_EVOLVE",
+            "--baseline-checkpoint", str(latest),
+            "--data-dir", str(dataset_dir),
+            "--output-dir", str(repeated_dir),
+            "--width", "18",
+            "--steps", "1",
+            "--batch-size", "1",
+            "--eval-batches", "1",
+            "--learning-rate", "0.001",
+            "--min-validation-improvement", "0.01",
+            "--max-language-regression", "0.02",
+            "--seed", "31",
+            "--device", "cpu",
+        ],
+    )
+    evolve.main()
+    repeated_report = json.loads(
+        (repeated_dir / "evolution.json").read_text(encoding="utf-8")
+    )
+    assert repeated_report["accepted"] is False
+    assert repeated_report["checkpoint"] == "quarantine.rfs2"
+    assert repeated_report["baseline_test"] is None
+    assert repeated_report["candidate_test"] is None
+    assert repeated_report["test_decision"]["test_opened"] is False
+    assert repeated_report["test_claim"] is None
+    assert hashlib.sha256(latest.read_bytes()).hexdigest() == baseline_sha_before
+

@@ -199,6 +199,8 @@ def main() -> None:
     output_dir = output_input.resolve()
     if output_dir == baseline_path or output_dir == baseline_path.parent:
         raise ValueError("Candidate output must not overwrite or equal the baseline checkpoint")
+    if output_dir == data_dir or data_dir in output_dir.parents:
+        raise ValueError("Candidate output must be outside the immutable dataset directory tree")
     if not 0.0 <= args.min_validation_improvement <= 0.5:
         raise ValueError("--min-validation-improvement must be between 0 and 0.5")
     if not 0.0 <= args.max_language_regression <= 0.5:
@@ -345,33 +347,44 @@ def main() -> None:
     decision_reasons = list(validation_decision["reasons"])
 
     if validation_decision["passed"]:
-        claim = claim_untouched_test(
-            data_dir,
-            baseline_sha256,
-            dataset_sha256,
-            args.width,
-        )
-        test_claim_path = claim.relative_to(data_dir).as_posix()
-        test_streams, _, _ = load_byte_streams(
-            data_dir, "test", device, 0, expected_metadata_sha256=dataset_sha256
-        )
-        test_batches = make_fixed_batches(
-            test_streams,
-            baseline.config.context_bytes,
-            args.batch_size,
-            args.eval_batches,
-            args.seed + 90000,
-            device,
-        )
-        baseline_test = evaluate_fixed_batches(baseline, test_batches)
-        candidate_test = evaluate_fixed_batches(candidate, test_batches)
-        test_decision = test_gate(
-            baseline_test,
-            candidate_test,
-            max_language_regression=args.max_language_regression,
-        )
-        decision_reasons.extend(test_decision["reasons"])
-        accepted = bool(test_decision["passed"])
+        try:
+            claim = claim_untouched_test(
+                data_dir,
+                baseline_sha256,
+                dataset_sha256,
+                args.width,
+            )
+        except RuntimeError:
+            # The dataset holdout has already been consumed by an earlier
+            # generation. Quarantine this candidate without reading test again.
+            test_decision = {
+                "passed": False,
+                "test_opened": False,
+                "reasons": ["untouched_test_already_claimed_for_this_dataset_manifest"],
+            }
+            decision_reasons.extend(test_decision["reasons"])
+        else:
+            test_claim_path = claim.relative_to(data_dir).as_posix()
+            test_streams, _, _ = load_byte_streams(
+                data_dir, "test", device, 0, expected_metadata_sha256=dataset_sha256
+            )
+            test_batches = make_fixed_batches(
+                test_streams,
+                baseline.config.context_bytes,
+                args.batch_size,
+                args.eval_batches,
+                args.seed + 90000,
+                device,
+            )
+            baseline_test = evaluate_fixed_batches(baseline, test_batches)
+            candidate_test = evaluate_fixed_batches(candidate, test_batches)
+            test_decision = test_gate(
+                baseline_test,
+                candidate_test,
+                max_language_regression=args.max_language_regression,
+            )
+            decision_reasons.extend(test_decision["reasons"])
+            accepted = bool(test_decision["passed"])
     else:
         decision_reasons.append("untouched_test_not_opened_because_validation_failed")
 

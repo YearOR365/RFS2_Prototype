@@ -7274,3 +7274,12 @@ HEL Fractal workflow загружает source archive по GITHUB_SHA, а не 
 - Нет автоматического serving promotion; accepted checkpoint предназначен для ручного review и отдельного управляемого ввода.
 
 Следующий приоритет: после прохождения этого end-to-end теста провести контролируемое реальное RU/EN/ZH candidate-evolution на пользовательском корпусе; сохранить baseline/candidate logits/loss, sample generations, throughput, RAM/VRAM, wall time и resource budget. Затем строить adaptive proposal controller над уже проверяемым gate, не открывая один и тот же holdout повторно.
+
+
+
+## 37.6. Quarantine after holdout consumption and stream hot-path cost
+
+- Evolution runner теперь перехватывает duplicate dataset-level test claim: если новый кандидат прошёл validation, но test manifest уже использован, сохраняет его как quarantine с `test_opened=false`, не читая test и не завершая процесс без артефакта.
+- Candidate output запрещён внутри immutable dataset directory; baseline/data/output symlink checks выполняются до canonical path resolution.
+- Добавлен интеграционный тест второго поколения: оно проходит validation, но получает quarantine из-за уже использованного dataset holdout; baseline RFS2 остаётся побайтно неизменным.
+- `_ensure_context_capacity` проверяет required length прежде чем переключать `inference_mode(False)`; обычный append уже выделенного контекста не входит в дополнительный context manager на каждом байте.

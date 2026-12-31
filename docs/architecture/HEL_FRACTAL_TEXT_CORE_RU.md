@@ -86,3 +86,6 @@ Evolution runner не меняет baseline. Он копирует модель,
 Legacy datasets v1 остаются валидны для обычного обучения/resume. Candidate evolution для них запрещён, потому что в них нет отдельного untouched test.
 
 Защита от повторного использования holdout: резерв теста создаётся по SHA-256 всего dataset manifest, а не по паре checkpoint+dataset. Принятый кандидат, ставший следующим baseline, поэтому не может повторно открыть тот же test набор. Для следующего эволюционного цикла требуется новый document-level корпус с новым manifest SHA. Если validation провалилась, test не читается и claim не создаётся.
+
+
+Evolution runner also refuses to write candidate artifacts inside the dataset directory. Once a dataset manifest's test has been consumed by an earlier generation, later candidates may still train and pass validation, but they are quarantined without reopening test; a fresh document-level corpus is required.
