@@ -620,7 +620,7 @@ class HELFractalStreamState:
             node = self.model._compose_context_pair(
                 left,
                 node,
-                level=level,
+                scale=level,
                 node_index=node_index,
             ).detach()
             level += 1
@@ -650,7 +650,7 @@ class HELFractalStreamState:
             node = self.model._compose_context_pair(
                 node,
                 torch.zeros_like(node),
-                level=level,
+                scale=level,
                 node_index=node_index,
             )
             level += 1
@@ -663,7 +663,7 @@ class HELFractalStreamState:
                 node = self.model._compose_context_pair(
                     left,
                     node,
-                    level=level,
+                    scale=level,
                     node_index=node_index,
                 )
                 level += 1

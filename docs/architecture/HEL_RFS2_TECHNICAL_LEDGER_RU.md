@@ -7165,3 +7165,9 @@ Fractal 0.1 проверяет конкретный оператор. F0 зад�
 5. Нет F0 semantic Episode/Concept graph, provenance-aware reasoning, Critic, contradiction/uncertainty loop, audio/speech/image/video pathways и real-time multimodal runtime.
 
 **Следующий рабочий этап:** candidate-growth controller поверх этой модели; никогда не переписывать baseline weights на месте. Сначала измерить baseline, затем обучить изолированного кандидата с изменённой топологией и опубликовать его только после независимого accept gate.
+
+
+
+## 35.6. Исправление первой CI-ошибки stream-state
+
+Первый run для §35 (Actions run 53026827452) завершил compileall успешно; 6 тестов прошли, 1 потоковый тест упал до проверки численного equivalence из-за неверного keyword argument в трёх вызовах _compose_context_pair (передавалось level вместо scale). Исправлены все три вызова. Это API wiring defect в новом stream-state, не отказ алгоритма; повторный run обязателен.
