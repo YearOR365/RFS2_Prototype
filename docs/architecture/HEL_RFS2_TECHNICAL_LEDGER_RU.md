@@ -42,7 +42,7 @@
 | `feature/hel-fractal-evaluation-2026-12-27` | `68175f159c` | Не изучена |
 | `feature/hel-fractal-generator-01-graph-decoder-2026-12-28` | `49d9ccfdde` | **Изучена — раздел 10** |
 | `feature/hel-fractal-instruct-adaptive-batch-rfs2-2026-12-29` | `16bc025666` | **Изучена — раздел 12** |
-| `feature/hel-fractal-instruct-aggressive-batch-rfs2-2026-12-29` | `2305fb5eb8` | Не изучена |
+| `feature/hel-fractal-instruct-aggressive-batch-rfs2-2026-12-29` | `2305fb5eb8` | **Изучена — раздел 13** |
 | `feature/hel-fractal-instruct-full-data-fast-rfs2-2026-12-29` | `2daaf739e9` | Не изучена |
 | `feature/hel-fractal-instruct-rfs2-2026-12-28` | `b693529165` | **Изучена — раздел 11** |
 | `feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30` | `36fba59e9c` | Не изучена |
@@ -3061,6 +3061,112 @@ Full list: [compare base Instruct → adaptive-batch 47 commits](https://github.
 
 ---
 
-## 13. Следующая ветка аудита
 
-Следующей будет feature/hel-fractal-instruct-aggressive-batch-rfs2-2026-12-29, после неё — feature/hel-fractal-instruct-full-data-fast-rfs2-2026-12-29. Их нужно сравнивать с adaptive-batch tip, а не с исходной Instruct v1, если ancestry это подтвердит. Проверить реальные parent commits, batch probe limits, LR scaling, target-window/data-order policy, checkpoint/RFS2 compatibility и validation gates. Каждую variant записывать отдельным разделом до перехода к следующей.
+
+## 13. Ветка 12 — HEL Fractal Instruct aggressive-batch: wider CUDA probe and smaller throughput tolerance
+
+**Ветка:** [feature/hel-fractal-instruct-aggressive-batch-rfs2-2026-12-29](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-instruct-aggressive-batch-rfs2-2026-12-29)  
+**Tip:** [2305fb5eb8e8](https://github.com/YearOR365/RFS2_Prototype/commit/2305fb5eb8e84a1f91c811744bda5a852202ee8ccc2856c10d0cf73d3ba25255), 2026-12-29 06:51:36 UTC.  
+**Прямая база:** adaptive-batch tip 16bc0256669b... Первый branch commit 230b740357f1 прямо имеет parent adaptive-batch tip. Compare подтверждает **3 новых коммита**, без commits позади базы. Изменены только три файла: config, trainer и architecture note.  
+**Статус:** исходники и вся branch delta статически проверены. В документации этой ветки указано, что обучение и запуск на target Windows PC не выполнялись; поэтому aggressive параметры — заданная политика калибровки, а не доказанный лучший batch для GTX 1650.
+
+### 13.1. Это не новая версия модели
+
+Ветка не меняет:
+- HELFractalInstructModel и FractalCausalBlock;
+- FractalMerge, causal summary event order, attention mask и SDPA fast path;
+- width=384, 6 heads, FF multiplier=3, 4 initial blocks rank=96;
+- byte vocabulary, instruction dataset, disjoint target-window partitioning и full-data epochs;
+- optimizer type, base/growth LR, LR scale cap;
+- validation policy, held-out quality gates, model growth acceptance;
+- RFS2 dataset family/model family, FamilyGraph lineage, tensor names, checkpoint schema или resume cursor.
+
+Это отдельный hardware-calibration profile поверх adaptive-batch training implementation. Смысл слова aggressive здесь строго ограничен: **увеличить область batch candidates, разрешить больший measured memory increment и выбирать batch ближе к measured peak throughput**.
+
+### 13.2. Точные изменения config относительно adaptive-batch
+
+| Параметр | Adaptive-batch (раздел 12) | Aggressive-batch |
+|---|---:|---:|
+| auto_batch_max_size | 8 | 32 |
+| batch_safety_free_fraction | 0.45 | 0.75 |
+| batch_throughput_tolerance | 0.05 (5%) | 0.01 (1%) |
+| batch_probe_repeats | 3 | 5 |
+| batch_reference_size | 2 | 2 |
+| batch_lr_scale_cap | 1.0 | 1.0 |
+| batch_size | 0 (auto) | 0 (auto) |
+| base_epochs | 2 | 2 |
+| sequence_bytes | 384 | 384 |
+| intermediate validation monitor | 1,024 windows | 1,024 windows |
+| complete validation | every epoch | every epoch |
+
+Other model/training settings remain unchanged: base LR 0.0003, growth LR 0.00015, warmup 300, weight decay 0.01, gradient clipping 1.0, min quality steps 4,000, growth rounds 2, growth steps 1,200, growth improvement 0.003, max stratum regression 0.04, AMP enabled in auto CUDA mode.
+
+### 13.3. Candidate batches and selection logic
+
+The underlying calibration function now has an upper default of 32 and probes the ordered candidate list:
+
+1, 2, 4, 6, 8, 10, 12, 16, 20, 24, 32
+
+The list is clipped by:
+- configured auto_batch_max_size;
+- number of available target windows.
+
+For each candidate the code:
+1. Clears gradients/cache and synchronizes CUDA.
+2. Captures baseline allocated/reserved memory and current free VRAM.
+3. Performs one untimed warmup through batch assembly, transfer, forward, loss and backward.
+4. Performs five timed repetitions of the same forward/backward path.
+5. Measures peak allocated and peak reserved memory above baseline.
+6. Accepts the candidate only when the extra peak fits within 75% of free VRAM sampled at the beginning of that candidate's probe.
+7. Stops probing at the first candidate that exceeds the budget or triggers CUDA OOM; it does not continue to test larger candidates after a failed candidate.
+8. Among the successful candidates, chooses the **smallest batch whose measured input throughput is within 1% of the fastest safe candidate**.
+
+The 75% value is not "use 75% of total VRAM". It is an admission ceiling computed from the currently free VRAM at the time of each probe, with at least 25% of that free amount left outside the measured extra-memory budget. Existing model/optimizer allocations and any other process GPU usage are outside the additional-peak amount used for this check.
+
+### 13.4. What "aggressive" changes operationally
+
+Compared with adaptive-batch:
+- the calibration may test batches up to four times larger than the prior maximum;
+- it is allowed to use a larger fraction of currently free VRAM for the measured extra peak;
+- five timed repetitions make throughput estimate less sensitive to one short run than three repetitions, though still not a full sustained benchmark;
+- 1% tolerance is narrower than 5%, so it is more willing to choose a larger batch when throughput is measurably closer to the peak;
+- because candidates are tested in increasing order and the scan stops at the first unsafe size, a large-batch OOM prevents testing any later candidate; all previously measured safe candidates remain eligible;
+- batch-related LR scale remains capped at 1.0. The aggressive batch does **not** automatically increase learning rate to compensate for the larger batch;
+- target-window cursor still counts individual disjoint target windows, so changing batch size on resume does not repeat/skip training targets;
+- full epoch, validation, growth and RFS2 persistence remain inherited from adaptive-batch.
+
+The CPU calibration branch is unchanged: it uses RAM-based conservative sizing and does not run the CUDA throughput probe. This aggressive profile therefore primarily affects CUDA runs, including the GTX1650 target profile.
+
+### 13.5. Exact 3-commit history
+
+| Коммит | Что внесено |
+|---|---|
+| [230b7403](https://github.com/YearOR365/RFS2_Prototype/commit/230b740357f1303d4496ffb1d51698db600c6575510ef20d789210a7b0779f0c) | Разрешён aggressive CUDA batch calibration для GTX 1650; расширены верхние limits и memory budget |
+| [b6385d87](https://github.com/YearOR365/RFS2_Prototype/commit/b6385d87d5eb7652076f07043fbd3dabe858196afcaacc67df52b8580f8c7db7) | Добавлены candidate batches вплоть до 32 |
+| [2305fb5e](https://github.com/YearOR365/RFS2_Prototype/commit/2305fb5eb8e84a1f91c811744bda5a852202ee8ccc2856c10d0cf73d3ba25255) | Документирована aggressive GTX1650 batch calibration |
+
+Полный diff: [adaptive-batch → aggressive-batch (3 commits)](https://github.com/YearOR365/RFS2_Prototype/compare/16bc0256669bbb63237b07edbec4d8afd8a62dea8c3813162a50ae3cc53e0ce2...2305fb5eb8e84a1f91c811744bda5a852202ee8ccc2856c10d0cf73d3ba25255).
+
+### 13.6. Чего эта ветка не доказывает
+
+- Она не доказывает, что batch=32 помещается на GTX 1650 4GB: максимум 32 — верхняя граница списка кандидатов, а не фиксированный выбранный batch.
+- Она не содержит измерения реального выбранного batch, throughput, peak CUDA VRAM или полного training wall time на пользовательской карте.
+- Calibration не вызывает optimizer.step(); memory peak на самом optimizer update может отличаться от probe.
+- Пять коротких повторов не заменяют sustained thermal/throughput benchmark.
+- Более крупный batch меняет число optimizer updates на эпоху, хотя LR schedule и resume cursor привязаны к числу target windows; это intentional geometry-preserving schedule, но не эмпирическое доказательство той же optimization trajectory.
+- Learning rate не масштабируется автоматически вверх, потому что batch_lr_scale_cap остаётся 1.0.
+- Не меняются ни architecture, ни RFS2 wire/storage semantics, ни model parameter count. Это **только более агрессивная калибровка batch size**.
+
+### 13.7. Проверенные источники
+
+- [Ветка HEL Fractal Instruct aggressive-batch](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-instruct-aggressive-batch-rfs2-2026-12-29)
+- [Compare: 3 commits от adaptive-batch tip](https://github.com/YearOR365/RFS2_Prototype/compare/16bc0256669bbb63237b07edbec4d8afd8a62dea8c3813162a50ae3cc53e0ce2...2305fb5eb8e84a1f91c811744bda5a852202ee8ccc2856c10d0cf73d3ba25255)
+- [Aggressive GTX1650 config](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-instruct-aggressive-batch-rfs2-2026-12-29/experiments/HEL_FRACTAL_INSTRUCT_GTX1650.json)
+- [Aggressive adaptive trainer](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-instruct-aggressive-batch-rfs2-2026-12-29/experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py)
+- [Aggressive Instruct documentation](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-instruct-aggressive-batch-rfs2-2026-12-29/docs/architecture/HEL_FRACTAL_INSTRUCT_RFS2_RU.md)
+
+---
+
+## 14. Следующая ветка аудита
+
+Следующей будет feature/hel-fractal-instruct-full-data-fast-rfs2-2026-12-29. Её нужно сравнить с её фактическим parent commit (ожидаемо это будет одна из batch-calibration variants, но проверка ancestry обязательна), а не выводить lineage из названия. Проверить изменения forward/attention kernels, batch scheduler, full-data traversal, target windows, optimizer and RFS2 checkpoint/resume. Отдельно отделить математически эквивалентные fast paths от изменений training objective, data coverage или validation. После анализа раздел 14 будет записан в main до перехода к следующей ветке.
