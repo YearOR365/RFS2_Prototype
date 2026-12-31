@@ -49,7 +49,7 @@
 | `feature/hel-fractal-prefix-memory-evolution-rfs2-2026-12-29` | `403c81a3bb` | **Изучена — раздел 15** |
 | `feature/hel-fractal-rfs2-native-200m-2026-12-27` | `e7baf00a88` | **Изучена — раздел 4** |
 | `feature/hel-fractal-selected-event-projection-rfs2-2026-12-29` | `18668b1d3b` | Не изучена |
-| `feature/hel-fractal-tile-fusion-fp32-rfs2-2026-12-29` | `8b2e64d139` | Не изучена |
+| `feature/hel-fractal-tile-fusion-fp32-rfs2-2026-12-29` | `8b2e64d139` | **Изучена — раздел 16** |
 | `feature/hel-fractal-train-step-profiler-rfs2-2026-12-29` | `6ae65ba3ec` | Не изучена |
 | `feature/hel-fractal-training-prototype-2026-12-27` | `bc811c7204` | **Изучена — раздел 2** |
 | `feature/hel-rfs2-native-memory-learning-2026-12-28` | `55ef0e613c` | Не изучена |
@@ -3676,6 +3676,262 @@ FPM не использует .rfsrf и не сохраняет K/V как DOMAI
 
 ---
 
-## 16. Следующая ветка аудита
 
-Следующей будет feature/hel-fractal-selected-event-projection-rfs2-2026-12-29. До анализа нужно проверить её реального parent/merge-base относительно Prefix Memory, а затем установить, меняет ли она выбранные attention events, K/V projection, query selection или только вычислительный fast path. Отдельно проверить, сохраняется ли FPM/dense policy, какие runtime paths реально используются при training и generation, и есть ли profiler/benchmark evidence. Не объединять selected-event projection с FPM только потому, что обе оптимизации сокращают часть событий; сначала изучить diff и родословную. После проверки раздел 16 будет записан в main.
+
+## 16. Ветка 15 — HEL Fractal Tile Fusion FP32: fused block completion + cached event geometry
+
+**Ветка:** [feature/hel-fractal-tile-fusion-fp32-rfs2-2026-12-29](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-tile-fusion-fp32-rfs2-2026-12-29)  
+**Tip:** [8b2e64d139df](https://github.com/YearOR365/RFS2_Prototype/commit/8b2e64d139dfc3e3ee9ed30bd370629ab06d6ea59fb5869e1aa69bad0e511982), 2026-12-29 11:39:44 UTC.  
+**Прямая база:** FPM branch tip [403c81a3bb97](https://github.com/YearOR365/RFS2_Prototype/commit/403c81a3bb973c1e231f57df8d585d175b01bf6da4216ccd8d38f5d41efcf425). Compare показывает **18 branch-only commits**, без commits позади базы; в compare — 4 новых файла и 5 modified files.  
+**Историческое положение:** это runtime-optimization continuation поверх FPM, а не новая модель и не новая память. Следующая ветка train-step-profiler — уже потомок этого tip на 7 коммитов; selected-event-projection ответвляется ещё на 7 коммитов после profiler.  
+**Статус:** исходники, diff, CPU workflow runs и target-PC performance notes проверены. CPU smoke имеет успешные CI runs. В архитектурном документе записаны также результаты GTX1650 CUDA smoke и read-only benchmark; полного training/held-out acceptance всё ещё недостаточно, чтобы объявить оптимизацию окончательно принятой.
+
+### 16.1. Суть: те же FPM tiles, меньше повторной работы вокруг них
+
+Tile Fusion не меняет математический способ выбора prefix summaries или локального causal suffix. В каждом query tile по-прежнему свой вид памяти:
+- свой canonical dyadic prefix cover;
+- свой cutoff;
+- свой набор K/V keys;
+- своя causal mask.
+
+Ускорение относится к двум повторяющимся накладным расходам:
+
+1. После tile-specific attention теперь объединяются attended outputs всех query tiles, а общий остаток block выполняется одним вызовом.
+2. Event order/index maps/prefix covers/key maps/causal masks кэшируются в небольшом process-local LRU, вместо повторной сборки их каждый forward.
+
+Дополнительно изменён профиль GTX1650: config переключён с AMP на FP32 по результатам target-PC A/B benchmark. Это hardware execution profile, не изменение архитектуры или RFS2 tensor precision schema.
+
+### 16.2. Fused block completion: какие операции объединяются
+
+В предыдущем FPM коде путь был:
+
+tile attention → _finish(tile events, attended)
+
+для каждого query tile отдельно. _finish выполняет:
+- transpose/contiguous/view attention output;
+- attention output linear projection;
+- residual addition с residual_scale и dropout;
+- LayerNorm для FFN input;
+- FFN input projection;
+- GELU;
+- FFN output projection;
+- второй residual update и dropout.
+
+В новой реализации:
+1. tile-specific SDPA выполняется отдельно, потому что query tiles действительно имеют разные допустимые K/V views;
+2. attended chunks конкатенируются по query/event dimension;
+3. raw token event states выбираются в исходном порядке;
+4. _finish вызывается **один раз для всей последовательности raw-byte queries данного block**.
+
+Это корректно по данным: attention_out и FFN работают над последним feature dimension и не смешивают разные sequence positions. Поэтому уже рассчитанные attention outputs можно объединить, затем применить тот же pointwise block tail к каждой позиции.
+
+**Что не fusion:** SDPA calls разных FPM tiles не становятся одним общим attention operation. У разных tiles разные visible prefixes/local key ranges и masks, так что отдельный attention вызов на каждый tile остаётся.
+
+### 16.3. Математическая эквивалентность и dropout nuance
+
+Smoke test содержит явную reference реализацию прежнего per-tile completion и сравнивает её с fused path:
+- две копии одного model state работают в eval mode;
+- для обеих используются одинаковые inputs/targets;
+- logits сравниваются с rtol=2e-5, atol=2e-5;
+- cross-entropy loss сравнивается тем же допуском;
+- после backward сравниваются все существующие parameter gradients с rtol=3e-4, atol=3e-5.
+
+Dropout в parity test выключен, чтобы проверить именно алгебраическую эквивалентность completion path.
+
+**Во время training с dropout остаётся важное различие:** одна большая joined tensor получает другой набор/порядок случайной dropout mask, чем несколько отдельных tile tensors. Распределение dropout остаётся прежним, architecture/weights не меняются, но exact stochastic trajectory/RNG consumption не обязаны быть идентичными прежнему per-tile implementation. Это не ошибка паритета, а следствие объединения tensor operations; acceptance требует оценивать held-out quality, а не ожидать побитового совпадения training run.
+
+### 16.4. FractalEventGeometry: кэшируются только детерминированные индексы
+
+Добавлены структуры FractalTileLayout и FractalEventGeometry и функция _get_fractal_event_geometry().
+
+В кэш входят:
+- общий event ordering;
+- отсортированные timestamp/level vectors;
+- raw-token event positions;
+- event positions каждого recursive level;
+- для FPM — selected event IDs и event-to-KV mapping;
+- на каждый query tile — query range, K/V key indices и boolean causal mask.
+
+Cache key включает:
+- device identity (CUDA device index нормализуется явно);
+- input sequence length;
+- summary_count;
+- prefix_mode;
+- local_window;
+- query_tile.
+
+**LRU ограничен 8 entries.** При попадании ключ переносится в конец очереди; при превышении capacity вытесняется самый старый geometry record.
+
+Важно, что кэшируются только геометрические данные:
+- нет hidden states;
+- нет raw/summary activations;
+- нет FractalMerge results;
+- нет K/V projections;
+- нет Q/K/V learned output tensors;
+- нет model weights или gradients.
+
+Каждый forward всё равно строит data-dependent recursive values, добавляет positional encoding и заново вычисляет Q/K/V. Следовательно, кэш не может случайно переиспользовать значения от предыдущего batch или других weights. Он убирает повторные arange/sort/index-map/prefix-cover/mask constructions.
+
+Кэш одинаково используется dense и FPM mode: для dense ключ имеет prefix_mode=false и нулевые W/T; для FPM policy parameters входят в key, поэтому geometry разных W/T не смешивается.
+
+**Persistence:** geometry cache — process-local bounded runtime metadata. Он не включён в RFS2 checkpoint, не создаёт sidecar и автоматически строится снова после рестарта.
+
+### 16.5. Pyramid construction теперь использует готовую геометрию
+
+_build_fractal_events() получил optional geometry parameter:
+- когда geometry не передана, helper получает её через общий cache;
+- learned merges по каждому уровню всё равно пересчитываются;
+- значения levels конкатенируются и переупорядочиваются индексом geometry.order;
+- timestamps/levels/token positions/event positions берутся из кэша;
+- глубина value pyramid должна совпасть с cached event_positions_by_level, иначе возникает явная ошибка.
+
+Для FPM summary_count вычисляется по последнему query tile: строится только та часть pyramid, которая нужна для максимального cutoff всех tiles данной sequence. Старые FPM event maps, создававшиеся отдельной функцией внутри каждого forward, удалены как superseded; их responsibility перешла в FractalEventGeometry.
+
+### 16.6. FP32 profile на GTX 1650: это не новая модельная точность хранения
+
+Ветка меняет GTX1650 config:
+- amp: true → false;
+- checkpoint_interval=1000 сохраняется;
+- model dimensions, FPM W=64/T=128, batch auto limit 32 и aggressive resource headroom сохраняются;
+- training LR, weight decay, growth increments, target-window/data-order policy и held-out quality thresholds не меняются.
+
+Benchmark documentation сообщает measured target-PC throughput:
+
+| Режим | Batch | Input throughput | Дополнительный peak |
+|---|---:|---:|---:|
+| FPM, AMP | 16 | 8,597 B/s | 556 MiB |
+| FPM, FP32 / no AMP | 16 | 28,502 B/s | 916 MiB |
+| FPM, FP32 / no AMP | 20 | 27,941 B/s | 1,190 MiB |
+| FPM, FP32 / no AMP | 24 | 28,415 B/s | 1,418 MiB |
+| FPM, FP32 / no AMP | 32 | 27,824 B/s | 1,878 MiB |
+
+При batch 16 указанная no-AMP скорость примерно в 3.3 раза выше AMP; дополнительный peak памяти на 360 MiB выше. Batch24 находится примерно в 0.3% от batch16 throughput, но использует ещё около 502 MiB additional peak. Batch16 — наиболее экономичный вариант среди тех, что дают практически пиковую измеренную скорость.
+
+**Оговорка измерения:** AMP вариант замерен тремя repetitions, FP32/no-AMP — пятью. Это target-PC A/B evidence из architecture note, но не абсолютно одинаковый repeat protocol. Эти numbers — input bytes/sec и additional peak для benchmark forward/backward path, а не end-to-end optimizer-step/epoch throughput.
+
+Это hardware profile decision. Model weights и optimizer tensors продолжают храниться в прежних FP32 RFS2 tensors; не введены новый dtype marker, quantized weight format или новые kernel semantics.
+
+### 16.7. Precision switch при resume требует новой validation baseline
+
+В trainer добавлен отдельный resume_amp_changed:
+- при resume сравнивается сохранённое training_config.amp с текущим AMP/FP32 setting;
+- если они отличаются, ранее сохранённый validation report/best revision score очищается для нового run lineage;
+- прежние immutable RFS2 revisions не меняются и остаются доступны;
+- model tensors, AdamW moments, RNG и training cursor восстанавливаются;
+- выполняется новая complete held-out baseline validation под новой precision policy до публикации новой best revision.
+
+Это обоснованно: численные результаты AMP и FP32 не следует автоматически считать одной и той же validation trajectory. Старые revision artifacts не удаляются, но их old quality score не принимается как baseline новой precision run.
+
+### 16.8. Benchmark-only доступ к revision, не прошедшей generation quality gate
+
+В read-only benchmark добавлен explicit option profile-unvalidated-revision:
+- разрешает профилировать только named immutable revision ID;
+- selector best/latest запрещён для этого override;
+- report явно пишет base_quality_gate_passed, full_validation и override flag;
+- benchmark по-прежнему read-only и не пишет новые RFS2 revisions;
+- обычный generator и resolve_model_revision quality gate не меняются.
+
+Это позволяет измерить kernel/throughput кандидата, который ещё не принят качественным gate, не превращая профилирование в способ опубликовать непроверенную модель.
+
+### 16.9. GitHub smoke workflow: ранняя ошибка и исправленный запуск
+
+История CI в этой ветке важна, поскольку первые runs завершались на уровне repository checkout, а не в FPM code:
+
+- Runs 52510501565, 52510764480 и 52510999667 завершились на Checkout.
+- В job log видно: runner создаёт обычный SHA-1 Git repository, а RFS2 GitHub repository использует SHA-256 object format; git fetch завершался сообщением “mismatched algorithms: client sha1; server sha256”.
+- Следовательно, Python setup/compile/smoke stages в этих runs были skipped. Это инфраструктурная несовместимость Git checkout, не провал FPM assertions.
+
+Commit 91b033a8 изменил workflow:
+- вместо actions/checkout используется GitHub API source tarball по branch ref;
+- затем проверяется наличие model/smoke source files;
+- устанавливается Python 3.11 и CPU-only PyTorch;
+- выполняется py_compile runtime/trainer/smoke modules;
+- запускается FPM CPU smoke.
+
+После этого:
+- [Run 52511401747](https://github.com/YearOR365/RFS2_Prototype/actions/runs/52511401747) завершился success: source snapshot, Python install, CPU PyTorch, py_compile и smoke command прошли; лог содержит HEL FRACTAL PREFIX MEMORY SMOKE PASS, device=cpu, test model parameters=209,666, W=8/T=16.
+- [Run 52512692695](https://github.com/YearOR365/RFS2_Prototype/actions/runs/52512692695) тоже завершился success; дополнительно в py_compile включён A/B benchmark script, после чего CPU smoke снова дал PASS.
+
+**Это достоверный CPU CI PASS.** Workflow не включает CUDA device и не запускает A/B benchmark; GTX1650 CUDA evidence отдельно указано в architecture note как target-PC result. Успешная CPU smoke не доказывает CUDA kernel behavior или training quality.
+
+### 16.10. Фактические target-PC проверки, указанные в документации branch
+
+Architecture note фиксирует следующие experiment observations:
+- FPM CPU smoke прошёл.
+- FPM CUDA smoke прошёл на NVIDIA GeForce GTX 1650.
+- Incremental CUDA generation из revision model-v000012-step-000036000 завершилась; получено 256 корректных UTF-8 bytes и четырёхслойный KV/prefix-cache report. Сам текст не был coherent, поэтому это runtime correctness, не language-quality pass.
+- RFS2 checkpoint commit на global step 37,000 после 1,000-step continuation завершился успешно.
+- Read-only no-AMP A/B benchmark завершён на GTX 1650 с числами из таблицы выше.
+
+Ветка всё равно оставляет оптимизацию в статусе implementation candidate. Полное training acceptance требует:
+1. optimizer-step/epoch throughput, а не только forward/backward bytes/sec;
+2. конечные loss и gradient values на продолжении обучения;
+3. проверенный checkpoint/resume after precision switch;
+4. complete full-held-out validation против pre-optimization FPM baseline на том же dataset/eval protocol;
+5. generation на новой quality-approved RFS2 revision с отдельной оценкой качества текста.
+
+Эти target-PC results записаны в branch architecture note; GitHub Actions подтверждает CPU path, но не заменяет user GPU/quality acceptance.
+
+### 16.11. История 18 commits ветки — ключевые изменения
+
+| Коммит | Что добавлено/исправлено |
+|---|---|
+| [82771d15](https://github.com/YearOR365/RFS2_Prototype/commit/82771d152ecc7107418b611b0bd2734920a8c7278f8b9eddf6537e348f28445d) | Fused FPM tile completion и cache deterministic event geometry |
+| [beb50067](https://github.com/YearOR365/RFS2_Prototype/commit/beb500677c03c80d2b3079b9a4ab6df0e23e97a47f71fd421ed9b7e1b0ea36e4) | Проверка fused forward/gradient parity относительно legacy per-tile finish |
+| [4d6e939f](https://github.com/YearOR365/RFS2_Prototype/commit/4d6e939f2ab8853e38af38ae2b49f4a15e53af86bddc2b05587578005e16d611) | GTX1650 profile переключён на FP32/no-AMP по measured runtime evidence |
+| [9e6209dc](https://github.com/YearOR365/RFS2_Prototype/commit/9e6209dce862968ef1e65a575b6d124e8ff1516e16d05704551b5c4da206af9a) | Первый tile-fusion CPU workflow run |
+| [586a0e74](https://github.com/YearOR365/RFS2_Prototype/commit/586a0e744bb46e3f39227024a9c37eee856c9baf8f218c924c5b1d7cacade301) | Документирована runtime optimization/RFS2 continuity |
+| [1fe553e4](https://github.com/YearOR365/RFS2_Prototype/commit/1fe553e4e83c81f24869061c2e76747a510e78ba5ecc8a00a68a7317a552c18b) | Улучшены gradient-parity failure diagnostics |
+| [0f1925c7](https://github.com/YearOR365/RFS2_Prototype/commit/0f1925c78c177efcb0ff57b6d349fdaba6dd8f8ed43ff2e9e4149912275ee5d2) | При AMP/FP32 resume change требуется свежая full validation baseline |
+| [fcfa2c70](https://github.com/YearOR365/RFS2_Prototype/commit/fcfa2c7076087170fd4d8ce568be0b8a0736df141400ee5a1ba6e62ec5511ad0) | Удалён superseded per-forward FPM event-map builder; geometry теперь централизована |
+| [91b033a8](https://github.com/YearOR365/RFS2_Prototype/commit/91b033a899afd91f29cb4fa54302fcc3f3966f9a8cca018434ed2ca9db6d1e73) | Workflow переведён с Git checkout на GitHub API source snapshot для SHA-256 repo |
+| [1c3fd78e](https://github.com/YearOR365/RFS2_Prototype/commit/1c3fd78e27cc700a44a1b3c2a990e47b929852c1955b9d019800e91909c6cbfb) | Добавлен benchmark-only profiling override для явно указанной unvalidated revision; generation gate не ослабляется |
+| [4f269f41](https://github.com/YearOR365/RFS2_Prototype/commit/4f269f41ea029250953c27bfb10ae84c0fb61fa2c925158ecf66adbbf65e5878) | Benchmark script добавлен в py_compile CPU workflow |
+| [8b2e64d1](https://github.com/YearOR365/RFS2_Prototype/commit/8b2e64d139dfc3e3ee9ed30bd370629ab06d6ea59fb5869e1aa69bad0e511982) | Зафиксированы profiling-only overrides и branch documentation |
+
+Полный список: [compare FPM → tile-fusion (18 commits)](https://github.com/YearOR365/RFS2_Prototype/compare/403c81a3bb973c1e231f57df8d585d175b01bf6da4216ccd8d38f5d41efcf425...8b2e64d139dfc3e3ee9ed30bd370629ab06d6ea59fb5869e1aa69bad0e511982).
+
+### 16.12. Что заменено и чего эта ветка не делает
+
+**Заменено/добавлено относительно FPM:**
+- повторное построение event ordering/index maps/prefix tile layouts/masks заменено восьмиэлементным LRU geometry cache;
+- per-tile attention + per-tile _finish заменены per-tile attention + concatenate + single block-tail finish;
+- default GTX1650 training autocast FP16 заменён на FP32/no-AMP по preliminary target benchmark;
+- resume распознаёт precision policy changes и требует новую full validation baseline;
+- CPU workflow получил SHA-256-compatible source retrieval through GitHub API;
+- A/B benchmark получил explicit profile-only override для immutable RFS2 revisions, не прошедших generation gate.
+
+**Не изменено:**
+- FractalMerge и все trainable model tensor shapes;
+- FPM prefix cover W/T, selected prefix summaries и raw local suffix;
+- dense/FPM attention modes и checkpoint metadata policy;
+- standard immutable RFS2 tensor payloads, optimizer/RNG persistence и FamilyGraph sparse lineage;
+- general training objective, full target windows, LR schedule и growth acceptance thresholds.
+
+**Не следует утверждать:**
+- что SDPA tiles были полностью объединены в один attention operation — они остаются раздельными;
+- что geometry cache stores learned activations/KV — он stores only index/mask tensors;
+- что FP32 является новым model dtype/storage format — это execution autocast choice;
+- что A/B bytes/sec равно epoch throughput — benchmark не выполняет optimizer.step();
+- что CUDA FPM path покрыт GitHub Actions — workflow только CPU;
+- что runtime/UTF-8 success означает coherent language generation или полный quality acceptance.
+
+### 16.13. Проверенные источники
+
+- [Ветка HEL Fractal Tile Fusion FP32](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-tile-fusion-fp32-rfs2-2026-12-29)
+- [Compare: 18 commits от FPM tip](https://github.com/YearOR365/RFS2_Prototype/compare/403c81a3bb973c1e231f57df8d585d175b01bf6da4216ccd8d38f5d41efcf425...8b2e64d139dfc3e3ee9ed30bd370629ab06d6ea59fb5869e1aa69bad0e511982)
+- [HEL runtime optimization and RFS2 note](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-tile-fusion-fp32-rfs2-2026-12-29/docs/architecture/HEL_FRACTAL_RUNTIME_OPTIMIZATION_RFS2_RU.md)
+- [FPM architecture note](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-tile-fusion-fp32-rfs2-2026-12-29/docs/architecture/HEL_FRACTAL_PREFIX_MEMORY_EVOLUTION_RFS2_RU.md)
+- [Tile-fused model/event geometry](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-tile-fusion-fp32-rfs2-2026-12-29/hel/fractal_instruct.py)
+- [Trainer and resume precision gate](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-tile-fusion-fp32-rfs2-2026-12-29/experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py)
+- [FP32 GTX1650 configuration](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-tile-fusion-fp32-rfs2-2026-12-29/experiments/HEL_FRACTAL_INSTRUCT_GTX1650.json)
+- [FPM smoke and fused parity](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-tile-fusion-fp32-rfs2-2026-12-29/experiments/HEL_FRACTAL_PREFIX_MEMORY_SMOKE.py)
+- [Read-only FPM benchmark](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-tile-fusion-fp32-rfs2-2026-12-29/experiments/HEL_FRACTAL_PREFIX_MEMORY_BENCHMARK.py)
+- [Successful CPU smoke run 1](https://github.com/YearOR365/RFS2_Prototype/actions/runs/52511401747)
+- [Successful CPU smoke run 2](https://github.com/YearOR365/RFS2_Prototype/actions/runs/52512692695)
+
+---
+
+## 17. Следующая ветка аудита
+
+Следующей будет feature/hel-fractal-train-step-profiler-rfs2-2026-12-29. По ancestry это прямой потомок tile-fusion tip с **7 дополнительными коммитами**. Нужно изучить profiler как отдельный инструмент: что именно исполняет (и что не исполняет) относительно training step, как восстанавливает immutable RFS2 model/dataset, как учитывает warmup/validation/checkpoint times, какие компоненты времени и памяти измеряет и меняет ли он training/model/RFS2 state. Не путать profiler result с полноценным training acceptance. После проверки раздел 17 будет записан в main.
