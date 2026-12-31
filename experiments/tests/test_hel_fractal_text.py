@@ -331,10 +331,14 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
     baseline_metrics = {"ru": 1.0, "en": 1.1, "zh": 1.2, "mean": 1.1}
     improved_metrics = {"ru": 0.98, "en": 1.07, "zh": 1.16, "mean": 1.07}
 
+    evaluation_index = {"value": 0}
+
     def deterministic_evaluation(model, batches):
-        # Both the original 16-wide and promoted 17-wide checkpoint act as the
-        # baseline in their respective evolution rounds; wider candidates improve.
-        return baseline_metrics if model.config.width in {16, 17} else improved_metrics
+        # Candidate evaluation order is baseline-validation, candidate-validation,
+        # baseline-test, candidate-test; the next evolution round repeats validation.
+        call_index = evaluation_index["value"]
+        evaluation_index["value"] += 1
+        return baseline_metrics if call_index in {0, 2, 4} else improved_metrics
 
     monkeypatch.setattr(evolve, "evaluate_fixed_batches", deterministic_evaluation)
     accepted_dir = tmp_path / "candidate-accepted"
