@@ -138,7 +138,8 @@ Executor предоставляет close/context-manager lifecycle и CLI за�
 ### 7.1 Скачать файлы ветки
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
 $Branch = "feature/hel-dynamic-rfs2-native-integration-2026-12-28"
 $Raw = "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/$Branch"
 
@@ -225,7 +226,8 @@ RFS2_AI и запустите его. Батник сам обновит тол�
 старые SQLite/checkpoint и не запускает обучение 200M без отдельного выбора.
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
 $Py = Join-Path $Repo ".venv-hel311\Scripts\python.exe"
 $DG4 = Join-Path $Repo "experiments\hel_dynamic_growth_04"
 $LegacyDB = Join-Path $DG4 "domain_graph.sqlite3"
@@ -265,7 +267,8 @@ $InspectArgs = @(
 ### 7.4 Продолжить HEL graph learning после импорта legacy
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
 $Py = Join-Path $Repo ".venv-hel311\Scripts\python.exe"
 $DG4 = Join-Path $Repo "experiments\hel_dynamic_growth_04"
 $Queue = Join-Path $DG4 "training_queue.jsonl"
@@ -314,7 +317,8 @@ $ContinueArgs = @(
 Это отдельный этап. Он не использует SQLite; веса, RNG и metadata сохраняются в RFS2:
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
 $Py = Join-Path $Repo ".venv-hel311\Scripts\python.exe"
 
 $GeneratorTrainArgs = @(
@@ -331,7 +335,8 @@ $GeneratorTrainArgs = @(
 ### 7.6 Генерация с retrieval из HEL-графа
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
 $Py = Join-Path $Repo ".venv-hel311\Scripts\python.exe"
 
 $GenerateArgs = @(
