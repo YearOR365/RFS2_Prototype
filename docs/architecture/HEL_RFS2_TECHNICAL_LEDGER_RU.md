@@ -7533,3 +7533,31 @@ CPU run для commit `e1e33eae` прошёл `compileall`, но один из 2
 ### 43.6. Исправление fixture с подтверждённой проверкой длины
 
 В новом regression fixture неверный source payload теперь имеет ту же длину, что и исходный UTF-8 evidence, но другие байты. Поэтому `verify_evidence_source` проходит byte-count guard и тестирует собственно SHA-256 mismatch; отдельная проверка длины остаётся в контракте. Первый run на `e1e33eae` имел 22 PASS и 1 test-fixture failure, не затрагивающий реализацию RFS2 или graph validation. Повторный run требуется.
+
+
+
+## 44. Security remediation — абсолютные локальные пути в active branch heads
+
+**Дата:** 2026-12-31.  
+**Security scan:** run `53030449716` для mainline commit `69fc4869` — `main` PASS, но scan завершился failure из-за 34 `windows-user-path` findings в исторических active feature refs. Новый scan после Semantic Memory также подтвердил тот же класс findings в branch heads.  
+**Статус:** текущие 25 затронутых branch heads очищены; новый scan обязателен.
+
+### 44.1. Причина
+
+Находки были не placeholder-ами, а абсолютным путём к локальному workspace в PowerShell snippets в 11 руководствах: DG_01–DG_04, Fractal Learning Engine, DG RFS2-native integration, Fractal 02 200M, Fractal Instruct, DG_05 generator, Fractal evaluation protocol и RFS2-native 200M. Scanner корректно обнаруживал этот путь; suppress rule или исключение Markdown не добавлялись.
+
+### 44.2. Исправление
+
+- Затронуты 25 активных branch refs, перечисленные в run log: hotpath-cache-fix; dynamic-rfs2-native-integration; elastic-fractal-rfs2-native; fractal-200m; adaptive-capacity-evolution; dynamic-growth 02/03/04/design; evaluation; graph-generator; instruct adaptive/aggressive/full-data-fast/base; learning-memory-evolution; prefix-memory-evolution; selected-event-projection; tile-fusion; train-step-profiler; fractal-training-prototype; RFS2 native memory-learning; RFS2 native store-core; core-validation; fractal RFS2-native 200M.
+- Во всех найденных примерах абсолютный user-profile path заменён на `$env:RFS2_REPO` с проверкой на пустое значение и понятным сообщением, как задать переменную.
+- Изменено около 310 строк с path assignments/Set-Location в этих ветках. Изменения не затрагивали model code, checkpoints, weights или branch experiments.
+- Security scanner и правило `windows-user-path` оставлены без ослабления.
+- Новая проверка обязательна: сканер должен просмотреть все текущие heads и tags повторно.
+
+### 44.3. Ограничение истории
+
+Это remediation текущих branch heads. Старые commits/parents в Git history не переписывались; абсолютный путь может остаться в ранее опубликованных commit objects, а также в forks/clones/архивах. Полное историческое удаление потребует отдельной согласованной операции по переписыванию всей Git history и refs; она не выполнялась в рамках этого шага. Считать старые значения потенциально доступными до такой операции.
+
+### 44.4. CI trigger correction
+
+CPU workflow уже запускал `python -m pytest -q experiments/tests`, но path filters слушали только `experiments/tests/test_hel_fractal_text.py`. Поэтому изменения/исправления `test_hel_semantic_memory.py` могли не запускать CPU workflow. Оба push и pull_request filters переведены на `experiments/tests/**`, чтобы весь test suite действительно проверялся при изменении любого теста.
