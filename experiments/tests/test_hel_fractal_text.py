@@ -738,7 +738,7 @@ def test_rfs2_instruct_import_and_single_language_train_evolve(tmp_path, monkeyp
     importer.import_rfs2_dataset(
         source_archive,
         dataset_dir,
-        test_fraction=0.34,
+        test_fraction=0.25,
         seed=17,
     )
     metadata = json.loads((dataset_dir / "metadata.json").read_text(encoding="utf-8"))
