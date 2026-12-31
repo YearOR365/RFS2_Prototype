@@ -263,7 +263,7 @@ def save_checkpoint(
     model_metadata = {
         "model_format": "HEL-FRACTAL-MODEL",
         "model_version": "0.2.0",
-        "architecture": "recursive-fractal-byte-composition",
+        "architecture": "recursive-fractal-byte-composition-dynamic-context-streaming",
         "model_config": model.config_dict(),
         "representation_graph": model.fractal_graph_manifest(),
         "training_state": {
@@ -283,7 +283,10 @@ def save_checkpoint(
             "bpe": False,
             "dense_trainable_layers": False,
             "adamw": False,
-            "weights_are": "shared_recursive_operator_plus_scale_residual_graph",
+            "weights_are": "shared_recursive_operator_plus_scale_and_addressed_node_residual_graph",
+            "dynamic_context": True,
+            "dynamic_width_growth": True,
+            "streaming_state": "binary_carry_O_log_n",
         },
     }
 
@@ -450,7 +453,7 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     print(
-        f"HEL Fractal 0.1 | device={device} | precision=FP32 | "
+        f"HEL Fractal 0.2 | device={device} | precision=FP32 | "
         f"parameters={model.parameter_count():,}",
         flush=True,
     )
