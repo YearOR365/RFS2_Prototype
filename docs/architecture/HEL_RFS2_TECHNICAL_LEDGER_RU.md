@@ -7463,4 +7463,18 @@ The runner now initializes diagnostics to `None` before selecting the branch. A 
 
 При доступном score комбинированное pressure = 75% channel activity/gradient/saturation + 25% plateau score. Без score используется исходное channel-only pressure. Validation history лишь формирует proposal; candidate по-прежнему должен пройти прежний multilingual validation gate и one-time document-corpus test claim. Test loss ни в историю, ни в proposal не попадает.
 
-**Проверки:** bounded-history validation, reject NaN/non-monotonic records, flat/improving/regressing plateau cases, adaptive factor mixing, real trainer train→checkpoint→resume with four history points, accepted candidate checkpoint history propagation, repeated holdout quarantine. До CPU CI не объявлять §42 accepted.
+**Проверки:** bounded-history validation, reject NaN/non-monotonic records, flat/improving/regressing plateau cases, adaptive factor mixing, real trainer train→checkpoint→resume with four history points, accepted candidate checkpoint history propagation, repeated holdout quarantine. CPU workflow `53030449688` on commit `69fc4869` completed successfully: `compileall` passed and pytest reported **17 passed in 1.68s**.
+
+
+
+### 42.4. Результат CPU acceptance
+
+- Commit: `69fc4869e4a852aa7e0ca66fc62cb4f208c088626264b36fd2f5be89cdfac172`.
+- Actions run: `53030449688` — completed/success.
+- `python -m compileall -q hel experiments` — success.
+- `python -m pytest -q experiments/tests/test_hel_fractal_text.py` — **17 passed in 1.68s**.
+- В интеграционном сценарии trainer собрал четыре history point (step 1–4), resume продолжил список, accepted candidate сохранил пятый record на step 5; следующий evolution round увидел пяти-точечную историю и записал plateau summary.
+- Plateau cases (flat/improving/per-language regression), bounded history, NaN and non-monotonic rejection, train-only channel diagnostics, automatic and manual growth-factor paths, candidate acceptance/quarantine, memory preflight and one-time holdout were covered by the same CPU suite.
+- Security scan run `53030449716` на момент обновления ledger ещё находится в progress; его не записываем как success.
+
+**Статус §42:** CPU-verified. Осталось проверить security workflow и провести реальный RU/EN/ZH corpus + target-GPU experiment; эвристика пока не доказала качество роста на большом корпусе.
