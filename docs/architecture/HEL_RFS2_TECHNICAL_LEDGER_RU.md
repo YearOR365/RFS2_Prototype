@@ -4,7 +4,7 @@
 
 **Дата начала аудита:** 2026-12-31  
 **Основная ветка документа:** `main`  
-**Статус:** аудит не завершён; изучено 29 из 31 уникальных состояний refs. Остальные ветки и отдельные исторические линии явно остаются в статусе «Не изучена» до проверки их дерева, истории и исходников.
+**Статус:** аудит не завершён; изучено 30 из 31 уникальных состояний refs. Осталось проверить исходную базовую вершину main (e82e996d08…); она будет записана отдельным разделом до объявления аудита завершённым.
 
 ## Правила достоверности
 
@@ -62,6 +62,8 @@
 ### 1.2. Имена веток с одной и той же вершиной
 
 Следующие 13 refs все указывают на один commit `3e06a5b9...`: `hel/int4-cuda-sm75-prototype`, `rfs2/master-roadmap`, `rfs2/unified-project`, `rfs2/w16-10-d-fault-hardening`, `rfs2/w16-10-e1-rfs2-production-bridge`, `rfs2/w16-10-e2-gpu-accelerated-bridge`, `rfs2/w16-10-e2-verified-baseline`, `rfs2/w16-10-e3-gpu-sha256`, `rfs2/w16-10-e3-source-intake`, `rfs2/w16-10-e-torch-executor-integration`, `rfs2/w16-10-f-serving-hardening`, `rfs2/w16-10-runtime-hardening`, `tmp/archive-content-inspection-20261218`. Они будут проверяться как общая вершина плюс исторические отличия, если такие имеются, а не как 13 независимых версий.
+
+**Статус общей вершины:** изучено — раздел 31. Все 13 refs имеют один и тот же commit SHA и одно дерево; их нельзя считать 13 независимыми состояниями кода.
 
 ---
 
@@ -6458,4 +6460,247 @@ CI artifact JSON содержит те же benchmark rows и среду: Linux,
 - [Writer chunk-size contract](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2-core-validation-2026-12-29/rfs2/writer.py)
 - [Reader default chunk-size limit](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2-core-validation-2026-12-29/rfs2/reader.py)
 - [RFS2 format limits and header contract](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2-core-validation-2026-12-29/rfs2/format.py)
+
+## 31. Общая вершина 3e06a5b9 — W16.10 Runtime Hardening / Serving Generation / Security Scan
+
+**Refs:** 13 имён веток, перечисленных в §1.2, все указывают на один и тот же SHA 3e06a5b9fb03425c0d6ea65733a406a62ff6d6a626521cad6b49189cca9d1552.  
+**Commit:** [security: scan all refs even when a branch has findings](https://github.com/YearOR365/RFS2_Prototype/commit/3e06a5b9fb03425c0d6ea65733a406a62ff6d6a626521cad6b49189cca9d1552), 2026-12-20.  
+**Родитель:** aa883e24…. Собственный diff этого commit — только .github/workflows/security-scan.yml (+8/−2); остальные source files и W16.10 evidence входят в унаследованное дерево общей линии.  
+**Отношение к baseline:** исходная вершина main e82e996d08… на 48 commits новее этой общей точки. Поэтому §31 фиксирует исторический общий W16.10 state, а не текущую HEL baseline.  
+**Статус:** экспериментальная линия с реальными Windows/GTX1650 PASS на отдельных участках и отдельными CI PASS/FAIL. Полная W16.10-D fault matrix и production serving acceptance не пройдены.
+
+### 31.1. Почему 13 веток — одна версия
+
+**[GIT]** GitHub Branch API показывает 13 имён refs с одним и тем же 64-символьным commit SHA 3e06a5b9…. У этих refs совпадают commit object, parent list и tree. Следовательно, на их вершине нет тринадцати разных реализаций. Содержимое W16.10/RFS2 описывается здесь один раз; названия rfs2/w16-10-*, rfs2/unified-project, rfs2/master-roadmap, hel/int4-cuda-sm75-prototype и временная inspection ref — aliases общей вершины.
+
+Сам commit меняет только security workflow: он переводит сканирование refs из fail-fast поведения в накопление списка неуспешных refs, чтобы сканер продолжал проверять остальные ветки и tags даже после обнаружения findings. Он не меняет сам RFS2 runtime или CUDA kernels.
+
+### 31.2. Что такое W16.10 в этой линии
+
+**[DOC + CODE]** W16.10 — набор последовательных экспериментальных этапов над RFS Recursive Family Runtime и serving/update lifecycle:
+
+- **A — worker policy:** сравнить auto и фиксированное число decode workers, не меняя глобальный default.
+- **B — phase timing / integrity comparison:** разделить время открытия Reader, footer/manifest, Base decode, Delta I/O/decode, GPU transfer/XOR, target hash и публикацию; сравнить GPU chunk SHA-256 с strict readback.
+- **C — deferred parameter initialization:** проверить, можно ли пропускать ненужную случайную инициализацию nn.Parameter, если все параметры затем загружаются из доверенного Base checkpoint и проверяются по hash.
+- **D — fault hardening:** исследовать частичные обновления параметров, ошибки Reader/worker/CUDA, rollback, cancellation, concurrent switch и cleanup.
+- **E1 — RFS2 production bridge:** связать реальный .rfsrf Reader и W16.5 decoder/apply с отдельным приватным Target model и ServingGenerationRuntime.
+- **E2 — GPU-accelerated bridge:** добавить W16.6 pinned transfer, W16.7 tiled GPU XOR, W16.8 GPU-resident provenance и W16.9 strict hash.
+- **E3 — GPU chunk SHA-256:** вынести проверку чанков в CUDA extension и связать её с W16.9 trust metadata.
+- **Serving Generation / Torch Executor:** удерживать неизменяемое поколение модели на время одного запроса и безопасно освобождать старые generation resources только после завершения всех readers.
+
+Это экспериментальный план/кодовый трек, не одна готовая production-система. На вершине присутствуют реализации и прототипы нескольких этапов, но их execution evidence и интеграционная готовность различаются.
+
+### 31.3. W16.10-A — worker policy
+
+**[USER-RUN EXPERIMENT]** На Pythia-1.4B / GTX1650 сравнивались auto и workers=4: три measured runs на вариант, warmup отдельно. Медианный Target switch:
+- auto: **10.083339 s**;
+- workers=4: **10.298305 s**;
+- auto приблизительно на 2.09% быстрее в этой серии.
+
+Все шесть прогонов прошли: 292/292 parameter integrity, Target data D2H = 0, generated token IDs совпали, prefill/decode parity max absolute error = 0.0. Разница небольшая, поэтому решение документа — оставить auto для экспериментов и не менять глобальную worker policy по одной серии.
+
+**Интерпретация:** это не доказательство, что auto быстрее на всех CPU, RAM, корпусах или моделях. Результат ограничен одной моделью/средой и тремя повторами на режим.
+
+### 31.4. W16.10-B — GPU chunk SHA-256 против strict readback
+
+**[USER-RUN EXPERIMENT]** Для трёх paired runs сравнивались два режима проверки Target:
+- GPU chunk SHA-256: median hash stage **0.18795 s**, Target D2H **0 bytes**;
+- strict readback: median hash stage **2.14994 s**, Target D2H **2,417,205,248 bytes**.
+
+Медианный target switch: **9.15265 s** для GPU SHA против **9.86969 s** для strict readback. Полный parent-process wall time: около **111.909 s** и **112.174 s** соответственно — небольшая разница, потому что switch/hash stage является только частью запуска. GPU XOR pipeline wall: 0.64632 s против 2.458805 s в указанной диагностической серии.
+
+В обоих режимах три прогона прошли integrity и inference parity; все 292 параметра проверены, GPU path не копировал Target tensor data обратно на CPU. Отдельные документы содержат phase timings и raw JSON/CSV под outputs/w16_10_runtime_hardening/.
+
+**Границы:** полный процесс почти не ускорился, несмотря на ускорение hash stage и снижение D2H. Peak host RSS в этих отчётах не был полноценно измерен. Нельзя выдавать разницу switch или разницу hash stage за такой же end-to-end startup speedup.
+
+### 31.5. W16.10-C — пропуск parameter initialization
+
+**[USER-RUN EXPERIMENT]** Для Pythia-1.4B / GPT-NeoX проверен отдельный opt-in overlay: во время construction перехватываются torch.nn.init и Tensor in-place initialization методы, но no-op применяется только к storage уже зарегистрированных nn.Parameter. Structural buffers продолжают штатно создаваться. После construction модель заполняется Base weights из Recursive Family Graph и проходит независимую проверку.
+
+Результат одной standard-builder reference и трёх measured candidate runs:
+- standard model builder: **55.122397 s** (один baseline замер);
+- candidate median: **0.953177 s**;
+- builder-only speedup: **57.83×**, экономия около 98.27%.
+
+После загрузки проверены 292 parameter SHA-256 относительно Base graph, все 73 HF model buffers против стандартного builder, 72 archived structural buffers и отдельный root RoPE buffer относительно 24 per-layer copies. Все измеряемые candidate runs завершились с ok=true; prefill/decode parity max absolute error = 0; token IDs совпали.
+
+Но полный process wall составил **56.99–59.66 s**: 57.83× относится только к model-construction subphase, а не к полной загрузке/запуску модели. Baseline construction представлен одним замером, поэтому повторная paired серия была бы нужна для сильного performance claim.
+
+**Решение:** overlay остался экспериментом. Документ явно запрещает превращать monkeypatch initializer APIs в global runtime default; для production нужен отдельный architecture-aware deferred/meta-parameter backend с учётом tied weights, buffers и полной Base verification.
+
+### 31.6. W16.10-D — fault hardening: что нашли в реальном update path
+
+**[SOURCE AUDIT]** Исходный W16.5–W16.9 путь обновлял модель по одному параметру за раз. W16.7 orchestration и W16.8 rollback умеют восстановить текущий in-flight tensor в некоторых ошибках, но это не равнозначно whole-model transaction. Если первый параметр уже Target, а второй выбрасывает exception, первый мог остаться Target. W16.9 добавляет post-apply chunk hash validation; до guarded D13 patch ошибка на этой границе могла оставить Target bytes и Target trust token после неуспешного post-apply metrics/hash этапа.
+
+Source audit также зафиксировал:
+- общий serving active_version / model-level commit pointer в этом старом runner отсутствовал;
+- W16.5–W16.9 worker decode в штатном пути получает encoded bytes из вызывающего потока; этот worker pool не следует автоматически считать причиной гонки общего Reader file cursor;
+- сам Reader всё же имеет общий seekable file handle, mutable cache/stats, а отдельной блокировки compound seek/read в проверенном snapshot не было;
+- публичный user cancellation API и общая model transaction seam отсутствовали;
+- cleanup ошибки в старом outer cleanup блоке могли скрываться широким try/except, без отдельного retryable warning state.
+
+Поэтому изначальная D01–D14 matrix не могла быть честно объявлена пройденной только по per-tensor happy path.
+
+### 31.7. W16.10-D — подтверждённые частные PASS
+
+**[USER-RUN EXPERIMENTS]** Ветка содержит локальные отчёты, которые подтверждают отдельные fault boundaries:
+
+- **D01/D02/D03/D07/D08:** на временном production-Writer .rfsrf проверялись footer corruption, encoded leaf payload corruption с повторно рассчитанным footer, неверный leaf SHA descriptor с повторно рассчитанным footer, short read и worker exception. Все пять пользовательских probes завершились PASS; Reader закрывался после I/O abort, worker futures дренировались.
+- **D04/D05/D06:** после отдельного MSVC retry на GTX1650 D04 собрал/загрузил реальную CUDA SHA extension и прошёл KAT; injected SHA dispatch failure привёл к обратному W16.8 XOR, Base SHA был восстановлен, trust token инвалидирован/переоформлен согласно результату. D05 проверил начальный CUDA tile-allocation OOM с переходом на W16.6 fallback; это не физическое исчерпание всей VRAM. D06 injected host MemoryError во время второго Delta staging, rollback second → first, exact Base hashes и trust tokens восстановлены. Общий D04–D06 result — PASS_D04_D05_D06.
+- **D13:** guarded local patch применялся только после exact SHA preconditions W16.7/W16.8/W16.9 и тестов. Затем 14/14 W16.9 CPU unit tests прошли. На GTX1650 targeted GPU integration probe проверил normal Target path и injected post-apply fault: обратный W16.8 CUDA XOR, W16.7 Base SHA readback, восстановление exact Base bytes и trust token. Результат PASS_GPU_D13_INTEGRATION_SEAM.
+- **D-B-01 whole-model rollback feasibility:** reverse graph prototype и guarded W16.7 transaction patch проверялись на synthetic CPU tests; затем прошли GPU synthetic integration и on-disk RFSRF integration. Последний on-disk probe использовал настоящий production Writer и Reader, временный .rfsrf, verify_footer=True, cache_bytes=0, физическое чтение четырёх Target XOR leaves, два GPU XOR parameter updates и injected exception после Target commits. W16.6 восстановил Base в порядке second → first; reader.verify_all() прошёл для Base и Target. Tensor values были синтетическими, но archive/Reader/decoder/GPU/rollback path был реальным.
+
+Эти PASS относятся к отдельным сценариям и конкретной среде Python 3.11.9 / PyTorch 2.5.1+cu121 / CUDA 12.1 / GTX1650 SM75. Они не означают, что весь D matrix принят.
+
+### 31.8. W16.10-D — cancellation, generation leases и idempotent retirement prototype
+
+**[CODE + USER-RUN CPU PROTOTYPE]** Ветка содержит отдельные standard-library prototypes:
+- w16_10_d_transaction_coordinator_prototype.py;
+- w16_10_serving_generation_isolation.py;
+- w16_10_executor_generation_adapter.py;
+- unit tests для D09/D10/D11/D12/D14 и request-scoped Executor GenerationLease.
+
+Coordinator имеет process-local transaction states, staging object, worker leases, cancel checkpoints, explicit ready/commit, expected-generation CAS, generation read leases, retired-generation tracking и retryable post-commit cleanup. D14 хранит process-local CommitOutcome по transaction ID и fingerprint, чтобы duplicate commit не опубликовал generation второй раз; несовпадающий Base/Target/fingerprint отвергается.
+
+User Windows prototype report:
+- D09/D10/D11/D12/D14: **19/19 tests PASS**;
+- request-scoped Executor GenerationLease adapter: **27/27 tests PASS**.
+
+Проверялись cancel-wins/commit-wins и barrier contention; drain worker до staging cleanup; stale-base rejection и CAS; old-generation retention пока активен reader lease; один согласованный generation на весь request; post-commit cleanup failure/retry без отката Target; duplicate commit idempotency и transaction ID collision; synchronous/Future/stream iterator lease lifetime.
+
+**Строгая граница доказательства:** coordinator и adapter используют synthetic Python payloads/callbacks; они не подключены к фактическому W16.5–W16.9 runtime, не deep-freeze произвольные PyTorch tensors и не дают durable exactly-once после process restart. 27/27 — не тестирование production TorchRequestExecutor на реальной HEL/Mistral model. Concurrent Reader seek/read/cache safety не закрыта этими lease tests.
+
+### 31.9. Serving Generation и Torch Executor integration
+
+**[CODE]** В дереве присутствуют:
+- ServingGenerationRuntime: active artifact/generation pointer, request leases, staging builders, publish CAS, deferred retirement;
+- BuildTicket: request-scoped build lease, cancel/checkpoint и candidate publish;
+- RequestLease: закрепляет одну generation;
+- TorchExecutorKernel / TorchRequestExecutor: проверяют независимость model tensor storage, удерживают request lease для синхронного результата, Future и streaming iterator, отдельно управляют request cache cleanup.
+
+Unit test source содержит случаи, где:
+- запрос, начавшийся до публикации, продолжает видеть прежнюю generation;
+- новый запрос после publish видит Target;
+- каждый request получает собственный cache;
+- singleton cache reuse запрещается;
+- Base model/executor нельзя переиспользовать как Target;
+- cancellation/stale base отвергают позднего кандидата;
+- old generation disposal ожидает окончания leases;
+- concurrent readers не должны смешивать payload двух поколений;
+- cleanup failure сохраняется и может быть повторён.
+
+Но workflow files для serving isolation/integration используют отдельные commit-pinned source snapshots и не запускались на этой общей вершине. Кроме того, в D source trace W16.2 _load_model_from_recursive_graph() последовательно вызывал parameter.copy_() в одном model object; для настоящей atomic serving visibility нужен отдельный private Target model/executor и generation publication, а lease вокруг того же mutable model недостаточен.
+
+### 31.10. W16.10-E1 — RFS2 production bridge
+
+**[CODE / NOT CI-ACCEPTED]** w16_10_e1_rfs2_production_bridge.py связывает:
+- production RFSRecursiveFamilyReader / footer verification;
+- pinned source hashes;
+- W16.5 _apply_recursive_version_to_model для Target private copy;
+- полный schema/shape/dtype/parameter hash verification;
+- Base tensor/storage identity guard;
+- ServingGenerationRuntime CAS publish только после полного Target validation.
+
+E1 test module содержит реальные временные .rfsrf fixtures от production Writer и проверки: private Target publication + Base preservation, wrong resident Base rejection, corrupted footer rejection и CUDA-resident private Target path (CUDA case skipped без GPU).
+
+**Не интегрировано в E1:** W16.6 pinned transfer, W16.7 GPU tiled XOR, W16.8 GPU-resident path и W16.9 GPU chunk SHA. Это W16.5 correctness bridge, не полный GPU accelerated bridge. Локальный Windows/CUDA run в E1 report указан как следующий gate и не приложен как PASS.
+
+GitHub Actions run 50647593809 на этой общей вершине завершился **FAIL на первом actions/checkout@v4 шаге**: checkout не смог fetch 64-символьный commit SHA как remote ref. Python setup, dependencies, compile и tests были skipped. Следовательно CI failure не является результатом failing E1 unit tests — они вообще не запускались в этом run.
+
+### 31.11. W16.10-E2 — GPU-accelerated bridge
+
+**[CODE / STATIC-CI ONLY]** w16_10_e2_gpu_accelerated_bridge.py строит следующую ступень над E1:
+- проверяет source pins W16.6–W16.9;
+- seed-ит W16.7 resident Base trust tokens после сверки hashes;
+- умеет переключать W16.7 стандартный path, W16.8 GPU-resident provenance path и W16.9 strict GPU chunk SHA path;
+- сравнивает кандидат с W16.5 reference/oracle;
+- поддерживает явный fallback к W16.7 strict path, если W16.9 CUDA backend недоступен, либо fail-closed отказ при запрете fallback;
+- проверяет приватность Target и Base invariants перед публикацией.
+
+test_w16_10_e2_gpu_accelerated_bridge.py содержит сценарии W16.6 vs W16.5 oracle, W16.7 tiled CUDA XOR, W16.8 GPU-resident no-Target-readback и W16.9 strict/fallback behavior.
+
+GitHub Actions run 50647598252 завершился **PASS**, но workflow выполнил только compileall и py_compile на source files. Он не запускает E2 unit tests, CUDA kernels или реальный .rfsrf GPU integration. Поэтому это static syntax validation, не GPU acceptance.
+
+### 31.12. W16.10-E3 — GPU SHA-256
+
+**[CODE / PARTIAL VALIDATION]** В дереве присутствуют:
+- rfs2/cuda/sha256_chunks.cpp;
+- rfs2/cuda/sha256_chunks.cu;
+- W16.9 strict integration tests;
+- E3 source pins / source bundle;
+- CUDA validation BAT/PS1 scripts.
+
+E3 source-static GitHub Actions run 50647608496 завершился **PASS**: скачал archive по immutable GITHUB_SHA, проверил шесть source pins, выполнил compileall/py_compile и один manifest/source integrity unittest. Он не компилирует CUDA extension.
+
+Отдельный verified source-intake run 50647608547 завершился **FAIL** из-за одного несовпадения SHA:
+- ожидаемый W16.9 rfs2/w16_9_gpu_integrity_runtime.py: fbbfeaa3…;
+- фактический в main: 2413ce1c…;
+- остальные пять pinned files прошли.  
+Скрипт поэтому не создал/не импортировал verified source bundle commit; это source identity mismatch, а не результат functional GPU test.
+
+Локальный Windows CUDA validation log outputs/w16_10_runtime_hardening/e3/RFS2_W16_10_E3_CUDA_VALIDATION_20261218_191417_322.log фиксирует:
+- CUDA 12.1 / PyTorch 2.5.1+cu121 / GTX1650 SM75;
+- сборка CUDA SHA extension остановилась на compile/Ninja failure;
+- итог Ran 0 tests, RFS2_W16_10_E3_CUDA_RESULT=FAIL.
+
+По этому log нельзя заявить, что E3 CUDA SHA kernel прошёл KAT или real chunk SHA test. Причину compiler failure надо проверять отдельно; saved log не является PASS.
+
+### 31.13. Security scan всех refs
+
+**[CODE + GITHUB ACTIONS]** security/SECURITY_RU.md запрещает публиковать credentials, local profile/project paths, hostname, username, email, IP/MAC и raw profiler traces с локальными metadata. security/scan_repository.py сканирует tracked files, printable strings и вложенные ZIP/RAR/7z архивы; по находке печатает только path label, rule ID и byte offset, не само значение.
+
+Commit 3e06a5b9… изменяет .github/workflows/security-scan.yml, чтобы сканирование продолжалось по всем branch heads и tags даже после findings. Workflow:
+1. получает main source snapshot через authenticated GitHub API;
+2. сканирует main;
+3. загружает ZIP snapshot каждой active branch/tag по SHA;
+4. безопасно распаковывает и запускает тот же scanner отдельно по каждому ref;
+5. собирает refs с findings и только в конце делает job fail.
+
+Security scan run 50646919748 на этой общей вершине завершился **FAIL: 10 081 finding(s)**. По логам доминирует rule windows-user-path в сохранённых JSON/CSV/ZIP report artifacts на нескольких refs; это указывает на загрязнение опубликованных evidence локальными путями. Сам run не подтверждает, что все эти findings — credentials: основная выявленная категория — локальная path/PII metadata. Значения путей в журнал не переносить и не публиковать. Это всё равно privacy failure, требующий sanitize исторических artifacts и повторного полного scan.
+
+### 31.14. Что реально можно считать принятым
+
+| Область | Evidence на этой общей вершине | Чего это не доказывает |
+|---|---|---|
+| A worker policy | User Windows/GTX1650, 6/6 run outcomes, auto чуть быстрее workers=4 | Универсальный optimum worker count |
+| B integrity/performance | Три paired runs; GPU SHA экономит D2H и ускоряет hash stage | Существенное end-to-end startup ускорение |
+| C model construction | 57.83× builder-only на Pythia-1.4B; hashes/buffers/parity passed | 57× полное startup ускорение или production no-init backend |
+| D01–D08, D13 | Отдельные user-run CPU/GPU/on-disk probes; D13 local patch + tests | Полная fault matrix и concurrent serving atomicity |
+| D09–D12/D14 | 19/19 stdlib coordinator prototype; request adapter 27/27 | Production W16 runtime/Executor, durable transaction log |
+| E1 | Private Target production Reader/W16.5 bridge source + tests | CI/Windows/CUDA acceptance; full W16.6–W16.9 path |
+| E2 | GPU-accelerated bridge source and static syntax PASS | Unit test execution/real GPU archive path in this CI run |
+| E3 | Source integrity/static syntax PASS | CUDA extension build/KAT/strict runtime acceptance |
+| Security scan | Scanner workflow actively enumerates refs and tags | Clean repository state: run ended with 10,081 findings |
+
+### 31.15. Главные открытые blockers
+
+1. **D-B-01 / in-place model update:** synchronous whole-model reverse rollback was tested in synthetic CPU/GPU/on-disk fixtures, but concurrent inference readers do not yet get atomic snapshot visibility from the legacy mutable model.
+2. **Serving integration:** generation manager/leases exist as prototype, but exact current local Executor and actual model integration must be source-pinned and tested. A lease around one mutable model is not a substitute for private Target publication.
+3. **Reader concurrency:** the same Reader object still has shared file cursor and mutable caches; the isolated serving-generation lease tests do not test concurrent Reader seek/read or cache updates.
+4. **Full fault matrix:** multiple fault cases passed, but D09–D14 acceptance in actual W16.5–W16.9 runtime is not complete; some tests prove only prototype/API semantics.
+5. **E1 CI:** current SHA-256 object-format commit cannot be fetched by actions/checkout@v4 in this run; tests were skipped.
+6. **E2 CI:** only syntax compile, no unit tests or CUDA.
+7. **E3:** pinned source mismatch and failed local CUDA build leave strict GPU hash path unaccepted.
+8. **Security:** 10,081 path findings show raw local metadata still exists in branch/tag evidence; sanitization and a new scan are needed.
+
+### 31.16. Проверенные источники
+
+- [Общая вершина 3e06a5b9](https://github.com/YearOR365/RFS2_Prototype/commit/3e06a5b9fb03425c0d6ea65733a406a62ff6d6a626521cad6b49189cca9d1552)
+- [Все 13 refs с одинаковой вершиной — см. список в §1.2](https://github.com/YearOR365/RFS2_Prototype/branches/all)
+- [W16.10 runtime hardening report](https://github.com/YearOR365/RFS2_Prototype/blob/3e06a5b9fb03425c0d6ea65733a406a62ff6d6a626521cad6b49189cca9d1552/docs/reports/w16_10/W16_10_RUNTIME_HARDENING_RU.md)
+- [W16.10-D fault hardening report](https://github.com/YearOR365/RFS2_Prototype/blob/3e06a5b9fb03425c0d6ea65733a406a62ff6d6a626521cad6b49189cca9d1552/docs/reports/w16_10/W16_10_D_FAULT_HARDENING_DESIGN_RU.md)
+- [W16.10-D source audit](https://github.com/YearOR365/RFS2_Prototype/blob/3e06a5b9fb03425c0d6ea65733a406a62ff6d6a626cad6b49189cca9d1552/docs/reports/w16_10/W16_10_D_SOURCE_AUDIT_RU.md)
+- [W16.10-E1 production bridge report](https://github.com/YearOR365/RFS2_Prototype/blob/3e06a5b9fb03425c0d6ea65733a406a62ff6d6a626cad6b49189cca9d1552/experiments/w16_10_runtime_hardening/W16_10_E1_RFS2_PRODUCTION_BRIDGE_RU.md)
+- [W16.10-E1 bridge implementation](https://github.com/YearOR365/RFS2_Prototype/blob/3e06a5b9fb03425c0d6ea65733a406a62ff6d6a626cad6b49189cca9d1552/experiments/w16_10_runtime_hardening/w16_10_e1_rfs2_production_bridge.py)
+- [W16.10-E2 GPU accelerated bridge](https://github.com/YearOR365/RFS2_Prototype/blob/3e06a5b9fb03425c0d6ea65733a406a62ff6d6a626cad6b49189cca9d1552/experiments/w16_10_runtime_hardening/w16_10_e2_gpu_accelerated_bridge.py)
+- [W16.10 serving generation isolation](https://github.com/YearOR365/RFS2_Prototype/blob/3e06a5b9fb03425c0d6ea65733a406a62ff6d6a626cad6b49189cca9d1552/experiments/w16_10_runtime_hardening/w16_10_serving_generation_isolation.py)
+- [W16.10 Torch Executor integration](https://github.com/YearOR365/RFS2_Prototype/blob/3e06a5b9fb03425c0d6ea65733a406a62ff6d6a626cad6b49189cca9d1552/experiments/w16_10_runtime_hardening/w16_10_torch_executor_integration.py)
+- [E1 GitHub Actions run — checkout failed before tests](https://github.com/YearOR365/RFS2_Prototype/actions/runs/50647593809)
+- [E2 GitHub Actions run — static syntax PASS](https://github.com/YearOR365/RFS2_Prototype/actions/runs/50647598252)
+- [E3 source static GitHub Actions run — PASS](https://github.com/YearOR365/RFS2_Prototype/actions/runs/50647608496)
+- [E3 verified source intake run — SHA mismatch](https://github.com/YearOR365/RFS2_Prototype/actions/runs/50647608547)
+- [Security scan run — FAIL, 10,081 findings](https://github.com/YearOR365/RFS2_Prototype/actions/runs/50646919748)
+- [Security policy](https://github.com/YearOR365/RFS2_Prototype/blob/3e06a5b9fb03425c0d6ea65733a406a62ff6d6a626521cad6b49189cca9d1552/security/SECURITY_RU.md)
+- [Security scanner](https://github.com/YearOR365/RFS2_Prototype/blob/3e06a5b9fb03425c0d6ea65733a406a62ff6d6a626521cad6b49189cca9d1552/security/scan_repository.py)
+- [E3 local Windows CUDA validation log (failed build; no tests ran)](https://github.com/YearOR365/RFS2_Prototype/blob/3e06a5b9fb03425c0d6ea65733a406a62ff6d6a626521cad6b49189cca9d1552/outputs/w16_10_runtime_hardening/e3/RFS2_W16_10_E3_CUDA_VALIDATION_20261218_191417_322.log)
 
