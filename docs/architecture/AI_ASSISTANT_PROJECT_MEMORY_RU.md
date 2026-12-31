@@ -224,3 +224,12 @@ HEL не является синонимом RFS2. INT4 и CUDA в HEL — оп�
 - CPU CI для commit 448c977 прошёл compileall и test suite. Каждый последующий SHA должен иметь собственный successful run.
 
 Продолжать с §33 как architecture compass и §§34–37 как исходной реализации. Не начинать параллельную модель и не заменять fractal executor Transformer/Instruct.
+
+
+### HEL Semantic Memory v1 — добавлено в main
+
+- `hel/semantic_memory.py`: typed immutable records for Evidence, SurfaceForm, Concept, Episode, Relation, versioned SemanticGraph, candidate/approval/mutation record; source hashes and exact byte spans; supports/contradicts polarity; stale-revision protection.
+- `hel/semantic_rfs2.py`: standard RFS2 U8 payload adapter for canonical graph JSON. This is a HEL-level logical graph snapshot inside an ordinary `.rfs2`, not a new `.rfsrf` schema and not a native columnar graph store.
+- The first slice is a data/provenance contract only. It does not implement semantic inference, MDL-based birth, split/merge, uncertainty calibration, Critic, retrieval ranking, lifecycle/GC, or automatic training.
+- The CPU workflow runs the whole `experiments/tests` directory so semantic graph tests are not silently omitted.
+- See `docs/architecture/HEL_SEMANTIC_MEMORY_CORE_RU.md` and §43 in `HEL_RFS2_TECHNICAL_LEDGER_RU.md`.

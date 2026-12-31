@@ -7478,3 +7478,46 @@ The runner now initializes diagnostics to `None` before selecting the branch. A 
 - Security scan run `53030449716` на момент обновления ledger ещё находится в progress; его не записываем как success.
 
 **Статус §42:** CPU-verified. Осталось проверить security workflow и провести реальный RU/EN/ZH corpus + target-GPU experiment; эвристика пока не доказала качество роста на большом корпусе.
+
+
+
+## 43. HEL Semantic Memory v1 — первый versioned cognition-layer contract
+
+**База main:** faa07c619aae74f03a9eeb763dc498c9f94dfc59ac4e944a528778ece26b931d.  
+**Тип изменения:** новая каноническая mainline-подсистема; не импорт DG_01 trainer и не заменяет Fractal Text Executor.  
+**Статус:** реализован и подлежит CPU acceptance: typed immutable graph, structural/provenance validation и обычный RFS2 U8 snapshot. Semantic inference/learning ещё не реализованы.
+
+### 43.1. Почему отдельный слой
+
+- На main в каталоге `hel/` до этого был только Fractal Text executor; DG_04 training guide направлял пользователя на исходники другой feature-ветки и прямо отмечал отсутствие программных тестов и target-Windows/GPU training acceptance.
+- DG_01 SQLite graph и typed RFS2-native graph в branch lineage — отдельные, более крупные прототипы с собственным schema/migration contract. Они не копируются в main как непрозрачный trainer.
+- F0 различает HEL Semantic Graph, RFS2 Data Graph и Family Compute Graph. Поэтому новая реализация хранит логическую семантику HEL отдельно и не меняет старые SPLIT/LEAF/XOR/REF contracts.
+
+### 43.2. Код
+
+- `hel/semantic_memory.py`: Evidence, SurfaceForm, Concept, Episode, EpisodeRole, Relation, SemanticGraph, MutationCandidate, MutationApproval, MutationRecord.
+- Evidence привязано к source_id, exact source SHA-256, byte_count и byte offsets. `verify_evidence_source` даёт exact byte range только после совпадения hash и длины.
+- Один Concept может иметь SurfaceForms нескольких языков только через явные evidence links; одинаковые формы могут принадлежать разным Concepts.
+- Relation имеет typed predicate, confidence и polarity `supports/contradicts`; противоречащие наблюдения могут храниться параллельно.
+- Episode хранит task/focus/participant roles/discourse/constraints и ссылки на предыдущие episodes.
+- `commit_candidate` применяет immutable append-only mutation только если base revision актуальна, refs не dangling, IDs уникальны и передана явная approval attestation с hashes validation report/dataset. Commit создаёт contiguous revision и MutationRecord.
+- `hel/semantic_rfs2.py` сохраняет canonical graph JSON как один U8 tensor в обычном RFS2 2.0 контейнере и проверяет container integrity, tensor SHA, schema version и graph identity на чтении. Семантическую интерпретацию выполняет HEL, не RFS2 Reader.
+
+### 43.3. Ограничения
+
+- Это **не** native columnar `HEL-DYNAMIC-GRAPH-RFS2` schema из отдельной feature-ветки и не migration DG_04 SQLite. Переход на typed table payload возможен только отдельной versioned интеграцией и parity tests.
+- Approval — caller-provided record; v1 не исполняет и не реализует Critic. Одной записи approval недостаточно, чтобы утверждать фактическую независимость reviewer без внешней governance системы.
+- Пока отсутствуют MDL, automatic domain birth/reuse, split/merge, retrieval/context resolver, ambiguity, calibrated uncertainty, reasoning, lifecycle/GC, rollback/quarantine, semantic training objective.
+- Новая подсистема не подключена к Fractal Text decoder/trainer как cognitive runtime. Нельзя называть её assistant memory или language understanding.
+- В CI теперь запускается весь `experiments/tests`, а не только Fractal Text test file; это делает семантические tests частью проверяемого mainline.
+
+### 43.4. Проверки, которые должен закрыть первый CPU workflow
+
+1. Evidence byte-span/hash exact check и failure при mismatch.
+2. RU/EN SurfaceForms, вручную связанные одним Concept, без автоматического equivalence.
+3. Episode task/focus/roles/history, Relation supports/contradicts и dangling-reference rejection.
+4. Stale revision и explicit rejected approval не должны менять graph.
+5. Canonical serialization/schema version and full RFS2 U8 roundtrip.
+6. Compileall плюс весь `experiments/tests`.
+
+**Следующий порядок:** после CPU acceptance добавить независимые task fixtures для reuse/ambiguity/contradictions; затем proposal/quarantine/rollback; лишь потом split/merge/MDL и retrieval. RFS2 typed columnar backend и parity с DG_04 остаются отдельным будущим migration этапом.

@@ -1,0 +1,50 @@
+# HEL Semantic Memory Core v1
+
+**Статус:** начальный versioned data contract, добавленный в main. Не считать полноценной когнитивной памятью или доказательством semantic reasoning.
+
+## Граница ответственности
+
+HEL Semantic Memory — логический граф знаний. Он хранит Episode, Concept, Evidence и typed Relation с контекстом, provenance и mutation history. RFS2 остаётся контейнером и проверяет физическую целостность payload; он не интерпретирует значения concept или relation.
+
+Текущая сериализация — canonical JSON bytes внутри одного стандартного RFS2 tensor `hel.semantic.graph.json` типа U8. Это HEL-level payload в `.rfs2`, не изменение RFS2 format 2.0, не новый `.rfsrf` и не typed columnar graph из отдельной ветки DG/RFS2-native.
+
+## Объекты
+
+- **Evidence** — immutable source identity: source_id, SHA-256 всего source, byte_count, точный byte span, language и observed_at. `verify_evidence_source` проверяет digest/длину и возвращает точный фрагмент исходных байтов.
+- **SurfaceForm** — наблюдаемая форма с language tag и ссылками на Evidence. Форма не равна понятию.
+- **Concept** — устойчивый адресуемый смысловой идентификатор, kind, lifecycle, evidence refs и ноль или больше SurfaceForms. Несколько языковых форм принадлежат одному Concept только через явное создание этой связи и собственные Evidence refs; автоматического merge по сходству нет.
+- **Episode** — конкретное наблюдение/событие: evidence, время, task, focus concepts, participant roles, discourse context, constraints и prior episode refs.
+- **Relation** — typed predicate между двумя Concepts, evidence refs, confidence, optional episode/time interval и polarity `supports` или `contradicts`. Противоречия не сливаются в одно ребро.
+- **SemanticGraph** — immutable snapshot с graph_id, revision, parent_revision, records и mutation_log.
+- **MutationCandidate / MutationApproval** — candidate указывает base_revision; approval фиксирует actor, decision time, validation-report hash и validation-dataset hash. Accepted candidate создаёт новую ревизию, предыдущий snapshot остаётся воспроизводимым.
+
+## Контракт commit
+
+`commit_candidate`:
+1. проверяет, что candidate создан для текущей revision;
+2. проверяет уникальность identity и все Evidence/Concept/Episode/Relation references;
+3. требует явную approval attestation и hashes внешнего validation report/dataset;
+4. добавляет только новые записи; существующие записи не переписывает;
+5. создаёт contiguous revision и MutationRecord; при ошибке исходный graph неизменен.
+
+Это структурная и provenance-проверка. В v1 ещё нет независимого Critic или semantic-quality evaluator; caller не должен выдавать переданную approval attestation за автоматически проверенное понимание. Никакой код из graph payload не исполняется.
+
+## Запуск тестов
+
+```bash
+python -m compileall -q hel experiments
+python -m pytest -q experiments/tests
+```
+
+## Что сознательно не реализовано
+
+- MDL-driven Concept birth и reuse acceptance на независимых эпизодах;
+- split/merge с redirects и семантической проверкой сохранения смысла;
+- retrieval/query/context resolver;
+- ambiguity candidates, calibrated uncertainty/abstention и contradiction resolution;
+- independent Critic, mutation quarantine и rollback controller;
+- lifecycle transitions, retention, leases и safe garbage collection;
+- полноценная интеграция cognitive graph с Fractal Text executor и training objectives;
+- native typed/columnar RFS2 graph backend и parity/migration из DG_04 SQLite.
+
+Следующий этап — независимые semantic gate fixtures для cross-context reuse, ambiguity и contradiction, затем только после них контролируемые split/merge proposals. Source Evidence остаётся неизменным при любом будущем forgetting/GC.
