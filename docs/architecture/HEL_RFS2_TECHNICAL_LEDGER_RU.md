@@ -48,7 +48,7 @@
 | `feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30` | `36fba59e9c` | Не изучена |
 | `feature/hel-fractal-prefix-memory-evolution-rfs2-2026-12-29` | `403c81a3bb` | **Изучена — раздел 15** |
 | `feature/hel-fractal-rfs2-native-200m-2026-12-27` | `e7baf00a88` | **Изучена — раздел 4** |
-| `feature/hel-fractal-selected-event-projection-rfs2-2026-12-29` | `18668b1d3b` | Не изучена |
+| `feature/hel-fractal-selected-event-projection-rfs2-2026-12-29` | `18668b1d3b` | **Изучена — раздел 18** |
 | `feature/hel-fractal-tile-fusion-fp32-rfs2-2026-12-29` | `8b2e64d139` | **Изучена — раздел 16** |
 | `feature/hel-fractal-train-step-profiler-rfs2-2026-12-29` | `6ae65ba3ec` | **Изучена — раздел 17** |
 | `feature/hel-fractal-training-prototype-2026-12-27` | `bc811c7204` | **Изучена — раздел 2** |
@@ -4194,6 +4194,250 @@ Trace выполняет дополнительные steps после осно�
 
 ---
 
-## 18. Следующая ветка аудита
 
-Следующей будет feature/hel-fractal-selected-event-projection-rfs2-2026-12-29. По ancestry это прямой потомок profiler tip с **7 дополнительными коммитами**. Нужно проверить, как новый tokens-first/event-geometry path выбирает events, что именно экономит при Q/K/V projection и как сохраняет причинный порядок FPM prefix summaries. Отдельно изучить added parity/smoke tests, зафиксированные event counts для sequence length 384, и не путать selected-event projection с tile fusion: одна оптимизация уменьшает лишние per-forward геометрические вычисления/блок-tail calls, другая — какие event values реально проецируются. После анализа раздел 18 будет записан в main.
+
+## 18. Ветка 17 — HEL Fractal Selected-Event Projection: tokens-first event layout for FPM
+
+**Ветка:** [feature/hel-fractal-selected-event-projection-rfs2-2026-12-29](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-selected-event-projection-rfs2-2026-12-29)  
+**Tip:** [18668b1d3b45](https://github.com/YearOR365/RFS2_Prototype/commit/18668b1d3b45551e6d4d334f3d502b1914fb6baf23edd91c39d14fb10176cbf8), 2026-12-29 15:56:31 UTC.  
+**Прямая база:** profiler tip [6ae65ba3ec72](https://github.com/YearOR365/RFS2_Prototype/commit/6ae65ba3ec7240dbb84e70dc09ad00580a5d79331204b875fa0c6d57124a9a7e). Compare подтверждает **7 branch-only commits**, без commits позади базы.  
+**Изменения:** 1 новый architecture note, обновлённый FPM smoke suite, изменённый hel/fractal_instruct.py и добавленный trigger branch в workflow. Модельный параметрический контракт и RFS2 checkpoint schema не меняются.  
+**Статус:** исходники, reference implementation, event-count assertions и CI run проверены. CPU GitHub Actions smoke завершился PASS. CUDA/GTX1650 A/B throughput для именно этой ветки не опубликован; заявленные 10–12 ms — гипотеза из trace, а не измеренный результат.
+
+### 18.1. Суть: selected events переносятся в tokens-first layout до positional encoding и LayerNorm
+
+Предыдущий FPM path уже знал, какие summary nodes нужны различным tile prefix covers, и выбирал их для K/V. Но до этого выбора runtime:
+1. строил полную time-sorted event tensor из raw bytes и всех recursive summaries;
+2. переставлял все события во временной порядок;
+3. добавлял positional/level encoding всем event activations;
+4. применял attention LayerNorm ко всем событиям;
+5. затем отдельно выбирал raw Q positions и selected K/V positions.
+
+Новый path сразу после построения values_by_level собирает:
+- все raw byte states в исходном порядке;
+- только уникальные summary nodes, реально используемые хотя бы одним tile prefix cover.
+
+Получается tokens-first sequence:
+
+raw byte 0 ... raw byte N-1 | selected summary node 0 ... selected summary node M-1
+
+Позиции raw bytes становятся прямым диапазоном 0…N−1. Summary key/value позиции идут после него; для связки со старой recursive pyramid сохраняется event_to_kv map.
+
+Позиционные признаки, LayerNorm и Q/K/V вычисляются только для этого выбранного набора событий. Dense mode и полный time-sorted reference path остаются в коде.
+
+### 18.2. Как выбираются уникальные summary nodes
+
+Геометрия продолжает использовать прежние параметры FPM:
+- local window W;
+- query tile T;
+- cutoff конкретного tile;
+- canonical dyadic prefix cover для [0, cutoff).
+
+Для каждого tile:
+1. вычисляется его query_start/query_end;
+2. строится prefix cover cutoff = max(0, query_start − W);
+3. level-0 entries не добавляются в summary set, поскольку исходные raw tokens уже представлены в первых N positions;
+4. остальные пары node_level/node_index вставляются в общий set.
+
+После обхода tiles:
+- set превращается в уникальный список;
+- nodes сортируются детерминированно по правой границе исходного временного interval и затем по level;
+- event_positions_by_level отображает каждый выбранный summary node обратно на позицию в полной recursive pyramid;
+- event_to_kv переводит позицию полного reference event sequence в новую tokens-first K/V позицию;
+- tile key_indices собираются из prefix summary positions и raw positions от cutoff до query_end;
+- causal mask разрешает все prefix summaries и только raw key positions не правее соответствующего query time.
+
+Так один summary node, используемый несколькими tile views, попадает в K/V tensor только один раз.
+
+### 18.3. Фактическое число событий: trace для 384 / 64 / 128
+
+Для production-layout, указанного в тесте:
+- raw sequence length = 384;
+- local_window = 64;
+- query_tile = 128;
+- полный event geometry содержит 574 позиции: 384 raw byte events + 190 summary events;
+- в трёх tile prefix covers используется только 3 уникальных summary nodes;
+- tokens-first event sequence содержит 387 позиций: 384 raw bytes + 3 selected summary nodes.
+
+Это не фиксированная константа FPM. Числа относятся только к геометрии 384/64/128 и подтверждены отдельными assertions в smoke suite.
+
+**Что именно уменьшилось:** time-sorted event tensor, positional/level additions, attention LayerNorm и activation positions для неиспользуемых summary events сокращаются с 574 до 387.
+
+### 18.4. Важная граница: полная FractalMerge-пирамида всё ещё вычисляется
+
+Нельзя трактовать event count 574 → 387 как сокращение всех fractal computation operations.
+
+В _build_fractal_events():
+- сначала создаётся values_by_level;
+- затем по всем полным, aligned binary levels выполняется существующий learned FractalMerge;
+- все значения уровней остаются в values_by_level;
+- selected_only=True лишь собирает в event sequence исходные tokens и значения выбранных summary nodes.
+
+Поэтому:
+- все 190 summary values в полной пирамиде по-прежнему вычисляются;
+- число FractalMerge calls/GEMMs само по себе не сокращается этой веткой;
+- не уменьшается rank или число обучаемых матриц;
+- branch не делает content-based pruning дерева до merge.
+
+Экономия возникает **после построения recursive values**: полный merged activation stream не конкатенируется и не сортируется для FPM; ненужные summaries не получают positional encoding и LayerNorm.
+
+### 18.5. Q/K/V projection: точная разница со старым FPM path
+
+Предыдущий FPM implementation уже не выполнял query projection для всех summary nodes: он передавал raw token positions как Q positions, а selected-event positions как K/V positions. Однако перед разбором Q/K/V весь time-sorted event tensor проходил через LayerNorm.
+
+Старый путь:
+- LayerNorm для 574 событий;
+- Q input собирается через index_select raw positions;
+- K/V input собирается через index_select selected event positions;
+- Q linear получает 384 raw positions;
+- K/V linear получает 387 selected positions.
+
+Новый путь:
+- event tensor уже содержит 384 raw + 3 selected summaries в tokens-first order;
+- positional/level encoding и LayerNorm выполняются только для 387 selected events;
+- Q берётся прямым срезом первых 384 positions;
+- K/V вычисляются для всех 387 tokens-first events;
+- query и residual tensors не требуют извлечения raw token positions из полного time-sorted event sequence.
+
+Поэтому здесь корректнее говорить о **selected-event preparation/projection path** и сокращении ненужной normalization/materialization, а не утверждать, будто число Q/K/V linear rows изменилось с 574 на 387: в предыдущем FPM коде Q и K/V линейные операции уже были ограничены нужными позициями. Новая версия убирает дорогую обработку промежуточного полного event tensor и лишние gather paths.
+
+### 18.6. Tile attention, FPM policy и incremental generation остаются прежними
+
+После подготовки tokens-first Q/K/V:
+- каждый tile по-прежнему выбирает собственные selected_key/selected_value через tile.key_indices;
+- каждый tile использует прежнюю boolean causal mask;
+- scaled_dot_product_attention вызывается отдельно для каждого tile;
+- attended chunks соединяются по query dimension;
+- затем вызывается прежний fused block tail один раз.
+
+Не меняются:
+- W/T cutoff geometry;
+- canonical dyadic prefix cover;
+- tile query ranges;
+- доступность старого prefix и локального raw suffix;
+- Fractal Tile Fusion;
+- dense reference path.
+
+Incremental generation продолжает использовать FractalPrefixMemoryState, binary frontier и local deque. Selected-event projection — это путь batched forward/prefill для FPM, а не новый отдельный generation cache. forward_step_prefix по-прежнему двигает prefix frontier и обновляет state по одному raw byte.
+
+### 18.7. Parameter, model и RFS2 compatibility
+
+Эта оптимизация не добавляет/удаляет/переименовывает:
+- FractalMerge parameters;
+- QKV/attention/FFN/LayerNorm parameters;
+- embedding/LM head;
+- optimizer state tensor names;
+- model_config attention_mode/W/T fields;
+- RFS2 archive format и embedded FamilyGraph schema.
+
+Следовательно:
+- прежние immutable model revisions могут быть загружены без tensor migration;
+- optimizer moments совместимы по тем же именам/формам;
+- model parameter count не меняется;
+- RFS2 checkpoint не должен хранить selected-event activations/geometry;
+- event_to_kv, selected summaries, tile masks и tokens-first mapping — детерминированная process-local geometry cache.
+
+Dense mode продолжает использовать full time-sorted event path; branch не меняет его численный reference.
+
+### 18.8. Reference parity: что именно сравнивается
+
+Smoke suite сохраняет _legacy_full_event_fpm_forward() как независимый reference:
+1. Строит полный event stream через _build_fractal_events(selected_only=False).
+2. Добавляет positional/level encodings ко всем событиям.
+3. Выполняет старый Q/K/V selective gather через raw token positions и geometry.selected_events.
+4. Выполняет tile SDPA на тех же per-tile keys/masks.
+5. Объединяет attended outputs и вызывает тот же block finish.
+
+Новая implementation и reference сравниваются для двух policy/sequence combinations:
+- W=8, T=16, length=43 — небольшая геометрия с большим числом tile boundaries;
+- W=64, T=128, length=384 — production GTX1650 geometry.
+
+Тестирует:
+- logits, rtol=3e-5, atol=3e-5;
+- cross-entropy loss с тем же tolerance;
+- gradients каждого named parameter, rtol=5e-4, atol=5e-5;
+- gradients входных embedding activations с тем же tolerance;
+- exact selected events, token-first mapping, summary node times/levels;
+- каждый tile key-index layout и boolean causal mask.
+
+Dropout в parity tests выключен, чтобы проверить детерминированное соответствие математического execution path. Это не требует побитового совпадения stochastic dropout masks при training.
+
+### 18.9. Остальные smoke invariants продолжают проверяться
+
+Общий smoke suite дополнительно проверяет:
+- canonical prefix cover для длин 0…2048 без holes/overlaps;
+- fused block-tail parity;
+- конечные forward loss и gradients;
+- отсутствие влияния будущих bytes на earlier logits;
+- совпадение full forward и prefill;
+- совпадение incremental advance с полным forward на последовательных bytes и нескольких tile boundaries;
+- prefix frontier/local deque invariants;
+- resident memory budget.
+
+Модель в тесте — небольшая CPU/CUDA test config: width=96, heads=6, FF=2, two blocks rank24, dropout=0, W=8/T=16. Для geometry/parity отдельно прогоняется и 384/64/128 production layout.
+
+### 18.10. CI: фактический CPU PASS
+
+На final branch commit [18668b1d](https://github.com/YearOR365/RFS2_Prototype/commit/18668b1d3b45551e6d4d334f3d502b1914fb6baf23edd91c39d14fb10176cbf8) GitHub Actions run [52557873069](https://github.com/YearOR365/RFS2_Prototype/actions/runs/52557873069) завершился success.
+
+В job cpu-smoke:
+- source tarball downloaded through GitHub API;
+- Python 3.11 и CPU-only PyTorch установлены;
+- py_compile завершился success для HEL model, trainer, smoke, benchmark и train-step profiler;
+- Run fractal memory smoke tests завершился success;
+- stdout содержит: HEL FRACTAL PREFIX MEMORY SMOKE PASS, device=cpu, parameters=209,666, local_window=8, query_tile=16.
+
+Это успешная проверка алгоритмического parity path на CPU. Она не доказывает CUDA timing/VRAM benefit на GTX1650. В этой ветке нет опубликованного target-PC A/B throughput result для selected-event projection; оценка 10–12 ms в architecture note прямо названа гипотезой, а не измеренным результатом.
+
+### 18.11. История 7 commits ветки
+
+| Коммит | Что добавлено/изменено |
+|---|---|
+| [fe12a793](https://github.com/YearOR365/RFS2_Prototype/commit/fe12a7937c71940dd363cae75c96790edc97d9a68884785ad3c2f94c97522283) | Выборочная обработка selected fractal memory events в FPM |
+| [add1382d](https://github.com/YearOR365/RFS2_Prototype/commit/add1382d46c0a0c8a4fe23eb428475162dbc9ff68ad2995c7e0c3b3b3e396ab5) | Parity tests выбранного пути против full-event reference |
+| [53d1058d](https://github.com/YearOR365/RFS2_Prototype/commit/53d1058dbe3dc3f1f21270b274388a58945ae1792f24a3f2d153c8d1eec89444) | CI smoke включён для selected-event branch |
+| [e697c302](https://github.com/YearOR365/RFS2_Prototype/commit/e697c3022e721d4356e058ec238d94dfa3c44f9283e9cba31165beb627c4dda7) | Описан selected-event execution path |
+| [89dde706](https://github.com/YearOR365/RFS2_Prototype/commit/89dde706f190c6bf63ebbb8a47ad6d9cb1640464f8c880064bdd4cacbcb491e6) | Full event builder сохранён как явный reference/default |
+| [2c38e941](https://github.com/YearOR365/RFS2_Prototype/commit/2c38e941e189c0c04fdbc0a012710c2b4d42969d8bb529d49284b0e28ff45860) | Проверены tokens-first geometry и causal masks |
+| [18668b1d](https://github.com/YearOR365/RFS2_Prototype/commit/18668b1d3b45551e6d4d334f3d502b1914fb6baf23edd91c39d14fb10176cbf8) | Зафиксированы assertions 574 → 387 для trace-grounded 384-byte geometry |
+
+Полный diff: [train-step-profiler → selected-event-projection (7 commits)](https://github.com/YearOR365/RFS2_Prototype/compare/6ae65ba3ec7240dbb84e70dc09ad00580a5d79331204b875fa0c6d57124a9a7e...18668b1d3b45551e6d4d334f3d502b1914fb6baf23edd91c39d14fb10176cbf8).
+
+### 18.12. Что заменено и чего эта ветка не делает
+
+**Заменено/добавлено:**
+- полный time-sorted event activation tensor для FPM заменён tokens-first raw + unique-selected-summary tensor;
+- positional/level encoding применяется только к реально используемым FPM events;
+- LayerNorm не обрабатывает unused summary event positions;
+- raw query positions берутся прямым token-prefix slice;
+- добавлен event_to_kv mapping, чтобы каждый tile продолжал ссылаться на прежний prefix cover;
+- старый full event path сохранён для dense/reference и parity tests.
+
+**Не изменено:**
+- полная binary FractalMerge pyramid и число merge nodes;
+- обучаемые parameters, model dimensions и ranks;
+- FPM W/T, canonical prefix semantics, tile-specific causal masks;
+- Tile Fusion block-tail behavior;
+- incremental FractalPrefixMemoryState generation;
+- RFS2 Archive format, tensor/optimizer/RNG persistence и FamilyGraph lineage.
+
+**Не следует утверждать:**
+- что 574 → 387 сокращает число FractalMerge operations — нет, все summary levels по-прежнему вычисляются;
+- что линейное число Q/K/V projection rows до и после обязательно сократилось: предыдущий FPM path уже выбирал raw Q и selected K/V positions; новая версия в основном устраняет full-event materialization/position/LayerNorm и gather overhead;
+- что branch доказывает 10–12 ms экономии — это пока trace-based hypothesis;
+- что CPU CI PASS равен CUDA/GTX1650 acceptance или полному training quality gate.
+
+### 18.13. Проверенные источники
+
+- [Ветка HEL Fractal Selected Event Projection](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-selected-event-projection-rfs2-2026-12-29)
+- [Compare: 7 commits от profiler tip](https://github.com/YearOR365/RFS2_Prototype/compare/6ae65ba3ec7240dbb84e70dc09ad00580a5d79331204b875fa0c6d57124a9a7e...18668b1d3b45551e6d4d334f3d502b1914fb6baf23edd91c39d14fb10176cbf8)
+- [Selected-event architecture note](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-selected-event-projection-rfs2-2026-12-29/docs/architecture/HEL_FRACTAL_SELECTED_EVENT_PROJECTION_RFS2_RU.md)
+- [Selected-event model implementation](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-selected-event-projection-rfs2-2026-12-29/hel/fractal_instruct.py)
+- [Selected-event parity/smoke tests](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-selected-event-projection-rfs2-2026-12-29/experiments/HEL_FRACTAL_PREFIX_MEMORY_SMOKE.py)
+- [Successful CPU smoke run](https://github.com/YearOR365/RFS2_Prototype/actions/runs/52557873069)
+
+---
+
+## 19. Следующая ветка аудита
+
+Следующей по ancestry будет feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29: она включает selected-event tip и содержит ещё 136 commits. Её нужно исследовать отдельной большой линией: adaptive fractal capacity proposals, provenance-preserving RFS2 dataset transitions, information-pressure planner, answer-structure diversity, full-corpus growth, source-balanced curriculum, self-conditioning/rollout, growth rollback, resource preflight и validation lineage. Это уже изменение системы обучения и архитектурной эволюции, а не только FPM kernel. После неё отдельно сравнить feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30, у которой 38 commits поверх selected-event tip. Каждая ветка — отдельный раздел в main до перехода к следующей.
