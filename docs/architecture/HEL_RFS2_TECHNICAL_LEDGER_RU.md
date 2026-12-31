@@ -4,7 +4,7 @@
 
 **Дата начала аудита:** 2026-12-31  
 **Основная ветка документа:** `main`  
-**Статус:** аудит не завершён; изучено 25 из 31 уникальных состояний refs. Остальные ветки и отдельные исторические линии явно остаются в статусе «Не изучена» до проверки их дерева, истории и исходников.
+**Статус:** аудит не завершён; изучено 26 из 31 уникальных состояний refs. Остальные ветки и отдельные исторические линии явно остаются в статусе «Не изучена» до проверки их дерева, истории и исходников.
 
 ## Правила достоверности
 
@@ -28,7 +28,7 @@
 
 | Ветка | SHA вершины (короткий) | Состояние аудита |
 |---|---:|---|
-| `analysis/local-rfs2-ai-snapshot-2026-12-26` | `a9b3656016` | Не изучена |
+| `analysis/local-rfs2-ai-snapshot-2026-12-26` | `a9b3656016` | **Изучена — раздел 27** |
 | `feature/fractal-pattern-discovery` | `c20b9a1531` | Не изучена |
 | `feature/hel-dg04-hotpath-cache-fix-2026-12-28` | `3b29b42629` | **Изучена — раздел 23** |
 | `feature/hel-dynamic-rfs2-native-integration-2026-12-28` | `50d29f1205` | **Изучена — раздел 24** |
@@ -5777,4 +5777,164 @@ Sampler этого diagnostic повторяет trainer window API и выби�
 - [Validation byte-distribution and prompt diagnostic](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-evaluation-2026-12-27/experiments/HEL_FRACTAL_01_DIAGNOSE.py)
 - [UTF-8 prompt and byte/text generation I/O](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-evaluation-2026-12-27/experiments/HEL_FRACTAL_01_GENERATE.py)
 - [Fractal 0.1 architecture and training contract](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-evaluation-2026-12-27/docs/architecture/HEL_FRACTAL_LEARNING_ENGINE_RU.md)
+
+## 27. Ветка 26 — Local RFS2_AI recursive_family.py snapshot: архивная копия W16.1 RFSRF
+
+**Ветка:** [analysis/local-rfs2-ai-snapshot-2026-12-26](https://github.com/YearOR365/RFS2_Prototype/tree/analysis/local-rfs2-ai-snapshot-2026-12-26)  
+**Вершина:** [a9b36560163db1c784951d2ac48ae32e8b912ec95b4b43deca5f82b25ea36046](https://github.com/YearOR365/RFS2_Prototype/commit/a9b36560163db1c784951d2ac48ae32e8b912ec95b4b43deca5f82b25ea36046)  
+**Родитель:** 6263ab725232fd4a327f516ec22ac682fd918a965954762b76bd787c4d6eee7e.  
+**История самой ветки:** один commit, один добавленный файл, 1 469 строк.  
+**Статус:** source snapshot; не новая реализация RFS2 и не изменение активного runtime. В snapshot обнаружена более старая версия Reader без текущей синхронизации доступа.
+
+### 27.1. Что ветка фактически добавила
+
+**[GIT]** Единственный commit с сообщением «Add local RFS2_AI recursive family source snapshot» добавляет путь:
+
+    local_snapshot/RFS2_AI/rfs2/recursive_family.py
+
+Размер на branch tip: 1 469 строк / 65 284 bytes; blob SHA-256 Git object: e8451475d80a8aa52e7dbc7dff4bf97d24b6e5f98180cde57b5c132619061e10.
+
+Ни один активный файл rfs2/ в этом commit не меняется. Файл лежит именно в local_snapshot/, поэтому его назначение — сохранить копию исходника из локального проекта RFS2_AI внутри репозитория, а не заменить исполняемый rfs2/recursive_family.py.
+
+### 27.2. Какой механизм сохраняет snapshot
+
+**[CODE — ARCHIVAL SOURCE]** Снимок содержит W16.1 RFS Recursive Family Graph (RFSRF1), отдельный контейнер для двух версий tensor family. Его операции:
+
+- split — рекурсивно разбить многомерную область по самой длинной оси до достижения leaf budget;
+- leaf — сохранить ограниченный raw или DEFLATE tile с обратимым transform;
+- xor — восстановить target tile как base XOR delta;
+- ref — сослаться на уже сохранённый идентичный leaf.
+
+Физический формат:
+- magic RFSRF1\\r\\n, отдельный header с длиной manifest;
+- JSON manifest с graph nodes, tensor descriptors, версиями и build stats;
+- payload из leaf blocks;
+- 32-byte SHA-256 footer всего архива.
+
+Это отдельный формат RFS Recursive Family. Он **не является** RFS2 .rfs2 archive и не является старым .rfsrec; snapshot docstring прямо указывает, что RFSRF independent от существующего RFS2 container и .rfsrec.
+
+### 27.3. Построение двухверсийного архива
+
+**[CODE — ARCHIVAL SOURCE]** RFSRecursiveFamilyWriter по умолчанию создаёт две версии: base и target; labels должны быть разными и ограничены ASCII letters/digits/._-, максимум 80 символов.
+
+Builder может принимать:
+- пары NumPy arrays через add_tensor_pair();
+- пары Safetensors tensors через add_safetensors_pair() и build_recursive_family_from_safetensors().
+
+В обоих вариантах base/target должны совпадать по tensor names, dtype и shape. Schema changes не допускаются в этой версии. Safetensors path использует safe_open(..., framework="pt", device="cpu") и region/slice reads, то есть не обязан материализовать весь checkpoint целиком.
+
+Рекурсивное разбиение:
+- default leaf size 1 MiB;
+- max graph depth 128;
+- max tensor rank 16;
+- longest-axis split с midpoint floor;
+- per-leaf raw size ограничен leaf budget.
+
+На каждом terminal region writer строит base bytes, target bytes и bytewise XOR delta. Он сравнивает encoded delta с encoded full target; XOR выбирается только когда delta_encoded_size + 96-byte node overhead меньше full_target_encoded_size. Иначе хранится отдельный full target leaf.
+
+Следовательно, XOR здесь — lossless storage representation для двух конкретных версий, а не learned transformation и не универсальный compression guarantee. Если target значительно отличается от base или delta хуже сжимается, writer выбирает full target.
+
+### 27.4. Lossless leaf transforms и heuristic search
+
+**[CODE]** Leaf search поддерживает sampled и exhaustive:
+- default — sampled;
+- default sample — 64 KiB, minimum 4 KiB;
+- default DEFLATE level 6;
+- для небольших leaves или scalar shape используется _best_leaf() напрямую;
+- для больших 1D/2D/прочих tiles sample shape сохраняет 2D row geometry или использует flat sample;
+- на sample оцениваются reversible transforms, выбираются 2 лучших, к ним всегда добавляется identity;
+- shortlisted transforms прогоняются уже на полном tile, и сохраняется лучший encoded result.
+
+Sampled search — эвристика, а не exhaustive global minimum. Но это не lossy compression: после encoding вызывается _decode_encoded_leaf(), который проверяет точное равенство исходным bytes, raw size, SHA-256 и CRC32. Для каждого нового leaf существует внутренняя encode/decode exactness check.
+
+Dedup key — (dtype, shape, raw_sha256). Идентичный leaf с такой же schema превращается в ref node вместо повторной записи payload. Это exact object reuse, а не semantic similarity.
+
+### 27.5. Atomic archive finalization и build report
+
+**[CODE]** Payload сначала пишется во временный .payload.tmp. На finalize:
+1. Вычисляется manifest и проверяется MAX_MANIFEST_BYTES = 128 MiB.
+2. Payload spool расширяется in-place, bytes сдвигаются назад блоками по 4 MiB, чтобы освободить место для header/manifest/footer без второго полного payload copy.
+3. Записываются header и manifest.
+4. Считается SHA-256 всего содержимого кроме footer.
+5. Digest записывается в 32-byte footer, вызываются flush и fsync.
+6. Временный файл закрывается и публикуется через os.replace().
+
+Writer отказывается перезаписывать существующий archive без explicit overwrite=True. Build report включает bytes, archive SHA-256, число tensor/leaf/split/XOR/ref nodes, standalone recursive payload estimate и family payload savings.
+
+Эти family_payload_savings_percent сравнивают фактически записанный общесемейный payload со standalone recursive payload estimate из этого же build. Это не сравнение с исходными Safetensors files и не универсальное обещание такого же процента для другой пары checkpoints.
+
+### 27.6. Random-access Reader и streaming linear runtime
+
+**[CODE — ARCHIVAL SOURCE]** Reader:
+- по умолчанию проверяет SHA-256 footer при open;
+- валидирует manifest format/version, точный размер файла, version graph и node DAG;
+- проверяет dtype/shape/offsets/raw sizes/hash metadata для leaf, split, xor и ref nodes;
+- имеет default decoded-leaf LRU 64 MiB;
+- поддерживает read_region_bytes(version,name,region) с region slices step=1;
+- рекурсивно посещает только intersecting split children, декодирует leaf, применяет XOR dependencies и пересобирает requested region;
+- read_tensor() проверяет logical tensor SHA-256 после полной реконструкции;
+- iter_tensor_blocks() выдаёт row blocks/1D blocks и проверяет итоговую длину и полный tensor SHA-256.
+
+RFSRecursiveFamilyRuntime использует persistent Reader для нескольких linear operations. stream_linear() передаёт iter_tensor_blocks() в rfs2.runtime.stream_linear_from_chunks, чтобы выполнять projection над потоковыми weight chunks. Bias в этом коде собирается в bytearray полностью, поэтому streaming weight path не означает, что все operands/outputs гарантированно bounded-memory.
+
+### 27.7. Snapshot не равен текущему active Reader
+
+**[CODE REVIEW — MATERIAL DIFFERENCE]** Сравнение local_snapshot/RFS2_AI/rfs2/recursive_family.py с rfs2/recursive_family.py на том же branch tip показывает, что файлы не идентичны:
+
+| | Local snapshot | Active module |
+|---|---:|---:|
+| Строки | 1 470 с завершающим newline | 1 456 |
+| Blob SHA | e8451475d80a8aa52e7dbc7dff4bf97d24b6e5f98180cde57b5c132619061e10 | 7648da1f915658139a47a35eba234dfcd1307f1325707842dd6c2cec92a808e9 |
+
+Существенное отличие: snapshot не содержит threading import, _io_lock = threading.RLock() в Reader и critical sections вокруг:
+- footer verification;
+- read_region_bytes() (seek, leaf reads и shared LRU updates);
+- close().
+
+Live rfs2/recursive_family.py добавляет RLock, защищающий один seekable file handle и shared cache от конкурентных операций. Остальной source diff в основном совпадает; отдельно поменялся только комментарий pragma: no cover у CLI entrypoint.
+
+Поэтому local_snapshot/... нельзя использовать как более свежую или каноническую замену active module. Он архивирует вариант до этой concurrency hardening правки. Для runtime следует ориентироваться на активный rfs2/recursive_family.py и его текущую версию, а snapshot трактовать как historical source evidence.
+
+### 27.8. Соседний W16.10-D-B01 on-disk RFSRF GPU probe — отдельное подтверждение
+
+**[EXPERIMENT — DOCUMENTED USER PASS, NOT A TEST OF THIS SNAPSHOT COMMIT]** В дереве этой ветки есть документ W16_10_D_B01_ON_DISK_RFSRF_GPU_INTEGRATION_RU.md и probe w16_10_db01_on_disk_rfsrf_gpu_probe.py. Это соседний W16.10 runtime-hardening трек, не добавленный commit данной snapshot-ветки.
+
+Документ сообщает user-run PASS:
+- временный .rfsrf создан production RFSRecursiveFamilyWriter;
+- production RFSRecursiveFamilyReader проверил footer/manifest;
+- синтетическая fixture имела 2 tensors по 2 MiB, 4 Target XOR leaves, 0 Target FULL leaves;
+- W16.7 применил 4 MiB XOR на четырёх 1 MiB CUDA tiles, CPU fallback 0;
+- fault после второго Target commit вызвал W16.6 reverse rollback second → first;
+- оба Base SHA-256 совпали, восстановлены два trust tokens, RESTORED_BASE;
+- reader.verify_all() прошёл для base и target.
+
+Запись содержит UTC 2026-12-18T04:42:15.626671+00:00, статус PASS_ON_DISK_RFSRF_GPU_TRANSACTION_INTEGRATION, exit code 0 и archive SHA-256 488ae92eeb50c9a50b84b05cf8b0c4cac4dfb467d9a0b4b804b41fce0d95b150.
+
+**Границы PASS:** payloads были синтетическими, но использовались настоящие on-disk writer/reader/footer/manifest/payload decode и CUDA apply/rollback. В документе прямо сказано, что W16.9 chunk-hash overlay, concurrent inference visibility и full W16.10-D acceptance этим не закрыты. Этот user report не доказывает, что архивная копия в local_snapshot прошла проверку или совпадает с текущим live module.
+
+### 27.9. Проверки самой ветки
+
+**[GIT / NOT VERIFIED]**
+- Единственное собственное изменение branch — добавление snapshot-файла.
+- GitHub Actions API для branch ref вернул 0 workflow runs.
+- Ветка не добавляет test/benchmark source к snapshot commit.
+- Ближайший W16.10-D-B01 report — отдельная документированная user-run проверка, область которой уже и отличается от проверки snapshot file.
+- Никакой performance comparison snapshot vs active module в ветке нет.
+
+### 27.10. Что именно добавлено и что не изменено
+
+**Добавлено:** одна archival копия RFSRecursiveFamily W16.1 source — recursive split/leaf/xor/ref graph, двухверсионное exact XOR storage, sampled/exhaustive reversible transforms, leaf dedup, SHA/CRC/footer integrity, region Reader, row-block iteration и streamed linear integration code.
+
+**Не изменено:** активный rfs2/recursive_family.py, RFS2 .rfs2 archive format, RFS2 FamilyGraph, HEL Dynamic Growth, neural model weights/trainers или GPU runtime. Commit не подключает snapshot к импорту Python и не заставляет runtime использовать его.
+
+**Не следует утверждать:** что этот commit сам добавил RFSRF algorithm; что .rfsrf является .rfs2; что sampled codec search глобально оптимален; что XOR всегда выгоднее full target; что local snapshot новее active Reader; что соседний W16.10 probe является CI тестом этой ветки.
+
+### 27.11. Проверенные источники
+
+- [Ветка Local RFS2_AI snapshot](https://github.com/YearOR365/RFS2_Prototype/tree/analysis/local-rfs2-ai-snapshot-2026-12-26)
+- [Единственный commit snapshot](https://github.com/YearOR365/RFS2_Prototype/commit/a9b36560163db1c784951d2ac48ae32e8b912ec95b4b43deca5f82b25ea36046)
+- [Added archival snapshot file](https://github.com/YearOR365/RFS2_Prototype/blob/analysis/local-rfs2-ai-snapshot-2026-12-26/local_snapshot/RFS2_AI/rfs2/recursive_family.py)
+- [Active Recursive Family module on the same branch](https://github.com/YearOR365/RFS2_Prototype/blob/analysis/local-rfs2-ai-snapshot-2026-12-26/rfs2/recursive_family.py)
+- [W16.10-D-B01 on-disk RFSRF integration report](https://github.com/YearOR365/RFS2_Prototype/blob/analysis/local-rfs2-ai-snapshot-2026-12-26/experiments/w16_10_runtime_hardening/W16_10_D_B01_ON_DISK_RFSRF_GPU_INTEGRATION_RU.md)
+- [W16.10-D-B01 probe source](https://github.com/YearOR365/RFS2_Prototype/blob/analysis/local-rfs2-ai-snapshot-2026-12-26/experiments/w16_10_runtime_hardening/w16_10_db01_on_disk_rfsrf_gpu_probe.py)
 
