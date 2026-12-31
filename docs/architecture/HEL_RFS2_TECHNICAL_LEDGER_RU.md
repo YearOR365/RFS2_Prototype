@@ -44,7 +44,7 @@
 | `feature/hel-fractal-instruct-adaptive-batch-rfs2-2026-12-29` | `16bc025666` | Не изучена |
 | `feature/hel-fractal-instruct-aggressive-batch-rfs2-2026-12-29` | `2305fb5eb8` | Не изучена |
 | `feature/hel-fractal-instruct-full-data-fast-rfs2-2026-12-29` | `2daaf739e9` | Не изучена |
-| `feature/hel-fractal-instruct-rfs2-2026-12-28` | `b693529165` | Не изучена |
+| `feature/hel-fractal-instruct-rfs2-2026-12-28` | `b693529165` | **Изучена — раздел 11** |
 | `feature/hel-fractal-learning-memory-evolution-rfs2-2026-12-30` | `36fba59e9c` | Не изучена |
 | `feature/hel-fractal-prefix-memory-evolution-rfs2-2026-12-29` | `403c81a3bb` | Не изучена |
 | `feature/hel-fractal-rfs2-native-200m-2026-12-27` | `e7baf00a88` | **Изучена — раздел 4** |
@@ -2361,3 +2361,423 @@ stderr печатает diagnostics и database_read_only=true. Exit code 2 оз
 ## 11. Следующая ветка аудита
 
 Следующей будет feature/hel-fractal-instruct-rfs2-2026-12-28. Это отдельная neural instruction-model line; её нужно изучить независимо от Dynamic Growth graph generator: архитектуру causal model, training objective, tokenizer/byte representation, context handling, optimizer, adaptation/growth, RFS2 lineage/checkpoint/recovery, generation/evaluation and branch evolution. Не считать, что DG_05 graph generator стал decoder-ом этой модели без доказательств ancestry и source changes. После разбора раздел 11 будет записан в main.
+
+
+## 11. Ветка 10 — HEL Fractal Instruct Causal v1: byte-level instruction LM with recursive causal context pyramid
+
+**Ветка:** [feature/hel-fractal-instruct-rfs2-2026-12-28](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-instruct-rfs2-2026-12-28)  
+**Tip:** [b6935291658d](https://github.com/YearOR365/RFS2_Prototype/commit/b6935291658d001ecf16884a39b304526e119be8116e6b715f34ac8bd8763256), 2026-12-28 20:09:00 UTC.  
+**Прямая база:** commit [7a6e09fbb1ed](https://github.com/YearOR365/RFS2_Prototype/commit/7a6e09fbb1edf6979eb11e6e0732385379e3d164310d0e9e9f1bd14e1fedb02f) — tip feature/hel-elastic-fractal-rfs2-2026-12-28. Первый instruct commit e3605fd85127 имеет именно этот parent.  
+**История:** 58 branch-only commits поверх Elastic Fractal; compare показывает 7 добавленных файлов и одно маленькое изменение rfs2/hel_native_store.py. Это отдельная causal/instruction model line, построенная на более ранней RFS2 native store infrastructure, а не переименованный Dynamic Growth или DG_05 generator.  
+**Что реально добавлено:** model, RFS2 dataset preparer, train loop, checkpoint/optimizer/RNG persistence, causal incremental generation, gated append-only width/rank growth, optional read-only DG_05 memory evidence.  
+**Статус проверки:** исходники, storage API, data preparation, config, trainer, generator и коммит-история статически изучены. Наличие кода и профиля GTX1650 не является доказательством завершённого training acceptance на пользовательской машине; для аппаратной производительности/качества нужны actual training logs.
+
+### 11.1. Позиция этой модели среди предыдущих HEL-линий
+
+Эту ветку нельзя объединять с тремя уже изученными направлениями:
+
+- **HEL Fractal Learning Engine 0.1** — pure recursive byte-composition prototype с FractalGraphFlow и multi-scale next-byte loss, без self-attention.
+- **HEL Fractal 0.2 shared-kernel 200M** — единое fractal state width 4080 и глобально shared matrices/operators, также без Transformer-style attention.
+- **HEL Dynamic Growth 0.1–0.5** — SQLite graph of surfaces/senses/contexts/composites и sparse scalar relation learning; DG_05 выбирает graph continuation.
+- **HEL Fractal Instruct Causal v1** — собственная autoregressive byte language model: learned recursive context summaries **и causal multi-head attention**, instruction answer masking, AdamW, model growth и native immutable RFS2 checkpoint lineage.
+
+Это одна из первых веток в рассмотренной истории, где fractal mechanism стал частью полноценной обучаемой causal instruction LM. При этом FractalMerge — не вся модель: attention, FFN, embedding, LayerNorm и LM head являются отдельными обычными neural modules.
+
+### 11.2. Архитектура HEL Fractal Instruct
+
+**[CODE]** Основная реализация: hel/fractal_instruct.py; architecture id и storage format — HEL-FRACTAL-INSTRUCT-CAUSAL-v1.
+
+Базовая конфигурация из HEL_FRACTAL_INSTRUCT_GTX1650.json:
+
+| Параметр | Значение |
+|---|---:|
+| Embedding/model width | 384 |
+| Attention heads | 6 |
+| FF multiplier | 3 |
+| Initial fractal causal blocks | 4 |
+| Fractal rank каждого base block | 96 |
+| Dropout | 0.05 |
+| Training window | 384 bytes |
+| Base steps | 8,000 |
+| Growth rounds | 2 |
+| Steps per growth candidate | 1,200 |
+| Growth width increment | 48 |
+| Growth rank increment | 16 |
+
+По числу tensor elements из FractalCausalBlock/config базовая модель имеет примерно **6,418,948 trainable parameters**. Это арифметика форм по исходному коду, а не runtime benchmark. Принимаемый рост увеличивает width и rank очередного блока; архитектурная политика не задаёт глобальный hard depth/width ceiling, но фактические ресурсы ограничиваются per-run admission budget.
+
+**Byte vocabulary:**
+- IDs 0–255 — исходные UTF-8 bytes;
+- EOS_ID=256;
+- BOS_ID=257;
+- PAD_ID=258;
+- размер выходного vocabulary — 259.
+Нет BPE, SentencePiece или отдельного subword tokenizer. Prompt/answer передаются в модель как UTF-8 byte stream.
+
+### 11.3. Один FractalMerge на блок — композиция по всем узлам и масштабам
+
+Каждый FractalCausalBlock содержит собственный FractalMerge. Внутри этого блока тот же merge law применяется к каждому complete aligned binary subtree на всех уровнях; отдельной матрицы на каждый token position или внутренний node нет.
+
+Для children left/right строится общий relation vector:
+
+joined = left*r0 + right*r1 + (left*right)*r2 + (left+right)*r3
+
+Далее:
+- left_factor имеет shape [rank, width];
+- right_factor имеет shape [width, rank];
+- relations — четыре обучаемых channel-wise коэффициента;
+- один bias width;
+- low-rank projection joined → rank → width;
+- результат tanh(...) × 2^-0.5.
+
+Это low-rank shared operator, но он не общий для всей модели: каждый causal block имеет свой FractalMerge, соответствующий ширине/рангу именно этого блока.
+
+### 11.4. Causal context pyramid и event ordering
+
+Для входной последовательности длиной N bytes block строит:
+- уровень 0: N raw byte states;
+- уровень 1: floor(N/2) pair summaries;
+- уровень 2: floor(N/4) summaries;
+- дальше — все полные aligned binary subtrees, пока длина уровня не станет меньше 2.
+
+События получают:
+- right-edge timestamp — позицию последнего byte, вошедшего в subtree;
+- recursive level — глубину объединения;
+- sinusoidal time encoding;
+- 0.25 × sinusoidal level encoding.
+
+Позиция не хранится в learned embedding table фиксированной длины: _sinusoidal() вычисляет encoding для произвольных positions/levels.
+
+**Causality — важный контракт:**
+- все raw tokens и summaries сортируются по timestamp stable sort;
+- raw token на right edge расположен раньше summary events с тем же timestamp;
+- causal attention mask допускает только event keys, расположенные не позже текущего query event;
+- следовательно, summary, заканчивающийся на позиции t, не может изменить prediction raw token t, но будет доступен более поздним tokens;
+- в incremental generation новые raw token и все summary carry events добавляются/обрабатываются по одному в том же порядке.
+
+Это не просто pooling контекста в начале модели; summary nodes становятся отдельными time-stamped events в causal attention sequence.
+
+### 11.5. Полная структура FractalCausalBlock
+
+Порядок вычисления по коду:
+
+1. input_projection: Identity, когда input width совпадает с текущим block width; Linear при расширении между growth blocks. Для expansion matrix и bias изначально устроены так, чтобы сохранить общий предыдущий каналовый путь.
+2. FractalMerge: строит complete aligned subtree events.
+3. sinusoidal(time) + 0.25 × sinusoidal(level) добавляется к events.
+4. Pre-attention LayerNorm.
+5. QKV linear projection и split по attention heads.
+6. Causal scaled dot-product multi-head self-attention по всем доступным events.
+7. Attention output projection + scaled residual.
+8. Pre-FF LayerNorm.
+9. GELU feed-forward width → width*ff_mult → width.
+10. Второй scaled residual.
+11. Наружу возвращаются hidden states соответствующих raw token events; internal summary events используются как context K/V.
+
+У каждого block есть отдельный обучаемый scalar residual_scale, применяемый к attention и FFN residual branches.
+
+**Attention остаётся полноценным causal attention.** Ветка не заменяет его одним fractal tree. Fractal summary events увеличивают контекстные представления и дают attention возможность выбирать между raw bytes и multi-scale summaries.
+
+### 11.6. Attention memory и вычислительный предел
+
+Ветка использует torch.nn.functional.scaled_dot_product_attention. Query events обрабатываются chunk-ами по 128 строк:
+- Q/K/V для event sequence формируются;
+- каждый query chunk сравнивается со всем causal prefix в K/V;
+- chunk output сохраняется, затем конкатенируется.
+
+Это уменьшает memory для временной attention score/workspace по сравнению с материализацией всего [events, events] результата, но **не превращает attention в sparse/linear attention**. Все допустимые keys по-прежнему рассматриваются; compute complexity по event count остаётся квадратичной по порядку величины. Входные 384 bytes — training window config, а не архитектурный max-context. На generation длина ограничивается реальным KV-cache budget и ресурсами запуска, а не learned position table.
+
+### 11.7. Instruction target preparation: учится отвечать, не копировать prompt
+
+HEL_FRACTAL_INSTRUCT_PREPARE_RFS2.py принимает JSONL records из распространённых схем:
+- instruction / input / output;
+- question / answer;
+- prompt / completion;
+- common chat messages/conversations с system/user/assistant roles;
+- text/document/content с task marker для continuation.
+
+Формируется текстовый prompt template с markers вроде ### Система:, ### Инструкция:, ### Контекст:, ### Ответ:. Затем prompt и answer кодируются UTF-8 bytes в один record:
+
+BOS + prompt_bytes + answer_bytes + EOS
+
+В RFS2 dataset хранятся:
+- dataset.tokens_u16 — compact token stream;
+- dataset.record_offsets — U64 offsets records;
+- dataset.answer_ranges — U64 target start/end per record;
+- dataset.split — U8 train/validation marker.
+
+В RAM token stream загружается как uint16, а конкретные batch windows переводятся в int64 непосредственно перед model forward. Это экономит RAM относительно постоянного int64 corpus tensor.
+
+**Dedup и leakage prevention:**
+- exact prompt + answer duplicate удаляется до записи;
+- split определяется content-addressed SHA-256 только по prompt prefix;
+- все записи с одинаковым prompt попадают в один split, даже если имеют разные answers;
+- validation share — 10% по sha256(prompt)[:8] mod 100;
+- если train или validation partition пуст, подготовка прерывается;
+- если доля распознанных JSONL records (с учётом exact duplicates) ниже 80%, RFS2 archive не создаётся;
+- metadata фиксирует source SHA, record counts, parse ratio, duplicate count, unsupported rows, token count и split policy.
+
+Это защищает от прямого пересечения идентичных prompt-групп между train/validation. Это не доказательство отсутствия semantic paraphrase leakage между разными prompt strings.
+
+### 11.8. Loss masking и training sampler
+
+Training windows имеют sequence_bytes=384, batch size выбирается conservative hardware-aware routine, default config оставляет batch_size=0 для auto selection (в коде обычно 1–2).
+
+Для каждого record:
+- случайно выбирается окно длиной до 384 bytes, которое обязательно пересекается с answer target;
+- примерно половина окон пытается включить как можно больше instruction prefix;
+- другая половина покрывает более поздние части длинных answers;
+- inputs содержат prompt и предшествующие answer bytes;
+- target bytes за пределами [answer_start, answer_end) выставляются в -100;
+- answer_end включает EOS target.
+
+Следовательно, loss считается по assistant answer bytes и EOS, а prompt bytes — только conditioning context, не target для копирования. Это key difference от обычного causal language modeling на всём concatenated text.
+
+Sampling идёт по instruction records с replacement; это не полный token-wise pass по корпусу на каждом step.
+
+### 11.9. Objective, optimizer и schedule
+
+**[CODE]**
+- loss — categorical cross entropy over 259 output IDs, но с ignore_index=-100, чтобы prompt/padding не участвовали;
+- logits приводятся к FP32 для loss;
+- optimizer — torch.optim.AdamW;
+- base LR 0.0003;
+- weight decay 0.01;
+- warmup 300 steps;
+- cosine decay, с нижним ограничением 5% от текущего learning rate;
+- max gradient norm 1.0;
+- optional CUDA FP16 autocast + GradScaler; CPU path без autocast;
+- RNG отдельно закрепляет torch CPU, sampler generator и CUDA generator.
+
+В config также есть eval_seed=43117, чтобы validation subset/windows можно было воспроизводить при неизменных dataset revision и sampler rules.
+
+### 11.10. Validation и base quality gate
+
+Validation:
+- берёт validation split с prompt-group SHA-256 separation;
+- по умолчанию оценивает максимум 96 records;
+- sample выбирается фиксированным eval seed;
+- по каждому record случайно выбирается answer-intersecting window;
+- считает summed loss и число assistant target bytes, затем mean_loss = total_loss / target_tokens;
+- отдельно считает short / medium / long strata по полной длине serialized record относительно 384-byte window.
+
+Репорт включает mean nats/byte, target token count, examples и stratum losses. Non-finite mean/stratum loss приводит к отказу от публикации revision.
+
+Base-quality gate из metadata:
+
+mean_loss < log(256) − 0.02
+
+Если baseline не побит хотя бы на 0.02 nats/byte, checkpoint остаётся в RFS2 для resume, но growth не запускается.
+
+**Nuance in generation resolver:** CLI generation defaults to revision=best; этот путь берёт best_revision из latest metadata и проверяет base_quality_gate_passed выбранной revision. Но resolve_model_revision(..., "latest") возвращает latest непосредственно, до этой проверки. Поэтому явный запуск с revision=latest обходит base-quality gate, тогда как default best её применяет. Это поведение текущего кода, не рекомендованное использование.
+
+### 11.11. Gated append-only width/rank growth
+
+Базовые четыре blocks имеют width=384/rank=96. Candidate rounds:
+- rank увеличивается на 16 за round;
+- block width увеличивается на 48;
+- первый candidate в default profile — width 432/rank 112;
+- следующий, если предыдущий принят, — width 480/rank 128.
+
+Новый block создаётся так, чтобы минимально нарушить текущую функцию:
+- input expansion matrix zero-initialized, на общем subspace затем ставится identity;
+- residual_scale=0.02;
+- новый output LayerNorm копирует старые norm weight/bias в существующие каналы, новые channels получают weight=1/bias=0;
+- новый LM head сначала zero-initialized и копирует прежнюю output projection в первые старые channels.
+
+До аллокации вычисляется candidate parameter estimate и memory admission:
+- persistent estimate = 16 bytes/parameter (FP32 parameter + gradient + Adam first and second moments);
+- добавляется heuristic activation estimate от candidate width, batch и event length;
+- GPU candidate должен поместиться в 60% текущей free VRAM;
+- CPU candidate должен поместиться в 50% available RAM;
+- при провале resource gate candidate block не аллоцируется и сразу записывается rejected-resource-budget.
+
+**Isolated candidate training:**
+- все ранее существующие parameters frozen;
+- backbone blocks выполняются under torch.no_grad() и eval mode;
+- trainable только candidate block, replacement final LayerNorm и new LM head;
+- existing AdamW instance/moments для backbone сохраняются, candidate получает новый param group с LR 0.00015;
+- hard-example pool строится из максимум 256 train records: они оцениваются на training split, сортируются по loss, берутся худшие 35%;
+- candidate обучается 1,200 steps.
+
+**Acceptance gates:**
+- validation improvement ≥ 0.003 nats/byte;
+- никакая измеренная short/medium/long stratum не должна регрессировать более чем на 0.04;
+- candidate должен был пройти resource budget до allocation/training;
+- для accepted candidate history записывает rank, width, train examples, baseline/candidate loss, improvement, resource report и gates.
+
+Если candidate отвергнут:
+- удаляется новый block;
+- восстанавливаются прежние final_norm и lm_head;
+- candidate Adam state и param group удаляются;
+- ранее опубликованная модель остаётся активной.
+
+Если принят:
+- новый block остаётся;
+- старые output Norm/head параметры удаляются из optimizer param groups;
+- новая архитектура и новый output head становятся активными;
+- в RFS2 фиксируется новая model revision.
+
+Важно: validation comparison использует фиксированный eval seed и тот же validation split, но в этой ветке нет отдельного третьего final test set. eval_examples=96 — sampled validation, а не полный validation scan.
+
+### 11.12. RFS2 dataset — immutable token store
+
+Data Family: hel.fractal-instruct.dataset; format marker HEL-FRACTAL-INSTRUCT-RFS2-DATA-v1.
+
+Это отдельная immutable RFS2 family, независимая от model family. Native store пишет большие TensorPayloads потоковыми блоками по 4 MiB. Dataset manifest SHA связан с model checkpoint; resume запрещён, если:
+- dataset revision не совпадает;
+- source SHA-256 dataset metadata не совпадает.
+
+В archive хранятся четыре логических tensor payloads (tokens, record offsets, answer ranges, split IDs). Dataset metadata находится в embedded FamilyGraph внутри RFS2 archive.
+
+### 11.13. RFS2 model checkpoint: immutable sparse tensor lineage
+
+Model Family: hel.fractal-instruct.model; model format HEL-FRACTAL-INSTRUCT-CAUSAL-v1.
+
+RFS2HelStore сохраняет:
+- immutable .rfs2 archive per revision;
+- embedded FamilyGraph envelope как U8 tensor __rfs2_family_graph__;
+- model_config, parameter count, active block count;
+- global step, training status, stage cursor;
+- validation report/best loss/base quality gate;
+- dataset revision + source SHA;
+- growth history;
+- training config and GradScaler state metadata;
+- neural parameters;
+- AdamW step/exp_avg/exp_avg_sq tensors;
+- CPU RNG, sampler RNG and optional CUDA RNG.
+
+**Sparse tensor revisions:**
+- начальный revision сохраняет все parameters и optimizer tensors;
+- обычные full base checkpoints также могут сохранять полное состояние;
+- growth candidate при accepted publication передаёт changed_parameter_names, поэтому новая revision пишет только изменённые tensors candidate block/head/norm и соответствующие optimizer states;
+- неизменённые logical tensors разрешаются через parent revision lineage;
+- при rejected candidate revision может содержать только новое RNG state и metadata/growth history, не копируя заново все прежние веса;
+- FamilyGraph содержит tensor heads текущей revision; unresolved logical names ищутся вверх по parent_revision, пока inherit_existing=true.
+
+RFS2HelStore.commit():
+1. проверяет immutable revision identity/parent;
+2. строит pending archive;
+3. пишет только переданные tensor payloads потоково;
+4. записывает embedded FamilyGraph и typed tensor refs с dtype/shape/SHA;
+5. финализирует archive;
+6. открывает его обратно через RFS2Reader, делает verify_all() и проверяет round-trip graph revision/parent/tensor heads;
+7. публикует на final path через os.replace; существующие revisions не перезаписываются.
+
+Это не .rfsrf recursive compressed weight graph и не native GPU execution of compressed leaves. Model tensors хранятся как обычные RFS2 tensors; fractal computation выполняется Python/PyTorch HELFractalInstructModel. RFS2 обеспечивает immutable storage, sparse tensor inheritance, identity/provenance и recovery.
+
+### 11.14. Exact training resume
+
+При resume trainer:
+- выбирает latest RFS2 model revision;
+- восстанавливает model config и все видимые tensors через FamilyGraph lineage;
+- требует exact dataset revision и source SHA;
+- восстанавливает AdamW moments/step для видимых parameters;
+- восстанавливает CPU RNG, sampler RNG и CUDA RNG;
+- восстанавливает GradScaler state из metadata;
+- читает training_status и training_progress;
+- продолжает base-training cursor, additional-base mode либо growth rounds completed, а не предполагает, что все checkpoints относятся к одинаковому training stage.
+
+Step-zero model/optimizer/cursor сохраняются в RFS2 **до начала первого training step**. Base training делает validated checkpoints по interval 4,000 steps; есть отдельные revisions на base-trained, growth accepted/rejected и training-complete boundaries.
+
+Growth candidate training в исходной ветке не пишет periodic candidate checkpoint каждый local step: публикация candidate result происходит по итогам его отдельного training round. Поэтому прерывание внутри candidate training может потребовать повторить этот growth round, даже если base checkpoint уже сохранён.
+
+### 11.15. Generation: strict UTF-8 + incremental fractal/KV state
+
+HEL_FRACTAL_INSTRUCT_GENERATE_RFS2.py:
+- по умолчанию выбирает best revision;
+- строит instruction prompt template либо принимает raw prompt;
+- добавляет BOS перед prompt bytes;
+- делает один model.prefill() и получает per-layer KV caches + binary-prefix stacks;
+- дальше каждый сгенерированный byte проходит model.advance(), не пересчитывая весь prompt.
+
+**FractalStreamStack:** per-layer binary counter хранит максимум O(log N) полных aligned subtree nodes. При добавлении нового byte выполняются merge carries только для тех levels, где уже занят уровень. Новый raw token event обрабатывается первым; далее summary events добавляются в cache последовательно.
+
+**FractalKVCache:**
+- key/value tensors хранятся по слоям;
+- capacity растёт геометрически (обычно doubling);
+- перед resize проверяет per-layer byte budget, включая одновременное существование старого и нового buffer;
+- total cache budget распределяется между active blocks;
+- generation report возвращает actual KV length per layer и budget.
+
+**UTF8Constraint:** sampler разрешает только допустимые UTF-8 start/continuation bytes; не позволяет overlong sequences, UTF-16 surrogate encoding или code points за U+10FFFF. EOS разрешён только в complete UTF-8 state. Если max_new_bytes заканчивается внутри multibyte codepoint, остаток незавершённой последовательности отбрасывается до строгого UTF-8 decode.
+
+Default generation: max_new_bytes=512, temperature=0.8, top_k=40, seed=20261228. CUDA auto выбирается, если доступно хотя бы 768 MiB; cache budget — до 50% свободной VRAM, с верхним cap 1.5 GiB; CPU default cache budget — 1 GiB.
+
+### 11.16. Optional RFS2 DG_05 evidence — retrieval augmentation, not neural merge
+
+Commit 41eb8115 добавил необязательное graph-dir:
+- открывается RFS2GraphRepository family hel.dynamic-growth;
+- выбирается latest или explicit graph revision;
+- query graph получает prompt, language, evidence limit и expansion depth;
+- neighbouring sentence evidence и selected sentences вставляются как text section ### Контекст: перед ### Инструкция:.
+
+Генератор отчётно сохраняет graph revision, evidence source IDs/hashes/byte offsets и matched domains.
+
+Это retrieval augmentation через prompt text. Ни DG_05 graph weights, ни SQLite semantic graph не сливаются с neural weights HEL Fractal Instruct; генерация всё равно выполняется causal byte LM. При отсутствии graph-dir модель работает самостоятельно.
+
+### 11.17. Ключевая история 58 commits
+
+Ниже — важнейшие изменения, сгруппированные по архитектурному результату; полный список находится в compare link ниже.
+
+| Коммит(ы) | Что добавлено/изменено |
+|---|---|
+| [e3605fd8](https://github.com/YearOR365/RFS2_Prototype/commit/e3605fd851279ea495c38a0e07f642e7e67d7ee858305f7a6b139679543c439c) | Добавлен causal fractal instruction language model |
+| [cafb631c](https://github.com/YearOR365/RFS2_Prototype/commit/cafb631c78a4) | Streaming JSONL → immutable RFS2 dataset preparation |
+| [a8346c74](https://github.com/YearOR365/RFS2_Prototype/commit/a8346c744446) | RFS2-only dataset/model checkpoint storage |
+| [bcd08005](https://github.com/YearOR365/RFS2_Prototype/commit/bcd08005124e) | RFS2-native training и gated fractal depth growth |
+| [c232d4fd](https://github.com/YearOR365/RFS2_Prototype/commit/c232d4fddafc), [54674759](https://github.com/YearOR365/RFS2_Prototype/commit/54674759c762) | Exact optimizer step persistence и periodic validated checkpoints |
+| [f37ba2bb](https://github.com/YearOR365/RFS2_Prototype/commit/f37ba2bb607e) | Incremental cached fractal generation |
+| [e41d3070](https://github.com/YearOR365/RFS2_Prototype/commit/e41d30702477) | Blocks могут увеличивать width/rank без global depth cap |
+| [4a728b5c](https://github.com/YearOR365/RFS2_Prototype/commit/4a728b5cadd9), [fbd4a576](https://github.com/YearOR365/RFS2_Prototype/commit/fbd4a57643ff) | Strict causal event ordering и stable causal summary attention |
+| [01424727](https://github.com/YearOR365/RFS2_Prototype/commit/014247274413), [16e7df3b](https://github.com/YearOR365/RFS2_Prototype/commit/16e7df3bd6c7) | Query-chunked attention и compact uint16 RFS2 token stream |
+| [0c900283](https://github.com/YearOR365/RFS2_Prototype/commit/0c9002839e55), [64ef64a9](https://github.com/YearOR365/RFS2_Prototype/commit/64ef64a98d8c), [b092b592](https://github.com/YearOR365/RFS2_Prototype/commit/b092b59248f3) | Scaler state, exact base-stage cursor and resumable growth-round progress |
+| [024eb064](https://github.com/YearOR365/RFS2_Prototype/commit/024eb0649698), [f8bfb161](https://github.com/YearOR365/RFS2_Prototype/commit/f8bfb161f224), [148f694b](https://github.com/YearOR365/RFS2_Prototype/commit/148f694b9fed), [12d5faa5](https://github.com/YearOR365/RFS2_Prototype/commit/12d5faa5cc07) | Sparse FamilyGraph tensor heads, changed-only model/optimizer writes and inherited RFS2 tensor restoration |
+| [3fb6fe92](https://github.com/YearOR365/RFS2_Prototype/commit/3fb6fe92311a) | Sparse RFS2 model delta revisions for both accepted and rejected growth |
+| [521a3d63](https://github.com/YearOR365/RFS2_Prototype/commit/521a3d63718c) | Prompt-group split to prevent exact instruction identity leakage |
+| [f09e783a](https://github.com/YearOR365/RFS2_Prototype/commit/f09e783a246e) | Resume requires exact immutable RFS2 dataset revision |
+| [762804f4](https://github.com/YearOR365/RFS2_Prototype/commit/762804f4cd2a), [8c75e587](https://github.com/YearOR365/RFS2_Prototype/commit/8c75e5873add) | Per-growth host/GPU resource admission before candidate allocation |
+| [41eb8115](https://github.com/YearOR365/RFS2_Prototype/commit/41eb811541e3) | Optional read-only DG_05 evidence retrieval in Fractal Instruct prompt |
+| [6811f6e4](https://github.com/YearOR365/RFS2_Prototype/commit/6811f6e4d4fa), [49dabcdf](https://github.com/YearOR365/RFS2_Prototype/commit/49dabcdf844c) | Generation base-quality gate and step-zero initial model/optimizer/cursor commit |
+| [2f177182](https://github.com/YearOR365/RFS2_Prototype/commit/2f177182aafe) | Pre-allocation memory preflight for dynamic growth candidates |
+
+### 11.18. Что было удалено/заменено и чего эта ветка не делает
+
+**Что заменено/добавлено относительно Elastic Fractal parent:**
+- добавлена отдельная trainable causal instruction LM; прежняя Elastic Fractal line не удаляется из repository;
+- pure fractal-composition path расширен causal event attention + FFN;
+- byte-only prediction training заменён assistant-target masked instruction training;
+- фиксированная конфигурация блоков расширена append-only width/rank growth с gated candidate publication;
+- обычный single-file mutable checkpoint подход заменён immutable RFS2 family revisions + sparse logical tensor inheritance;
+- модельное/оптимизаторное состояние и RNG сохраняются в RFS2; dataset тоже хранится в собственной RFS2 family.
+
+**Не реализовано или не доказывается этим кодом:**
+- .rfsrf не является физическим форматом хранения этих neural weights; применяются обычные RFS2 tensor payloads и FamilyGraph lineage.
+- RFS2 metadata/FamilyGraph не исполняют neural graph сами: inference использует Python/PyTorch HELFractalInstructModel.
+- FractalMerge не устраняет attention; полноценный causal multi-head attention остаётся.
+- Dynamic Growth semantic graph не встроен в веса; только optional evidence text context.
+- Нет доказательства, что default 8,000+2×1,200 step GTX1650 profile реально завершался на целевой машине.
+- Нет независимого третьего final test suite в этой ветке; acceptance опирается на prompt-group validation sample и per-stratum loss.
+- Нет global context guarantee без ресурсного бюджета: attention compute растёт с числом events, а KV cache ограничивается памятью.
+- revision=latest в текущем resolver обходит generation base-quality gate; default best gate-check делает.
+
+### 11.19. Проверенные источники
+
+- [Ветка HEL Fractal Instruct RFS2](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-instruct-rfs2-2026-12-28)
+- [Compare: 58 commits от Elastic Fractal parent до Instruct tip](https://github.com/YearOR365/RFS2_Prototype/compare/7a6e09fbb1edf6979eb11e6e0732385379e3d164310d0e9e9f1bd14e1fedb02f...b6935291658d001ecf16884a39b304526e119be8116e6b715f34ac8bd8763256)
+- [HEL Fractal Instruct model](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-instruct-rfs2-2026-12-28/hel/fractal_instruct.py)
+- [RFS2 storage/checkpoint implementation](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-instruct-rfs2-2026-12-28/hel/fractal_instruct_storage.py)
+- [RFS2 training loop](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-instruct-rfs2-2026-12-28/experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py)
+- [RFS2 dataset preparation](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-instruct-rfs2-2026-12-28/experiments/HEL_FRACTAL_INSTRUCT_PREPARE_RFS2.py)
+- [Generation and incremental KV/fractal cache](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-instruct-rfs2-2026-12-28/experiments/HEL_FRACTAL_INSTRUCT_GENERATE_RFS2.py)
+- [GTX1650 configuration](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-instruct-rfs2-2026-12-28/experiments/HEL_FRACTAL_INSTRUCT_GTX1650.json)
+- [RFS2 native immutable HEL store](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-instruct-rfs2-2026-12-28/rfs2/hel_native_store.py)
+
+---
+
+## 12. Следующая ветка аудита
+
+После базовой HEL Fractal Instruct 0.1 следующей нужно изучить feature/hel-fractal-instruct-adaptive-batch-rfs2-2026-12-29, затем сравнить с её соседними variants:
+- feature/hel-fractal-instruct-aggressive-batch-rfs2-2026-12-29;
+- feature/hel-fractal-instruct-full-data-fast-rfs2-2026-12-29.
+
+Для каждой ветки нужно определить parent/base revision и конкретное отличие: batch sizing/gradient accumulation, data coverage/sampling, optimizer schedule, evaluation and validation gates, RFS2 revision lineage. Не объединять несколько вариантов в одно «ускорение Instruct» без анализа diff. Сохранить каждый вариант в main отдельным разделом до перехода к следующему.
