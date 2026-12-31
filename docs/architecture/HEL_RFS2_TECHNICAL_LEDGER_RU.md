@@ -33,7 +33,7 @@
 | `feature/hel-dg04-hotpath-cache-fix-2026-12-28` | `3b29b42629` | Не изучена |
 | `feature/hel-dynamic-rfs2-native-integration-2026-12-28` | `50d29f1205` | Не изучена |
 | `feature/hel-elastic-fractal-rfs2-native-2026-12-28` | `7a6e09fbb1` | Не изучена |
-| `feature/hel-fractal-200m-2026-12-27` | `99cb2a88d1` | Не изучена |
+| `feature/hel-fractal-200m-2026-12-27` | `99cb2a88d1` | **Изучена — раздел 5** |
 | `feature/hel-fractal-adaptive-capacity-evolution-rfs2-2026-12-29` | `65dc0b7e39` | Не изучена |
 | `feature/hel-fractal-dynamic-growth-02-multiprocess-2026-12-27` | `248c022a08` | Не изучена |
 | `feature/hel-fractal-dynamic-growth-03-incremental-reducer-2026-12-28` | `86d79b1a5e` | Не изучена |
@@ -856,3 +856,250 @@ Save/best:
 ## 5. Следующая ветка аудита
 
 Следующей будет feature/hel-fractal-200m-2026-12-27. Её нужно сравнить с финальным shared-kernel Fractal 0.2 из раздела 4: проверить точные отличия model/config/trainer/loader, что было добавлено или удалено, а также не смешивать её с веткой feature/hel-fractal-rfs2-native-200m. После завершения анализа её история будет добавлена сюда в main.
+
+
+## 5. Ветка 4 — HEL Fractal 0.2 Multi-Field 200M: адресные матричные residuals
+
+**Ветка:** [feature/hel-fractal-200m-2026-12-27](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-200m-2026-12-27)  
+**Вершина:** [99cb2a88d1e4](https://github.com/YearOR365/RFS2_Prototype/commit/99cb2a88d1e45b766d4b6f2f87f4c3b9a722b9635d8b08e91c0e1a1a88e16203), 2026-12-27 18:22:22 UTC.  
+**Прямая родительская линия:** первый model commit этой ветки — da90f084 — имеет parent bc811c7204, то есть tip ветки HEL Fractal Learning Engine 0.1 из раздела 2. Это ответвление от 0.1, а не линейное продолжение ветки RFS2-native 200M из раздела 4. Первый commit той RFS2-native ветки имеет другой direct parent SHA (6263ab72...). Поэтому здесь нужно фиксировать два различных проекта HEL Fractal 0.2, а не одну последовательную архитектуру.
+**Проверены:** model/trainer/generator/config, model manifest and RFS2 save/load functions, architecture overview, RFS2 gap review, commits этой ветки.
+**Финальное решение самой ветки:** experimental draft only; в gap-review документе прямое указание **не запускать обучение из этой ветки**. Это проектный статус, а не предположение по имени ветки.
+
+### 5.1. Суть: 30 параллельных полей на узлах бинарного дерева
+
+Это отдельная multi-field конструкция:
+- вход — 128 raw UTF-8 bytes;
+- width каждого field state — 128;
+- контекстное дерево — 7 уровней, всего 127 внутренних узлов;
+- на каждом узле вычисляются все 30 фрактальных полей;
+- каждое поле имеет три матричных relation terms: left, right, left×right;
+- четыре обучаемые field-interference planes связывают поля на left child, right child, multiplicative interaction и composed output;
+- маршрутизатора/выбора эксперта нет: все 30 полей вычисляются. Trainable field_weights участвуют только в weighted readout.
+
+Эта идея не эквивалентна MoE. Параллельные поля не являются отдельными агентами и не выбираются роутером; их состояния одновременно взаимно влияют друг на друга через dense field-interference tensors.
+
+### 5.2. Параметрическая конструкция
+
+Модель: HELFractal200M, конфигурация жёстко зафиксирована в validate(): context_bytes=128, width=128, field_count=30. Это не свободный профиль, а конфигурация, под которую откалиброван parameter-count guard.
+
+На уровне контекстного узла l,n эффективная матрица каждой field/relation строится так:
+
+W(field,level,node,relation) =
+    W_shared(field,relation)
+  + W_scale(level,field,relation)
+  + W_node(level,node,field,relation).
+
+То есть базовая матрица общая, но затем к ней добавляются отдельная full-size матричная поправка для уровня и отдельная full-size матричная поправка для конкретного узла.
+
+**Точные parameter groups по коду и gap-review:**
+
+| Компонент | Shape / правило | Параметров |
+|---|---:|---:|
+| Общие context matrices | 30 fields × 3 relations × 128 × 128 | 1,474,560 |
+| Scale-specific matrices | 7 levels × предыдущая матрица | 10,321,920 |
+| Node-specific full matrices | 127 nodes × предыдущая матрица | 187,269,120 |
+| Общий, level и node bias | 30 × 128 × (1+7+127) | 518,400 |
+| 4 field-interference planes | 4 × 30 × 30 × 128 | 460,800 |
+| Binary atoms, symbol composer и 7 bit-node residuals | по параметрам кода | 3,200 |
+| Readout и scales | field readouts + symbol readout + weights | 11,935 |
+| **Итого** | | **200,059,935** |
+
+Проверка количества реализована двумя способами:
+- фактическая сумма numel всех model parameters;
+- формула expected_parameter_count() из tensor dimensions.
+
+Trainer останавливается, если фактическое число не совпадает с 200,059,935 или с расчётным количеством.
+
+**Главный вывод по структуре:** 187,269,120 node-specific matrix parameters составляют примерно **93.61% всей модели**. Один context node имеет 30×3×128×128 = 1,474,560 обучаемых матричных поправок. Это не компактный residual к общей доменной ссылке, а полноценный отдельный набор матриц на каждый узел.
+
+В FP32:
+- все веса занимают 800,239,740 bytes (~763 MiB);
+- только node-specific матрицы занимают 749,076,480 bytes (~714 MiB);
+- градиенты требуют приблизительно ещё объём весов;
+- Adam/AdamW moment buffers не создаются.
+
+### 5.3. Binary byte encoder и SymbolFractalComposer
+
+**[CODE]** Два обучаемых binary atoms имеют форму [2,128], то есть общие состояния 0/1 для всех byte values.
+
+Каждый byte переводится в 8 битовых листьев, порядок — least-significant bit first. Три уровня SymbolFractalComposer сворачивают 8 → 4 → 2 → 1. Внутри byte tree используются:
+- общий base_rule [4,128];
+- level_residual для трёх уровней;
+- node residual vectors для 4, 2 и 1 внутренних byte-tree nodes.
+
+Composer применяет:
+- сдвинутое left state;
+- сдвинутое right state;
+- сдвинутое left×right;
+- общий additive rule bias;
+- level и bit-node residuals;
+- tanh.
+
+256 byte prototypes строятся тем же рекурсивным encoder из двух binary atoms; отдельной обучаемой таблицы 256 embeddings нет.
+
+### 5.4. Context composition и field interference
+
+Для каждого уровня и его N узлов child states сначала расширяются/представляются в виде 30 полей. Затем выполняются четыре этапа взаимодействия полей:
+1. left child проходит через plane 0;
+2. right child — через plane 1;
+3. multiplicative left×right — через plane 2;
+4. итог после композиции — через plane 3.
+
+Каждая plane имеет форму [30,30,128] и использует dense field-to-field mixing. Это позволяет одному field state влиять на другое поле с отдельным весом по каждому каналу ширины.
+
+Для каждого узла вычисляются три relation:
+- left;
+- right;
+- left×right.
+
+Затем складываются:
+- три shared matrix projections;
+- три level-adjusted matrix projections;
+- три node-specific matrix projections;
+- additive base bias;
+- level bias;
+- node bias.
+
+После tanh результат повторно проходит field-interference plane 3.
+
+**Отличие от RFS2-native 200M из раздела 4:**
+- здесь 30 parallel fields, width 128 и context 128;
+- три матричных отношения и 4 field-interference planes;
+- для каждого из 127 context nodes хранятся полные node-specific матричные поправки;
+- в разделе 4 — один общий fractal state width 4080, context 256, четыре глобальных relation kernels и нет per-node matrices; там position specialization убрали в пользу shared parameters.
+
+### 5.5. Readout и обучение
+
+На span 1 byte-level nodes предсказывают следующий byte через отдельный symbol readout. Для последующих уровней все 30 field states оцениваются относительно 256 derived prototypes:
+- field-specific query_gain/query_shift/query_bias;
+- scores каждого field;
+- trainable field_weights объединяют field scores;
+- общий logit_scale ограничивается диапазоном 0.5…32.
+
+Training loss — среднее восьми continuation cross-entropy масштабов: span 1, 2, 4, 8, 16, 32, 64 и 128 bytes.
+
+### 5.6. FractalGraphFlow200M
+
+Стандартный optimizer не применяется. FractalGraphFlow200M напрямую меняет parameters после backward:
+- каждый parameter tensor получает собственный RMS gradient clip: gradient norm делится на sqrt(numel); затем RMS ограничивается max_grad_rms=0.05;
+- базовые context operators получают LR multiplier 0.25;
+- scale residuals получают residual L2 и Laplacian coupling по соседним recursive levels;
+- node operator residuals, node bias residuals и field_interference получают residual L2 и LR multiplier 0.25;
+- symbol composer base_rule получает multiplier 0.25;
+- остальные параметры обновляются с базовым LR;
+- Adam/AdamW, momentum и variance/moment states отсутствуют.
+
+GTX1650 config:
+- batch 1, FP32, 20,000 steps;
+- base LR 0.002, warmup 250 steps;
+- learning-rate schedule: base × warmup × (0.25 + 0.75 × sqrt(1-progress));
+- scale_coupling 0.0005, residual_l2 0.00001;
+- evaluation каждые 2,000 шагов, 4 sampled batches на язык;
+- latest checkpoint каждые 5,000 шагов;
+- best checkpoint записывается при каждом улучшении sampled validation;
+- GPU-resident data budget 128 MiB.
+
+Data builder здесь не новый: trainer импортирует load_byte_streams и sample_windows из HEL_FRACTAL_01_TRAIN.py и использует тот же HEL-FRACTAL-BYTE-DATA-v1 dataset (RU/EN/ZH). Окна выбираются случайно с replacement, языки циклически чередуются RU → EN → ZH. Validation также sampled, не полный held-out scan.
+
+### 5.7. RFS2: что реально хранится
+
+**[CODE]** Checkpoint создаётся стандартным RFS2Writer:
+- model_format = HEL-FRACTAL-200M-MODEL;
+- model_version = 0.2.0;
+- model_config, parameter_count, representation_graph, training_state;
+- все trainable parameters как отдельные F32 tensor payloads;
+- CPU и optional CUDA RNG states;
+- codec deflate, deflate_level=1, max_chunk_bytes=1 MiB;
+- node-specific operator tensors дополнительно разбиваются на отдельные tensor leaves для каждого node index каждого уровня.
+
+Loader проверяет archive integrity, model format, конфиг, exact equality representation_graph, parameter_count, наличие каждого tensor, dtype и shape; node-level matrix leaves читаются по одному. Восстанавливаются RNG states, затем модель переносится на target device.
+
+**Однако это не полноценная RFS2-native fractal-weight representation.** Сам architecture document в branch и отдельный HEL_FRACTAL_02_200M_RFS2_GAP_REVIEW_RU.md прямо перечисляют незакрытые пробелы.
+
+Graph metadata содержит JSON representation_graph и записи с op=DOMAIN_REF, но:
+- нет .rfsrf recursive family graph для параметрических domains;
+- нет typed source identity с object/version/tensor/region/dtype/layout/digest;
+- нет исполняемого TRANSFORM contract;
+- нет точной/controlled-loss residual semantics;
+- нет dependency-validated region resolver/decoder;
+- нет native operator, исполняющего компактные DOMAIN_REF/residuals напрямую;
+- нет binding из typed tensor_ref в generic RFS2 Family/Compute Graph registered model_executor.
+
+Следовательно, DOMAIN_REF в manifest на этой ветке — описательная ссылка/метка, а не доказанная runtime dependency, которая разрешается и выполняется RFS2. Стандартный .rfs2 writer/reader сохраняет и читает tensor payloads; Python HELFractal200M выполняет модельные операции. Называть эту ветку завершённой RFS2-native fractal compute реализацией нельзя.
+
+### 5.8. Почему ветка была остановлена до обучения
+
+Файл HEL_FRACTAL_02_200M_RFS2_GAP_REVIEW_RU.md содержит явный статус: **experimental draft only; do not start training from this branch**.
+
+Аргументация review:
+1. Большая часть параметров не self-similar domain reference: 187,269,120 (93.61%) — самостоятельные full matrix corrections, адресованные конкретным узлам.
+2. Фиксированное число 30 fields — выбранная константа прототипа, не выведенная из RFS2 structural law и не подтверждённая measurement.
+3. Описание graph-shaped parameter lists не эквивалентно фактической RFS2 recursive data graph.
+4. Стандартный .rfs2 metadata не исполняет nested model graph.
+5. Нужна ясная граница между HEL execution graph, RFS2 data graph, archive representation (.rfs2/.rfsrf) и runtime/backend.
+
+Review рекомендует следующий порядок до нового 200M training:
+- закончить source-to-design map RFS2 Archive/.rfsrf/.rfsrec/Family Compute Graph;
+- описать точный HEL recursive compute node и parameter-domain schema;
+- определить DOMAIN_REF, TRANSFORM и residual contracts с устойчивой object/version/tensor/region identity и DAG constraints;
+- посчитать уникальные trainable domains, memory и compute;
+- только затем реализовать новую 200M model и matching loader/runtime.
+
+В самом review указано, что в рамках статического аудита не запускались tests, training, imports или benchmarks. Это важно: code path существует, но quality/performance не измерены, и итоговая рекомендация ветки — не использовать её для training.
+
+### 5.9. Сопоставление двух разных HEL Fractal 0.2 / 200M веток
+
+| Свойство | Multi-Field 200M (эта ветка) | RFS2-native shared-kernel 200M (раздел 4) |
+|---|---:|---:|
+| Branch tip | 99cb2a88d1 | e7baf00a88 |
+| Parent первой model feature | HEL Fractal 0.1 tip bc811c7204 | Другая parent line 6263ab7252 |
+| Model metadata format | HEL-FRACTAL-200M-MODEL | HEL-FRACTAL-MODEL |
+| Model version string | 0.2.0 | 0.2.0 |
+| Parameters | 200,059,935 | 200,013,841 |
+| Context | 128 bytes | 256 bytes |
+| Width | 128 | 4080 |
+| Parallel fields | 30 | 1 state stream |
+| Context operator | 3 matrix terms/field + four field interference planes | 4 global relation kernels |
+| Node-specific full matrices | Да, 93.61% параметров | Нет |
+| Level-specific parameters | Full matrix residual + bias | Small level/relation bias only |
+| Position encoding | Узловые matrix/bias residuals | Путь в ordered context tree; position parameters отсутствуют |
+| RFS2 tensors | Deflate, 1 MiB chunks, node matrices split per node | Raw F32, 8 MiB streamed chunks |
+| RFS2 graph | Descriptive nested manifest without complete runtime resolver | Typed HEL-local manifest, but still fixed Python executor, not generic RFS2 graph interpreter |
+| Branch status | **Отказ от training в gap review** | Training/benchmark not confirmed в документации ветки |
+
+Обе ветки используют строку model_version=0.2.0, но имеют разные model_format, конфиги, parameter shapes, graph manifests и loaders. Их checkpoint files не взаимозаменяемы. Само совпадение номера 0.2.0 не означает единый совместимый release.
+
+### 5.10. Что добавили и что в итоге не приняли
+
+| Коммит | Изменение |
+|---|---|
+| [da90f084](https://github.com/YearOR365/RFS2_Prototype/commit/da90f084) | Добавлена 200M multi-field fractal model: 30 parallel fields, scale и node matrix residuals |
+| [c244fa41](https://github.com/YearOR365/RFS2_Prototype/commit/c244fa41) | Добавлен direct FractalGraphFlow200M trainer |
+| [1a11d10f](https://github.com/YearOR365/RFS2_Prototype/commit/1a11d10f) | Согласован parameter count в checkpoint metadata |
+| [7578d27d](https://github.com/YearOR365/RFS2_Prototype/commit/7578d27d) | Встроен model parameter-count guard |
+| [dc6ce5af](https://github.com/YearOR365/RFS2_Prototype/commit/dc6ce5af) | Добавлен 200M byte generator |
+| [09f4b20c](https://github.com/YearOR365/RFS2_Prototype/commit/09f4b20c) | Описана multi-field архитектура |
+| [3b32e81f](https://github.com/YearOR365/RFS2_Prototype/commit/3b32e81f) | Снижены временные memory allocations в graph updates |
+| [49ea97f7](https://github.com/YearOR365/RFS2_Prototype/commit/49ea97f7) | Дополнены graph tensor references |
+| [7d7f3f84](https://github.com/YearOR365/RFS2_Prototype/commit/7d7f3f84) | Добавлено parameter-normalized RMS gradient clipping |
+| [28fdb9f7](https://github.com/YearOR365/RFS2_Prototype/commit/28fdb9f7) | Config переведён на RMS clipping |
+| [39b7c7bd](https://github.com/YearOR365/RFS2_Prototype/commit/39b7c7bd) | Документирована нормализованная gradient flow схема |
+| [99cb2a88](https://github.com/YearOR365/RFS2_Prototype/commit/99cb2a88) | Добавлен RFS2 gap review с рекомендацией не запускать обучение |
+
+**Что не было принято:** не подтверждена идея, что граф node residual tensors автоматически является self-similar RFS2 domain architecture; полный набор 30×3×127 node matrices не был принят как целевой механизм эволюции HEL.
+
+### 5.11. Связанные исходники и документы
+
+- [Ветка Multi-Field 200M](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-200m-2026-12-27)
+- [HEL Fractal 0.2 Multi-Field architecture](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-200m-2026-12-27/docs/architecture/HEL_FRACTAL_02_200M_RU.md)
+- [RFS2 architectural gap review — do not train](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-200m-2026-12-27/docs/architecture/HEL_FRACTAL_02_200M_RFS2_GAP_REVIEW_RU.md)
+- [Multi-Field model source](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-200m-2026-12-27/experiments/HEL_FRACTAL_02_200M_MODEL.py)
+- [Multi-Field trainer](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-200m-2026-12-27/experiments/HEL_FRACTAL_02_200M_TRAIN.py)
+- [Multi-Field generator](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-200m-2026-12-27/experiments/HEL_FRACTAL_02_200M_GENERATE.py)
+
+---
+
+## 6. Следующая ветка аудита
+
+Следующей по архитектурной линии будет feature/hel-fractal-dynamic-growth-design-2026-12-27. Её нужно исследовать отдельно от уже рассмотренных статических 200M вариантов: что именно означает динамический рост/изменение топологии, как устроены candidate/rollback, как он связан с RFS2 representations и какие механизмы действительно дошли до исполняемого кода. Раздел будет записан в main до перехода к следующей ветке.
