@@ -25,6 +25,7 @@ from hel.semantic_memory import (
     verify_evidence_source,
 )
 from hel.semantic_rfs2 import load_semantic_graph, save_semantic_graph
+from hel.semantic_evaluation import SemanticEvaluationCase, evaluate_semantic_cases, load_evaluation_corpus
 
 
 TIME_1 = "2026-12-31T10:00:00+00:00"
@@ -630,3 +631,247 @@ def test_semantic_graph_roundtrips_as_opaque_rfs2_u8_payload(tmp_path) -> None:
     assert restored == graph
     assert restored.revision == 1
     assert restored.evidence == graph.evidence
+
+
+
+def _cross_episode_dog_graph() -> tuple[SemanticGraph, dict[str, bytes]]:
+    graph = _committed_graph()
+    negative = b"dog is not an animal"
+    historical = b"an earlier contradictory note"
+    candidate = MutationCandidate(
+        candidate_id="candidate-cross-episode-relations",
+        base_revision=graph.revision,
+        proposed_at="2026-12-31T10:02:00+00:00",
+        rationale="Add independently sourced context Episodes with competing direct observations.",
+        evidence=(
+            _evidence("ev-dog-cross-negative", "doc-dog-cross-negative", negative, "en"),
+            _evidence("ev-dog-historical", "doc-dog-historical", historical, "en"),
+        ),
+        episodes=(
+            Episode(
+                episode_id="episode-dog-cross-negative",
+                evidence_ids=("ev-dog-cross-negative",),
+                observed_at="2026-12-31T10:02:00+00:00",
+                task="cross-context-observation",
+                focus_concept_ids=("concept-dog",),
+                previous_episode_ids=("episode-1",),
+                discourse_context="A later explicitly selected episode records an opposing observation.",
+            ),
+            Episode(
+                episode_id="episode-dog-unselected-history",
+                evidence_ids=("ev-dog-historical",),
+                observed_at="2026-12-31T10:03:00+00:00",
+                task="unselected-history",
+                focus_concept_ids=("concept-dog",),
+                previous_episode_ids=("episode-dog-cross-negative",),
+                discourse_context="This Episode is reachable only through history and must not be traversed.",
+            ),
+        ),
+        relations=(
+            Relation(
+                relation_id="relation-dog-cross-contradicts",
+                subject_concept_id="concept-dog",
+                predicate="is_a",
+                object_concept_id="concept-animal",
+                evidence_ids=("ev-dog-cross-negative",),
+                polarity="contradicts",
+                confidence=0.6,
+                episode_id="episode-dog-cross-negative",
+            ),
+            Relation(
+                relation_id="relation-dog-unselected-contradicts",
+                subject_concept_id="concept-dog",
+                predicate="is_a",
+                object_concept_id="concept-animal",
+                evidence_ids=("ev-dog-historical",),
+                polarity="contradicts",
+                confidence=0.2,
+                episode_id="episode-dog-unselected-history",
+            ),
+        ),
+    )
+    approval = MutationApproval(
+        candidate_id=candidate.candidate_id,
+        approved=True,
+        approved_by="independent-evaluator-v1",
+        decided_at="2026-12-31T10:04:00+00:00",
+        validation_report_sha256=hashlib.sha256(b"cross-episode-report").hexdigest(),
+        validation_dataset_sha256=hashlib.sha256(b"cross-episode-fixture").hexdigest(),
+        rationale="Retain cross-Episode evidence without allowing implicit history traversal.",
+    )
+    updated = commit_candidate(graph, candidate, approval)
+    sources = {
+        "doc-en-1": b"dog",
+        "doc-ru-1": "собака".encode("utf-8"),
+        "doc-en-2": b"animal",
+        "doc-dog-cross-negative": negative,
+        "doc-dog-historical": historical,
+    }
+    return updated, sources
+
+
+def test_surface_inspection_aggregates_only_explicitly_selected_context_episodes() -> None:
+    graph, sources = _cross_episode_dog_graph()
+    lookup = lookup_surface_candidates(graph, "dog", "en", context_episode_id="episode-1")
+
+    primary_only = inspect_surface_candidates(
+        graph, lookup, source_bytes_by_id=sources
+    )
+    assert primary_only.context is not None
+    assert primary_only.related_contexts == ()
+    assert [item.relation.relation_id for item in primary_only.candidates[0].relations] == [
+        "relation-dog-is-animal"
+    ]
+    assert evaluate_surface_ambiguity(primary_only).decision == "review_required"
+
+    cross_context = inspect_surface_candidates(
+        graph,
+        lookup,
+        source_bytes_by_id=sources,
+        related_context_episode_ids=("episode-dog-cross-negative",),
+    )
+    assert cross_context.context is not None
+    assert cross_context.context.episode.episode_id == "episode-1"
+    assert tuple(item.episode.episode_id for item in cross_context.related_contexts) == (
+        "episode-dog-cross-negative",
+    )
+    relation_ids = {
+        relation.relation.relation_id
+        for candidate in cross_context.candidates
+        for relation in candidate.relations
+    }
+    assert relation_ids == {
+        "relation-dog-is-animal",
+        "relation-dog-cross-contradicts",
+    }
+    assert "relation-dog-unselected-contradicts" not in relation_ids
+    decision = evaluate_surface_ambiguity(cross_context)
+    assert decision.decision == "abstain"
+    assert set(decision.conflicting_relation_ids) == {
+        "relation-dog-is-animal",
+        "relation-dog-cross-contradicts",
+    }
+    assert decision.candidate_ids == ("concept-dog",)
+    assert decision.selected_concept_id is None
+
+    with pytest.raises(ValueError, match="must not contain duplicates"):
+        inspect_surface_candidates(
+            graph,
+            lookup,
+            related_context_episode_ids=("episode-1",),
+        )
+    with pytest.raises(ValueError, match="Unknown context episode"):
+        inspect_surface_candidates(
+            graph,
+            lookup,
+            related_context_episode_ids=("missing-episode",),
+        )
+
+
+def test_independent_semantic_evaluation_reports_abstention_and_candidate_metrics() -> None:
+    graph = _committed_graph()
+    cases = (
+        SemanticEvaluationCase(
+            case_id="verified-single-candidate",
+            form="dog",
+            language="en",
+            gold_candidate_ids=("concept-dog",),
+            gold_decision="review_required",
+        ),
+        SemanticEvaluationCase(
+            case_id="unavailable-single-candidate",
+            form="animal",
+            language="en",
+            gold_candidate_ids=("concept-animal",),
+            gold_decision="abstain",
+        ),
+    )
+    report = evaluate_semantic_cases(
+        graph,
+        cases,
+        {"doc-en-1": b"dog"},
+        corpus_id="fixture-independent-corpus",
+        annotator_id="test-annotator",
+        annotation_policy="Gold decision is review_required only when all lexical Evidence is available and intact.",
+        split="independent_test",
+        manifest_sha256=hashlib.sha256(b"manifest").hexdigest(),
+        cases_sha256=hashlib.sha256(b"cases").hexdigest(),
+    )
+    assert report["metrics"]["case_count"] == 2
+    assert report["metrics"]["decision_accuracy"] == 1.0
+    assert report["metrics"]["abstention"] == {
+        "true_positive": 1,
+        "false_positive": 0,
+        "false_negative": 0,
+        "true_negative": 1,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "rate": 0.5,
+    }
+    assert report["metrics"]["candidate_set_exact_accuracy"] == 1.0
+    assert report["metrics"]["candidate_micro"]["f1"] == 1.0
+    assert all(item["selected_concept_id"] is None for item in report["cases"])
+    assert "not mechanically compared" in report["corpus"]["independence_claim"]
+
+    with pytest.raises(ValueError, match="independent_test"):
+        evaluate_semantic_cases(
+            graph,
+            cases,
+            {"doc-en-1": b"dog"},
+            corpus_id="fixture",
+            annotator_id="test",
+            annotation_policy="test",
+            split="validation",
+            manifest_sha256=hashlib.sha256(b"m").hexdigest(),
+            cases_sha256=hashlib.sha256(b"c").hexdigest(),
+        )
+
+
+def test_semantic_evaluation_corpus_loader_checks_split_paths_and_case_identity(tmp_path) -> None:
+    import json
+
+    source = tmp_path / "sources" / "doc.txt"
+    source.parent.mkdir()
+    source.write_bytes(b"dog")
+    manifest = {
+        "format": "HEL-SEMANTIC-EVAL-CORPUS",
+        "schema_version": 1,
+        "corpus_id": "tiny-independent-set",
+        "split": "independent_test",
+        "annotator_id": "human-reviewer-01",
+        "annotation_policy": "Label abstain when evidence is unavailable or conflicts remain.",
+        "sources": {"doc-en-1": "sources/doc.txt"},
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    cases_path = tmp_path / "cases.jsonl"
+    cases_path.write_text(
+        json.dumps(
+            {
+                "case_id": "dog-01",
+                "form": "dog",
+                "language": "en",
+                "gold_candidate_ids": ["concept-dog"],
+                "gold_decision": "review_required",
+            }
+        ) + "\n",
+        encoding="utf-8",
+    )
+    corpus = load_evaluation_corpus(manifest_path, cases_path)
+    assert corpus.corpus_id == "tiny-independent-set"
+    assert corpus.source_bytes_by_id == {"doc-en-1": b"dog"}
+    assert corpus.cases[0].case_id == "dog-01"
+    assert corpus.source_bytes_loaded == 3
+
+    invalid_manifest = dict(manifest, split="validation")
+    manifest_path.write_text(json.dumps(invalid_manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="independent_test"):
+        load_evaluation_corpus(manifest_path, cases_path)
+
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    unsafe_manifest = dict(manifest, sources={"doc-en-1": "../outside.txt"})
+    manifest_path.write_text(json.dumps(unsafe_manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="Unsafe relative source path"):
+        load_evaluation_corpus(manifest_path, cases_path)
+

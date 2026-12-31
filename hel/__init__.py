@@ -28,6 +28,12 @@ from .semantic_memory import (
     lookup_surface_candidates,
     validate_graph,
 )
+from .semantic_evaluation import (
+    SemanticEvaluationCase,
+    SemanticEvaluationCorpus,
+    evaluate_semantic_cases,
+    load_evaluation_corpus,
+)
 from .semantic_rfs2 import load_semantic_graph, save_semantic_graph
 
 __all__ += [
@@ -56,4 +62,8 @@ __all__ += [
     "load_semantic_graph",
     "save_semantic_graph",
     "validate_graph",
+    "SemanticEvaluationCase",
+    "SemanticEvaluationCorpus",
+    "evaluate_semantic_cases",
+    "load_evaluation_corpus",
 ]

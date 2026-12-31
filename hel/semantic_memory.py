@@ -452,6 +452,7 @@ class SurfaceInspection:
     lookup: SurfaceLookup
     candidates: tuple[SurfaceCandidateInspection, ...]
     context: SurfaceContextInspection | None
+    related_contexts: tuple[SurfaceContextInspection, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -543,18 +544,32 @@ def inspect_surface_candidates(
     lookup: SurfaceLookup,
     *,
     source_bytes_by_id: Mapping[str, bytes] | None = None,
+    related_context_episode_ids: tuple[str, ...] = (),
 ) -> SurfaceInspection:
-    """Inspect exact candidate evidence and direct relations in one explicit Episode.
+    """Inspect candidate evidence across explicitly selected Episodes.
 
-    Caller-supplied source bytes are verified against each complete source SHA-256
-    and byte count before an excerpt is returned. Relations are never traversed:
-    only direct edges tied to the requested context episode are included.
+    The lookup's Episode remains the primary context. Additional Episodes must
+    be named by the caller; previous_episode_ids and graph traversal are never
+    followed automatically. Every supplied source is verified as a complete
+    immutable byte stream before an excerpt is returned.
     """
     validate_graph(graph)
     if not isinstance(lookup, SurfaceLookup):
         raise TypeError("lookup must be a SurfaceLookup")
     if source_bytes_by_id is not None and not isinstance(source_bytes_by_id, Mapping):
         raise TypeError("source_bytes_by_id must be a mapping of source IDs to bytes")
+    if not isinstance(related_context_episode_ids, (tuple, list)):
+        raise TypeError("related_context_episode_ids must be a sequence of Episode IDs")
+
+    selected_episode_ids: list[str] = []
+    if lookup.context_episode_id is not None:
+        selected_episode_ids.append(lookup.context_episode_id)
+    for episode_id in related_context_episode_ids:
+        if not isinstance(episode_id, str) or not episode_id.strip():
+            raise ValueError("related context Episode IDs must be non-empty strings")
+        if episode_id in selected_episode_ids:
+            raise ValueError("context Episode IDs must not contain duplicates")
+        selected_episode_ids.append(episode_id)
 
     expected = lookup_surface_candidates(
         graph,
@@ -564,6 +579,14 @@ def inspect_surface_candidates(
     )
     if lookup != expected:
         raise ValueError("lookup does not match the current graph candidate set")
+
+    episodes_by_id = {item.episode_id: item for item in graph.episodes}
+    selected_episodes: list[Episode] = []
+    for episode_id in selected_episode_ids:
+        episode = episodes_by_id.get(episode_id)
+        if episode is None:
+            raise ValueError(f"Unknown context episode: {episode_id}")
+        selected_episodes.append(episode)
 
     evidence_by_id = {item.evidence_id: item for item in graph.evidence}
     evidence_cache: dict[str, EvidenceInspection] = {}
@@ -608,33 +631,35 @@ def inspect_surface_candidates(
             inspected.append(item)
         return tuple(inspected)
 
-    context_episode = None
-    context_inspection = None
-    if lookup.context_episode_id is not None:
-        context_episode = next(
-            item for item in graph.episodes
-            if item.episode_id == lookup.context_episode_id
+    context_inspections = tuple(
+        SurfaceContextInspection(
+            episode=episode,
+            evidence=inspect_evidence_ids(episode.evidence_ids),
         )
-        context_inspection = SurfaceContextInspection(
-            episode=context_episode,
-            evidence=inspect_evidence_ids(context_episode.evidence_ids),
-        )
+        for episode in selected_episodes
+    )
+    if lookup.context_episode_id is None:
+        primary_context = None
+        related_contexts = context_inspections
+    else:
+        primary_context = context_inspections[0] if context_inspections else None
+        related_contexts = context_inspections[1:]
 
+    selected_episode_id_set = set(selected_episode_ids)
     candidate_inspections: list[SurfaceCandidateInspection] = []
     for match in lookup.candidates:
-        direct_relations = ()
-        if context_episode is not None:
-            direct_relations = tuple(
-                sorted(
-                    (
-                        relation for relation in graph.relations
-                        if relation.episode_id == context_episode.episode_id
-                        and match.concept_id
-                        in (relation.subject_concept_id, relation.object_concept_id)
-                    ),
-                    key=lambda relation: relation.relation_id,
-                )
+        direct_relations = tuple(
+            sorted(
+                (
+                    relation
+                    for relation in graph.relations
+                    if relation.episode_id in selected_episode_id_set
+                    and match.concept_id
+                    in (relation.subject_concept_id, relation.object_concept_id)
+                ),
+                key=lambda relation: (relation.episode_id or "", relation.relation_id),
             )
+        )
         relation_inspections = tuple(
             RelationInspection(
                 relation=relation,
@@ -655,7 +680,8 @@ def inspect_surface_candidates(
         graph_revision=graph.revision,
         lookup=lookup,
         candidates=tuple(candidate_inspections),
-        context=context_inspection,
+        context=primary_context,
+        related_contexts=related_contexts,
     )
 
 
@@ -679,8 +705,12 @@ def evaluate_surface_ambiguity(inspection: SurfaceInspection) -> AbstentionDecis
             relations_by_id[relation_inspection.relation.relation_id] = (
                 relation_inspection.relation
             )
-    if inspection.context is not None:
-        all_evidence.extend(inspection.context.evidence)
+    contexts = (
+        ((inspection.context,) if inspection.context is not None else ())
+        + inspection.related_contexts
+    )
+    for context in contexts:
+        all_evidence.extend(context.evidence)
 
     unverified_ids = tuple(
         sorted(
