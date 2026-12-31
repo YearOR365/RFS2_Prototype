@@ -34,7 +34,8 @@ feature/hel-fractal-evaluation-2026-12-27
 Его можно скачать в PowerShell без Git:
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set RFS2_REPO to the repository working directory." }
 $EvalScript = Join-Path $Repo "experiments\HEL_FRACTAL_01_EVALUATE.py"
 $EvalUrl = "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/feature/hel-fractal-evaluation-2026-12-27/experiments/HEL_FRACTAL_01_EVALUATE.py"
 Invoke-WebRequest -Uri $EvalUrl -OutFile $EvalScript
