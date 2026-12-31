@@ -26,7 +26,8 @@ experiments\hel_dynamic_growth_03
 Перед запуском проверь:
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set the RFS2_REPO environment variable to the repository working directory." }
 Get-Item "$Repo\experiments\hel_dynamic_growth_03\latest.rfs2" |
     Select-Object Name, Length, LastWriteTime
 ~~~
@@ -38,7 +39,8 @@ Get-Item "$Repo\experiments\hel_dynamic_growth_03\latest.rfs2" |
 Загрузи файлы одной командой. $Repo назначается внутри блока, поэтому его можно запускать в новом окне PowerShell.
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set the RFS2_REPO environment variable to the repository working directory." }
 $Branch = "feature/hel-fractal-dynamic-growth-04-resource-aware-2026-12-28"
 $Base = "https://raw.githubusercontent.com/YearOR365/RFS2_Prototype/$Branch"
 
@@ -78,7 +80,8 @@ foreach ($Relative in $Files) {
 Первый DG 0.3 checkpoint имеет документный cursor 8/57. Возобновляем его в новой папке DG 0.4, не меняя и не перезаписывая данные DG 0.3:
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set the RFS2_REPO environment variable to the repository working directory." }
 Set-Location $Repo
 
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\experiments\HEL_DG_04_RUN.ps1" -Epochs 3 -Workers auto -OutputDir "experiments\hel_dynamic_growth_04" -Resume "experiments\hel_dynamic_growth_03\latest.rfs2"
@@ -98,7 +101,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\experiments\HEL_D
 В отдельном PowerShell окне:
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set the RFS2_REPO environment variable to the repository working directory." }
 Get-Content "$Repo\experiments\hel_dynamic_growth_04\training.log" -Tail 50 -Wait
 ~~~
 
@@ -122,7 +126,8 @@ Get-Content "$Repo\experiments\hel_dynamic_growth_04\training.log" -Tail 50 -Wai
 Последний план записывается в:
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set the RFS2_REPO environment variable to the repository working directory." }
 Get-Content "$Repo\experiments\hel_dynamic_growth_04\resources.latest.json"
 ~~~
 
@@ -145,14 +150,16 @@ Get-Content "$Repo\experiments\hel_dynamic_growth_04\resources.latest.json"
 Если обучение прервётся, сначала проверь наличие latest.rfs2:
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set the RFS2_REPO environment variable to the repository working directory." }
 Test-Path "$Repo\experiments\hel_dynamic_growth_04\latest.rfs2"
 ~~~
 
 Если True, возобновляй из той же папки:
 
 ~~~powershell
-$Repo = "C:\Users\Admin\Desktop\localbridge\workspace\RFS2\RFS2_AI"
+$Repo = "$env:RFS2_REPO"
+if ([string]::IsNullOrWhiteSpace($Repo)) { throw "Set the RFS2_REPO environment variable to the repository working directory." }
 Set-Location $Repo
 
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Repo\experiments\HEL_DG_04_RUN.ps1" -Epochs 3 -Workers auto -OutputDir "experiments\hel_dynamic_growth_04" -Resume "experiments\hel_dynamic_growth_04\latest.rfs2"
