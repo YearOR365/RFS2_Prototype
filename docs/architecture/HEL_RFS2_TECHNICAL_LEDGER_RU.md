@@ -4,7 +4,7 @@
 
 **Дата начала аудита:** 2026-12-31  
 **Основная ветка документа:** `main`  
-**Статус:** аудит не завершён; изучено 28 из 31 уникальных состояний refs. Остальные ветки и отдельные исторические линии явно остаются в статусе «Не изучена» до проверки их дерева, истории и исходников.
+**Статус:** аудит не завершён; изучено 29 из 31 уникальных состояний refs. Остальные ветки и отдельные исторические линии явно остаются в статусе «Не изучена» до проверки их дерева, истории и исходников.
 
 ## Правила достоверности
 
@@ -57,7 +57,7 @@
 | `feature/rfs2-family-compute-graph-2026-12-26` | `e1271f203b` | **Изучена — раздел 3** |
 | `hel/int4-cuda-runtime-integration` | `df7822c4a5` | **Изучена — раздел 29** |
 | `main` | `e82e996d08` | База для этого документа; не является самой новой HEL-веткой |
-| `rfs2-core-validation-2026-12-29` | `224266a14b` | Не изучена |
+| `rfs2-core-validation-2026-12-29` | `224266a14b` | **Изучена — раздел 30** |
 
 ### 1.2. Имена веток с одной и той же вершиной
 
@@ -6330,4 +6330,132 @@ benchmark_hel_lm_head_last_token.py сравнивает full-logits vs last-tok
 - [Runtime integration and dispatch instructions](https://github.com/YearOR365/RFS2_Prototype/blob/hel/int4-cuda-runtime-integration/experiments/hel_int4_cuda_sm75/README_RUNTIME_INTEGRATION.md)
 - [Last-token LM-head installer](https://github.com/YearOR365/RFS2_Prototype/blob/hel/int4-cuda-runtime-integration/experiments/hel_int4_cuda_sm75/apply_hel_lm_head_last_token.py)
 - [Last-token LM-head A/B benchmark](https://github.com/YearOR365/RFS2_Prototype/blob/hel/int4-cuda-runtime-integration/experiments/hel_int4_cuda_sm75/benchmark_hel_lm_head_last_token.py)
+
+## 30. Ветка 29 — RFS2 Core Container Validation: focused tests, CI и RAW/DEFLATE smoke benchmark
+
+**Ветка:** [rfs2-core-validation-2026-12-29](https://github.com/YearOR365/RFS2_Prototype/tree/rfs2-core-validation-2026-12-29)  
+**Вершина:** [224266a14b0f8e054903489b3b59b56a29bbca004d540e52bf79fde4f91f44df](https://github.com/YearOR365/RFS2_Prototype/commit/224266a14b0f8e054903489b3b59b56a29bbca004d540e52bf79fde4f91f44df)  
+**Непосредственный родитель:** 64cbdaefce34e098da5909a83859c31e7855f3f7d757bacc4ddb15642eb1230a — добавление test module.  
+**Собственная feature delta:** два commits / два файла: tests/rfs2_core_validation.py (231 строка) и .github/workflows/rfs2-core-validation.yml (68 строк). Последний commit добавляет workflow.  
+**Cumulative history:** branch tip находится на длинной HEL/RFS2 линии; compare с текущим main от общего merge-base показывает 444 commits ahead / 28 behind. Это не число коммитов validation feature.  
+**Статус:** branch-specific CI run существует и завершился success. Он запустил 6 unit tests: 5 passed и 1 expected failure; затем выполнил CPU RAW/DEFLATE benchmark и загрузил JSON artifact. Область тестов — базовый RFS2 container, не весь HEL graph / Fractal / W16 runtime.
+
+### 30.1. Реальная добавка ветки
+
+**[GIT]** Собственный смысл feature — выделить небольшой, изолированный correctness/benchmark suite для фундаментального контейнера RFS2 и запускать его отдельным GitHub Actions workflow.
+
+Набор не меняет формат RFS2, Writer, Reader, codec implementation или HEL model. Он проверяет текущий baseline через публичные RFS2Writer/RFS2Reader API, делает временные архивы и отдельно измеряет простые RAW/DEFLATE сценарии.
+
+В branch tree присутствует гораздо больше HEL/RFS2 source — это накопленная история от общего merge-base. Не следует считать, что validation commits переписали или повторно реализовали все эти модули: непосредственная feature delta — только test file и workflow.
+
+### 30.2. Что покрывают шесть unit tests
+
+**[CODE]** tests/rfs2_core_validation.py определяет класс RFS2CoreTests:
+
+1. **RAW + DEFLATE round-trip:** записывает обычный RAW tensor и потоковый DEFLATE tensor из нескольких неодинаковых input blocks; проверяет read_tensor(), iter_tensor_chunks(), list_tensors() и verify_all(). Ожидается два tensors и несколько физических chunks.
+2. **Exact chunk deduplication:** пишет payload ABCDABCD в двух одинаковых 4-byte chunks; проверяет, что Reader видит один уникальный physical chunk, а logical tensor size включает обе ссылки.
+3. **Failed stream rollback:** намеренно передаёт поток с неправильным размером; проверяет ValueError, отсутствие повреждённых промежуточных chunks и возможность затем успешно записать другой tensor и finalize archive.
+4. **Body/chunk corruption:** меняет один byte payload в готовом архиве; проверяет, что read_tensor() и verify_integrity() обнаруживают corruption.
+5. **Header CRC corruption:** меняет byte в поле CRC32 фиксированного 96-byte header и проверяет, что Reader отклоняет файл с CRC32 error.
+6. **Writer/Reader large-chunk compatibility:** проверяет, что default Reader способен открыть chunk, созданный Writer с размером больше 64 MiB. Этот test помечен unittest.expectedFailure, то есть ожидаемый дефект не переводит весь suite в красный статус.
+
+В запуске CI:
+- 5 tests завершились ok;
+- 1 test завершился expected failure;
+- unittest отчёт: Ran 6 tests in 0.602s, OK (expected failures=1).
+
+Это полезный smoke/correctness слой для container fundamentals. Но шесть сценариев не являются exhaustive test suite для parser hardening, fuzzing, большого числа adversarial archives, concurrent Reader, crash recovery всего процесса, FamilyGraph revisions или HEL-specific schemas.
+
+### 30.3. Подтверждённая несовместимость Writer и default Reader
+
+**[KNOWN FAILURE — EXPLICITLY TESTED AS EXPECTED FAILURE]** Последний test документирует точное расхождение контрактов:
+
+- RFS2Writer принимает любой положительный max_chunk_bytes; верхний предел 64 MiB не закреплён в его constructor.
+- RFS2Reader по умолчанию использует max_chunk_raw_bytes = 64 × 1024 × 1024.
+- Test создаёт один RAW chunk размером 64 MiB + 1 byte и пытается прочитать его default Reader.
+- Reader отклоняет такой chunk на metadata admission ещё до read_tensor(), так как raw_size превышает reader limit.
+
+Следовательно, Writer может сформировать архив, который default Reader не откроет, если caller задаст max_chunk_bytes выше 64 MiB. Это не просто hypothetic note: expectedFailure сохраняет воспроизводимый regression test, но не закрывает проблему.
+
+Правильные варианты исправления должны согласовать общий format-level maximum между Writer и Reader либо ограничить Writer совместимым значением, либо потребовать явный Reader limit для таких архивов. До исправления нельзя утверждать безусловную совместимость всех допустимых Writer chunk sizes со значениями Reader по умолчанию.
+
+### 30.4. Изоляция GitHub Actions workflow
+
+**[CODE]** .github/workflows/rfs2-core-validation.yml:
+- запускается на push только в branch rfs2-core-validation-2026-12-29;
+- path filter включает tests/rfs2_core_validation.py и сам workflow file;
+- uses ubuntu-latest, Python 3.11, timeout 15 минут;
+- permissions ограничены contents: read;
+- concurrency group общий, cancel-in-progress включён;
+- source ZIP скачивается через codeload branch URL, затем распаковывается без обычного Git checkout;
+- test runner получает source root через PYTHONPATH;
+- correctness test и benchmark запускаются отдельными steps;
+- benchmark JSON загружается как artifact с retention 7 days.
+
+**Важный coverage gap:** path filter не включает rfs2/writer.py, rfs2/reader.py, rfs2/format.py и rfs2/codecs.py. Поэтому изменение core module без изменения test file/workflow само по себе не запустит этот workflow. Наличие теста ещё не означает, что каждая правка тестируемых модулей обязательно проходит через этот workflow.
+
+**Source pinning gap:** workflow скачивает archive по имени branch, а не по immutable GITHUB_SHA. Run на исследованном commit выполнился на ожидаемом snapshot, однако при новом push в ту же ветку до завершения download теоретически может быть получен более новый branch state, чем commit, породивший event. Для строго воспроизводимой CI-проверки source URL лучше привязать к event SHA.
+
+### 30.5. Фактический CI run
+
+**[GITHUB ACTIONS — PASS]** Исследованный run:
+- workflow: RFS2 Core Container Validation;
+- run ID: 52514412849;
+- tested head SHA: 224266a14b0f8e054903489b3b59b56a29bbca004d540e52bf79fde4f91f44df;
+- job: core-validation, job ID 162467893247;
+- result: completed / success;
+- runner: Ubuntu 26.04 image, CPython 3.11.18;
+- source archive downloaded: около 40.64 MiB;
+- correctness step: 5 passed, 1 expected failure;
+- RAW/DEFLATE benchmark: completed;
+- benchmark artifact: rfs2-core-benchmark, artifact ID 18141471997, 582 bytes, retention 7 days.
+
+Run date: 2026-12-29. Это реальный GitHub Actions run на branch tip, а не только README statement. Его зелёный статус нужно читать вместе с expectedFailure: workflow успешен, хотя один известный Writer/Reader mismatch остаётся воспроизводимым.
+
+### 30.6. CPU benchmark: 8 MiB payloads
+
+**[CI MEASUREMENT — SINGLE RUN]** Benchmark создаёт два payload:
+- compressible: восемь MiB одинаковых байтов A;
+- incompressible: восемь MiB deterministic pseudo-random bytes, seed 20261229.
+
+Для каждого RFS2 codec RAW и DEFLATE измеряются archive size, write/read time, integrity time и throughput. Дополнительно строится plain-file baseline.
+
+| Payload | Codec | Archive bytes | Archive/payload | Write MiB/s | Read MiB/s |
+|---|---|---:|---:|---:|---:|
+| Compressible | RAW | 1 049 257 | 0.1251 | 272.39 | 465.72 |
+| Compressible | DEFLATE | 1 722 | 0.0002 | 267.71 | 348.01 |
+| Incompressible | RAW | 8 390 647 | 1.0002 | 111.04 | 423.65 |
+| Incompressible | DEFLATE | 8 393 287 | 1.0006 | 34.04 | 341.76 |
+
+Для compressible RAW archive заметно меньше полного payload из-за dedup одинаковых 1 MiB chunks; DEFLATE дополнительно сжимает содержимое почти полностью. Для incompressible payload DEFLATE немного увеличивает archive size и имеет существенно меньшую write throughput, чем RAW — ожидаемая цена попытки сжать шумоподобные данные.
+
+Plain-file baseline в том же run показал примерно 2.9–3.5 GiB/s write и 8.7–9.9 GiB/s read. Эти цифры не являются прямым fair comparison с RFS2 durability/verification path: plain-file branch benchmark не выполняет RFS2 manifest, chunk hash, container digest, fsync/atomic finalize и integrity checks. Результаты также получены одним run без warmup/repeated trials; использовать их как production performance guarantee нельзя.
+
+CI artifact JSON содержит те же benchmark rows и среду: Linux, Python 3.11.18, payload 8 388 608 bytes, chunk 1 048 576 bytes.
+
+### 30.7. Что эта ветка не доказывает
+
+**[SCOPE LIMIT]** Этот workflow не:
+- проверяет весь набор RFS2 FamilyGraph / native HEL store APIs;
+- запускает DG05 train, Fractal 0.2/Elastic/Instruct training или generation;
+- проверяет GPU/CUDA, Windows, GTX1650 runtime или INT4;
+- тестирует W16.5–W16.10 serving lifecycle;
+- выполняет fuzz/property-based тестирование manifest/header/index parsers;
+- тестирует multi-process/concurrent Reader behavior;
+- доказывает восстановление после реального power loss на разных filesystem;
+- даёт повторяемый storage/throughput benchmark с confidence interval.
+
+Успешный job подтверждает ровно то, что его steps исполнили базовые container tests и небольшой CPU RAW/DEFLATE benchmark на этом branch snapshot.
+
+### 30.8. Проверенные источники
+
+- [Ветка RFS2 Core Validation](https://github.com/YearOR365/RFS2_Prototype/tree/rfs2-core-validation-2026-12-29)
+- [Test commit](https://github.com/YearOR365/RFS2_Prototype/commit/64cbdaefce34e098da5909a83859c31e7855f3f7d757bacc4ddb15642eb1230a)
+- [Workflow commit](https://github.com/YearOR365/RFS2_Prototype/commit/224266a14b0f8e054903489b3b59b56a29bbca004d540e52bf79fde4f91f44df)
+- [RFS2 core validation tests](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2-core-validation-2026-12-29/tests/rfs2_core_validation.py)
+- [GitHub Actions workflow](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2-core-validation-2026-12-29/.github/workflows/rfs2-core-validation.yml)
+- [Successful workflow run](https://github.com/YearOR365/RFS2_Prototype/actions/runs/52514412849)
+- [Writer chunk-size contract](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2-core-validation-2026-12-29/rfs2/writer.py)
+- [Reader default chunk-size limit](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2-core-validation-2026-12-29/rfs2/reader.py)
+- [RFS2 format limits and header contract](https://github.com/YearOR365/RFS2_Prototype/blob/rfs2-core-validation-2026-12-29/rfs2/format.py)
 
