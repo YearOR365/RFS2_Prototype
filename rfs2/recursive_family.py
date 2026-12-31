@@ -24,6 +24,7 @@ import os
 import struct
 import sys
 import tempfile
+import threading
 import zlib
 from collections import OrderedDict
 from pathlib import Path
@@ -824,7 +825,11 @@ def build_recursive_family_from_safetensors(
 
 
 class RFSRecursiveFamilyReader:
-    """Random-access reader for RFS Recursive Family Graph archives."""
+    """Thread-safe random-access reader for RFS Recursive Family Graph archives.
+
+    Concurrent read operations share one guarded file cursor and decoded-leaf LRU.
+    Close the reader only after active iterators have been exhausted or abandoned.
+    """
 
     def __init__(
         self,
@@ -835,6 +840,7 @@ class RFSRecursiveFamilyReader:
     ) -> None:
         self.path = Path(path)
         self._file = open(self.path, "rb")
+        self._io_lock = threading.RLock()
         self.cache_limit = max(0, int(cache_bytes))
         self._cache: OrderedDict[str, bytes] = OrderedDict()
         self._cache_size = 0
@@ -882,21 +888,23 @@ class RFSRecursiveFamilyReader:
             raise
 
     def verify_footer(self) -> None:
-        size = self.path.stat().st_size
-        if size < HEADER.size + FOOTER_SIZE:
-            raise ValueError("Archive is too small")
-        self._file.seek(0)
-        digest = hashlib.sha256()
-        remaining = size - FOOTER_SIZE
-        while remaining:
-            block = self._file.read(min(4 * 1024 * 1024, remaining))
-            if not block:
-                raise ValueError("Truncated archive while checking footer SHA-256")
-            digest.update(block)
-            remaining -= len(block)
-        stored = self._file.read(FOOTER_SIZE)
-        if stored != digest.digest():
-            raise ValueError("Recursive Family footer SHA-256 mismatch")
+        with self._io_lock:
+            self._ensure_open()
+            size = self.path.stat().st_size
+            if size < HEADER.size + FOOTER_SIZE:
+                raise ValueError("Archive is too small")
+            self._file.seek(0)
+            digest = hashlib.sha256()
+            remaining = size - FOOTER_SIZE
+            while remaining:
+                block = self._file.read(min(4 * 1024 * 1024, remaining))
+                if not block:
+                    raise ValueError("Truncated archive while checking footer SHA-256")
+                digest.update(block)
+                remaining -= len(block)
+            stored = self._file.read(FOOTER_SIZE)
+            if stored != digest.digest():
+                raise ValueError("Recursive Family footer SHA-256 mismatch")
 
     def _validate_manifest(self) -> None:
         payload_bytes = int(self.manifest.get("payload_bytes", -1))
@@ -1048,27 +1056,30 @@ class RFSRecursiveFamilyReader:
         return {key: item[key] for key in ("name", "dtype", "shape", "nbytes")}
 
     def _decode_leaf(self, node_id: str, node: dict[str, Any]) -> bytes:
-        cached = self._cache.get(node_id)
-        if cached is not None:
-            self._cache.move_to_end(node_id)
-            self.stats["leaf_cache_hits"] += 1
-            return cached
-        self._file.seek(self.data_offset + int(node["offset"]))
-        encoded = self._file.read(int(node["stored_size"]))
-        if len(encoded) != int(node["stored_size"]):
-            raise ValueError(f"Truncated payload for graph leaf {node_id}")
-        raw = _decode_encoded_leaf(
-            encoded, node, tuple(int(x) for x in node["shape"]), int(node["itemsize"])
-        )
-        self.stats["leaf_decode_count"] += 1
-        self.stats["decoded_raw_bytes"] += len(raw)
-        if self.cache_limit and len(raw) <= self.cache_limit:
-            self._cache[node_id] = raw
-            self._cache_size += len(raw)
-            while self._cache_size > self.cache_limit and self._cache:
-                _, evicted = self._cache.popitem(last=False)
-                self._cache_size -= len(evicted)
-        return raw
+        # Protect both the seek/read pair and the mutable decoded-leaf LRU.
+        with self._io_lock:
+            self._ensure_open()
+            cached = self._cache.get(node_id)
+            if cached is not None:
+                self._cache.move_to_end(node_id)
+                self.stats["leaf_cache_hits"] += 1
+                return cached
+            self._file.seek(self.data_offset + int(node["offset"]))
+            encoded = self._file.read(int(node["stored_size"]))
+            if len(encoded) != int(node["stored_size"]):
+                raise ValueError(f"Truncated payload for graph leaf {node_id}")
+            raw = _decode_encoded_leaf(
+                encoded, node, tuple(int(x) for x in node["shape"]), int(node["itemsize"])
+            )
+            self.stats["leaf_decode_count"] += 1
+            self.stats["decoded_raw_bytes"] += len(raw)
+            if self.cache_limit and len(raw) <= self.cache_limit:
+                self._cache[node_id] = raw
+                self._cache_size += len(raw)
+                while self._cache_size > self.cache_limit and self._cache:
+                    _, evicted = self._cache.popitem(last=False)
+                    self._cache_size -= len(evicted)
+            return raw
 
     @staticmethod
     def _clip_bounds(
@@ -1169,22 +1180,25 @@ class RFSRecursiveFamilyReader:
         name: str,
         region: Sequence[slice] | None = None,
     ) -> tuple[bytes, tuple[int, ...]]:
-        if version not in self.versions:
-            raise KeyError(f"Unknown version: {version}")
-        try:
-            tensor = self.tensors[name]
-        except KeyError as exc:
-            raise KeyError(f"Unknown logical tensor: {name}") from exc
-        shape = tuple(int(x) for x in tensor["shape"])
-        bounds = self._normalize_region(shape, region)
-        out_shape = tuple(stop - start for start, stop in bounds)
-        if any(dim == 0 for dim in out_shape):
-            return b"", out_shape
-        root = tensor["roots"][version]
-        raw, actual_shape = self._read_node_bytes(root, bounds)
-        if actual_shape != out_shape or len(raw) != _numel(out_shape) * DTYPE_SIZES[tensor["dtype"]]:
-            raise ValueError(f"Decoded region shape/size mismatch for {name}/{version}")
-        return raw, out_shape
+        # Keep a complete region traversal and its stats/cache updates coherent.
+        with self._io_lock:
+            self._ensure_open()
+            if version not in self.versions:
+                raise KeyError(f"Unknown version: {version}")
+            try:
+                tensor = self.tensors[name]
+            except KeyError as exc:
+                raise KeyError(f"Unknown logical tensor: {name}") from exc
+            shape = tuple(int(x) for x in tensor["shape"])
+            bounds = self._normalize_region(shape, region)
+            out_shape = tuple(stop - start for start, stop in bounds)
+            if any(dim == 0 for dim in out_shape):
+                return b"", out_shape
+            root = tensor["roots"][version]
+            raw, actual_shape = self._read_node_bytes(root, bounds)
+            if actual_shape != out_shape or len(raw) != _numel(out_shape) * DTYPE_SIZES[tensor["dtype"]]:
+                raise ValueError(f"Decoded region shape/size mismatch for {name}/{version}")
+            return raw, out_shape
 
     def read_region(
         self,
@@ -1267,13 +1281,19 @@ class RFSRecursiveFamilyReader:
         }
 
     def reset_stats(self) -> None:
-        for key in self.stats:
-            self.stats[key] = 0
+        with self._io_lock:
+            for key in self.stats:
+                self.stats[key] = 0
 
     def close(self) -> None:
-        file_obj = getattr(self, "_file", None)
-        if file_obj is not None and not file_obj.closed:
-            file_obj.close()
+        with self._io_lock:
+            file_obj = getattr(self, "_file", None)
+            if file_obj is not None and not file_obj.closed:
+                file_obj.close()
+
+    def _ensure_open(self) -> None:
+        if self._file.closed:
+            raise RuntimeError("RFSRecursiveFamilyReader is closed")
 
     def __enter__(self) -> "RFSRecursiveFamilyReader":
         return self
