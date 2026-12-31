@@ -7,8 +7,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
-import os
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping, Sequence
@@ -116,10 +114,10 @@ class SemanticEvaluationCase:
             case_id=value["case_id"],
             form=value["form"],
             language=value["language"],
-            gold_candidate_ids=tuple(value["gold_candidate_ids"]),
+            gold_candidate_ids=value["gold_candidate_ids"],
             gold_decision=value["gold_decision"],
             context_episode_id=value.get("context_episode_id"),
-            related_context_episode_ids=tuple(value.get("related_context_episode_ids", ())),
+            related_context_episode_ids=value.get("related_context_episode_ids", ()),
         )
 
 
@@ -133,6 +131,7 @@ class SemanticEvaluationCorpus:
     cases: tuple[SemanticEvaluationCase, ...]
     source_bytes_by_id: Mapping[str, bytes]
     source_bytes_loaded: int
+    source_paths: tuple[Path, ...]
 
 
 def load_evaluation_corpus(
@@ -170,12 +169,15 @@ def load_evaluation_corpus(
     corpus_root = manifest_file.parent.resolve(strict=True)
     source_bytes: dict[str, bytes] = {}
     seen_paths: set[str] = set()
+    source_paths: list[Path] = []
     total_bytes = 0
     for source_id, relative_path in sorted(sources.items()):
         source_id = _nonempty(source_id, "source_id")
         relative_path = _nonempty(relative_path, f"source path for {source_id}")
         if "\\" in relative_path:
             raise ValueError("Source paths must use relative POSIX separators")
+        if relative_path.startswith("/") or any(part in {"", ".", ".."} for part in relative_path.split("/")):
+            raise ValueError(f"Unsafe relative source path: {relative_path}")
         pure = PurePosixPath(relative_path)
         if pure.is_absolute() or any(part in {"", ".", ".."} for part in pure.parts):
             raise ValueError(f"Unsafe relative source path: {relative_path}")
@@ -202,6 +204,7 @@ def load_evaluation_corpus(
             raise ValueError(f"Corpus source changed while being read: {relative_path}")
         total_bytes += len(payload)
         source_bytes[source_id] = payload
+        source_paths.append(resolved)
 
     try:
         cases_text = cases_raw.decode("utf-8")
@@ -233,6 +236,7 @@ def load_evaluation_corpus(
         cases=tuple(cases),
         source_bytes_by_id=source_bytes,
         source_bytes_loaded=total_bytes,
+        source_paths=tuple(source_paths),
     )
 
 
@@ -277,6 +281,8 @@ def evaluate_semantic_cases(
     candidate_tp = candidate_fp = candidate_fn = 0
     correct_decisions = 0
     exact_candidate_sets = 0
+    cases_with_unverified_evidence = 0
+    cases_with_conflicting_relations = 0
     case_results: list[dict[str, Any]] = []
     for case in cases:
         lookup = lookup_surface_candidates(
@@ -331,6 +337,8 @@ def evaluate_semantic_cases(
         unverified = sorted(
             {item.evidence_id for item in all_evidence if item.status != "verified"}
         )
+        cases_with_unverified_evidence += int(bool(unverified))
+        cases_with_conflicting_relations += int(bool(decision.conflicting_relation_ids))
         case_results.append(
             {
                 "case_id": case.case_id,
@@ -402,6 +410,10 @@ def evaluate_semantic_cases(
                 ) / case_count,
             },
             "candidate_set_exact_accuracy": exact_candidate_sets / case_count,
+            "evidence_diagnostics": {
+                "cases_with_unverified_evidence": cases_with_unverified_evidence,
+                "cases_with_conflicting_relations": cases_with_conflicting_relations,
+            },
             "candidate_micro": {
                 "true_positive": candidate_tp,
                 "false_positive": candidate_fp,

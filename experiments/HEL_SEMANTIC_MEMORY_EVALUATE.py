@@ -21,13 +21,18 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _write_report(path: Path, payload: dict) -> None:
+def _write_report(path: Path, payload: dict, *, protected_paths: tuple[Path, ...]) -> None:
     path = path.expanduser().absolute()
-    if path.is_symlink():
-        raise ValueError("Output path must not be a symlink")
+    if path.is_symlink() or path.exists():
+        raise ValueError("Output path must be a new regular-file path; refusing overwrite")
+    for component in (path.parent, *path.parent.parents):
+        if component.is_symlink():
+            raise ValueError("Output directory path must not contain symlinks")
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.parent.is_symlink():
-        raise ValueError("Output directory must not be a symlink")
+    output_resolved = path.resolve(strict=False)
+    for protected in protected_paths:
+        if output_resolved == protected.resolve(strict=True):
+            raise ValueError("Output path must not overwrite an input, source, or graph archive")
     encoded = (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
     fd, temp_name = tempfile.mkstemp(prefix=".hel-semantic-eval-", suffix=".tmp", dir=path.parent)
     try:
@@ -81,7 +86,13 @@ def main() -> int:
             graph_archive_sha256=_sha256_file(graph_path),
             source_bytes_loaded=corpus.source_bytes_loaded,
         )
-        _write_report(Path(args.output), report)
+        protected_paths = (
+            graph_path,
+            Path(args.manifest).expanduser().resolve(strict=True),
+            Path(args.cases).expanduser().resolve(strict=True),
+            *corpus.source_paths,
+        )
+        _write_report(Path(args.output), report, protected_paths=protected_paths)
     except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
         parser.error(str(exc))
 

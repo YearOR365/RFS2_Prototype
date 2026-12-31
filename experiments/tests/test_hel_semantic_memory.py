@@ -875,3 +875,28 @@ def test_semantic_evaluation_corpus_loader_checks_split_paths_and_case_identity(
     with pytest.raises(ValueError, match="Unsafe relative source path"):
         load_evaluation_corpus(manifest_path, cases_path)
 
+
+
+
+def test_semantic_evaluation_case_parser_rejects_scalar_id_lists() -> None:
+    with pytest.raises(ValueError, match="gold_candidate_ids must be a list of IDs"):
+        SemanticEvaluationCase.from_mapping(
+            {
+                "case_id": "bad-ids",
+                "form": "dog",
+                "language": "en",
+                "gold_candidate_ids": "concept-dog",
+                "gold_decision": "review_required",
+            }
+        )
+    with pytest.raises(ValueError, match="related_context_episode_ids must be a list of IDs"):
+        SemanticEvaluationCase.from_mapping(
+            {
+                "case_id": "bad-related-contexts",
+                "form": "dog",
+                "language": "en",
+                "gold_candidate_ids": ["concept-dog"],
+                "gold_decision": "review_required",
+                "related_context_episode_ids": "episode-1",
+            }
+        )
