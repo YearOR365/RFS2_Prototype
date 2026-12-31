@@ -288,7 +288,7 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
             "--batch-size", "1",
             "--eval-batches", "1",
             "--learning-rate", "0.001",
-            "--min-validation-improvement", "0.99",
+            "--min-validation-improvement", "0.5",
             "--max-language-regression", "0.5",
             "--seed", "23",
             "--device", "cpu",

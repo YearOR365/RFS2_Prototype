@@ -7219,3 +7219,9 @@ The added test is deliberately separate from the generation equivalence test. It
 ## 36.1. Интеграционный тест candidate-only / quarantine
 
 Добавлен end-to-end CPU regression: после настоящего build-data → train → RFS2 checkpoint → resume сценария загружается baseline, выполняется одна итерация обучения кандидата с width=17, ставится заведомо строгий validation gate и проверяется quarantine. Тест проверяет, что исходный checkpoint остался побайтно неизменным, candidate RFS2 читается обратно, evolution metadata содержит исходный baseline SHA, а untouched test не резервируется и не читается при провале validation. Отдельный тест подтверждает, что claim одного baseline/test pairing нельзя открыть дважды.
+
+
+
+## 36.2. Интеграционный тест: исправление fixture threshold
+
+Первый run для полного candidate runner завершил compileall и 10 из 11 тестов успешно. Сам evolve runner отказал до запуска candidate потому, что интеграционный fixture передал `--min-validation-improvement=0.99`, превышающее штатный верхний лимит 0.5. Это намеренный input validation runner, а не модельная ошибка. Fixture скорректирован на максимально строгий допустимый порог 0.5; после этого тест должен проходить полный candidate train/quarantine/RFS2 сценарий.
