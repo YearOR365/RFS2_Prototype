@@ -11,6 +11,7 @@ from typing import Any, BinaryIO, Iterable
 
 from .codecs import get_codec
 from .format import (
+    DEFAULT_MAX_CHUNK_RAW_BYTES,
     DTYPE_SIZES,
     FOOTER_MAGIC,
     FOOTER_SIZE,
@@ -40,6 +41,11 @@ class RFS2Writer:
     ) -> None:
         if max_chunk_bytes <= 0:
             raise ValueError("max_chunk_bytes must be positive")
+        if max_chunk_bytes > DEFAULT_MAX_CHUNK_RAW_BYTES:
+            raise ValueError(
+                "max_chunk_bytes must not exceed the default Reader limit "
+                f"of {DEFAULT_MAX_CHUNK_RAW_BYTES} bytes"
+            )
         if not 0 <= deflate_level <= 9:
             raise ValueError("deflate_level must be between 0 and 9")
         self.output_path = Path(output_path)
