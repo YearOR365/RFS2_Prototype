@@ -7527,3 +7527,9 @@ The runner now initializes diagnostics to `None` before selecting the branch. A 
 ### 43.5. Исправление первого semantic CPU run
 
 CPU run для commit `e1e33eae` прошёл `compileall`, но один из 23 тестов упал из-за test fixture: для RU Evidence ожидался SHA-256 mismatch, а fixture `b"cat"` имел другую byte length, поэтому проверка корректно завершилась раньше на source byte-count mismatch. Fixture заменён на payload той же длины с неверным содержимым, чтобы проверить именно SHA-256 branch. Остальные 22 теста прошли; повторный workflow обязателен.
+
+
+
+### 43.6. Исправление fixture с подтверждённой проверкой длины
+
+В новом regression fixture неверный source payload теперь имеет ту же длину, что и исходный UTF-8 evidence, но другие байты. Поэтому `verify_evidence_source` проходит byte-count guard и тестирует собственно SHA-256 mismatch; отдельная проверка длины остаётся в контракте. Первый run на `e1e33eae` имел 22 PASS и 1 test-fixture failure, не затрагивающий реализацию RFS2 или graph validation. Повторный run требуется.
