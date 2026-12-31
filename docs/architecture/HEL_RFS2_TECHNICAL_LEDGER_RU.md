@@ -41,7 +41,7 @@
 | `feature/hel-fractal-dynamic-growth-design-2026-12-27` | `2e3b694187` | **Изучена — раздел 6** |
 | `feature/hel-fractal-evaluation-2026-12-27` | `68175f159c` | Не изучена |
 | `feature/hel-fractal-generator-01-graph-decoder-2026-12-28` | `49d9ccfdde` | **Изучена — раздел 10** |
-| `feature/hel-fractal-instruct-adaptive-batch-rfs2-2026-12-29` | `16bc025666` | Не изучена |
+| `feature/hel-fractal-instruct-adaptive-batch-rfs2-2026-12-29` | `16bc025666` | **Изучена — раздел 12** |
 | `feature/hel-fractal-instruct-aggressive-batch-rfs2-2026-12-29` | `2305fb5eb8` | Не изучена |
 | `feature/hel-fractal-instruct-full-data-fast-rfs2-2026-12-29` | `2daaf739e9` | Не изучена |
 | `feature/hel-fractal-instruct-rfs2-2026-12-28` | `b693529165` | **Изучена — раздел 11** |
@@ -2781,3 +2781,286 @@ Commit 41eb8115 добавил необязательное graph-dir:
 - feature/hel-fractal-instruct-full-data-fast-rfs2-2026-12-29.
 
 Для каждой ветки нужно определить parent/base revision и конкретное отличие: batch sizing/gradient accumulation, data coverage/sampling, optimizer schedule, evaluation and validation gates, RFS2 revision lineage. Не объединять несколько вариантов в одно «ускорение Instruct» без анализа diff. Сохранить каждый вариант в main отдельным разделом до перехода к следующему.
+
+
+## 12. Ветка 11 — HEL Fractal Instruct adaptive-batch / full-target epochs: exact answer coverage + throughput-calibrated batch
+
+**Ветка:** [feature/hel-fractal-instruct-adaptive-batch-rfs2-2026-12-29](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-instruct-adaptive-batch-rfs2-2026-12-29)  
+**Tip:** [16bc0256669b](https://github.com/YearOR365/RFS2_Prototype/commit/16bc0256669bbb63237b07edbec4d8afd8a62dea8c3813162a50ae3cc53e0ce2), 2026-12-29 06:28:33 UTC.  
+**База:** HEL Fractal Instruct Causal v1 tip b6935291658d... из раздела 11.  
+**История:** **47 branch-only commits** поверх базовой Instruct, без commits позади базы; в compare шесть modified files, новых model/data subsystems нет. Изменены trainer, модельный forward fast path, storage/generation resolver, config и architecture note.  
+**Статус:** исходники и compare статически проверены. Обновлённая branch documentation прямо помечает реализацию как prototype/static source review; обучение и запуск на целевой Windows-машине не подтверждены. Калибровочный throughput — алгоритм измерения, а не приведённый в репозитории успешный benchmark конкретной машины.
+
+### 12.1. Суть изменений — это новая training/data policy, не новая архитектура
+
+Модель остаётся той же HEL Fractal Instruct Causal v1:
+- width=384, 6 heads, FF multiplier=3;
+- 4 начальных fractal blocks, rank=96;
+- та же byte vocabulary из 259 IDs;
+- тот же FractalMerge, causal summary events, attention/FFN, width/rank growth;
+- те же два RFS2 families: immutable dataset и immutable model lineage.
+
+DG/Instruct branch не получила новый layer type, новый tokenizer или новый RFS2 wire format. Главная смена — **каждый assistant target byte покрывается детерминированным disjoint window schedule**, вместо случайного выбора записей/окон с replacement. Вторая смена — runtime calibration batch size по фактическому forward/backward throughput и свободной VRAM.
+
+Сопутствующие изменения: ускорен event-attention forward, усилены quality gates на все revision selectors, добавлено точное сохранение data-window cursor при resume и полная held-out evaluation на границах эпох.
+
+### 12.2. Полное покрытие assistant targets: единица обучения — target window
+
+Новая функция build_target_windows() делит каждый answer range на последовательные, непересекающиеся target ranges. EOS уже включён в answer range при подготовке dataset.
+
+Для sequence_bytes=384:
+- context_bytes = floor(384/2) = 192;
+- target_stride = 384 − 192 = 192;
+- каждый target window содержит максимум 192 байта ответа/EOS;
+- входное окно содержит до 192 предшествующих bytes контекста плюс target-предсказания, в сумме до 384 input positions;
+- следующая target window начинается сразу после конца предыдущей — target bytes не перекрываются;
+- последняя часть ответа может быть короче 192 bytes.
+
+Формально для record с target interval [answer_start, answer_end):
+- windows: [answer_start + k×192, min(answer_start + (k+1)×192, answer_end));
+- input start: max(0, target_start − 192);
+- loss mask: только абсолютные target positions данного окна.
+
+Это даёт важное различие с базовой Instruct: prompt и предыдущие answer bytes продолжают использоваться как causal conditioning, но в течение одной эпохи каждый byte assistant answer и EOS становится target ровно один раз. В контексте следующего окна могут повторно присутствовать уже обработанные байты, однако они не получают повторный loss target.
+
+### 12.3. Детерминированные полные эпохи и resume cursor
+
+Trainer сначала строит списки train_windows и validation_windows. Каждая запись — tuple (record_id, target_start, target_end). Порядок окон внутри эпохи создаётся отдельной seed permutation:
+
+epoch_seed = data_order_seed + epoch_index × 1,000,003
+
+В training loop:
+1. Создаётся одна deterministic randperm для всего train_windows list.
+2. Выбирается следующий contiguous batch из этой permutation.
+3. Data cursor увеличивается на фактическое число выбранных windows.
+4. После достижения конца permutation epoch увеличивается, cursor сбрасывается в 0 и следующая эпоха получает новую permutation.
+5. Checkpoint сохраняет data_epoch, data_cursor, data_order_seed и data_order_policy.
+
+Resume может изменить batch_size, не меняя sample schedule: cursor измеряется в **уже потреблённых target windows**, а не в количестве optimizer steps или номере batch. Trainer рассчитывает remaining updates для нового batch size через оставшееся число target windows. Сами window partitions и порядок остаются такими же.
+
+При этом sequence_bytes менять нельзя: он определяет геометрию target window/context split. Resume с другой длиной окна отклоняется, если в checkpoint уже есть полный window cursor.
+
+Полное покрытие не означает, что каждая запись получает один input forward без повторов: длинный ответ разбивается на несколько windows, а каждый target window имеет собственный causal prefix. Но именно target-byte ownership не перекрывается.
+
+### 12.4. Векторизованная сборка batch и compact token memory
+
+RFS2 archive продолжает хранить dataset.tokens_u16 как U16. При загрузке token bytes отображаются как signed int16 tensor:
+- все фактические token IDs лежат в диапазоне 0…258;
+- signed int16 представляет их без потерь;
+- размер остаётся 2 bytes/token;
+- выбранные windows переводятся в int64 только при сборке конкретного batch.
+
+Для полного target-window path make_batch():
+- формирует tensor references на record_id/target_start/target_end;
+- index_select получает offsets и answer ranges пачкой;
+- вычисляет starts/usable lengths матричными операциями;
+- собирает flattened absolute input/target indices;
+- индексирует общий token tensor и reshapes в batch;
+- padding получает PAD_ID;
+- целевые позиции вне своего target interval получают ignore_index=-100;
+- CUDA path pin_memory() + non_blocking transfer.
+
+Старый record-level random-crop path сохранён для hard-example mining во время growth; он не является базовым полным epoch sampler.
+
+В результате исчез Python loop по каждой строке в обычной training batch construction. Это уменьшает CPU overhead и использует заданный torch CPU thread pool; не меняет байтовый формат RFS2 dataset.
+
+### 12.5. Adaptive batch calibration: измерение реального forward/backward, а не слепое увеличение batch
+
+Default config:
+- batch_size=0 → auto calibration;
+- auto_batch_max_size=8;
+- batch_safety_free_fraction=0.45;
+- batch_reference_size=2;
+- batch_lr_scale_cap=1.0;
+- batch_throughput_tolerance=0.05;
+- batch_probe_repeats=3.
+
+CUDA calibration path:
+1. Пробует batches из набора 1, 2, 4, 6, 8, 10, 12, 16, ограниченного config max и числом windows.
+2. Перед кандидатом очищает gradients/cache, синхронизирует CUDA и измеряет baseline allocated/reserved memory/free VRAM.
+3. Делает один untimed warmup полного make_batch → pinned transfer → model forward → loss → backward path.
+4. Выполняет три timed repetitions того же пути; optimizer.step() не вызывается, AdamW moments/weights не меняются.
+5. Измеряет peak allocated/reserved; candidate проходит memory gate, если дополнительный peak ≤ 45% free VRAM на старте probe.
+6. Считает input bytes/sec и выбирает **наименьший batch, который находится в пределах 5% лучшего измеренного throughput**.
+7. CPU/CUDA RNG states восстанавливаются после каждого candidate и после всей процедуры.
+
+На CPU throughput probe не выполняется: batch ограничивается доступной RAM с консервативной нормой 2 GiB на одну batch row и заданным maximum.
+
+Калибровка не равна полному benchmark optimizer step: timed path включает сборку batch, копирование, forward и backward, но не AdamW update. Она также выполняет короткое число повторов; результаты могут зависеть от lazy kernels, драйвера, фоновой нагрузки/температуры и доступной памяти. Реальный peak VRAM дополнительно логируется уже на training steps.
+
+**Почему выбирается smallest-near-peak:** максимальный batch не всегда желателен. Если batch=8 лишь немного быстрее batch=4, выбран будет 4 — так сохраняется больше optimizer updates на тот же объём данных и не теряется время на крупный batch без заметной пропускной способности.
+
+### 12.6. Learning-rate schedule привязан к числу target windows
+
+В full-data path warmup/cosine schedule больше не привязан только к локальному optimizer step:
+- completed_windows = epoch × number_of_train_windows + cursor;
+- warmup_total_windows = warmup_steps × reference_batch_size;
+- cosine progress = completed_windows / schedule_total_windows;
+- LR обновляется при каждом optimizer step на основании уже обработанного количества windows.
+
+Это сохраняет положение LR schedule при resume с новым batch size: размер batch может изменить количество оставшихся optimizer calls, но не сбрасывает data progress.
+
+Default GTX 1650 profile ставит batch_lr_scale_cap=1.0. Поэтому batch growth не увеличивает base LR. Reference batch size сохраняется в training_config; optimizer AdamW moments и full-data cursor восстанавливаются. Config допускает более высокий user-defined cap (до валидационного ограничения кода), но default profile его не использует.
+
+В CUDA path AdamW создаётся с foreach=True, если установленная PyTorch build поддерживает эту реализацию; при TypeError/RuntimeError используется обычный AdamW fallback. Это снижает launch overhead для множества parameter tensors, но само по себе не даёт подтверждённого speedup без runtime benchmark.
+
+### 12.7. Attention forward fast path: считать outputs только для raw byte queries
+
+В базовой версии каждый event (raw token и fractal summary) был query в attention, хотя на выходе block далее использовались только raw-token output states. DG_Adaptive оптимизирует это:
+
+- все events по-прежнему формируются;
+- Q/K/V вычисляются для всех events, поскольку summary events остаются K/V context;
+- query tensor выбирается только по raw token positions;
+- attention output/FFN выполняются только для raw-token queries;
+- K/V всех summary events остаются доступными для causal attention.
+
+Результат эквивалентен прежнему forward по использованным выходам: summary query-side transformer outputs не потреблялись следующим block/head и поэтому их можно пропустить. В incremental generation та же логика применяется: все new events добавляются в per-layer KV cache в causal order, но attention+FFN query output выполняется только для первого event — нового raw byte.
+
+**Single-call vs chunked SDPA:**
+- оценивается dense score mask workspace: batch × heads × token_queries × event_keys × 4 bytes;
+- если оценка ≤ 32 MiB, используется один SDPA call на все raw token queries;
+- иначе строится bounded boolean causal mask на 128 query rows за раз, с сохранением того же event-causal mask.
+
+Это уменьшает количество SDPA launches на коротком training window и исключает ненужные summary queries. При длинном контексте chunking остаётся. Это не меняет causal attention на sparse attention: каждый raw-byte query всё ещё может читать весь допустимый prior event prefix; асимптотика attention по event count остаётся квадратичной по порядку величины.
+
+### 12.8. Validation: sampled monitor checkpoints, полный held-out gate
+
+Новая политика различает два уровня validation.
+
+**Intermediate monitor:**
+- каждые 4,000 global steps;
+- sample size checkpoint_eval_windows=1,024;
+- deterministic eval seed;
+- используется для мониторинга промежуточного training checkpoint;
+- такой report имеет full_split=false, поэтому не может стать quality-approved best revision.
+
+**Complete held-out evaluation:**
+- в конце каждой полной training epoch;
+- строит validation windows для всего validation split;
+- оценивает все окна, target bytes и length strata;
+- report имеет full_split=true только если число оценённых окон равно числу validation windows;
+- growth baseline/candidate сравниваются на complete held-out windows;
+- best_revision меняется только на полной validation report и когда выполнен minimum training-step gate.
+
+Base quality gate требует одновременно:
+1. global_step ≥ min_quality_steps (default 4,000);
+2. validation_report.full_split == true;
+3. mean loss < log(256) − 0.02 nats/byte.
+
+Growth acceptance:
+- baseline и candidate используют complete held-out split;
+- improvement ≥ 0.003 nats/byte;
+- никакая short/medium/long stratum не должна регрессировать более чем на 0.04;
+- candidate проходит pre-allocation resource budget.
+
+Это сильнее исходной Instruct v1, где 96-record sampled validation использовалась для acceptance. В DG_Adaptive default eval_examples=0 означает full evaluation, а checkpoint_eval_windows отдельно используется только для дешёвого intermediate monitor.
+
+### 12.9. Quality-gate resolver исправлен для всех revision selectors
+
+В этой ветке resolve_model_revision() сначала разрешает selector:
+- latest → latest archive;
+- best → best_revision из latest metadata;
+- конкретная revision string → точная immutable revision.
+
+Затем **для всех трёх случаев** проверяются:
+- global_step ≥ minimum stored min_quality_steps;
+- validation_report.full_split == true;
+- base_quality_gate_passed == true.
+
+Это исправляет поведение базовой Instruct v1, где selector latest возвращался до проверки quality. Теперь нельзя обойти gate просто указав --revision latest или точный revision ID. Checkpoint, который ещё не прошёл полный held-out gate, остаётся доступен для resume, но generation resolver его не публикует.
+
+### 12.10. Resume from base Instruct v1: legacy transition is explicit
+
+Checkpoint старой Instruct v1 может иметь sampled validation report и не иметь data_order_policy/data_epoch/data_cursor.
+
+На resume DG_Adaptive:
+- требует точно тот же immutable RFS2 dataset revision и source SHA;
+- восстанавливает model/AdamW/RNG/GradScaler из sparse FamilyGraph lineage;
+- не считает старый sampled validation comparable с новым full-window loss metric;
+- сбрасывает legacy best pointer/score как несопоставимый;
+- сначала вычисляет полный held-out baseline на точных восстановленных весах;
+- создаёт metadata-only RFS2 revision с пустым changed_parameter_names: прежние weights/optimizer tensors наследуются от parent;
+- если full-data cursor отсутствовал, переводит старую training stage в explicit full-data coverage mode и выполняет полные passes; для старого completed checkpoint перед дальнейшим growth сначала выполняется новая полная data coverage.
+- legacy sampled run продолжает с консервативно уменьшенным learning rate (×0.5) при переходе к новой full-data training policy.
+
+Таким образом, resume — не утверждение, что старая random-with-replacement training history была полным epoch. Это явная миграция на новую единицу data coverage и новый full-validation baseline.
+
+### 12.11. RFS2 lineage и metadata
+
+Wire/archive format не меняется: те же HEL native immutable RFS2 dataset/model families, обычные tensor payloads и embedded FamilyGraph.
+
+В model revision дополнительно фиксируются:
+- batch_size и batch_reference_size;
+- batch_lr_scale и batch_selection policy;
+- sequence_bytes;
+- base_epochs и steps_per_epoch;
+- data_order_policy и data_order_seed;
+- min_quality_steps и checkpoint_eval_windows;
+- GradScaler state;
+- data_epoch/data_cursor;
+- full_split state в validation_report;
+- optimizer tensors, CPU/sampler/CUDA RNG state.
+
+Неизменённые model/optimizer tensors всё так же наследуются по parent revision lineage. Metadata-only baseline revision не дублирует прежние model weights.
+
+### 12.12. Изменения 47 commits — важные этапы
+
+| Коммит(ы) | Что добавлено/изменено |
+|---|---|
+| [fd1531a7](https://github.com/YearOR365/RFS2_Prototype/commit/fd1531a73843) | Single-call causal SDPA fast path для bounded fractal windows |
+| [8e25dbe6](https://github.com/YearOR365/RFS2_Prototype/commit/8e25dbe6500e) | Полные проходы по всем training records с resumable epoch cursor |
+| [dec76caf](https://github.com/YearOR365/RFS2_Prototype/commit/dec76cafd57f) | Quality gate обязателен для всех generation revision selectors |
+| [f93d97ff](https://github.com/YearOR365/RFS2_Prototype/commit/f93d97ff4079), [9924d3d6](https://github.com/YearOR365/RFS2_Prototype/commit/9924d3d6fb26) | Partition complete assistant targets into non-overlapping windows; каждый target byte участвует в loss |
+| [a15d0adc](https://github.com/YearOR365/RFS2_Prototype/commit/a15d0adc86f4), [4007aaf2](https://github.com/YearOR365/RFS2_Prototype/commit/4007aaf243d6) | Cursor/global-step geometry и half-context/half-target window policy |
+| [9946c0ef](https://github.com/YearOR365/RFS2_Prototype/commit/9946c0ef7e04), [f879e39c](https://github.com/YearOR365/RFS2_Prototype/commit/f879e39c7604) | Full held-out evaluation at epoch checkpoints; полный split обязателен для quality gate |
+| [ce7de676](https://github.com/YearOR365/RFS2_Prototype/commit/ce7de6767632), [b0d9f1d9](https://github.com/YearOR365/RFS2_Prototype/commit/b0d9f1d97966), [d79174c0](https://github.com/YearOR365/RFS2_Prototype/commit/d79174c0e448) | 1,024-window intermediate monitor, reuse complete validation reports, growth only after full validation |
+| [91890c7f](https://github.com/YearOR365/RFS2_Prototype/commit/91890c7f6ef4), [3df8ea97](https://github.com/YearOR365/RFS2_Prototype/commit/3df8ea971d00) | Exact shuffle seed/resume and block legacy sampled revisions from generation |
+| [83f7a0dd](https://github.com/YearOR365/RFS2_Prototype/commit/83f7a0dd62de), [8a6a046d](https://github.com/YearOR365/RFS2_Prototype/commit/8a6a046d81b7), [ed3fdd29](https://github.com/YearOR365/RFS2_Prototype/commit/ed3fdd291e54) | Runtime batch calibration, peak CUDA memory telemetry, 4GB GTX 1650 profile |
+| [5876bc44](https://github.com/YearOR365/RFS2_Prototype/commit/5876bc441ba2), [aeb05ba1](https://github.com/YearOR365/RFS2_Prototype/commit/aeb05ba1c70b) | Benchmark candidate batches and choose smallest near-peak throughput option |
+| [c9c9adbc](https://github.com/YearOR365/RFS2_Prototype/commit/c9c9adbca3e5), [84bb2450](https://github.com/YearOR365/RFS2_Prototype/commit/84bb2450e27c) | U16 RFS2 tokens viewed losslessly as int16 in RAM; no auto batch LR increase in default profile |
+| [58f816d8](https://github.com/YearOR365/RFS2_Prototype/commit/58f816d8a887), [29c1a8c0](https://github.com/YearOR365/RFS2_Prototype/commit/29c1a8c052ae) | Full held-out baseline revision before adaptive-batch resume; preserve full-data transition from legacy checkpoint |
+| [9b7c0cf5](https://github.com/YearOR365/RFS2_Prototype/commit/9b7c0cf57100), [16bc0256](https://github.com/YearOR365/RFS2_Prototype/commit/16bc0256669b) | Safe fail if minimum batch does not fit; restore missing best pointer only from complete validation baseline |
+
+Full list: [compare base Instruct → adaptive-batch 47 commits](https://github.com/YearOR365/RFS2_Prototype/compare/b6935291658d001ecf16884a39b304526e119be8116e6b715f34ac8bd8763256...16bc0256669bbb63237b07edbec4d8afd8a62dea8c3813162a50ae3cc53e0ce2).
+
+### 12.13. Что заменено и чего эта ветка не доказывает
+
+**Заменено/добавлено относительно базовой Instruct v1:**
+- random record/window sampling with replacement → seeded full permutation of disjoint assistant-target windows;
+- loss coverage по случайным answer crops → каждый assistant target byte/EOS ровно один раз за эпоху;
+- batch auto formula → runtime forward/backward/VRAM calibration;
+- per-row Python batch construction → vectorized indexing and pinned transfers;
+- attention на всех event queries → attention query outputs только для raw token positions, summaries остаются K/V context;
+- single-call-only/chunked-only path → thresholded SDPA fast path plus bounded 128-query fallback;
+- sample-only generation quality gate → full-split + min-step + loss gate for best/latest/exact revisions;
+- checkpoint progress только stage/local steps → exact target-window cursor and deterministic epoch order.
+
+**Не изменено:**
+- fractal causal architecture, base block dimensions/ranks, model vocabulary;
+- AdamW and isolated growth procedure at high level;
+- immutable RFS2 format, sparse tensor inheritance and parent lineage;
+- external DG05 evidence remains optional text retrieval, not model-weight fusion.
+
+**Не доказано/не реализовано:**
+- target Windows machine tests/training and measured throughput;
+- конкретный optimum batch size на GTX1650 до реального запуска;
+- гарантия, что optimizer.step() memory overhead совпадёт с forward/backward probe (калибровка напрямую optimizer.step() не выполняет);
+- infinite context/linear-time attention — attention arithmetic/KV memory still grow with event count;
+- semantic paraphrase leakage checks beyond deterministic same-prompt group split;
+- independent third final test set — quality gates use full held-out validation split, not a separate third corpus.
+
+### 12.14. Источники этой записи
+
+- [Ветка HEL Fractal Instruct adaptive-batch](https://github.com/YearOR365/RFS2_Prototype/tree/feature/hel-fractal-instruct-adaptive-batch-rfs2-2026-12-29)
+- [Compare 47 commits с базовой Instruct](https://github.com/YearOR365/RFS2_Prototype/compare/b6935291658d001ecf16884a39b304526e119be8116e6b715f34ac8bd8763256...16bc0256669bbb63237b07edbec4d8afd8a62dea8c3813162a50ae3cc53e0ce2)
+- [Updated Instruct architecture/training guide](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-instruct-adaptive-batch-rfs2-2026-12-29/docs/architecture/HEL_FRACTAL_INSTRUCT_RFS2_RU.md)
+- [Adaptive trainer](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-instruct-adaptive-batch-rfs2-2026-12-29/experiments/HEL_FRACTAL_INSTRUCT_TRAIN_RFS2.py)
+- [Causal model fast path](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-instruct-adaptive-batch-rfs2-2026-12-29/hel/fractal_instruct.py)
+- [RFS2 storage and full-split quality resolver](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-instruct-adaptive-batch-rfs2-2026-12-29/hel/fractal_instruct_storage.py)
+- [Updated GTX 1650 profile](https://github.com/YearOR365/RFS2_Prototype/blob/feature/hel-fractal-instruct-adaptive-batch-rfs2-2026-12-29/experiments/HEL_FRACTAL_INSTRUCT_GTX1650.json)
+
+---
+
+## 13. Следующая ветка аудита
+
+Следующей будет feature/hel-fractal-instruct-aggressive-batch-rfs2-2026-12-29, после неё — feature/hel-fractal-instruct-full-data-fast-rfs2-2026-12-29. Их нужно сравнивать с adaptive-batch tip, а не с исходной Instruct v1, если ancestry это подтвердит. Проверить реальные parent commits, batch probe limits, LR scaling, target-window/data-order policy, checkpoint/RFS2 compatibility и validation gates. Каждую variant записывать отдельным разделом до перехода к следующей.
