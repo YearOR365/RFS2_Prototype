@@ -51,8 +51,8 @@ def test_scale_diagnostic_reproduces_canonical_training_loss(context_bytes: int)
 
 def test_diagnostics_measure_scales_gradients_and_restore_ablations() -> None:
     torch.manual_seed(2027)
-    model = _small_model()
-    windows = torch.randint(0, 256, (4, 9), dtype=torch.uint8)
+    model = _small_model(context_bytes=9)
+    windows = torch.randint(0, 256, (4, 10), dtype=torch.uint8)
     before = model_parameter_digest(model)
     was_training = model.training
 
