@@ -7,7 +7,7 @@
 
 This stage connects the existing W16.10-E Torch/Generation adapter to the real RFS Recursive Family archive reader and the pinned W16.5 adaptive delta apply implementation.
 
-The branch contains the exact RFS2 Python source files needed by the W16.5 import chain. Their SHA-256 values are recorded in \`w16_10_e1_source_pins.json\` from the 2026-12-18 local source inventory. The bridge refuses to build a Target if any required production file is missing or differs from its recorded SHA-256.
+The branch contains the exact RFS2 Python source files needed by the W16.5 import chain. Their SHA-256 values are recorded in `w16_10_e1_source_pins.json` and the companion `w16_10_e1_hardening_source_inventory_20270101.json`. This pin refresh supersedes the December 2026 source snapshot while preserving its identifier in `supersedes_snapshot`. The bridge still refuses to build a Target if any required production file is missing or differs from its recorded SHA-256.
 
 Runtime path:
 
