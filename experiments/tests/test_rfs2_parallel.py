@@ -36,6 +36,7 @@ def _write_archive(path, *, workers: int, codec: str, random_payload: bytes, rep
             shape=[len(repeated_payload)],
             codec=codec,
         )
+        writer.finalize()
 
 
 def test_parallel_deflate_is_byte_identical_and_restores_exactly(tmp_path):
