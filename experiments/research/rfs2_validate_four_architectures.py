@@ -34,6 +34,83 @@ def validate_model(path: Path, label: str, expected_sha: str) -> dict[str, Any]:
     return model
 
 
+def benchmark_native_parallelism(
+    model: dict[str, Any],
+    block_words: int,
+    *,
+    sample_limit_bytes: int = 64 * MIB,
+) -> dict[str, Any]:
+    """Compare native single-worker and automatic parallel C++ kernels on real weights."""
+    original_workers = search.NATIVE_ACTIVE_WORKERS
+    serial_encode_seconds = 0.0
+    parallel_encode_seconds = 0.0
+    serial_decode_seconds = 0.0
+    parallel_decode_seconds = 0.0
+    sample_bytes = 0
+    sample_chunks = 0
+    parallel_workers = 1
+    try:
+        for tensor in model["tensors"]:
+            for raw in baseline.raw_blocks(model, tensor, block_bytes=4 * MIB):
+                if sample_bytes >= sample_limit_bytes:
+                    break
+                search.set_native_worker_count(1)
+                start = time.perf_counter()
+                serial_encoded = search.native_encode_stream(raw, block_words)
+                serial_encode_seconds += time.perf_counter() - start
+
+                parallel_workers = search.set_native_worker_count(0)
+                start = time.perf_counter()
+                parallel_encoded = search.native_encode_stream(raw, block_words)
+                parallel_encode_seconds += time.perf_counter() - start
+                if serial_encoded != parallel_encoded:
+                    raise RuntimeError(
+                        f"{model['label']}: native output differs between serial and parallel workers"
+                    )
+
+                search.set_native_worker_count(1)
+                start = time.perf_counter()
+                serial_decoded = search.native_decode_stream(serial_encoded, len(raw))
+                serial_decode_seconds += time.perf_counter() - start
+
+                parallel_workers = search.set_native_worker_count(0)
+                start = time.perf_counter()
+                parallel_decoded = search.native_decode_stream(parallel_encoded, len(raw))
+                parallel_decode_seconds += time.perf_counter() - start
+                if serial_decoded != raw or parallel_decoded != raw:
+                    raise RuntimeError(
+                        f"{model['label']}: native parallel kernel failed exact decode"
+                    )
+
+                sample_bytes += len(raw)
+                sample_chunks += 1
+            if sample_bytes >= sample_limit_bytes:
+                break
+    finally:
+        search.set_native_worker_count(original_workers)
+
+    if sample_bytes == 0:
+        raise RuntimeError(f"{model['label']}: no source bytes available for native scaling test")
+    serial_encode_rate = sample_bytes / MIB / serial_encode_seconds if serial_encode_seconds else 0.0
+    parallel_encode_rate = sample_bytes / MIB / parallel_encode_seconds if parallel_encode_seconds else 0.0
+    serial_decode_rate = sample_bytes / MIB / serial_decode_seconds if serial_decode_seconds else 0.0
+    parallel_decode_rate = sample_bytes / MIB / parallel_decode_seconds if parallel_decode_seconds else 0.0
+    return {
+        "sample_bytes": sample_bytes,
+        "sample_mib": sample_bytes / MIB,
+        "sample_chunks": sample_chunks,
+        "serial_workers": 1,
+        "parallel_workers": parallel_workers,
+        "serial_encode_mib_s": serial_encode_rate,
+        "parallel_encode_mib_s": parallel_encode_rate,
+        "encode_speedup": parallel_encode_rate / serial_encode_rate if serial_encode_rate else 0.0,
+        "serial_decode_mib_s": serial_decode_rate,
+        "parallel_decode_mib_s": parallel_decode_rate,
+        "decode_speedup": parallel_decode_rate / serial_decode_rate if serial_decode_rate else 0.0,
+        "bit_exact": True,
+    }
+
+
 def run_one(model: dict[str, Any], root: Path, *, block_words: int) -> dict[str, Any]:
     label = model["label"]
     outdir = root / slug(label)
@@ -41,6 +118,7 @@ def run_one(model: dict[str, Any], root: Path, *, block_words: int) -> dict[str,
 
     logical_bytes = sum(t["raw_bytes"] for t in model["tensors"])
     tensor_count = len(model["tensors"])
+    native_parallel_scaling = benchmark_native_parallelism(model, block_words)
     dtype_histogram = dict(sorted(collections.Counter(
         t["dtype"] for t in model["tensors"]
     ).items()))
@@ -85,6 +163,7 @@ def run_one(model: dict[str, Any], root: Path, *, block_words: int) -> dict[str,
         "tensor_count": tensor_count,
         "dtype_histogram": dtype_histogram,
         "dtype_bytes": dtype_bytes,
+        "native_parallel_scaling": native_parallel_scaling,
         "auto": auto,
         "deflate_codec": deflate,
         "palette_primary": palette,
@@ -206,6 +285,19 @@ def main() -> int:
             f"{'YES' if item['all_four_speed_conditions_vs_auto'] else 'NO'} |"
         )
 
+    scaling_rows = [
+        "| Model | Workers (1 → auto) | Sample MiB | Encode MiB/s (1 → auto) | Encode speedup | Decode MiB/s (1 → auto) | Decode speedup |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for item in results:
+        s = item["native_parallel_scaling"]
+        scaling_rows.append(
+            f"| {item['label']} | {s['serial_workers']} → {s['parallel_workers']} | "
+            f"{s['sample_mib']:.1f} | {s['serial_encode_mib_s']:.1f} → {s['parallel_encode_mib_s']:.1f} | "
+            f"{s['encode_speedup']:.2f}x | {s['serial_decode_mib_s']:.1f} → "
+            f"{s['parallel_decode_mib_s']:.1f} | {s['decode_speedup']:.2f}x |"
+        )
+
     alt_rows = [
         "| Model | Primary archive MiB | Alternate 512 KiB MiB | Primary write MiB/s | Alternate write MiB/s | Primary read MiB/s | Alternate read MiB/s |",
         "|---|---:|---:|---:|---:|---:|---:|",
@@ -236,6 +328,14 @@ def main() -> int:
         "## Internal block-size sensitivity",
         "",
         *alt_rows,
+        "",
+        "## Native C++ kernel worker scaling",
+        "",
+        *scaling_rows,
+        "",
+        "- Per-model sample: up to 64 MiB from pinned Safetensors tensors, processed in 4 MiB source blocks.",
+        "- Serial (1 worker) and automatic native worker modes must produce byte-identical encoded streams and exact restored bytes.",
+        "- Timings include the ctypes buffer handoff and native encode/decode call; they exclude archive I/O.",
         "",
         "## Model inventory",
         "",
