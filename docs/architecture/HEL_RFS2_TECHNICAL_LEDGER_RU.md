@@ -8275,41 +8275,41 @@ Candidate generation is less degenerate than baseline under these probes, but st
 ## 54. Strict UTF-8 constrained decoding для HEL Fractal Text generation
 
 **Дата:** 2027-01-01.  
-**Code commit:** \`e8f2ed68cc1e1ffa34190a7b3f7bfb2b0fafaef025e4c4af0a432f563b8142cf\`.  
+**Code commit:** `e8f2ed68cc1e1ffa34190a7b3f7bfb2b0fafaef025e4c4af0a432f563b8142cf`.  
 **Тип изменения:** inference-only decoding constraint; модель, параметры, training objective, checkpoint format и train/evolution pipeline не меняются.  
-**Основание:** generation probes §53.8 показали malformed UTF-8 в sampled output и высокую долю replacement characters. Текущий byte model предсказывает произвольный byte из 256 значений; старый generator не ограничивал допустимые UTF-8 последовательности и декодировал результат с \`errors="replace"\`.
+**Основание:** generation probes §53.8 показали malformed UTF-8 в sampled output и высокую долю replacement characters. Текущий byte model предсказывает произвольный byte из 256 значений; старый generator не ограничивал допустимые UTF-8 последовательности и декодировал результат с `errors="replace"`.
 
 ### 54.1. Реализованный механизм
 
-В \`experiments/HEL_FRACTAL_01_GENERATE.py\` добавлен небольшой DFA \`UTF8DecoderState\`:
+В `experiments/HEL_FRACTAL_01_GENERATE.py` добавлен небольшой DFA `UTF8DecoderState`:
 
-- В начале code point допустимы ASCII и корректные leading-byte диапазоны: \`C2–DF\`, \`E0–EF\`, \`F0–F4\`. Изолированные continuation bytes, \`C0/C1\` и значения выше \`F4\` запрещены.
-- Ограничены специальные первые continuation ranges: после \`E0\` — \`A0–BF\`; после \`ED\` — \`80–9F\` (исключение surrogate code points); после \`F0\` — \`90–BF\` (исключение overlong encodings); после \`F4\` — \`80–8F\` (предел U+10FFFF). Обычные последующие continuation bytes лежат в \`80–BF\`.
-- DFA отслеживает оставшиеся continuation bytes. Leading byte разрешается только тогда, когда полный code point помещается в остаток \`--max-new-bytes\`; generation не заканчивается внутри UTF-8 code point.
-- \`constrain_next_byte_logits\` маскирует недопустимые byte logits значением \`-inf\` **до** greedy или temperature/top-k sampling. Выбор производится из оставшегося допустимого множества.
-- Strict UTF-8 decoding включён по умолчанию. Флаг \`--raw-bytes\` сохраняет прежний unconstrained режим для диагностических raw-byte экспериментов; в нём остаётся replacement decoding.
+- В начале code point допустимы ASCII и корректные leading-byte диапазоны: `C2–DF`, `E0–EF`, `F0–F4`. Изолированные continuation bytes, `C0/C1` и значения выше `F4` запрещены.
+- Ограничены специальные первые continuation ranges: после `E0` — `A0–BF`; после `ED` — `80–9F` (исключение surrogate code points); после `F0` — `90–BF` (исключение overlong encodings); после `F4` — `80–8F` (предел U+10FFFF). Обычные последующие continuation bytes лежат в `80–BF`.
+- DFA отслеживает оставшиеся continuation bytes. Leading byte разрешается только тогда, когда полный code point помещается в остаток `--max-new-bytes`; generation не заканчивается внутри UTF-8 code point.
+- `constrain_next_byte_logits` маскирует недопустимые byte logits значением `-inf` **до** greedy или temperature/top-k sampling. Выбор производится из оставшегося допустимого множества.
+- Strict UTF-8 decoding включён по умолчанию. Флаг `--raw-bytes` сохраняет прежний unconstrained режим для диагностических raw-byte экспериментов; в нём остаётся replacement decoding.
 
-Проверка валидности относится к генерируемому суффиксу; prompt поступает как Python \`str\` и перед началом генерации кодируется в корректный UTF-8.
+Проверка валидности относится к генерируемому суффиксу; prompt поступает как Python `str` и перед началом генерации кодируется в корректный UTF-8.
 
 ### 54.2. Regression и CPU acceptance
 
-Добавлен \`experiments/tests/test_hel_fractal_utf8_generation.py\`. Тесты покрывают:
+Добавлен `experiments/tests/test_hel_fractal_utf8_generation.py`. Тесты покрывают:
 
 1. byte-budget boundaries: при одном доступном байте возможен только ASCII; 2/3/4-byte leading sequences разрешаются только если могут завершиться;
 2. точные continuation ranges для 2-, 3- и 4-byte UTF-8 sequences;
-3. отклонение isolated continuation, \`C0/C1\`, \`F5–FF\`;
+3. отклонение isolated continuation, `C0/C1`, `F5–FF`;
 4. отклонение overlong sequences, UTF-16 surrogate range и code points выше U+10FFFF;
 5. полные Unicode boundary examples, включая U+10FFFF;
 6. фактическое logit masking до sampling.
 
-**CPU workflow:** Actions run \`53113979026\` для code commit завершился **completed/success**. \`python -m compileall -q hel experiments\` прошёл; полный \`python -m pytest -q experiments/tests\` — **69 passed in 2.36s**.
+**CPU workflow:** Actions run `53113979026` для code commit завершился **completed/success**. `python -m compileall -q hel experiments` прошёл; полный `python -m pytest -q experiments/tests` — **69 passed in 2.36s**.
 
-**Security scan:** run \`53113978991\` для code commit находился в progress на момент этой записи; security acceptance этого commit пока не заявляется.
+**Security scan:** run `53113978991` для code commit находился в progress на момент этой записи; security acceptance этого commit пока не заявляется.
 
 ### 54.3. Границы результата
 
 - Strict decoder гарантирует синтаксически валидный UTF-8 output при штатном завершении и сохранении целого prompt. Это не улучшение learned byte probabilities и не evidence о грамматике, семантике или языковой компетентности.
-- Ограничение может изменить sampling distribution, поскольку недопустимые byte choices удаляются и оставшиеся вероятности перенормируются. Для сырого распределения checkpoint следует явно использовать \`--raw-bytes\`.
+- Ограничение может изменить sampling distribution, поскольку недопустимые byte choices удаляются и оставшиеся вероятности перенормируются. Для сырого распределения checkpoint следует явно использовать `--raw-bytes`.
 - Новые checkpoint не обучались; inference probes на реальных baseline/candidate artifacts в strict mode в рамках этого commit не выполнялись.
 - Ни train, ни validation, ни test streams этим commit не открывались; test split не использовался.
 - Пользовательский Windows/GTX 1650 runtime не запускался. Acceptance относится только к CPU CI и synthetic decoder regressions.
