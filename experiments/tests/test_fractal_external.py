@@ -147,7 +147,9 @@ def test_f2_manifest_recovers_torn_journal_tail_and_refreshes_hash(tmp_path) -> 
     recovered = verify_native_fractal_index(manifest_path)
     assert recovered["ok"] is True
     assert item["name"] in recovered["recovered_journals"]
-    assert recovered["manifest_updated"] is True
+    # The torn tail is removed and the original manifest digest is restored,
+    # so the manifest itself does not need to be rewritten.
+    assert recovered["manifest_updated"] is False
     updated_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     updated = next(
         entry for entry in updated_manifest["files"]

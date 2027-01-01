@@ -796,6 +796,22 @@ def verify_native_fractal_index(
             before_size = file_path.stat().st_size
             before_sha = _hash_file(file_path)
             needs_recovery = before_size != item["size"] or before_sha != item["sha256"]
+            journal_role = item["role"].removesuffix("_table") + "_journal"
+            journal_item = next(
+                (entry for entry in manifest.get("files", [])
+                 if entry.get("role") == journal_role),
+                None,
+            )
+            journal_path = (
+                path.parent / journal_item["name"]
+                if journal_item is not None else None
+            )
+            before_journal_size = (
+                journal_path.stat().st_size if journal_path is not None else None
+            )
+            before_journal_sha = (
+                _hash_file(journal_path) if journal_path is not None else None
+            )
             index = NativeDiskIndex(file_path, create=False)
             try:
                 report = index.verify()
@@ -809,16 +825,7 @@ def verify_native_fractal_index(
                 item["size"] = recovered_size
                 item["sha256"] = recovered_sha
                 manifest_changed = True
-            journal_role = item["role"].removesuffix("_table") + "_journal"
-            journal_item = next(
-                (entry for entry in manifest.get("files", [])
-                 if entry.get("role") == journal_role),
-                None,
-            )
-            if journal_item is not None:
-                journal_path = path.parent / journal_item["name"]
-                before_journal_size = journal_path.stat().st_size
-                before_journal_sha = _hash_file(journal_path)
+            if journal_item is not None and journal_path is not None:
                 journal_size = journal_path.stat().st_size
                 journal_sha = _hash_file(journal_path)
                 if (
