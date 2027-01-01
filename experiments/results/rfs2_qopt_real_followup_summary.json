@@ -1,0 +1,152 @@
+{
+  "schema": "RFS2-QOPT-REAL-FOLLOWUP-SUMMARY-1",
+  "timestamp_utc": "2027-01-01T19:20:25Z",
+  "source_run": {
+    "id": 53186302187,
+    "url": "https://github.com/YearOR365/RFS2_Prototype/actions/runs/53186302187",
+    "commit": "e7009b11cbcbd8880806537bcbb1425c56667f6930c5d9d0753f9e5b264e7a77",
+    "artifact_id": 18421081191,
+    "artifact_sha256": "7f0787d0594acac189c4d86854afa051972e7e0c2e0f68c376806768bc53a1cf"
+  },
+  "environment": {
+    "cpu": "AMD EPYC 7763 64-Core Processor",
+    "python": "3.11.18",
+    "archive_format": "RFS2 v2.1 paged index",
+    "chunk_bytes": 1048576,
+    "budget_factor": 0.65,
+    "quantum_ms": 2.0,
+    "sa_iterations": 40000
+  },
+  "validation": {
+    "official_checkpoints": 4,
+    "source_sha256_verified": 4,
+    "strategies": 6,
+    "archives_tested": 24,
+    "archives_integrity_passed": 24,
+    "tensor_hashes_passed_per_strategy": 650,
+    "logical_tensor_bytes": 1462380380
+  },
+  "aggregate": {
+    "standard": {
+      "archive_bytes": 1283314535,
+      "weighted_write_mib_s": 52.9057,
+      "weighted_read_mib_s": 309.8747,
+      "full_cycle_seconds_sum": 30.8614
+    },
+    "heuristic": {
+      "archive_bytes": 1320245141,
+      "weighted_write_mib_s": 80.0661,
+      "weighted_read_mib_s": 398.0154,
+      "full_cycle_seconds_sum": 77.2528
+    },
+    "quantum_inspired": {
+      "archive_bytes": 1321426678,
+      "weighted_write_mib_s": 72.0036,
+      "weighted_read_mib_s": 358.8355,
+      "full_cycle_seconds_sum": 86.7562
+    },
+    "cached_dp": {
+      "archive_bytes": 1319947726,
+      "weighted_write_mib_s": 251.8371,
+      "weighted_read_mib_s": 391.5684,
+      "full_cycle_seconds_sum": 59.4110
+    },
+    "cached_old_sa": {
+      "archive_bytes": 1321126017,
+      "weighted_write_mib_s": 252.2108,
+      "weighted_read_mib_s": 370.2937,
+      "full_cycle_seconds_sum": 66.8968
+    },
+    "cached_feasible_sa": {
+      "archive_bytes": 1319975190,
+      "weighted_write_mib_s": 250.5573,
+      "weighted_read_mib_s": 386.9889,
+      "full_cycle_seconds_sum": 59.2452
+    }
+  },
+  "models": [
+    {
+      "label": "bert-base-uncased",
+      "source_sha256": "68d45e234eb4a928074dfd868cead0219ab85354cc53d20e772753c6bb9169d3",
+      "tensor_count": 206,
+      "unique_candidate_contents": 588,
+      "candidate_preparation_seconds": 15.6604,
+      "dp_vs_sa_gap_percent": {
+        "cached_old_sa": 1.688875,
+        "cached_feasible_sa": 0.021666
+      },
+      "strategies": {
+        "standard": {"archive_bytes": 408043301, "archive_sha256": "d4f14a61942f2480dfb3c3e25de0e78b7f2aac717689d5ffb36529945d705867", "write_seconds": 8.5923, "read_seconds": 1.3597, "full_cycle_seconds": 9.9520},
+        "heuristic": {"archive_bytes": 419618006, "archive_sha256": "e096114c43dc18c6891dbcfca8b5306ce3c179d6bf78b112a74ed56ba24b45c0", "write_seconds": 5.5954, "read_seconds": 1.0924, "full_cycle_seconds": 24.3234},
+        "quantum_inspired": {"archive_bytes": 419922610, "archive_sha256": "6fd16058fb498c4c348612e4ac4fc4bc7c584046285633d857a0640e161a2938", "write_seconds": 6.0506, "read_seconds": 1.2759, "full_cycle_seconds": 27.4340},
+        "cached_dp": {"archive_bytes": 419522073, "archive_sha256": "b537bf5db17b8b8375c7adca9315ad15817f2c5611ee5b2640c238a8dfc186e2", "write_seconds": 1.7995, "read_seconds": 1.1097, "full_cycle_seconds": 18.8156},
+        "cached_old_sa": {"archive_bytes": 419877845, "archive_sha256": "aae9a80789159289e11d6a3b117319ad069b833d8c6b06e25858c60af5bb0c6a", "write_seconds": 1.7730, "read_seconds": 1.1513, "full_cycle_seconds": 21.3008},
+        "cached_feasible_sa": {"archive_bytes": 419526647, "archive_sha256": "6c2c1f58d1520b9d4892b17a6cc7b79d676c27a84c2fff460b18ee42773bbc14", "write_seconds": 1.7967, "read_seconds": 1.1084, "full_cycle_seconds": 18.7015}
+      }
+    },
+    {
+      "label": "gpt2",
+      "source_sha256": "248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707",
+      "tensor_count": 160,
+      "unique_candidate_contents": 589,
+      "candidate_preparation_seconds": 17.5857,
+      "dp_vs_sa_gap_percent": {
+        "cached_old_sa": 0.923875,
+        "cached_feasible_sa": 0.050795
+      },
+      "strategies": {
+        "standard": {"archive_bytes": 462870106, "archive_sha256": "7f8d0d758d644d7e9502ad6fddf0b0e2aa5cfb003b8a66a1aa9a138bdfd79607", "write_seconds": 8.4201, "read_seconds": 1.4570, "full_cycle_seconds": 9.8771},
+        "heuristic": {"archive_bytes": 475618718, "archive_sha256": "85838d90072e1597555af2cb896e75d28032d8b8911e3b654c24973a4c47e9bd", "write_seconds": 6.1622, "read_seconds": 1.2122, "full_cycle_seconds": 27.6331},
+        "quantum_inspired": {"archive_bytes": 475944198, "archive_sha256": "c63a94c97398d613b2c308fb2cf3c086c5cb09516f24b4a9605fb030ddf9f455", "write_seconds": 6.2853, "read_seconds": 1.2220, "full_cycle_seconds": 30.0654},
+        "cached_dp": {"archive_bytes": 475527221, "archive_sha256": "14e1de93c2f2d04d7f6cc074557d369d11e97c071fff03b0c6834e211d9e8332", "write_seconds": 2.0815, "read_seconds": 1.2143, "full_cycle_seconds": 21.2338},
+        "cached_old_sa": {"archive_bytes": 475772749, "archive_sha256": "de608110fae6fd5c04a8f38e814f51a7f0da5ba50debd0a973746a1f3abbb7eb", "write_seconds": 2.0963, "read_seconds": 1.2329, "full_cycle_seconds": 23.7159},
+        "cached_feasible_sa": {"archive_bytes": 475540729, "archive_sha256": "7dc59d259b37bde225fcf0462f4ec5c44c6d3a361c9dc6a19e99888ba9ccce14", "write_seconds": 2.0709, "read_seconds": 1.2198, "full_cycle_seconds": 21.0102}
+      }
+    },
+    {
+      "label": "pythia-70m",
+      "source_sha256": "ebfa4e2f18696ebd83716a0d39fe2c025f2ff8483f72a83ca59c475692fc9d15",
+      "tensor_count": 94,
+      "unique_candidate_contents": 192,
+      "candidate_preparation_seconds": 5.3288,
+      "dp_vs_sa_gap_percent": {
+        "cached_old_sa": 2.703926,
+        "cached_feasible_sa": 0.0
+      },
+      "strategies": {
+        "standard": {"archive_bytes": 126710673, "archive_sha256": "68cb3acf92e08acee7df3ff39c9648c3dae8d5e57846c5103d1a3df29f2cbc60", "write_seconds": 2.4140, "read_seconds": 0.4752, "full_cycle_seconds": 2.8893},
+        "heuristic": {"archive_bytes": 131379752, "archive_sha256": "bed86e98f31b5f24c941d1fbd03608343f4aac4e7d3bd114835d6c361ed12611", "write_seconds": 1.5075, "read_seconds": 0.3519, "full_cycle_seconds": 7.9774},
+        "quantum_inspired": {"archive_bytes": 131745136, "archive_sha256": "4a04a97da5a860a42e24c6ceb812b8dbfb71fa5800c6139cbe4323f33e82ec2c", "write_seconds": 1.7370, "read_seconds": 0.3867, "full_cycle_seconds": 9.1212},
+        "cached_dp": {"archive_bytes": 131267879, "archive_sha256": "856e287af81155afb8ef2e9c981b511ef8883e1e551b333e37bc037bc3931f2f", "write_seconds": 0.4125, "read_seconds": 0.3680, "full_cycle_seconds": 6.1353},
+        "cached_old_sa": {"archive_bytes": 131641875, "archive_sha256": "272e1799a6f855031b7c989d1d2b167708dd264dda7f69c5438eaa8b8f0aa4a8", "write_seconds": 0.4203, "read_seconds": 0.3902, "full_cycle_seconds": 7.0203},
+        "cached_feasible_sa": {"archive_bytes": 131267888, "archive_sha256": "da6de74c61031ef1372dd26b86d76af85079493529c5e13ea540162d819cd8fd", "write_seconds": 0.4109, "read_seconds": 0.3683, "full_cycle_seconds": 6.2250}
+      }
+    },
+    {
+      "label": "flan-t5-small",
+      "source_sha256": "495fa51e204676f1a857a9fc13c4c89f3f5ba9f480b898cebca02add25e6d749",
+      "tensor_count": 190,
+      "unique_candidate_contents": 362,
+      "candidate_preparation_seconds": 10.9788,
+      "dp_vs_sa_gap_percent": {
+        "cached_old_sa": 1.416649,
+        "cached_feasible_sa": 0.065377
+      },
+      "strategies": {
+        "standard": {"archive_bytes": 285690455, "archive_sha256": "29d3e37ea4327a8c822571454cd53be96ba8384a7ec3a84dcbff4aa9750d34b9", "write_seconds": 6.9343, "read_seconds": 1.2087, "full_cycle_seconds": 8.1430},
+        "heuristic": {"archive_bytes": 293628665, "archive_sha256": "d56e65bad7cec51c241fd8c425dd36dde35bdeaadacddc3f05b6375c16d9e85c", "write_seconds": 4.1535, "read_seconds": 0.8475, "full_cycle_seconds": 17.3189},
+        "quantum_inspired": {"archive_bytes": 293814734, "archive_sha256": "b93c539801dcdb7267fd8005c922005d405d94e37a1299bcebad3bfa37816149", "write_seconds": 5.2960, "read_seconds": 1.0020, "full_cycle_seconds": 20.1356},
+        "cached_dp": {"archive_bytes": 293630553, "archive_sha256": "58c4f956a40dac2f6c4c75cddaa4cc0df182c38d3ab54aa8ff7dbc97c2f96f11", "write_seconds": 1.2443, "read_seconds": 0.8697, "full_cycle_seconds": 13.2263},
+        "cached_old_sa": {"archive_bytes": 293833548, "archive_sha256": "42042742f356172a1c0512ad88505e8c6de0790a6140926666a2a6a6de8d4423", "write_seconds": 1.2400, "read_seconds": 0.9918, "full_cycle_seconds": 14.8598},
+        "cached_feasible_sa": {"archive_bytes": 293639926, "archive_sha256": "e5f07166c3fbd12b7cb52937bdab64f9146a71d1872d3e4c32fa9e124edb5636", "write_seconds": 1.2876, "read_seconds": 0.9074, "full_cycle_seconds": 13.3086}
+      }
+    }
+  ],
+  "limitations": [
+    "Single CI run; not a median of repeated randomized-order trials.",
+    "Cached variants use a unique-chunk DEFLATE CPU budget; the baseline uses occurrence-aggregated extra encode CPU, so budget semantics differ.",
+    "Read timings cover full sequential round-trip plus SHA-256 verification; they are not cold random-access measurements.",
+    "cached_feasible_sa is constrained simulated annealing with greedy starts and local moves; it is not a full QUBO solver or quantum computation.",
+    "No inference/model-quality benchmark was performed."
+  ]
+}
