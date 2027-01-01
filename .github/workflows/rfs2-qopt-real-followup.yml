@@ -21,8 +21,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
-      - name: Checkout isolated research branch
-        uses: actions/checkout@v4
+      - name: Download immutable source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            "https://codeload.github.com/YearOR365/RFS2_Prototype/zip/$GITHUB_SHA" \
+            --output "$RUNNER_TEMP/rfs2-qopt-followup.zip"
+          mkdir -p "$RUNNER_TEMP/rfs2-qopt-followup"
+          unzip -q "$RUNNER_TEMP/rfs2-qopt-followup.zip" -d "$RUNNER_TEMP/rfs2-qopt-followup"
+          ROOT="$(find "$RUNNER_TEMP/rfs2-qopt-followup" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          test -n "$ROOT"
+          echo "RFS2_ROOT=$ROOT" >> "$GITHUB_ENV"
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -33,6 +43,7 @@ jobs:
           python -m pip install numpy pytest safetensors
       - name: Compile and run QOPT regression tests
         run: |
+          cd "$RFS2_ROOT"
           python -m compileall -q rfs2
           python -m py_compile experiments/research/rfs2_qopt.py
           python -m py_compile experiments/research/rfs2_qopt_real_followup.py
@@ -62,6 +73,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cd "$RFS2_ROOT"
           python -u experiments/research/rfs2_qopt_real_followup.py \
             --model bert-base-uncased "$RUNNER_TEMP/rfs2-qopt-models/bert.safetensors" 68d45e234eb4a928074dfd868cead0219ab85354cc53d20e772753c6bb9169d3 \
             --model gpt2 "$RUNNER_TEMP/rfs2-qopt-models/gpt2.safetensors" 248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707 \
