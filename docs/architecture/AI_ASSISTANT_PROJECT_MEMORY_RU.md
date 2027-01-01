@@ -261,3 +261,20 @@ HEL не является синонимом RFS2. INT4 и CUDA в HEL — оп�
 - Codec-only DEFLATE → Palette: BERT 32.55→120.21 encode, 258.85→770.57 decode; GPT-2 36.16→126.41, 276.23→865.86; Pythia-70M 35.76→50.71, 273.04→978.60; FLAN-T5-small 32.99→103.88, 261.30→909.43.
 - Aggregate throughput over four independent runs (sum logical bytes / sum elapsed time): full archive write 27.88→60.32 MiB/s (2.16x), read 191.65→349.54 MiB/s (1.82x); codec encode 34.28→102.72 (3.00x), decode 267.26→853.84 (3.19x). These are not measurements of one combined archive.
 - Absolute table and measured seconds are in docs/architecture/RFS2_NATIVE_PALETTE_CODEC_VALIDATION_RU.md; source JSON artifact: [run 53160811291 artifact 18409174465](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53160811291/artifacts/18409174465). Runner CPU AMD EPYC 9V74, CPU-only, 1 MiB blocks for primary method; warm page cache on random access.
+
+
+---
+
+## Актуальное дополнение: параллельность RFS2 (01.01.2027)
+
+Реализация общего ограниченного parallel path добавлена в PR #5:
+
+- `rfs2/parallel.py`: общий bounded ordered execution helper; автоматический cap 8 worker threads, queue cap по умолчанию 2×workers.
+- `RFS2Writer`: независимые encode/SHA-256/CRC32 операции для chunks выполняются в worker pool; spool/index/dedup/journal commit сохраняют строгий порядок.
+- `RFS2Reader`: независимые chunk read/decode/hash/CRC задачи выполняются параллельно; на POSIX используется positional `os.pread`; итератор отдаёт данные в tensor order.
+- `PagedChunkIndex`: независимая валидация pages параллельна; single-page miss coalescing через page-specific locks.
+- Family/compactor/Safetensors пути наследуют параллельность через общие Writer/Reader API.
+- R2PAL001 research C++ kernel: std::thread параллелит независимые внутренние блоки, а при одном блоке — две byte lanes. C API принимает worker count 0=auto, 1=serial, 2..64=explicit.
+- Новая production регистрация Palette не выполнена: кодек всё ещё research-only. Не утверждать обратное.
+- По состоянию до CI численные показатели ускорения новой параллельной версии не подтверждены. Исторические результаты R2PAL001 относятся к последовательной реализации и требуют повторного сравнения.
+- Документ архитектуры: `docs/architecture/RFS2_PARALLEL_EXECUTION_RU.md`.
