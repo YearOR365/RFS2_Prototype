@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import struct
@@ -190,36 +191,46 @@ class RFSRF3Writer:
 
         payload_entries: list[dict[str, Any]] = []
         block_payload_bytes = 0
-        for key in sorted(expected_keys):
-            array = _canonical_array(payloads[key])
-            raw_view = memoryview(array).cast("B")
-            raw_size = len(raw_view)
-            if raw_size <= 0:
-                raise ValueError(f"RFSRF3 payload {key!r} is empty")
-            block_payload_bytes += raw_size
-            if block_payload_bytes > per_block_limit:
-                raise MemoryError(
-                    f"Block payload arrays exceed max_payload_bytes={per_block_limit}"
-                )
-            if self._total_payload_bytes + raw_size > self.max_total_payload_bytes:
-                raise MemoryError("RFSRF3 archive payloads exceed max_total_payload_bytes")
-            offset = int(self._spool.tell())
-            digest = hashlib.sha256(raw_view).hexdigest()
-            crc = zlib.crc32(raw_view) & 0xFFFFFFFF
-            self._spool.write(raw_view)
-            payload_entries.append({
-                "key": key,
-                "codec": "raw",
-                "offset": offset,
-                "stored_size": raw_size,
-                "raw_size": raw_size,
-                "dtype": array.dtype.str,
-                "shape": [int(dim) for dim in array.shape],
-                "sha256": digest,
-                "crc32": crc,
-            })
-            self._payload_count += 1
-            self._total_payload_bytes += raw_size
+        spool_checkpoint = int(self._spool.tell())
+        payload_count_checkpoint = self._payload_count
+        total_payload_checkpoint = self._total_payload_bytes
+        try:
+            for key in sorted(expected_keys):
+                array = _canonical_array(payloads[key])
+                raw_view = memoryview(array).cast("B")
+                raw_size = len(raw_view)
+                if raw_size <= 0:
+                    raise ValueError(f"RFSRF3 payload {key!r} is empty")
+                block_payload_bytes += raw_size
+                if block_payload_bytes > per_block_limit:
+                    raise MemoryError(
+                        f"Block payload arrays exceed max_payload_bytes={per_block_limit}"
+                    )
+                if self._total_payload_bytes + raw_size > self.max_total_payload_bytes:
+                    raise MemoryError("RFSRF3 archive payloads exceed max_total_payload_bytes")
+                offset = int(self._spool.tell())
+                digest = hashlib.sha256(raw_view).hexdigest()
+                crc = zlib.crc32(raw_view) & 0xFFFFFFFF
+                self._spool.write(raw_view)
+                payload_entries.append({
+                    "key": key,
+                    "codec": "raw",
+                    "offset": offset,
+                    "stored_size": raw_size,
+                    "raw_size": raw_size,
+                    "dtype": array.dtype.str,
+                    "shape": [int(dim) for dim in array.shape],
+                    "sha256": digest,
+                    "crc32": crc,
+                })
+                self._payload_count += 1
+                self._total_payload_bytes += raw_size
+        except Exception:
+            self._spool.seek(spool_checkpoint)
+            self._spool.truncate(spool_checkpoint)
+            self._payload_count = payload_count_checkpoint
+            self._total_payload_bytes = total_payload_checkpoint
+            raise
 
         self._blocks.append({
             "block_id": block_id,
@@ -471,8 +482,11 @@ class RFSRF3Reader:
                     dtype = np.dtype(dtype_value)
                 except (TypeError, ValueError) as exc:
                     raise ValueError(f"RFSRF3 payload {key}: invalid dtype") from exc
-                if dtype.hasobject or dtype.kind not in "fiub" or dtype.itemsize <= 0:
-                    raise ValueError(f"RFSRF3 payload {key}: unsupported dtype")
+                if (
+                    dtype.hasobject or dtype.kind not in "fiub" or dtype.itemsize <= 0
+                    or (dtype.itemsize > 1 and dtype.byteorder == ">")
+                ):
+                    raise ValueError(f"RFSRF3 payload {key}: unsupported/non-canonical dtype")
                 shape = entry.get("shape")
                 if (
                     not isinstance(shape, list)
