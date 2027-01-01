@@ -138,16 +138,18 @@ def run_case(root: Path, model: dict, tensors: list[dict], source_hashes: dict,
     writer_params = inspect.signature(Writer).parameters
     reader_params = inspect.signature(Reader).parameters
 
-    kwargs = {"max_chunk_bytes": BLOCK, "deflate_level": 6}
+    chunk_bytes = BLOCK if mode.endswith("_1m") else 4 * MIB
+    kwargs = {"max_chunk_bytes": chunk_bytes, "deflate_level": 6}
     codec = "deflate"
     if mode.startswith("qopt"):
+        workers = 1 if "serial" in mode else 4
         if "parallel_workers" in writer_params:
-            kwargs["parallel_workers"] = 4
+            kwargs["parallel_workers"] = workers
         if "max_pending_chunks" in writer_params:
-            kwargs["max_pending_chunks"] = 8
+            kwargs["max_pending_chunks"] = 8 if workers > 1 else 1
         if "paged_index" in writer_params:
-            kwargs["paged_index"] = mode == "qopt_v21_auto_parallel"
-        codec = "auto"
+            kwargs["paged_index"] = mode.startswith("qopt_v21")
+        codec = "auto" if "auto" in mode else "deflate"
 
     reader_kwargs = {}
     if "parallel_workers" in reader_params:
@@ -219,7 +221,7 @@ def run_case(root: Path, model: dict, tensors: list[dict], source_hashes: dict,
         "model": model["label"],
         "mode": mode,
         "trial": trial,
-        "format_version": "2.0" if mode == "main_v20_deflate" or mode == "qopt_v20_auto_parallel" else "2.1",
+        "format_version": "2.1" if mode.startswith("qopt_v21") else "2.0",
         "logical_bytes": logical_bytes,
         "archive_bytes": archive_bytes,
         "compression_ratio": archive_bytes / logical_bytes if logical_bytes else 0,
@@ -235,7 +237,7 @@ def run_case(root: Path, model: dict, tensors: list[dict], source_hashes: dict,
         "verified_tensors": verified,
         "all_tensors_exact": verified == len(tensors),
         "codec": codec,
-        "chunk_bytes": BLOCK,
+        "chunk_bytes": chunk_bytes,
         "writer_workers": kwargs.get("parallel_workers", 1),
         "paged_index": kwargs.get("paged_index", False),
     }
@@ -268,9 +270,12 @@ def main():
         models.append((model, tensors, hashes))
 
     cases = [
-        ("main_v20_deflate", args.main_root),
-        ("qopt_v20_auto_parallel", args.qopt_root),
-        ("qopt_v21_auto_parallel", args.qopt_root),
+        ("main_v20_deflate_4m", args.main_root),
+        ("main_v20_deflate_1m", args.main_root),
+        ("qopt_v20_deflate_serial_4m", args.qopt_root),
+        ("qopt_v20_deflate_parallel_4m", args.qopt_root),
+        ("qopt_v20_auto_parallel_4m", args.qopt_root),
+        ("qopt_v21_auto_parallel_4m", args.qopt_root),
     ]
     rng = random.Random(20270102)
     results = []
@@ -311,14 +316,16 @@ def main():
         },
         "methodology": {
             "models": "Official Safetensors files pinned by full-file SHA-256.",
-            "chunk_bytes": BLOCK,
+            "chunk_bytes": "1 MiB or 4 MiB as declared per run",
             "repeats": args.repeats,
             "order": "Deterministically randomized implementation order per trial.",
             "write_timer": "Writer init through archive finalize; source tensor streaming included.",
             "restore_timer": "Integrity scan and full tensor reconstruction are separate; restore timer hashes every reconstructed tensor against source bytes.",
-            "main": "Current main RFS2 v2.0, single-thread DEFLATE level 6.",
-            "qopt_v20": "QOPT snapshot, RFS2 v2.0, four bounded encode workers, adaptive RAW/DEFLATE.",
-            "qopt_v21": "QOPT snapshot, RFS2 v2.1 paged index, four bounded encode/decode workers, adaptive RAW/DEFLATE.",
+            "main": "Current main RFS2 v2.0, serial DEFLATE level 6; both 1 MiB and production-default 4 MiB chunk sizes.",
+            "qopt_v20_serial": "QOPT snapshot, RFS2 v2.0, serial DEFLATE level 6, 4 MiB chunks.",
+            "qopt_v20_parallel": "QOPT snapshot, RFS2 v2.0, four bounded encode/decode workers, DEFLATE level 6, 4 MiB chunks.",
+            "qopt_v20_auto": "QOPT snapshot, RFS2 v2.0, four bounded workers and adaptive RAW/DEFLATE, 4 MiB chunks.",
+            "qopt_v21_auto": "QOPT snapshot, RFS2 v2.1 paged index, four bounded encode/decode workers and adaptive RAW/DEFLATE, 4 MiB chunks.",
             "limitations": "Warm OS page cache after first pass; two trials; this is storage round-trip, not model inference or training.",
         },
         "summary": summary,
