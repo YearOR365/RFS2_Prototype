@@ -21,9 +21,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
-      - name: Check out audit harness
-        uses: actions/checkout@v4
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -34,7 +31,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install pytest numpy safetensors
 
-      - name: Download immutable source snapshots
+      - name: Download immutable audit harness and source snapshots
         shell: bash
         run: |
           set -euo pipefail
@@ -54,6 +51,7 @@ jobs:
             label_upper="$(echo "$label" | tr '[:lower:]' '[:upper:]')"
             printf '%s_ROOT=%s\n' "$label_upper" "$root" >> "$GITHUB_ENV"
           }
+          fetch_snapshot "$GITHUB_SHA" "audit_snapshot"
           fetch_snapshot "d5098f503fa252e882ef86e824117b37fc998f170287accaf194301bca8e8dd8" "main_snapshot"
           fetch_snapshot "1956986deee2aed6010679212d8ffa2757b66293f4706247d70b3ac11ab93f64" "qopt_snapshot"
           fetch_snapshot "87ac75797386a28ab6798fef2aacca0420e60c95c59040080010b44188f8bfad" "tkr_snapshot"
@@ -100,7 +98,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -u experiments/research/three_way_storage_benchmark.py \
+          python -u "$AUDIT_SNAPSHOT_ROOT/experiments/research/three_way_storage_benchmark.py" \
             --main-root "$MAIN_SNAPSHOT_ROOT" \
             --qopt-root "$QOPT_SNAPSHOT_ROOT" \
             --model bert-base-uncased "$RUNNER_TEMP/real-models/bert.safetensors" 68d45e234eb4a928074dfd868cead0219ab85354cc53d20e772753c6bb9169d3 \
