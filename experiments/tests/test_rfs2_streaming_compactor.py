@@ -473,6 +473,7 @@ def test_w16_5_applies_xor_leaves_in_single_base_target_staging_buffer(tmp_path)
 
     assert result["committed"] is True
     assert result["target_sha256_verified_before_commit"] is True
+    assert result["xor_leaf_apply_count"] > 0
     assert result["host_stage_peak_bytes"] == len(expected_bytes)
     assert result["decode_memory_budget_bytes"] == 16 * 1024
     assert result["cpu_xor_seconds"] >= 0.0
