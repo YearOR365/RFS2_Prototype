@@ -3,8 +3,8 @@
 This iteration attacks W16.3's per-leaf CUDA transfer/kernel overhead:
 - collect target graph operations per tensor;
 - decode compressed leaves with a bounded ThreadPoolExecutor;
-- assemble all XOR leaves in one dense uint8 host buffer;
-- copy resident Base bytes to host once, verify Base SHA, XOR once with NumPy;
+- copy resident Base bytes to one host staging buffer and verify Base SHA;
+- decode bounded leaf batches and XOR each leaf directly into its disjoint staging region;
 - apply any FULL/non-base REF replacements, verify Target SHA;
 - commit the validated tensor with one CPU->CPU or CPU->CUDA copy.
 
@@ -398,15 +398,19 @@ def _apply_recursive_delta_to_parameter(
             }
 
         groups, counts = _collect_target_leaf_groups(reader, tensor_name, base_version, target_version)
-        # The resident Base copy becomes the target staging buffer after exact Base verification.
+        # The verified Base host copy is also the Target staging buffer. SPLIT
+        # regions are disjoint, so each decoded XOR leaf is applied directly to
+        # its target region without allocating a second full-tensor Delta.
         target_view = base_host.reshape(shape + (itemsize,))
-        delta_host = np.zeros(byte_count, dtype=np.uint8) if counts["xor_leaf_apply_count"] else None
-        delta_view = delta_host.reshape(shape + (itemsize,)) if delta_host is not None else None
         max_pending = max(1, max(1, int(decode_workers)) * 2)
+        cpu_xor_seconds = 0.0
 
         def put_leaf(group: _LeafGroup, raw: bytes, kind: str) -> None:
+            nonlocal cpu_xor_seconds
             raw_view_shape = group.uses[0].region_shape + (itemsize,)
-            raw_array = np.frombuffer(raw, dtype=np.uint8).reshape(raw_view_shape if group.uses[0].region_shape else (itemsize,))
+            raw_array = np.frombuffer(raw, dtype=np.uint8).reshape(
+                raw_view_shape if group.uses[0].region_shape else (itemsize,)
+            )
             for use in group.uses:
                 if use.kind != kind:
                     continue
@@ -414,10 +418,15 @@ def _apply_recursive_delta_to_parameter(
                     raise ValueError(f"Leaf byte length mismatch for {tensor_name}/{group.node_id}")
                 if use.region_shape:
                     dest_slices = use.dst_slices + (slice(None),)
-                    destination = (delta_view if kind == "xor" else target_view)[dest_slices]
+                    destination = target_view[dest_slices]
                 else:
-                    destination = delta_view if kind == "xor" else target_view
-                destination[...] = raw_array
+                    destination = target_view
+                if kind == "xor":
+                    xor_start = time.perf_counter()
+                    np.bitwise_xor(destination, raw_array, out=destination)
+                    cpu_xor_seconds += time.perf_counter() - xor_start
+                else:
+                    destination[...] = raw_array
 
         before_stats = dict(reader.stats)
         delta_metrics = _decode_group_kind(
@@ -425,12 +434,6 @@ def _apply_recursive_delta_to_parameter(
             max_pending_bytes=int(decode_memory_budget_bytes),
             consume=lambda g, raw: put_leaf(g, raw, "xor"),
         )
-        cpu_xor_seconds = 0.0
-        if delta_host is not None:
-            xor_start = time.perf_counter()
-            np.bitwise_xor(base_host, delta_host, out=base_host)
-            cpu_xor_seconds = time.perf_counter() - xor_start
-
         replacement_metrics = _decode_group_kind(
             reader, groups, "replace", executor=pool, max_pending=max_pending,
             max_pending_bytes=int(decode_memory_budget_bytes),
@@ -480,7 +483,7 @@ def _apply_recursive_delta_to_parameter(
             "decode_max_estimated_inflight_bytes": max(int(delta_metrics["max_estimated_inflight_bytes"]), int(replacement_metrics["max_estimated_inflight_bytes"])),
             "decode_pending_bytes_budget": max(int(delta_metrics["max_pending_bytes_budget"]), int(replacement_metrics["max_pending_bytes_budget"])),
             "decode_oversized_leaf_task_count": int(delta_metrics["oversized_decode_task_count"]) + int(replacement_metrics["oversized_decode_task_count"]),
-            "host_stage_peak_bytes": byte_count * (2 if delta_host is not None else 1),
+            "host_stage_peak_bytes": byte_count,
             "device_to_host_bytes": byte_count if parameter.device.type == "cuda" else 0,
             "host_to_device_bytes": byte_count if parameter.device.type == "cuda" else 0,
             "cuda_commit_copy_count": 1 if parameter.device.type == "cuda" else 0,
@@ -656,8 +659,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         (int(np.prod(shape, dtype=np.int64) if shape else 1) * dtype_sizes[dtype]
          for dtype, shape in source_schema_preflight.values()), default=0
     )
-    # One resident parameter copy in host RAM plus one dense XOR staging buffer.
-    host_stage_bytes = 2 * largest_tensor_bytes
+    # One resident Base copy doubles as the Target staging buffer; XOR leaves
+    # are applied directly into disjoint regions, so no dense Delta tensor is needed.
+    host_stage_bytes = largest_tensor_bytes
     decode_memory_budget_bytes = int(args.decode_memory_budget_mib) * 1024 * 1024
     if decode_memory_budget_bytes <= 0:
         raise ValueError("--decode-memory-budget-mib must be positive")
