@@ -1,0 +1,62 @@
+name: RFS2 mainline storage optimization tests
+
+on:
+  push:
+    branches:
+      - research/rfs2-mainline-storage-optimization-2027-01-02
+    paths:
+      - "rfs2/**"
+      - "experiments/tests/test_rfs2_parallel.py"
+      - ".github/workflows/rfs2-mainline-storage-optimization-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rfs2-mainline-storage-optimization-tests
+  cancel-in-progress: false
+
+jobs:
+  storage-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download exact source snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/source"
+          curl --fail --location --retry 5 --retry-all-errors \
+            "https://codeload.github.com/YearOR365/RFS2_Prototype/tar.gz/$GITHUB_SHA" \
+            --output "$RUNNER_TEMP/source.tar.gz"
+          tar -xzf "$RUNNER_TEMP/source.tar.gz" -C "$RUNNER_TEMP/source"
+          ROOT="$(find "$RUNNER_TEMP/source" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          test -n "$ROOT"
+          echo "SOURCE_ROOT=$ROOT" >> "$GITHUB_ENV"
+          printf 'Source SHA: %s\n' "$GITHUB_SHA"
+
+      - name: Compile the complete RFS2 package
+        run: python -m compileall -q "$SOURCE_ROOT/rfs2"
+
+      - name: Run parallel writer/reader regressions
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          PYTHONPATH="$SOURCE_ROOT" python -m pytest -q \
+            "$SOURCE_ROOT/experiments/tests/test_rfs2_parallel.py"
+
+      - name: Upload test summary
+        if: always()
+        run: |
+          {
+            echo "## RFS2 mainline storage candidate"
+            echo "- Commit: $GITHUB_SHA"
+            echo "- Full RFS2 package compileall: see preceding step"
+            echo "- Parallel encode/decode, adaptive RAW/DEFLATE, rollback and validation tests: see preceding step"
+          } >> "$GITHUB_STEP_SUMMARY"
