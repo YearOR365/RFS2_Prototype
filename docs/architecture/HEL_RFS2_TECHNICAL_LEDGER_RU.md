@@ -7935,17 +7935,17 @@ Per-scale gradient report дополнен:
 
 По результатам §50 основной рост положительного preactivation mean пришёлся на три content-dependent вклада shared `base_rule`: left, right и cross. Постоянный shared channel bias не рос с глубиной. Поэтому кандидат меняет только способ объединения этих трёх shared contributions.
 
-Для входов (L) и (R), после существующих channel rolls, вычисляется:
+Для входов $L$ и $R$, после существующих channel rolls, вычисляется:
 
-[
-S=b_0\odot L+b_1\odot R+b_2\odot(L\odot R)
-]
+$$
+S=b_0 \odot L+b_1 \odot R+b_2 \odot(L \odot R)
+$$
 
-[
+$$
 S_c=S-\operatorname{mean}_{channels}(S)
-]
+$$
 
-Затем к (S_c) добавляются без центрирования:
+Затем к $S_c$ добавляются без центрирования:
 - три соответствующих content-dependent компонента `level_residual[level]`;
 - shared и level channel biases;
 - `node_residual`.
