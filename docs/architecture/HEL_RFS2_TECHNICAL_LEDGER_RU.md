@@ -7888,3 +7888,37 @@ Therefore scale residuals and bit-node residuals are materially useful in this c
 **Next experiment:** before choosing an architecture mutation, extend diagnostics to attribute each composer's preactivation to left, right, cross, channel-bias and node-residual contributions, including signed mean/RMS and per-level gradient ratios. Then train a single isolated candidate against the unchanged baseline, keeping the exact dataset provenance and one-time test claim policy from §§36–42. Candidate validation must compare per-scale CE, root-state dispersion, saturation and generation quality, not only the scalar mean loss. Any accepted candidate remains a research checkpoint; no automatic serving promotion.
 
 No Fractal Text model code or checkpoint weights were changed by this analysis.
+
+## 50. Attribution диагностика FractalComposer — разложение preactivation по источникам
+
+**Дата:** 2027-01-01.  
+**База кода:** `9f979d1baef28bc9b42b1a0bd4d1ec1c256ae6f6160744648514c15c86d5dc5e`.  
+**CPU Actions:** run `53097745936` — completed/success; compileall passed; `experiments/tests` — **40 passed in 3.27s**.  
+**Тип изменения:** расширение read-only диагностического отчёта §48; модель и checkpoint не меняются.
+
+### 50.1. Разложение каждого оператора
+
+На каждом вызове FractalComposer диагностический hook теперь отдельно агрегирует signed mean, RMS и mean absolute contribution для девяти слагаемых:
+- shared `base_rule`: left, right, cross и channel bias;
+- соответствующие level residual terms: left, right, cross и channel bias;
+- node-local residual.
+
+Сумма signed means проверяется против reconstructed preactivation mean в пределах `1e-5`. Поэтому можно установить, где именно возникает положительный сдвиг по мере роста глубины, а не только фиксировать общий mean/RMS перед `tanh`.
+
+### 50.2. Компонентные градиенты
+
+Per-scale gradient report дополнен:
+- четырьмя L2 norms строк `composer.base_rule[0..3]`;
+- матрицей L2 norms `composer.level_residual[level, component]`.
+
+Это позволяет сопоставить вклад параметра в forward preactivation с градиентным сигналом по каждой компоненте и масштабу.
+
+### 50.3. Проверки и ограничения
+
+- CPU regression проверяет полный набор девяти term keys на каждом operator level.
+- Проверяется, что signed means всех contributions суммируются в общий preactivation mean.
+- Проверяется размерность component-gradient массивов и сохранение прежних per-scale losses, root diagnostics, digest immutability и ablation restoration.
+- Полный CPU suite на commit `9f979d1` прошёл: **40 passed**; это synthetic/model-code correctness, не новое измерение пользовательского checkpoint.
+- Новый пользовательский train/validation отчёт нужен, чтобы получить фактический decomposition для checkpoint из §49. Не делать причинный вывод о роли bias/cross/node residual только по прежним общим RMS/saturation метрикам.
+
+**Следующий шаг:** повторить read-only диагностику на том же checkpoint и тех же train/validation streams, сохранив прежние SHA provenance. Использовать 512 sampled windows, 2 gradient-probe batches и без повторного ablation; предыдущая ablation уже показала важность scale/bit residuals, но остаётся маловыборочной для context-node group. Test split по-прежнему не открывать.
