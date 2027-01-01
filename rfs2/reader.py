@@ -115,6 +115,45 @@ class RFS2Reader:
         tensors = self.manifest.get("tensors")
         if not isinstance(tensors, list) or len(tensors) > MAX_TENSORS:
             raise ValueError("Manifest tensor list is missing or exceeds limit")
+
+        # Tensor descriptors are common to v2.0 and v2.1; keep their original
+        # validation independent from the selected chunk-index backend.
+        self.tensors: dict[str, dict[str, Any]] = {}
+        for tensor in tensors:
+            if not isinstance(tensor, dict):
+                raise ValueError("Tensor descriptor must be an object")
+            name = tensor.get("name")
+            dtype = tensor.get("dtype")
+            shape = tensor.get("shape")
+            chunk_ids = tensor.get("chunks")
+            nbytes = tensor.get("nbytes")
+            if not isinstance(name, str) or not name or name in self.tensors:
+                raise ValueError("Tensor names must be non-empty and unique")
+            if dtype not in DTYPE_SIZES:
+                raise ValueError(f"Unsupported tensor dtype in manifest: {dtype!r}")
+            if not isinstance(shape, list):
+                raise ValueError(f"Tensor {name}: shape must be a list")
+            numel = 1
+            for dim in shape:
+                if isinstance(dim, bool) or not isinstance(dim, int) or dim < 0:
+                    raise ValueError(f"Tensor {name}: invalid shape dimension")
+                numel *= dim
+            expected = numel * DTYPE_SIZES[dtype]
+            if nbytes != expected:
+                raise ValueError(f"Tensor {name}: nbytes does not match shape/dtype")
+            tensor_sha = tensor.get("raw_sha256")
+            if tensor_sha is not None and (
+                not isinstance(tensor_sha, str)
+                or len(tensor_sha) != 64
+                or any(c not in "0123456789abcdef" for c in tensor_sha)
+            ):
+                raise ValueError(f"Tensor {name}: invalid raw SHA-256 field")
+            if not isinstance(chunk_ids, list) or any(
+                not isinstance(x, str) for x in chunk_ids
+            ):
+                raise ValueError(f"Tensor {name}: invalid chunk reference list")
+            self.tensors[name] = tensor
+
         if h["minor"] == 0:
             chunks = index_obj.get("chunks") if isinstance(index_obj, dict) else None
             if not isinstance(chunks, list) or len(chunks) > MAX_CHUNKS:
