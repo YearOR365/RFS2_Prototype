@@ -35,6 +35,52 @@ ELIGIBLE_16 = {"BF16", "F16", "U16", "I16"}
 PALETTE_SIZES = (1, 3, 7, 15, 31, 63, 127)
 
 
+
+NATIVE_LIBRARY = None
+NATIVE_DECODE = None
+
+
+def load_native_decoder(path: Path) -> None:
+    """Load the original C++ research decoder; it has no external codec dependency."""
+    import ctypes
+
+    global NATIVE_LIBRARY, NATIVE_DECODE
+    library = ctypes.CDLL(str(path))
+    decode_fn = library.rfs2_palette_decode
+    decode_fn.argtypes = [
+        ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_char), ctypes.c_size_t,
+    ]
+    decode_fn.restype = ctypes.c_int
+    NATIVE_LIBRARY = library
+    NATIVE_DECODE = decode_fn
+
+
+def native_decode_stream(encoded: bytes, raw_size: int) -> bytes:
+    import ctypes
+
+    if NATIVE_DECODE is None:
+        raise RuntimeError("native decoder was requested but no kernel is loaded")
+    src_buf = ctypes.create_string_buffer(max(1, len(encoded)))
+    if encoded:
+        ctypes.memmove(src_buf, encoded, len(encoded))
+    dst_buf = ctypes.create_string_buffer(max(1, raw_size))
+    error_buf = ctypes.create_string_buffer(512)
+    rc = NATIVE_DECODE(
+        ctypes.cast(src_buf, ctypes.POINTER(ctypes.c_uint8)),
+        len(encoded),
+        ctypes.cast(dst_buf, ctypes.POINTER(ctypes.c_uint8)),
+        raw_size,
+        error_buf,
+        len(error_buf),
+    )
+    if rc != 0:
+        detail = error_buf.value.decode("utf-8", "replace")
+        raise ValueError(f"native research decoder failed ({rc}): {detail}")
+    return dst_buf.raw[:raw_size]
+
+
 def pack_codes(codes: np.ndarray, width: int) -> bytes:
     if codes.size == 0:
         return b""
@@ -284,9 +330,11 @@ def encode_stream(raw: bytes, kind: str, block_words: int) -> bytes:
     return raw if not raw.startswith(MAGIC) else MAGIC + b"\x00" + raw
 
 
-def decode_stream(encoded: bytes, raw_size: int, max_output: int) -> bytes:
+def decode_stream(encoded: bytes, raw_size: int, max_output: int, *, native: bool = False) -> bytes:
     if raw_size > max_output:
         raise ValueError("decoded chunk exceeds RFS2 output limit")
+    if native:
+        return native_decode_stream(encoded, raw_size)
     if not encoded.startswith(MAGIC):
         if len(encoded) != raw_size:
             raise ValueError("unmarked raw research chunk has wrong length")
@@ -355,8 +403,21 @@ def verify_codec_selftests() -> None:
                 if decoded != raw:
                     raise RuntimeError(f"codec self-test failed: {kind}/{block_words}")
 
+    if NATIVE_DECODE is not None:
+        for block_words in (16384, 65536, 131072, 262144, 524288):
+            for fixture in fixtures:
+                raw = fixture.astype("<u2", copy=False).tobytes()
+                encoded = encode_stream(raw, "lane", block_words)
+                decoded = decode_stream(
+                    encoded, len(raw), len(raw), native=True
+                )
+                if decoded != raw:
+                    raise RuntimeError(
+                        f"native codec self-test failed: lane/{block_words}"
+                    )
 
-def make_codec(name: str, kind: str, block_words: int, metrics: dict[str, float]) -> Codec:
+
+def make_codec(name: str, kind: str, block_words: int, metrics: dict[str, float], *, native_decode: bool = False) -> Codec:
     def encode(data: bytes, level: int = 0) -> bytes:
         del level
         start = time.perf_counter()
@@ -366,7 +427,7 @@ def make_codec(name: str, kind: str, block_words: int, metrics: dict[str, float]
 
     def decode(data: bytes, raw_size: int, max_output: int) -> bytes:
         start = time.perf_counter()
-        result = decode_stream(data, raw_size, max_output)
+        result = decode_stream(data, raw_size, max_output, native=native_decode)
         metrics["codec_decode_seconds"] += time.perf_counter() - start
         return result
 
@@ -386,13 +447,14 @@ def run_custom(
     block_words: int,
     use_b1: bool,
     b1_candidates: int = 3,
+    native_decode: bool = False,
 ) -> dict[str, Any]:
     metrics = {
         "codec_encode_seconds": 0.0, "codec_decode_seconds": 0.0,
         "b1_probe_seconds": 0.0, "b1_transform_encode_seconds": 0.0,
         "b1_transform_decode_seconds": 0.0, "reference_pairs": 0,
     }
-    CODECS[name] = make_codec(name, kind, block_words, metrics)
+    CODECS[name] = make_codec(name, kind, block_words, metrics, native_decode=native_decode)
     out = outdir / f"{name}.rfs2"
     logical_bytes = sum(t["raw_bytes"] for m in models for t in m["tensors"])
     prior: dict[tuple[str, str, tuple[int, ...]], list[tuple[str, bytes]]] = {}
@@ -535,6 +597,7 @@ def run_custom(
     result = {
         "name": name,
         "kind": kind,
+        "native_decode": native_decode,
         "internal_block_words": block_words,
         "b1_enabled": use_b1,
         "b1_candidate_sources": b1_candidates if use_b1 else 0,
@@ -621,8 +684,11 @@ def main() -> int:
     parser.add_argument("--base", type=Path, required=True)
     parser.add_argument("--instruct", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--native-kernel", type=Path)
     args = parser.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
+    if args.native_kernel is not None:
+        load_native_decoder(args.native_kernel)
 
     verify_codec_selftests()
     models = [
@@ -646,29 +712,26 @@ def main() -> int:
     print(json.dumps({"baseline_auto": auto_baseline}, sort_keys=True), flush=True)
 
     configs = [
-        ("r2lane32", "lane", 16384, False, 3),
-        ("r2lane128", "lane", 65536, False, 3),
-        ("r2lane256", "lane", 131072, False, 3),
-        ("r2lane512", "lane", 262144, False, 3),
-        ("r2lane1024", "lane", 524288, False, 3),
-        ("r2word32", "word", 16384, False, 3),
-        ("r2port128", "portfolio", 65536, False, 3),
-        ("r2b1port128", "portfolio", 65536, True, 3),
-        ("r2b1lane512", "lane", 262144, True, 3),
-        ("r2b1lane1024", "lane", 524288, True, 3),
+        ("r2lane128py", "lane", 65536, False, 3, False),
+        ("r2lane128native", "lane", 65536, False, 3, True),
+        ("r2lane512native", "lane", 262144, False, 3, True),
+        ("r2lane1024native", "lane", 524288, False, 3, True),
+        ("r2b1lane1024native", "lane", 524288, True, 3, True),
     ]
     results = []
-    for name, kind, block_words, use_b1, candidate_count in configs:
+    for name, kind, block_words, use_b1, candidate_count, native_decode in configs:
         print("RUN " + name, flush=True)
         result = run_custom(
             models, args.output_dir, name=name, kind=kind,
             block_words=block_words, use_b1=use_b1,
             b1_candidates=candidate_count,
+            native_decode=native_decode,
         )
         results.append(result)
         print(json.dumps({name: result}, sort_keys=True), flush=True)
 
     deflate_microbenchmark = benchmark_deflate_auto_codec(models)
+    print("DEFLATE MICROBENCH " + json.dumps(deflate_microbenchmark, sort_keys=True), flush=True)
 
     environment = {
         "python": platform.python_version(),
