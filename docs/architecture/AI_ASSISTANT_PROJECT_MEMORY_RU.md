@@ -252,3 +252,12 @@ HEL не является синонимом RFS2. INT4 и CUDA в HEL — оп�
 - Код находится в `experiments/research/rfs2_palette_kernel.cpp`, `rfs2_codec_search.py`, `rfs2_validate_four_architectures.py` и отдельном GitHub Actions workflow. Отчёт: [RFS2_NATIVE_PALETTE_CODEC_VALIDATION_RU.md](RFS2_NATIVE_PALETTE_CODEC_VALIDATION_RU.md).
 - **Важно:** это research-only метод. Постоянный registry `rfs2/codecs.py`, production Writer/Reader и HEL integration пока не обновлены. HEL потребуется совместимый RFS2 codec integration перед чтением/созданием таких архивов; HEL model architecture менять не нужно.
 - В дальнейшем считать этот метод подтверждённой экспериментальной отправной точкой, но не production default и не универсальным победителем по размеру. Следующие gates: собственная адаптивная политика по блокам, отдельная оптимизация F32, HEL checkpoint save/resume с точной проверкой и backward-compatibility tests.
+
+
+### Абсолютная скорость four-architecture Palette
+
+Из исходного JSON-артефакта run 53160811291 сохранены абсолютные throughput (MiB/s):
+- Полный RFS2 Writer AUTO → Palette: BERT 25.39→61.80 write, 187.25→330.72 read; GPT-2 29.84→68.30, 196.96→352.96; Pythia-70M 30.02→39.60, 192.91→375.92; FLAN-T5-small 27.47→62.80, 188.33→359.02.
+- Codec-only DEFLATE → Palette: BERT 32.55→120.21 encode, 258.85→770.57 decode; GPT-2 36.16→126.41, 276.23→865.86; Pythia-70M 35.76→50.71, 273.04→978.60; FLAN-T5-small 32.99→103.88, 261.30→909.43.
+- Aggregate throughput over four independent runs (sum logical bytes / sum elapsed time): full archive write 27.88→60.32 MiB/s (2.16x), read 191.65→349.54 MiB/s (1.82x); codec encode 34.28→102.72 (3.00x), decode 267.26→853.84 (3.19x). These are not measurements of one combined archive.
+- Absolute table and measured seconds are in docs/architecture/RFS2_NATIVE_PALETTE_CODEC_VALIDATION_RU.md; source JSON artifact: [run 53160811291 artifact 18409174465](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53160811291/artifacts/18409174465). Runner CPU AMD EPYC 9V74, CPU-only, 1 MiB blocks for primary method; warm page cache on random access.
