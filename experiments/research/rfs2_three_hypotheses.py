@@ -379,8 +379,13 @@ def decode_segment(encoded: bytes, ref_raw: bytes | None) -> bytes:
             lag_n = LAGS[lag_code - 16]
             value ^= inv
             plane = np.empty(n, dtype=np.uint8)
-            for residue in range(lag_n):
-                plane[residue::lag_n] = np.bitwise_xor.accumulate(value[residue::lag_n])
+            full = (n // lag_n) * lag_n
+            if full:
+                lanes = value[:full].reshape(-1, lag_n).T
+                plane[:full] = np.bitwise_xor.accumulate(lanes, axis=1).T.reshape(-1)
+            tail = n - full
+            if tail:
+                plane[full:] = value[full:] ^ plane[full - lag_n:full - lag_n + tail]
             value = plane
         words |= value.astype(np.uint16) << bit
     return words.astype("<u2", copy=False).tobytes()
