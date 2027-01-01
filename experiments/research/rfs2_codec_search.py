@@ -570,6 +570,10 @@ def run_custom(
     write_start = time.perf_counter()
     with RFS2Writer(
         out, max_chunk_bytes=1024 * 1024, paged_index=True, deflate_level=6,
+        # Keep the outer archive pool serial here: the native research codec
+        # has its own bounded C++ workers. This avoids nested 8x8 oversubscription
+        # and isolates the native Palette parallelism being measured.
+        parallel_workers=1,
         model_metadata={
             "benchmark": "smollm2-real-weights",
             "research_codec": name,
@@ -648,7 +652,7 @@ def run_custom(
     restored: dict[str, bytes] = {}
     reconstruction_seconds = 0.0
     read_start = time.perf_counter()
-    with RFS2Reader(out) as reader:
+    with RFS2Reader(out, parallel_workers=1) as reader:
         expected_names = {t["name"] for m in models for t in m["tensors"]}
         if set(reader.tensors) != expected_names:
             raise RuntimeError("RFS2 custom codec tensor inventory mismatch")
@@ -687,7 +691,7 @@ def run_custom(
 
     random_latency_ms: list[float] = []
     if not use_b1 and chunk_ids:
-        with RFS2Reader(out) as reader:
+        with RFS2Reader(out, parallel_workers=1) as reader:
             positions = np.linspace(
                 0, len(chunk_ids) - 1, num=min(64, len(chunk_ids)), dtype=np.int64
             )
