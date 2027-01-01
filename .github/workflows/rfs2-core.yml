@@ -8,6 +8,10 @@ on:
       - "rfs2/**"
       - "experiments/tests/test_rfs2_core.py"
       - "experiments/tests/test_rfs2_streaming_compactor.py"
+      - "experiments/tests/test_rfsrf2_concurrency.py"
+      - "experiments/tests/test_fractal_external.py"
+      - "experiments/tests/test_rfs2_paged_index.py"
+      - "experiments/tests/test_fractal_planner.py"
       - ".github/workflows/rfs2-core.yml"
   pull_request:
     branches:
@@ -56,4 +60,7 @@ jobs:
           python -m pytest -q \
             experiments/tests/test_rfs2_core.py \
             experiments/tests/test_rfs2_streaming_compactor.py \
-            experiments/tests/test_rfsrf2_concurrency.py
+            experiments/tests/test_rfsrf2_concurrency.py \
+            experiments/tests/test_fractal_external.py \
+            experiments/tests/test_rfs2_paged_index.py \
+            experiments/tests/test_fractal_planner.py
