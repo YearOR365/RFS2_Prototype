@@ -5,10 +5,12 @@ import hashlib
 import threading
 from collections import OrderedDict
 from collections.abc import Iterator, Mapping
+from concurrent.futures import Executor
 from typing import Any, Callable
 
 from .codecs import get_codec
 from .format import MAX_CHUNKS, strict_json_loads
+from .parallel import ordered_parallel_map
 
 PAGED_INDEX_MAGIC = b"RFS2PGI1"
 PAGED_INDEX_VERSION = 1
@@ -47,6 +49,7 @@ class PagedChunkIndex(Mapping[str, dict[str, Any]]):
         self.max_chunk_raw_bytes = max_chunk_raw_bytes
         self.cache_pages = cache_pages
         self._lock = threading.RLock()
+        self._page_locks = [threading.Lock() for _ in range(self.page_count)]
         self._pages: OrderedDict[int, tuple[list[dict[str, Any]], int]] = OrderedDict()
         raw_header = read_at(index_offset, PAGED_INDEX_HEADER.size)
         magic, version, page_entries, page_count, total_entries = PAGED_INDEX_HEADER.unpack(raw_header)
@@ -118,11 +121,23 @@ class PagedChunkIndex(Mapping[str, dict[str, Any]]):
         return dict(entries[entry_number])
 
     def _load_page(self, page_number: int) -> list[dict[str, Any]]:
+        if not 0 <= page_number < self.page_count:
+            raise IndexError("Paged chunk page number is out of range")
         with self._lock:
             cached = self._pages.get(page_number)
             if cached is not None:
                 self._pages.move_to_end(page_number)
                 return cached[0]
+
+        # A per-page lock coalesces duplicate misses without serializing I/O,
+        # hashing and JSON validation for unrelated pages.
+        with self._page_locks[page_number]:
+            with self._lock:
+                cached = self._pages.get(page_number)
+                if cached is not None:
+                    self._pages.move_to_end(page_number)
+                    return cached[0]
+
             first_index, relative_offset, stored_size, entry_count, data_start, data_end, digest = (
                 self._descriptors[page_number]
             )
@@ -160,15 +175,24 @@ class PagedChunkIndex(Mapping[str, dict[str, Any]]):
                 cursor += stored
             if cursor != data_end:
                 raise ValueError(f"Paged chunk index page {page_number} does not cover its data range")
-            self._pages[page_number] = (entries, len(raw))
-            self._pages.move_to_end(page_number)
-            while len(self._pages) > self.cache_pages:
-                self._pages.popitem(last=False)
+            with self._lock:
+                self._pages[page_number] = (entries, len(raw))
+                self._pages.move_to_end(page_number)
+                while len(self._pages) > self.cache_pages:
+                    self._pages.popitem(last=False)
             return entries
 
-    def validate_all_pages(self) -> None:
-        for page_number in range(self.page_count):
-            self._load_page(page_number)
+    def validate_all_pages(
+        self,
+        *,
+        executor: Executor | None = None,
+        max_pending: int = 1,
+    ) -> None:
+        page_numbers = range(self.page_count)
+        for _entries in ordered_parallel_map(
+            executor, self._load_page, page_numbers, max_pending=max_pending
+        ):
+            pass
 
     def cache_info(self) -> dict[str, int]:
         with self._lock:
