@@ -96,6 +96,17 @@ Worker не изменяет spool, индекс, dedup-таблицу и счё
 
 Run [53168583912](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53168583912), artifact [18413411352](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53168583912/artifacts/18413411352). Эти значения измеряют native palette kernel, не весь архив и не inference.
 
+### SmolLM2 full-archive Palette run
+
+Отдельный прогон двух SmolLM2 checkpoints (513.13 MiB logical, 544 tensors) с `R2PAL001` на 4 C++ workers:
+
+| Метод | Архив | Encode | Decode | Полная запись | Полное чтение |
+|---|---:|---:|---:|---:|---:|
+| RFS2 AUTO | 407.86 MiB | — | — | 17.75 MiB/s | 219.55 MiB/s |
+| R2PAL001 native, 512 KiB inner blocks | 362.85 MiB | 85.35 MiB/s | 951.06 MiB/s | 60.98 MiB/s | 345.93 MiB/s |
+
+Здесь AUTO использовал 4 worker на обычном RFS2 Writer/Reader, Palette — 1 внешний worker и 4 native C++ workers, то есть одинаковый общий worker budget. Точный round-trip и footer подтверждены. Run [53168583969](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53168583969), artifact [18412364609](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53168583969/artifacts/18412364609).
+
 ## Native R2PAL001 kernel
 
 Исследовательское C++-ядро `experiments/research/rfs2_palette_kernel.cpp` теперь обрабатывает независимые внутренние блоки параллельно. Когда поток содержит один внутренний блок, младший и старший byte-lane обрабатываются двумя независимыми задачами. Когда блоков несколько, параллелятся блоки ограниченными группами, а сериализация результата сохраняет исходный порядок.
