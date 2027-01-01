@@ -254,10 +254,10 @@ def run_rfsrf2(models: list[dict[str, Any]], outdir: Path) -> dict[str, Any]:
     out = outdir / "real_weights.rfsrf2"
     cfg = DiscoveryConfig(
         max_blocks=32768, max_block_bytes=LEAF, max_total_input_bytes=2 * 1024 * MIB,
-        max_approximate_block_bytes=LEAF, max_candidates_per_target=8,
-        max_total_candidates=20000, max_bucket_entries_per_target=2048,
-        max_index_entries=200000, max_pair_evaluations=100000,
-        max_pair_raw_bytes=8 * 1024 * MIB, allow_approximate=False,
+        max_approximate_block_bytes=LEAF, max_candidates_per_target=4,
+        max_total_candidates=10000, max_bucket_entries_per_target=512,
+        max_index_entries=200000, max_pair_evaluations=2048,
+        max_pair_raw_bytes=256 * MIB, allow_approximate=False,
         include_non_saving=True, cross_group_search=True, compression_level=6,
     )
     start = time.perf_counter()
@@ -299,7 +299,11 @@ def run_rfsrf2(models: list[dict[str, Any]], outdir: Path) -> dict[str, Any]:
         "write_mib_s": round(raw / MIB / write_s, 2),
         "read_mib_s": round(raw / MIB / read_s, 2),
         "raw_to_file_ratio": round(raw / size, 4),
-        "graph_stats": {k: build.get(k) for k in keys}, "round_trip_verified": True}
+        "graph_stats": {k: build.get(k) for k in keys},
+        "discovery_pair_evaluation_budget": cfg.max_pair_evaluations,
+        "discovery_pair_raw_bytes_budget": cfg.max_pair_raw_bytes,
+        "discovery_max_candidates_per_target": cfg.max_candidates_per_target,
+        "round_trip_verified": True}
 
 
 def render(report: dict[str, Any]) -> str:
@@ -376,11 +380,21 @@ def main() -> int:
         "dtype_counts": dict(sorted(dtypes.items())),
         "cross_checkpoint_exact_tensor_matches": exact, "methods": {},
     }
+    print("Starting independent zlib baseline", flush=True)
     report["methods"]["zlib6"] = run_zlib(models, a.output_dir)
+    print("Completed zlib baseline", flush=True)
+    print("Starting RFS2 v2.0 RAW", flush=True)
     report["methods"]["rfs2_v20_raw"] = run_rfs2(models, a.output_dir, "raw", False)
+    print("Completed RFS2 v2.0 RAW", flush=True)
+    print("Starting RFS2 v2.0 auto", flush=True)
     report["methods"]["rfs2_v20_auto"] = run_rfs2(models, a.output_dir, "auto", False)
+    print("Completed RFS2 v2.0 auto", flush=True)
+    print("Starting RFS2 v2.1 paged auto", flush=True)
     report["methods"]["rfs2_v21_auto"] = run_rfs2(models, a.output_dir, "auto", True)
+    print("Completed RFS2 v2.1 paged auto", flush=True)
+    print("Starting bounded RFSRF2 graph build", flush=True)
     report["methods"]["rfsrf2"] = run_rfsrf2(models, a.output_dir)
+    print("Completed RFSRF2 graph build", flush=True)
     (a.output_dir / "rfs2_real_weights_results.json").write_text(
         json.dumps(report, indent=2, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
     (a.output_dir / "rfs2_real_weights_results.md").write_text(render(report), encoding="utf-8")
