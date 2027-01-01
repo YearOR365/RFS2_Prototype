@@ -1,6 +1,10 @@
 #include <algorithm>
 #include <numeric>
 #include <array>
+#include <atomic>
+#include <exception>
+#include <mutex>
+#include <thread>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -10,6 +14,67 @@
 namespace {
 
 constexpr uint8_t kMagic[8] = {'R', '2', 'P', 'A', 'L', '0', '0', '1'};
+constexpr uint32_t kMaxWorkerCount = 64;
+constexpr unsigned kDefaultWorkerCap = 8;
+std::atomic<uint32_t> g_requested_workers{0};
+
+unsigned effective_worker_count(size_t task_count) {
+    if (task_count <= 1) return 1;
+    uint32_t requested = g_requested_workers.load(std::memory_order_relaxed);
+    unsigned workers = requested;
+    if (workers == 0) {
+        workers = std::thread::hardware_concurrency();
+        if (workers == 0) workers = 1;
+        workers = std::min(workers, kDefaultWorkerCap);
+    }
+    return std::max(1u, std::min(workers, static_cast<unsigned>(
+        std::min(task_count, static_cast<size_t>(std::numeric_limits<unsigned>::max()))
+    )));
+}
+
+template <typename Function>
+void run_parallel_group(size_t task_count, Function&& function) {
+    const unsigned worker_count = effective_worker_count(task_count);
+    if (worker_count <= 1) {
+        for (size_t index = 0; index < task_count; ++index) function(index);
+        return;
+    }
+
+    std::atomic<size_t> next{0};
+    std::atomic<bool> stop{false};
+    std::mutex error_mutex;
+    std::exception_ptr worker_error;
+    auto worker = [&]() {
+        while (!stop.load(std::memory_order_relaxed)) {
+            const size_t index = next.fetch_add(1, std::memory_order_relaxed);
+            if (index >= task_count) break;
+            try {
+                function(index);
+            } catch (...) {
+                stop.store(true, std::memory_order_relaxed);
+                std::lock_guard<std::mutex> guard(error_mutex);
+                if (!worker_error) worker_error = std::current_exception();
+                break;
+            }
+        }
+    };
+
+    std::vector<std::thread> threads;
+    threads.reserve(worker_count);
+    try {
+        for (unsigned index = 0; index < worker_count; ++index) {
+            threads.emplace_back(worker);
+        }
+    } catch (...) {
+        stop.store(true, std::memory_order_relaxed);
+        for (auto& thread : threads) {
+            if (thread.joinable()) thread.join();
+        }
+        throw;
+    }
+    for (auto& thread : threads) thread.join();
+    if (worker_error) std::rethrow_exception(worker_error);
+}
 
 int fail(char* error, size_t error_cap, const char* message, int code) {
     if (error != nullptr && error_cap > 0) {
@@ -106,7 +171,8 @@ bool decode_lane_block(
     const uint8_t* src,
     size_t src_len,
     size_t count,
-    uint8_t* dst
+    uint8_t* dst,
+    bool parallel_lanes = false
 ) {
     if (src_len < 8) return false;
     const uint32_t low_len = read_u32le(src);
@@ -116,8 +182,21 @@ bool decode_lane_block(
     std::vector<uint8_t> low(count);
     std::vector<uint8_t> high(count);
 
-    if (!decode_byte_lane(src + 8, low_len, count, low.data())) return false;
-    if (!decode_byte_lane(src + 8 + low_len, high_len, count, high.data())) return false;
+    bool low_ok = false;
+    bool high_ok = false;
+    if (parallel_lanes) {
+        run_parallel_group(2, [&](size_t lane) {
+            if (lane == 0) {
+                low_ok = decode_byte_lane(src + 8, low_len, count, low.data());
+            } else {
+                high_ok = decode_byte_lane(src + 8 + low_len, high_len, count, high.data());
+            }
+        });
+    } else {
+        low_ok = decode_byte_lane(src + 8, low_len, count, low.data());
+        high_ok = decode_byte_lane(src + 8 + low_len, high_len, count, high.data());
+    }
+    if (!low_ok || !high_ok) return false;
 
     for (size_t i = 0; i < count; ++i) {
         dst[2 * i] = low[i];
@@ -226,15 +305,26 @@ std::vector<uint8_t> encode_byte_lane(const uint8_t* source, size_t count) {
     return best;
 }
 
-std::vector<uint8_t> encode_lane_block(const uint8_t* raw_words, size_t count) {
+std::vector<uint8_t> encode_lane_block(
+    const uint8_t* raw_words, size_t count, bool parallel_lanes = false
+) {
     std::vector<uint8_t> low(count);
     std::vector<uint8_t> high(count);
     for (size_t i = 0; i < count; ++i) {
         low[i] = raw_words[2 * i];
         high[i] = raw_words[2 * i + 1];
     }
-    std::vector<uint8_t> low_payload = encode_byte_lane(low.data(), count);
-    std::vector<uint8_t> high_payload = encode_byte_lane(high.data(), count);
+    std::vector<uint8_t> low_payload;
+    std::vector<uint8_t> high_payload;
+    if (parallel_lanes) {
+        run_parallel_group(2, [&](size_t lane) {
+            if (lane == 0) low_payload = encode_byte_lane(low.data(), count);
+            else high_payload = encode_byte_lane(high.data(), count);
+        });
+    } else {
+        low_payload = encode_byte_lane(low.data(), count);
+        high_payload = encode_byte_lane(high.data(), count);
+    }
 
     std::vector<uint8_t> result;
     result.reserve(8 + low_payload.size() + high_payload.size());
@@ -273,15 +363,12 @@ std::vector<uint8_t> encode_palette_stream(
     append_u32le(encoded, static_cast<uint32_t>(block_count));
 
     size_t word_offset = 0;
-    for (size_t block = 0; block < block_count; ++block) {
-        const size_t count = std::min(
-            static_cast<size_t>(block_words), total_words - word_offset
-        );
-        const uint8_t* raw_block = source + 2 * word_offset;
+    const unsigned workers = effective_worker_count(block_count);
+    if (block_count == 1) {
+        const size_t count = total_words;
+        const uint8_t* raw_block = source;
         const size_t raw_block_size = count * 2;
-        std::vector<uint8_t> lane_payload =
-            encode_lane_block(raw_block, count);
-
+        std::vector<uint8_t> lane_payload = encode_lane_block(raw_block, count, true);
         if (lane_payload.size() < raw_block_size) {
             append_u32le(encoded, static_cast<uint32_t>(count));
             encoded.push_back(1);
@@ -293,7 +380,47 @@ std::vector<uint8_t> encode_palette_stream(
             append_u32le(encoded, static_cast<uint32_t>(raw_block_size));
             encoded.insert(encoded.end(), raw_block, raw_block + raw_block_size);
         }
-        word_offset += count;
+        word_offset = count;
+    } else {
+        size_t first_block = 0;
+        while (first_block < block_count) {
+            const size_t group_count = std::min(
+                static_cast<size_t>(workers), block_count - first_block
+            );
+            std::vector<size_t> counts(group_count);
+            std::vector<size_t> offsets(group_count);
+            std::vector<std::vector<uint8_t>> payloads(group_count);
+            size_t cursor = word_offset;
+            for (size_t local = 0; local < group_count; ++local) {
+                offsets[local] = cursor;
+                counts[local] = std::min(
+                    static_cast<size_t>(block_words), total_words - cursor
+                );
+                cursor += counts[local];
+            }
+            run_parallel_group(group_count, [&](size_t local) {
+                const uint8_t* raw_block = source + 2 * offsets[local];
+                payloads[local] = encode_lane_block(raw_block, counts[local]);
+            });
+            for (size_t local = 0; local < group_count; ++local) {
+                const uint8_t* raw_block = source + 2 * offsets[local];
+                const size_t raw_block_size = counts[local] * 2;
+                const auto& lane_payload = payloads[local];
+                if (lane_payload.size() < raw_block_size) {
+                    append_u32le(encoded, static_cast<uint32_t>(counts[local]));
+                    encoded.push_back(1);
+                    append_u32le(encoded, static_cast<uint32_t>(lane_payload.size()));
+                    encoded.insert(encoded.end(), lane_payload.begin(), lane_payload.end());
+                } else {
+                    append_u32le(encoded, static_cast<uint32_t>(counts[local]));
+                    encoded.push_back(0);
+                    append_u32le(encoded, static_cast<uint32_t>(raw_block_size));
+                    encoded.insert(encoded.end(), raw_block, raw_block + raw_block_size);
+                }
+                word_offset += counts[local];
+            }
+            first_block += group_count;
+        }
     }
 
     if (encoded.size() < source_len) return encoded;
@@ -307,6 +434,16 @@ std::vector<uint8_t> encode_palette_stream(
 }
 
 } // namespace
+
+extern "C" int rfs2_palette_set_worker_count(uint32_t workers) {
+    if (workers > kMaxWorkerCount) return 1;
+    g_requested_workers.store(workers, std::memory_order_relaxed);
+    return 0;
+}
+
+extern "C" uint32_t rfs2_palette_get_worker_count() {
+    return static_cast<uint32_t>(effective_worker_count(kDefaultWorkerCap));
+}
 
 extern "C" int rfs2_palette_encode(
     const uint8_t* src,
@@ -348,6 +485,7 @@ extern "C" int rfs2_palette_decode(
         return fail(error, error_cap, "null input or output pointer", 1);
     }
 
+    try {
     if (src_len < 8 || std::memcmp(src, kMagic, 8) != 0) {
         if (src_len != raw_len) {
             return fail(error, error_cap, "unmarked RAW size mismatch", 2);
@@ -386,42 +524,70 @@ extern "C" int rfs2_palette_decode(
         return fail(error, error_cap, "block count mismatch", 7);
     }
 
+    struct BlockDescriptor {
+        uint32_t count;
+        uint8_t mode;
+        uint32_t payload_len;
+        const uint8_t* payload;
+        size_t word_offset;
+    };
+
     size_t pos = 17;
     size_t word_offset = 0;
-    for (uint32_t block = 0; block < block_count; ++block) {
-        if (pos + 9 > src_len) {
-            return fail(error, error_cap, "truncated block descriptor", 8);
-        }
-
-        const uint32_t count = read_u32le(src + pos);
-        const uint8_t block_mode = src[pos + 4];
-        const uint32_t payload_len = read_u32le(src + pos + 5);
-        pos += 9;
-
-        if (count == 0 || count > block_words ||
-            static_cast<size_t>(payload_len) > src_len - pos ||
-            static_cast<size_t>(count) > total_words - word_offset) {
-            return fail(error, error_cap, "invalid block descriptor", 9);
-        }
-
-        uint8_t* out = dst + 2 * word_offset;
-        const uint8_t* payload = src + pos;
-
-        if (block_mode == 0) {
-            if (payload_len != count * 2u) {
+    uint32_t block_cursor = 0;
+    const unsigned workers = effective_worker_count(block_count);
+    while (block_cursor < block_count) {
+        const size_t group_count = std::min(
+            static_cast<size_t>(workers),
+            static_cast<size_t>(block_count - block_cursor)
+        );
+        std::vector<BlockDescriptor> group;
+        group.reserve(group_count);
+        for (size_t local = 0; local < group_count; ++local) {
+            if (pos + 9 > src_len) {
+                return fail(error, error_cap, "truncated block descriptor", 8);
+            }
+            const uint32_t count = read_u32le(src + pos);
+            const uint8_t block_mode = src[pos + 4];
+            const uint32_t payload_len = read_u32le(src + pos + 5);
+            pos += 9;
+            if (count == 0 || count > block_words ||
+                static_cast<size_t>(payload_len) > src_len - pos ||
+                static_cast<size_t>(count) > total_words - word_offset) {
+                return fail(error, error_cap, "invalid block descriptor", 9);
+            }
+            if (block_mode == 0 &&
+                static_cast<size_t>(payload_len) != static_cast<size_t>(count) * 2u) {
                 return fail(error, error_cap, "RAW block size mismatch", 10);
             }
-            std::memcpy(out, payload, payload_len);
-        } else if (block_mode == 1) {
-            if (!decode_lane_block(payload, payload_len, count, out)) {
-                return fail(error, error_cap, "invalid byte-lane payload", 11);
+            if (block_mode != 0 && block_mode != 1) {
+                return fail(error, error_cap, "unsupported block mode in lane decoder", 12);
             }
-        } else {
-            return fail(error, error_cap, "unsupported block mode in lane decoder", 12);
+            group.push_back({count, block_mode, payload_len, src + pos, word_offset});
+            pos += payload_len;
+            word_offset += count;
         }
 
-        pos += payload_len;
-        word_offset += count;
+        std::vector<uint8_t> decoded_ok(group_count, 0);
+        run_parallel_group(group_count, [&](size_t local) {
+            const BlockDescriptor& descriptor = group[local];
+            uint8_t* out = dst + 2 * descriptor.word_offset;
+            if (descriptor.mode == 0) {
+                std::memcpy(out, descriptor.payload, descriptor.payload_len);
+                decoded_ok[local] = 1;
+            } else {
+                decoded_ok[local] = decode_lane_block(
+                    descriptor.payload, descriptor.payload_len,
+                    descriptor.count, out, block_count == 1
+                ) ? 1 : 0;
+            }
+        });
+        for (uint8_t ok : decoded_ok) {
+            if (!ok) {
+                return fail(error, error_cap, "invalid byte-lane payload", 11);
+            }
+        }
+        block_cursor += static_cast<uint32_t>(group_count);
     }
 
     if (pos != src_len || word_offset != total_words) {
@@ -429,4 +595,7 @@ extern "C" int rfs2_palette_decode(
     }
     if (error != nullptr && error_cap > 0) error[0] = '\0';
     return 0;
+    } catch (...) {
+        return fail(error, error_cap, "native palette decoder allocation or runtime failure", 14);
+    }
 }
