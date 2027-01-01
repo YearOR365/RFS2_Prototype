@@ -18,6 +18,15 @@ on:
     branches:
       - main
     paths:
+      - "rfs2/**"
+      - "experiments/tests/test_rfs2_core.py"
+      - "experiments/tests/test_rfs2_streaming_compactor.py"
+      - "experiments/tests/test_rfsrf2_concurrency.py"
+      - "experiments/tests/test_fractal_external.py"
+      - "experiments/tests/test_rfs2_paged_index.py"
+      - "experiments/tests/test_fractal_planner.py"
+      - "experiments/tests/test_rfsrf3_archive.py"
+      - ".github/workflows/rfs2-core.yml"
   workflow_dispatch:
 
 permissions:

@@ -47,7 +47,9 @@ def test_rfsrf3_physical_archive_roundtrip_and_materialized_decode(tmp_path) -> 
         )
         np.testing.assert_array_equal(decoded, target)
         assert reader.verify_all()["ok"] is True
-        assert set(reader.read_payload("layer.weight.block0", "bias")) == set(payloads["bias"])
+        np.testing.assert_array_equal(
+            reader.read_payload("layer.weight.block0", "bias"), payloads["bias"]
+        )
 
 
 def test_rfsrf3_requires_exact_source_archive_and_node_locator(tmp_path) -> None:
