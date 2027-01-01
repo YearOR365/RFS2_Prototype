@@ -1,0 +1,87 @@
+name: TKR real-checkpoint end-to-end validation
+
+on:
+  push:
+    branches:
+      - research/tkr-real-validation-2027-01-02
+    paths:
+      - "research/tkr-real-validation-sources.tar.gz"
+      - ".github/workflows/tkr-real-checkpoint-validation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tkr-real-checkpoint-validation
+  cancel-in-progress: false
+
+jobs:
+  real-checkpoints:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Check out isolated research branch
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Unpack TKR experiment and run unit tests
+        run: |
+          tar -xzf research/tkr-real-validation-sources.tar.gz
+          python -m compileall -q rfs2/tkr.py experiments/research/tkr_real_validation.py experiments/research/tkr_aggregate_report.py
+          python -m pytest -q experiments/tests/test_tkr.py
+      - name: Download four pinned official Safetensors checkpoints
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tkr-models" "$GITHUB_WORKSPACE/tkr-real-results"
+          curl --fail --location --retry 5 --retry-all-errors \
+            "https://huggingface.co/google-bert/bert-base-uncased/resolve/main/model.safetensors" \
+            --output "$RUNNER_TEMP/tkr-models/bert.safetensors"
+          curl --fail --location --retry 5 --retry-all-errors \
+            "https://huggingface.co/openai-community/gpt2/resolve/ca2fb2126851846203760056ed55b201030ee9d5/model.safetensors" \
+            --output "$RUNNER_TEMP/tkr-models/gpt2.safetensors"
+          curl --fail --location --retry 5 --retry-all-errors \
+            "https://huggingface.co/EleutherAI/pythia-70m/resolve/main/model.safetensors" \
+            --output "$RUNNER_TEMP/tkr-models/pythia-70m.safetensors"
+          curl --fail --location --retry 5 --retry-all-errors \
+            "https://huggingface.co/google/flan-t5-small/resolve/e66514951879c720e656fa5ffb5e52f5ba452c9e/model.safetensors" \
+            --output "$RUNNER_TEMP/tkr-models/flan-t5-small.safetensors"
+          echo "68d45e234eb4a928074dfd868cead0219ab85354cc53d20e772753c6bb9169d3  $RUNNER_TEMP/tkr-models/bert.safetensors" | sha256sum --check
+          echo "248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707  $RUNNER_TEMP/tkr-models/gpt2.safetensors" | sha256sum --check
+          echo "ebfa4e2f18696ebd83716a0d39fe2c025f2ff8483f72a83ca59c475692fc9d15  $RUNNER_TEMP/tkr-models/pythia-70m.safetensors" | sha256sum --check
+          echo "495fa51e204676f1a857a9fc13c4c89f3f5ba9f480b898cebca02add25e6d749  $RUNNER_TEMP/tkr-models/flan-t5-small.safetensors" | sha256sum --check
+      - name: Encode, restore and measure real checkpoints
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -u experiments/research/tkr_real_validation.py \
+            --model bert-base-uncased --source "$RUNNER_TEMP/tkr-models/bert.safetensors" \
+            --expected-sha256 68d45e234eb4a928074dfd868cead0219ab85354cc53d20e772753c6bb9169d3 \
+            --output-dir "$GITHUB_WORKSPACE/tkr-real-results" | tee -a "$GITHUB_WORKSPACE/tkr-real-results/run.log"
+          python -u experiments/research/tkr_real_validation.py \
+            --model gpt2 --source "$RUNNER_TEMP/tkr-models/gpt2.safetensors" \
+            --expected-sha256 248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707 \
+            --output-dir "$GITHUB_WORKSPACE/tkr-real-results" | tee -a "$GITHUB_WORKSPACE/tkr-real-results/run.log"
+          python -u experiments/research/tkr_real_validation.py \
+            --model pythia-70m --source "$RUNNER_TEMP/tkr-models/pythia-70m.safetensors" \
+            --expected-sha256 ebfa4e2f18696ebd83716a0d39fe2c025f2ff8483f72a83ca59c475692fc9d15 \
+            --output-dir "$GITHUB_WORKSPACE/tkr-real-results" | tee -a "$GITHUB_WORKSPACE/tkr-real-results/run.log"
+          python -u experiments/research/tkr_real_validation.py \
+            --model flan-t5-small --source "$RUNNER_TEMP/tkr-models/flan-t5-small.safetensors" \
+            --expected-sha256 495fa51e204676f1a857a9fc13c4c89f3f5ba9f480b898cebca02add25e6d749 \
+            --output-dir "$GITHUB_WORKSPACE/tkr-real-results" | tee -a "$GITHUB_WORKSPACE/tkr-real-results/run.log"
+      - name: Aggregate measurements
+        run: python experiments/research/tkr_aggregate_report.py --input-dir "$GITHUB_WORKSPACE/tkr-real-results"
+      - name: Upload validation reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: tkr-real-checkpoint-validation
+          path: |
+            tkr-real-results/*.json
+            tkr-real-results/*.md
+            tkr-real-results/run.log
+          if-no-files-found: error
+          retention-days: 30
