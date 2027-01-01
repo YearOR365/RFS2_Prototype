@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import tempfile
 import unittest
 import sys
@@ -126,7 +127,12 @@ class RFS2E2AcceleratedBridgeTests(unittest.TestCase):
     def test_e2_source_bundle_matches_all_exact_pins(self):
         report = verify_pinned_e2_sources()
         self.assertTrue(report["ok"])
-        self.assertEqual(report["e1"]["source_count"], 15)
+        e1_manifest_path = Path(__file__).with_name("w16_10_e1_source_pins.json")
+        e1_manifest = json.loads(e1_manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            report["e1"]["source_count"], len(e1_manifest["sha256"])
+        )
+        self.assertEqual(report["e1"]["sha256"], e1_manifest["sha256"])
         self.assertEqual(report["source_count"], 4)
 
         # E3's W16.9 hardening is accepted only through its separate exact pin.
