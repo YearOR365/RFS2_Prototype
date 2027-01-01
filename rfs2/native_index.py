@@ -14,20 +14,34 @@ import zlib
 from pathlib import Path
 from typing import Iterator
 
-_INDEX_MAGIC = b"RFSIDX01"
-_INDEX_VERSION = 1
+_INDEX_MAGIC = b"RFSIDX02"
+_INDEX_VERSION = 2
 _HEADER = struct.Struct("<8sIIQQQII16s")
 _SLOT = struct.Struct("<16sQ")
-_LOG_MAGIC = b"RFSLOG01"
+_LOG_MAGIC = b"RFSLOG02"
 _LOG_HEADER = struct.Struct("<8sII16s")
 _RECORD_MAGIC = b"RIDX"
 _RECORD = struct.Struct("<4s16sQIII")
 _BLOB_MAGIC = b"RFSBLB01"
+_BLOB_VERSION = 1
 _BLOB_HEADER = struct.Struct("<8sII16s")
 _BLOB_RECORD_MAGIC = b"RBLO"
 _BLOB_RECORD = struct.Struct("<4sQ I 32s")
 _MAX_KEY_BYTES = 1024 * 1024
 _MAX_VALUE_BYTES = 256 * 1024 * 1024
+
+
+def _record_crc(
+    digest: bytes,
+    previous: int,
+    key_size: int,
+    value_size: int,
+    key: bytes,
+    value: bytes,
+) -> int:
+    """Protect identity, duplicate-chain pointer, lengths and both payloads."""
+    metadata = struct.pack("<16sQII", digest, previous, key_size, value_size)
+    return zlib.crc32(metadata + key + value) & 0xFFFFFFFF
 
 
 def _next_power_of_two(value: int) -> int:
@@ -189,7 +203,7 @@ class NativeDiskIndex:
             raise ValueError("Native RFS2 index record payload is truncated")
         if hashlib.sha256(key).digest()[:16] != digest:
             raise ValueError("Native RFS2 index key digest mismatch")
-        if zlib.crc32(key + value) & 0xFFFFFFFF != checksum:
+        if _record_crc(digest, previous, key_size, value_size, key, value) != checksum:
             raise ValueError("Native RFS2 index record CRC32 mismatch")
         return key, value, previous, digest
 
@@ -247,10 +261,16 @@ class NativeDiskIndex:
             value = self._log.read(value_size)
             if hashlib.sha256(key).digest()[:16] != digest:
                 raise ValueError(f"Native RFS2 index key digest mismatch at offset {position}")
-            if zlib.crc32(key + value) & 0xFFFFFFFF != checksum:
+            if _record_crc(digest, previous, key_size, value_size, key, value) != checksum:
                 raise ValueError(f"Native RFS2 index CRC32 mismatch at offset {position}")
-            if previous and previous >= position:
-                raise ValueError("Native RFS2 index duplicate chain points forward")
+            if previous:
+                if previous >= position:
+                    raise ValueError("Native RFS2 index duplicate chain points forward")
+                previous_key, _previous_value, _previous_link, _previous_digest = (
+                    self._read_record(previous)
+                )
+                if previous_key != key:
+                    raise ValueError("Native RFS2 index duplicate chain points to a different key")
             slot_index, old_head, existed = self._find_slot(digest, key)
             if not existed:
                 self.key_count += 1
@@ -365,7 +385,9 @@ class NativeDiskIndex:
             if exists and not allow_multiple:
                 return False
             assert self._log is not None
-            checksum = zlib.crc32(key + value) & 0xFFFFFFFF
+            checksum = _record_crc(
+                digest, previous, len(key), len(value), key, value
+            )
             offset = self._log.seek(0, os.SEEK_END)
             self._log.write(_RECORD.pack(
                 _RECORD_MAGIC, digest, previous, len(key), len(value), checksum
@@ -500,7 +522,7 @@ class NativeBlobStore:
         if create:
             self._file = self.path.open("x+b")
             self._file.write(_BLOB_HEADER.pack(
-                _BLOB_MAGIC, _INDEX_VERSION, _BLOB_HEADER.size, b"\0" * 16
+                _BLOB_MAGIC, _BLOB_VERSION, _BLOB_HEADER.size, b"\0" * 16
             ))
             self._file.flush()
         else:
@@ -511,7 +533,7 @@ class NativeBlobStore:
                 raise ValueError("Native RFS blob store header is truncated")
             magic, version, header_size, reserved = _BLOB_HEADER.unpack(raw)
             if (
-                magic != _BLOB_MAGIC or version != _INDEX_VERSION
+                magic != _BLOB_MAGIC or version != _BLOB_VERSION
                 or header_size != _BLOB_HEADER.size or reserved != b"\0" * 16
             ):
                 self._file.close()
@@ -620,7 +642,7 @@ class NativeBlobStore:
                 position = record_end
             return {
                 "format": "RFS2-NATIVE-BLOB-STORE",
-                "version": _INDEX_VERSION,
+                "version": _BLOB_VERSION,
                 "records": record_count,
                 "raw_bytes": raw_bytes,
                 "file_bytes": end,

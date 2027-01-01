@@ -124,7 +124,7 @@ def _write_native_manifest(
     manifest = {
         "format": "RFS2-NATIVE-FRACTAL-INDEX",
         "format_version": "1.0",
-        "index_engine": "RFS2-native-open-addressed-hash-and-append-log",
+        "index_engine": "RFS2-native-open-addressed-hash-and-append-log-v2",
         "blob_engine": "RFS2-native-append-only-blob-store",
         "files": entries,
         "summary": dict(summary),
@@ -708,7 +708,7 @@ def discover_fractal_patterns_external(
             "candidate_counts_by_mode": counts_by_mode,
             "external_index_bytes": external_index_bytes,
             "external_index_path": str(manifest_path) if temporary_directory is None else None,
-            "native_index_engine": "RFS2-native-open-addressed-hash-and-append-log",
+            "native_index_engine": "RFS2-native-open-addressed-hash-and-append-log-v2",
             "native_blob_engine": "RFS2-native-append-only-blob-store",
         }
         return {

@@ -141,9 +141,34 @@ def test_native_index_rebuilds_corrupt_hash_table_from_journal(tmp_path) -> None
 def test_native_index_binary_layout_is_versioned_and_fixed(tmp_path) -> None:
     from rfs2 import native_index
 
+    assert native_index._INDEX_VERSION == 2
+    assert native_index._INDEX_MAGIC == b"RFSIDX02"
+    assert native_index._LOG_MAGIC == b"RFSLOG02"
+    assert native_index._BLOB_VERSION == 1
     assert native_index._HEADER.size == 64
     assert native_index._SLOT.size == 24
     assert native_index._LOG_HEADER.size == 32
     assert native_index._RECORD.size == 40
     assert native_index._BLOB_HEADER.size == 32
     assert native_index._BLOB_RECORD.size == 48
+
+
+
+def test_native_index_crc_protects_duplicate_chain_pointer(tmp_path) -> None:
+    path = tmp_path / "duplicate-link-corrupt.rfsidx"
+    index = NativeDiskIndex(path, initial_capacity=16)
+    key = b"same-key"
+    first_value = b"first"
+    second_value = b"second"
+    index.put(key, first_value, allow_multiple=True)
+    index.put(key, second_value, allow_multiple=True)
+    log_path = index.log_path
+    second_offset = 32 + 40 + len(key) + len(first_value)
+    index.close()
+
+    data = bytearray(log_path.read_bytes())
+    # previous_same_key_offset begins after record magic and fingerprint.
+    data[second_offset + 20] ^= 0x01
+    log_path.write_bytes(data)
+    with pytest.raises(ValueError, match="record CRC32 mismatch"):
+        NativeDiskIndex(path, create=False)

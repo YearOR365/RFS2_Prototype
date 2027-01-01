@@ -8,15 +8,15 @@ replacement for the final .rfs2 archive layout.
 All integer fields below are little-endian unless a specific key encoding says
 otherwise. File offsets are absolute from the beginning of their own file.
 
-## 1. Hash table file: RFSIDX01
+## 1. Hash table file: RFSIDX02
 
 The hash-table file starts with a fixed 64-byte header.
 
 | Field | Width | Meaning |
 |---|---:|---|
-| magic | 8 | ASCII bytes RFSIDX01 |
+| magic | 8 | ASCII bytes RFSIDX02 |
 | version | u32 | 1 |
-| flags | u32 | 0 in version 1 |
+| flags | u32 | 0 in version 2 |
 | capacity | u64 | power-of-two slot count |
 | record_count | u64 | journal records inserted |
 | key_count | u64 | unique keys |
@@ -33,12 +33,12 @@ before the unique-key load factor exceeds 70%. A 128-bit fingerprint is only a
 probe accelerator: a matching slot is confirmed by comparing the complete key
 stored in the journal, so fingerprint collisions do not alias distinct keys.
 
-## 2. Append journal: RFSLOG01
+## 2. Append journal: RFSLOG02
 
 The journal starts with a 32-byte header:
 
-- 8-byte magic RFSLOG01;
-- u32 version 1;
+- 8-byte magic RFSLOG02;
+- u32 version 2;
 - u32 header size (32);
 - 16 reserved zero bytes.
 
@@ -54,6 +54,11 @@ bytes:
 | value_size | u32 | value byte count |
 | record_crc32 | u32 | CRC32(key bytes concatenated with value bytes) |
 
+The CRC32 covers the key fingerprint, previous-record pointer, key/value
+lengths, key and value bytes. This prevents a modified duplicate-chain pointer
+from silently redirecting a key's value history. Recovery also resolves each
+previous pointer and confirms it belongs to the same full key.
+
 The previous-record pointer implements a native multimap without an external
 index engine. A single-value lookup returns the newest record; get-all follows
 the chain and restores insertion order. Journal order is also the sequential
@@ -64,7 +69,7 @@ iteration order used by paged Writer finalization.
 The blob file starts with a 32-byte header:
 
 - 8-byte magic RFSBLB01;
-- u32 version 1;
+- u32 version 2;
 - u32 header size (32);
 - 16 reserved zero bytes.
 
@@ -98,10 +103,19 @@ records are append-only and addressed by their record-start offset.
   mismatches fail closed.
 
 The index uses bounded key/value limits (1 MiB keys, 256 MiB values/blobs in
-version 1). The open-addressed slot table grows on disk; journal and blob
+version 2). The open-addressed slot table grows on disk; journal and blob
 payload bytes do not need to be held in RAM.
 
-## 5. Boundaries and compatibility
+## 5. Version 2 and compatibility
+
+NativeDiskIndex version 2 uses new RFSIDX02/RFSLOG02 magic and version fields.
+It strengthens the record CRC to cover duplicate-chain pointers and lengths.
+Version 1 scratch journals are deliberately rejected by the v2 Reader rather
+than being silently reinterpreted. These are branch-local scratch formats and
+are not part of a published RFS2 archive compatibility promise. The blob
+spool remains RFSBLB01 version 1 because its record semantics did not change.
+
+## 6. Boundaries and compatibility
 
 The RFS2 v2.1 archive contains its own versioned paged chunk index and
 SHA-256-protected page directory. The native hash table/journal used while
