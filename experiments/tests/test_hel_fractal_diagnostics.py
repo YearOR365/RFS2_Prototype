@@ -203,12 +203,12 @@ def test_centered_composer_attribution_includes_centering_correction() -> None:
     }
     assert math.isclose(
         stats["preactivation_mean"],
-        float(expected_preactivation.mean()),
+        float(expected_preactivation.mean().detach()),
         abs_tol=1e-6,
     )
     assert math.isclose(
         stats["preactivation_rms"],
-        float(expected_preactivation.square().mean().sqrt()),
+        float(expected_preactivation.square().mean().sqrt().detach()),
         abs_tol=1e-6,
     )
     assert stats["contribution_means_sum_to_preactivation_mean"] is True
