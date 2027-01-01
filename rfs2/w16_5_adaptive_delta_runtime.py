@@ -317,6 +317,7 @@ def _decode_group_kind(
             del last_raw
             del raw
         if last_future is not None:
+            del future
             del last_future
 
     return metrics
