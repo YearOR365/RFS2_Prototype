@@ -7922,3 +7922,88 @@ Per-scale gradient report дополнен:
 - Новый пользовательский train/validation отчёт нужен, чтобы получить фактический decomposition для checkpoint из §49. Не делать причинный вывод о роли bias/cross/node residual только по прежним общим RMS/saturation метрикам.
 
 **Следующий шаг:** повторить read-only диагностику на том же checkpoint и тех же train/validation streams, сохранив прежние SHA provenance. Использовать 512 sampled windows, 2 gradient-probe batches и без повторного ablation; предыдущая ablation уже показала важность scale/bit residuals, но остаётся маловыборочной для context-node group. Test split по-прежнему не открывать.
+
+
+## 51. HEL Fractal Text — изолированный candidate с channel-centering shared-сигнала
+
+**Дата:** 2027-01-01.  
+**База реализации:** `0a30d0c158146b342e61b77120e0a25679b0dcebbfe0e4bc4f6067969a9e50ee`.  
+**Тип изменения:** конфигурируемый архитектурный candidate; существующая baseline-конфигурация и старые checkpoints по умолчанию сохраняют прежний forward path.  
+**Статус:** реализация и regression coverage добавлены; empirical validation candidate ещё не выполнялась. CI acceptance фиксируется отдельной записью после завершения workflow.
+
+### 51.1. Мотивация и точная область изменения
+
+По результатам §50 основной рост положительного preactivation mean пришёлся на три content-dependent вклада shared `base_rule`: left, right и cross. Постоянный shared channel bias не рос с глубиной. Поэтому кандидат меняет только способ объединения этих трёх shared contributions.
+
+Для входов (L) и (R), после существующих channel rolls, вычисляется:
+
+[
+S=b_0odot L+b_1odot R+b_2odot(Lodot R)
+]
+
+[
+S_c=S-operatorname{mean}_{channels}(S)
+]
+
+Затем к (S_c) добавляются без центрирования:
+- три соответствующих content-dependent компонента `level_residual[level]`;
+- shared и level channel biases;
+- `node_residual`.
+
+После этого без изменений применяется `tanh`. Centering выполняется отдельно для каждого node vector по последнему/channel dimension; оно не является BatchNorm, LayerNorm с обучаемыми параметрами или нормализацией по batch/sequence.
+
+### 51.2. Backward compatibility и graph provenance
+
+- `HELFractalConfig.center_shared_signal` добавлен как boolean с default `false`.
+- При `false` сохраняется исходная arithmetic path: `base_rule + level_residual`, затем прежние left/right/cross/bias terms. Это намеренно оставляет старые model manifests совместимыми; старые checkpoints без нового config field загружаются с default `false`.
+- При `true` конфигурация и каждый `operator.level.*` graph node явно описывают axis, scope и placement centering. Loader сверяет graph manifest с executable model schema, поэтому checkpoint с включённым режимом не может быть принят за baseline graph.
+- Обучаемые параметры, их shapes/count, multi-scale objective, FractalGraphFlow и RFS2 tensor schema не меняются. Никакие residual groups не удаляются.
+
+### 51.3. Создание candidate без изменения baseline
+
+Добавлен `experiments/HEL_FRACTAL_01_CREATE_CANDIDATE.py`. Он:
+1. загружает baseline checkpoint и проверяет, что centering ещё выключен;
+2. создаёт модель с теми же context/width и `center_shared_signal=true`;
+3. копирует все tensors и сверяет exact parameter digest и parameter count;
+4. записывает отдельный initialization checkpoint, сохраняя dataset manifest/split hashes, optimizer settings и исходные CPU/CUDA RNG tensors;
+5. сбрасывает только candidate step, bytes-seen и validation history: прежние validation measurements не являются оценкой нового forward operator;
+6. сохраняет baseline SHA/step/loss и marker `training_started=false` в candidate metadata;
+7. создаёт отдельный JSON training config с output directory, отличным от baseline.
+
+Initializer не принимает dataset path, не читает train/validation/test data и не открывает test. Во время последующего candidate training `HEL_FRACTAL_01_TRAIN.py` сохраняет candidate metadata и отмечает фактическое число candidate steps. Baseline checkpoint не перезаписывается.
+
+### 51.4. Candidate training protocol
+
+Создание initialization checkpoint:
+
+```powershell
+python -m experiments.HEL_FRACTAL_01_CREATE_CANDIDATE `
+  --baseline-checkpoint <baseline-best.rfs2> `
+  --output <candidate-root>\initialization.rfs2 `
+  --device cuda
+```
+
+Обучение отдельного candidate с автоматически созданным config:
+
+```powershell
+python -m experiments.HEL_FRACTAL_01_TRAIN `
+  --config <candidate-root>\initialization.config.json `
+  --data-dir <same-dataset-directory> `
+  --resume <candidate-root>\initialization.rfs2
+```
+
+Candidate использует исходные optimizer/training settings, но начинает собственный step schedule с нуля и пишет checkpoints только в свой output directory. Сравнение должно использовать фиксированные train/validation windows, per-scale CE, root cosine/dispersion, saturation, prediction diversity и generation probes. Нельзя использовать test для выбора шага, гиперпараметров или варианта; test gate остаётся отдельной одноразовой процедурой §§36–42.
+
+### 51.5. Regression coverage и ограничения
+
+Добавлены проверки:
+- точного channel mean removal только из суммы трёх shared base-rule content terms;
+- сохранения level residuals, channel biases и node residual вне centering;
+- градиентов по shared и level parameters;
+- побитового сохранения baseline arithmetic path при default `false`;
+- graph-manifest differentiation и сохранения режима при width/context growth;
+- candidate initialization с exact parameter copy, неизменным baseline file, перенесённой provenance/RNG и отдельным config;
+- первого candidate training/save с сохранением candidate metadata.
+
+**Не утверждается:** что centering улучшает validation loss или генерацию; что положительный drift устранён на реальном checkpoint; что candidate принят. Это минимальная экспериментальная гипотеза. Возможен и регресс, если общая компонента несёт полезную информацию. До фактического train/validation сравнения baseline остаётся канонической рабочей точкой.
+

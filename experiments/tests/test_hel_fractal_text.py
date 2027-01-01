@@ -4,8 +4,16 @@ import math
 import pytest
 import torch
 
-from hel.fractal_text import HELFractalConfig, HELFractalModel, load_fractal_rfs2
+from hel.fractal_text import (
+    FractalComposer,
+    HELFractalConfig,
+    HELFractalModel,
+    load_fractal_rfs2,
+)
 from experiments.HEL_FRACTAL_01_TRAIN import save_checkpoint
+from experiments.HEL_FRACTAL_01_CREATE_CANDIDATE import (
+    initialize_center_shared_candidate,
+)
 
 
 def _small_model() -> HELFractalModel:
@@ -18,6 +26,105 @@ def test_model_is_recursive_byte_model_without_transformer_layers() -> None:
     assert not any("attention" in name.lower() for name, _ in model.named_modules())
     assert not any("transformer" in name.lower() for name, _ in model.named_modules())
     assert not any(isinstance(module, torch.nn.Linear) for module in model.modules())
+
+
+def test_center_shared_signal_centers_only_base_content_terms() -> None:
+    torch.manual_seed(31337)
+    composer = FractalComposer(
+        width=16,
+        total_levels=1,
+        center_shared_signal=True,
+    )
+    left = torch.randn(4, 3, 16)
+    right = torch.randn(4, 3, 16)
+    node_residual = torch.randn(16) * 0.05
+
+    with torch.no_grad():
+        composer.base_rule[3].fill_(0.11)
+        composer.level_residual[0].copy_(torch.randn(4, 16) * 0.03)
+
+    left_view = torch.roll(left, shifts=1, dims=-1)
+    right_view = torch.roll(right, shifts=3, dims=-1)
+    cross_view = torch.roll(left * right, shifts=5, dims=-1)
+    shared = (
+        composer.base_rule[0] * left_view
+        + composer.base_rule[1] * right_view
+        + composer.base_rule[2] * cross_view
+    )
+    centered = shared - shared.mean(dim=-1, keepdim=True)
+    level = composer.level_residual[0]
+    expected_preactivation = (
+        centered
+        + level[0] * left_view
+        + level[1] * right_view
+        + level[2] * cross_view
+        + composer.base_rule[3]
+        + level[3]
+        + node_residual
+    )
+    expected = torch.tanh(expected_preactivation)
+    actual = composer(left, right, level=0, node_residual=node_residual)
+
+    assert torch.allclose(
+        centered.mean(dim=-1),
+        torch.zeros_like(centered.mean(dim=-1)),
+        atol=1e-7,
+        rtol=0.0,
+    )
+    assert torch.allclose(actual, expected, atol=1e-7, rtol=1e-7)
+    actual.square().mean().backward()
+    assert composer.base_rule.grad is not None
+    assert torch.isfinite(composer.base_rule.grad).all()
+    assert composer.level_residual.grad is not None
+    assert torch.isfinite(composer.level_residual.grad).all()
+
+
+def test_default_composer_path_preserves_original_shared_rule_arithmetic() -> None:
+    torch.manual_seed(2718)
+    composer = FractalComposer(width=16, total_levels=2)
+    left = torch.randn(2, 5, 16)
+    right = torch.randn(2, 5, 16)
+    residual = torch.randn(16) * 0.02
+    rule = composer.base_rule + composer.level_residual[1]
+    left_view = torch.roll(left, shifts=1, dims=-1)
+    right_view = torch.roll(right, shifts=3, dims=-1)
+    cross_view = torch.roll(left * right, shifts=5, dims=-1)
+    expected = torch.tanh(
+        rule[0] * left_view
+        + rule[1] * right_view
+        + rule[2] * cross_view
+        + rule[3]
+        + residual
+    )
+    actual = composer(left, right, level=1, node_residual=residual)
+    assert torch.equal(actual, expected)
+
+
+def test_center_shared_candidate_manifest_and_topology_growth() -> None:
+    model = HELFractalModel(
+        HELFractalConfig(
+            context_bytes=8,
+            width=16,
+            center_shared_signal=True,
+        )
+    )
+    manifest = model.fractal_graph_manifest()
+    operator = next(
+        node for node in manifest["nodes"] if node["id"] == "operator.level.0"
+    )
+    assert operator["transform"]["shared_signal_centering"] == {
+        "operation": "subtract_per_node_channel_mean",
+        "scope": "sum_of_base_rule_left_right_cross_terms_only",
+        "axis": "channels",
+        "placement": "before_level_residual_bias_and_node_residual",
+    }
+
+    model.grow_width(20)
+    assert model.config.center_shared_signal is True
+    assert model.composer.center_shared_signal is True
+    model._ensure_context_capacity(37)
+    assert model.config.center_shared_signal is True
+    assert model.composer.center_shared_signal is True
 
 
 def test_multiscale_byte_loss_has_all_scales_and_gradients() -> None:
@@ -282,6 +389,89 @@ def test_test_claim_prevents_reopening_same_holdout(tmp_path) -> None:
         claim_untouched_test(tmp_path, "c" * 64, "e" * 64, "d" * 64, 64)
 
 
+def test_center_shared_candidate_initialization_preserves_baseline(tmp_path) -> None:
+    baseline_model = _small_model()
+    baseline_path = tmp_path / "baseline.rfs2"
+    save_checkpoint(
+        baseline_path,
+        baseline_model,
+        step=19,
+        best_validation_loss=2.5,
+        bytes_seen=4096,
+        config={
+            "model": baseline_model.config_dict(),
+            "training": {
+                "device": "cpu",
+                "seed": 17,
+                "steps": 10,
+                "batch_size": 2,
+                "output_dir": str(tmp_path / "baseline-run"),
+            },
+        },
+        dataset_metadata_sha256="a" * 64,
+        dataset_split_hashes={
+            "ru": {"train": "b" * 64, "validation": "c" * 64}
+        },
+        optimizer_config={"base_rule_lr_scale": 0.5},
+        device=torch.device("cpu"),
+    )
+    baseline_bytes_before = baseline_path.read_bytes()
+    baseline_digest = model_parameter_digest_for_test(baseline_model)
+
+    candidate_path = tmp_path / "centered" / "initialization.rfs2"
+    summary = initialize_center_shared_candidate(
+        baseline_path,
+        candidate_path,
+        device="cpu",
+    )
+    candidate, metadata, runtime_state = load_fractal_rfs2(candidate_path)
+
+    assert baseline_path.read_bytes() == baseline_bytes_before
+    assert candidate.config.center_shared_signal is True
+    assert candidate.parameter_count() == baseline_model.parameter_count()
+    assert summary["baseline_parameter_digest"] == baseline_digest
+    assert summary["initialized_parameter_digest"] == baseline_digest
+    for name, value in baseline_model.state_dict().items():
+        assert torch.equal(candidate.state_dict()[name], value)
+    assert metadata["training_state"]["step"] == 0
+    assert metadata["training_state"]["bytes_seen"] == 0
+    assert metadata["training_state"]["validation_history"] == []
+    assert metadata["training_state"]["dataset_metadata_sha256"] == "a" * 64
+    assert metadata["candidate"]["variant"] == "center_shared_signal_v1"
+    assert metadata["candidate"]["baseline_step"] == 19
+    assert metadata["candidate"]["training_started"] is False
+    assert metadata["candidate"]["test_split_accessed"] is False
+    assert "state.rng.cpu" in runtime_state
+
+    config_path = Path(summary["candidate_config"])
+    config_document = __import__("json").loads(
+        config_path.read_text(encoding="utf-8")
+    )
+    assert config_document["model"]["center_shared_signal"] is True
+    assert config_document["training"]["steps"] == 10
+    assert config_document["training"]["output_dir"] != str(tmp_path / "baseline-run")
+
+    with pytest.raises(FileExistsError):
+        initialize_center_shared_candidate(
+            baseline_path,
+            candidate_path,
+            device="cpu",
+        )
+
+
+def model_parameter_digest_for_test(model: torch.nn.Module) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    for name, tensor in sorted(model.state_dict().items()):
+        cpu = tensor.detach().to(device="cpu").contiguous()
+        digest.update(name.encode("utf-8"))
+        digest.update(str(tuple(cpu.shape)).encode("ascii"))
+        digest.update(str(cpu.dtype).encode("ascii"))
+        digest.update(cpu.numpy().tobytes(order="C"))
+    return digest.hexdigest()
+
+
 def test_rfs2_checkpoint_roundtrip(tmp_path) -> None:
     model = _small_model()
     path = tmp_path / "fractal.rfs2"
@@ -423,7 +613,11 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
         and all(math.isfinite(float(item[key])) for key in ("ru", "en", "zh", "mean"))
         for item in history
     )
-    assert restored.config_dict() == {"context_bytes": 8, "width": 16}
+    assert restored.config_dict() == {
+        "context_bytes": 8,
+        "width": 16,
+        "center_shared_signal": False,
+    }
     assert all(torch.isfinite(parameter).all() for parameter in restored.parameters())
 
     # One deliberately strict gate forces quarantine; this still exercises candidate-only
@@ -432,6 +626,47 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
     from experiments import HEL_FRACTAL_01_EVOLVE as evolve
 
     baseline_sha_before = hashlib.sha256(latest.read_bytes()).hexdigest()
+
+    # A centered candidate starts from identical tensors but has an explicit graph
+    # manifest and independent output directory; its metadata survives its first save.
+    centered_dir = tmp_path / "centered-candidate"
+    centered_init = centered_dir / "initialization.rfs2"
+    centered_summary = initialize_center_shared_candidate(
+        latest,
+        centered_init,
+        device="cpu",
+    )
+    centered_initial, centered_initial_metadata, _ = load_fractal_rfs2(
+        centered_init
+    )
+    assert centered_initial.config.center_shared_signal is True
+    assert centered_initial_metadata["candidate"]["training_started"] is False
+    for name, value in restored.state_dict().items():
+        assert torch.equal(centered_initial.state_dict()[name], value)
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "HEL_FRACTAL_01_TRAIN",
+            "--config", centered_summary["candidate_config"],
+            "--data-dir", str(dataset_dir),
+            "--resume", str(centered_init),
+            "--steps", "1",
+        ],
+    )
+    trainer.main()
+    centered_latest = (
+        centered_dir
+        / "initialization_run"
+        / "checkpoints"
+        / "latest.rfs2"
+    )
+    centered_trained, centered_metadata, _ = load_fractal_rfs2(centered_latest)
+    assert centered_trained.config.center_shared_signal is True
+    assert centered_metadata["candidate"]["training_started"] is True
+    assert centered_metadata["candidate"]["candidate_steps_completed"] == 1
+    assert hashlib.sha256(latest.read_bytes()).hexdigest() == baseline_sha_before
 
     # A tiny explicit state budget must reject before any candidate deepcopy.
     with monkeypatch.context() as budget_patch:

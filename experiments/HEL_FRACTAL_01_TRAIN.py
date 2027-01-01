@@ -333,6 +333,8 @@ def save_checkpoint(
     device: torch.device,
     evolution_metadata: dict[str, Any] | None = None,
     validation_history: list[dict[str, int | float]] | None = None,
+    candidate_metadata: dict[str, Any] | None = None,
+    runtime_state: dict[str, torch.Tensor] | None = None,
 ) -> None:
     model_metadata = {
         "model_format": "HEL-FRACTAL-MODEL",
@@ -367,6 +369,8 @@ def save_checkpoint(
 
     if evolution_metadata is not None:
         model_metadata["evolution"] = evolution_metadata
+    if candidate_metadata is not None:
+        model_metadata["candidate"] = candidate_metadata
 
     with RFS2Writer(
         path,
@@ -383,18 +387,33 @@ def save_checkpoint(
                 purpose="trainable_fractal_model_parameter",
             )
 
+        cpu_rng = (
+            runtime_state.get("state.rng.cpu")
+            if runtime_state is not None
+            else None
+        )
+        if cpu_rng is None:
+            cpu_rng = torch.get_rng_state()
         add_tensor(
             writer,
             "state.rng.cpu",
-            torch.get_rng_state(),
+            cpu_rng,
             dtype="U8",
             purpose="resume_random_state",
         )
-        if device.type == "cuda":
+
+        cuda_rng = (
+            runtime_state.get("state.rng.cuda.0")
+            if runtime_state is not None
+            else None
+        )
+        if cuda_rng is None and device.type == "cuda":
+            cuda_rng = torch.cuda.get_rng_state(device)
+        if cuda_rng is not None:
             add_tensor(
                 writer,
                 "state.rng.cuda.0",
-                torch.cuda.get_rng_state(device),
+                cuda_rng,
                 dtype="U8",
                 purpose="resume_cuda_random_state",
             )
@@ -480,6 +499,7 @@ def main() -> None:
     best_validation_loss = float("inf")
     bytes_seen = 0
     validation_history: list[dict[str, int | float]] = []
+    candidate_metadata: dict[str, Any] | None = None
 
     if args.resume:
         resumed_model, checkpoint_metadata, runtime_state = load_fractal_rfs2(
@@ -494,6 +514,11 @@ def main() -> None:
                 "Refusing an implicit data change."
             )
         model = resumed_model
+        saved_candidate_metadata = checkpoint_metadata.get("candidate")
+        if saved_candidate_metadata is not None:
+            if not isinstance(saved_candidate_metadata, dict):
+                raise ValueError("Resume checkpoint candidate metadata must be an object")
+            candidate_metadata = dict(saved_candidate_metadata)
         start_step = int(checkpoint_training.get("step", 0))
         best_validation_loss = float(
             checkpoint_training.get("best_validation_loss", float("inf"))
@@ -505,6 +530,15 @@ def main() -> None:
         )
         restore_rng(runtime_state, device)
         print(f"Resumed fractal graph from step {start_step}: {args.resume}", flush=True)
+
+    def candidate_metadata_for_step(completed_steps: int) -> dict[str, Any] | None:
+        if candidate_metadata is None:
+            return None
+        return {
+            **candidate_metadata,
+            "training_started": True,
+            "candidate_steps_completed": int(completed_steps),
+        }
 
     if start_step >= total_steps:
         raise ValueError(
@@ -542,7 +576,8 @@ def main() -> None:
     )
     print(
         f"Context={model.config.context_bytes} bytes | width={model.config.width} | "
-        f"recursive_levels={model.config.total_levels} | batch={batch_size}",
+        f"recursive_levels={model.config.total_levels} | "
+        f"center_shared_signal={model.config.center_shared_signal} | batch={batch_size}",
         flush=True,
     )
     print(
@@ -628,6 +663,7 @@ def main() -> None:
                     optimizer_config=optimizer_config,
                     device=device,
                     validation_history=validation_history,
+                    candidate_metadata=candidate_metadata_for_step(step + 1),
                 )
                 print("Saved best fractal RFS2 model.", flush=True)
 
@@ -644,6 +680,7 @@ def main() -> None:
                 optimizer_config=optimizer_config,
                 device=device,
                 validation_history=validation_history,
+                candidate_metadata=candidate_metadata_for_step(step + 1),
             )
             print("Saved latest fractal RFS2 model.", flush=True)
 

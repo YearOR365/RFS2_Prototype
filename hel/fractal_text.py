@@ -16,6 +16,7 @@ from rfs2.reader import RFS2Reader
 class HELFractalConfig:
     context_bytes: int = 128
     width: int = 128
+    center_shared_signal: bool = False
 
     @property
     def bit_levels(self) -> int:
@@ -34,6 +35,8 @@ class HELFractalConfig:
             raise ValueError("context_bytes must be a positive integer")
         if not isinstance(self.width, int) or self.width < 8:
             raise ValueError("width must be an integer of at least 8; there is no configured upper bound")
+        if type(self.center_shared_signal) is not bool:
+            raise ValueError("center_shared_signal must be a boolean")
 
 
 class FractalComposer(nn.Module):
@@ -44,8 +47,16 @@ class FractalComposer(nn.Module):
     No dense projection matrix is used by this operator.
     """
 
-    def __init__(self, width: int, total_levels: int) -> None:
+    def __init__(
+        self,
+        width: int,
+        total_levels: int,
+        center_shared_signal: bool = False,
+    ) -> None:
         super().__init__()
+        if type(center_shared_signal) is not bool:
+            raise ValueError("center_shared_signal must be a boolean")
+        self.center_shared_signal = center_shared_signal
         self.base_rule = nn.Parameter(torch.zeros(4, width))
         with torch.no_grad():
             self.base_rule[0].fill_(0.85)
@@ -65,16 +76,39 @@ class FractalComposer(nn.Module):
         if left.shape != right.shape:
             raise ValueError("Fractal child states must have identical shapes")
 
-        rule = self.base_rule + self.level_residual[level]
         left_view = torch.roll(left, shifts=1, dims=-1)
         right_view = torch.roll(right, shifts=3, dims=-1)
         cross_view = torch.roll(left * right, shifts=5, dims=-1)
-        merged = (
-            rule[0] * left_view
-            + rule[1] * right_view
-            + rule[2] * cross_view
-            + rule[3]
-        )
+        if self.center_shared_signal:
+            # Remove only the per-node channel mean of the three shared,
+            # content-dependent base_rule terms. Scale residuals, both channel
+            # biases and the node-local residual remain outside this centering.
+            shared_signal = (
+                self.base_rule[0] * left_view
+                + self.base_rule[1] * right_view
+                + self.base_rule[2] * cross_view
+            )
+            shared_signal = shared_signal - shared_signal.mean(
+                dim=-1, keepdim=True
+            )
+            level_rule = self.level_residual[level]
+            merged = (
+                shared_signal
+                + level_rule[0] * left_view
+                + level_rule[1] * right_view
+                + level_rule[2] * cross_view
+                + self.base_rule[3]
+                + level_rule[3]
+            )
+        else:
+            # Preserve the original baseline arithmetic exactly when disabled.
+            rule = self.base_rule + self.level_residual[level]
+            merged = (
+                rule[0] * left_view
+                + rule[1] * right_view
+                + rule[2] * cross_view
+                + rule[3]
+            )
         if node_residual is not None:
             merged = merged + node_residual
         return torch.tanh(merged)
@@ -95,7 +129,11 @@ class HELFractalModel(nn.Module):
         self._topology_version = 0
 
         self.bit_atoms = nn.Parameter(torch.randn(2, config.width) * 0.20)
-        self.composer = FractalComposer(config.width, config.total_levels)
+        self.composer = FractalComposer(
+            config.width,
+            config.total_levels,
+            center_shared_signal=config.center_shared_signal,
+        )
 
         # Residuals are attached to individual nodes in the byte-bit tree.
         self.bit_node_residuals = nn.ParameterList(
@@ -156,7 +194,7 @@ class HELFractalModel(nn.Module):
                 )
         return fixed_parameters + parameters_per_channel * new_width
 
-    def config_dict(self) -> dict[str, int]:
+    def config_dict(self) -> dict[str, int | bool]:
         return asdict(self.config)
 
     def _ensure_context_capacity(self, required_bytes: int) -> None:
@@ -178,6 +216,7 @@ class HELFractalModel(nn.Module):
         new_config = HELFractalConfig(
             context_bytes=new_capacity,
             width=old_config.width,
+            center_shared_signal=old_config.center_shared_signal,
         )
         old_levels = self.composer.level_residual
         if new_config.context_levels > old_config.context_levels:
@@ -280,6 +319,7 @@ class HELFractalModel(nn.Module):
         self.config = HELFractalConfig(
             context_bytes=self.config.context_bytes,
             width=new_width,
+            center_shared_signal=self.config.center_shared_signal,
         )
         self._topology_version += 1
 
@@ -483,19 +523,27 @@ class HELFractalModel(nn.Module):
         ]
 
         for level in range(self.config.total_levels):
+            transform = {
+                "kind": "ordered_binary_compose",
+                "left_channel_roll": 1,
+                "right_channel_roll": 3,
+                "cross_channel_roll": 5,
+                "nonlinearity": "tanh",
+                "scale_index": level,
+            }
+            if self.config.center_shared_signal:
+                transform["shared_signal_centering"] = {
+                    "operation": "subtract_per_node_channel_mean",
+                    "scope": "sum_of_base_rule_left_right_cross_terms_only",
+                    "axis": "channels",
+                    "placement": "before_level_residual_bias_and_node_residual",
+                }
             nodes.append(
                 {
                     "id": f"operator.level.{level}",
                     "op": "DOMAIN_REF",
                     "source": "operator.shared",
-                    "transform": {
-                        "kind": "ordered_binary_compose",
-                        "left_channel_roll": 1,
-                        "right_channel_roll": 3,
-                        "cross_channel_roll": 5,
-                        "nonlinearity": "tanh",
-                        "scale_index": level,
-                    },
+                    "transform": transform,
                     "scale_residual": {
                         "node": "operator.scale_residuals",
                         "index": level,
@@ -600,7 +648,11 @@ class HELFractalModel(nn.Module):
             "schema_version": 1,
             "root": "representation.context_tree",
             "acyclic": True,
-            "representation_mode": "recursive_shared_operator_with_scale_and_node_residuals",
+            "representation_mode": (
+                "recursive_shared_operator_with_channel_centered_shared_signal_and_residuals"
+                if self.config.center_shared_signal
+                else "recursive_shared_operator_with_scale_and_node_residuals"
+            ),
             "parameter_tensors": parameter_names,
             "nodes": nodes,
             "execution_contract": {
