@@ -172,3 +172,12 @@ def test_native_index_crc_protects_duplicate_chain_pointer(tmp_path) -> None:
     log_path.write_bytes(data)
     with pytest.raises(ValueError, match="record CRC32 mismatch"):
         NativeDiskIndex(path, create=False)
+
+
+
+def test_native_index_get_all_zero_limit_is_empty(tmp_path) -> None:
+    path = tmp_path / "zero-limit.rfsidx"
+    index = NativeDiskIndex(path)
+    index.put(b"key", b"value", allow_multiple=True)
+    assert index.get_all(b"key", limit=0) == []
+    index.close()

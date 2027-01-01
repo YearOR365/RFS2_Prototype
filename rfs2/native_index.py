@@ -420,6 +420,8 @@ class NativeDiskIndex:
             raise ValueError("Native index key must be non-empty bytes")
         if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 0):
             raise ValueError("limit must be a non-negative integer or None")
+        if limit == 0:
+            return []
         digest = hashlib.sha256(key).digest()[:16]
         with self._lock:
             self._ensure_open()

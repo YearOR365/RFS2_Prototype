@@ -1,4 +1,4 @@
-# RFS2 Native Disk Index — binary specification 1.0
+# RFS2 Native Disk Index — binary specification 2.0
 
 **Status:** internal storage primitive used by the opt-in .rfs2 v2.1 Writer
 metadata path and the F2 external discovery index. This is an RFS2-owned
