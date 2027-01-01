@@ -245,7 +245,8 @@ def _decode_group_kind(
 
         futures = {}
         immediate = []
-        submitted_bytes = 0
+        submitted_encoded_bytes = 0
+        submitted_working_set_bytes = 0
         cache_lock = getattr(reader, "_cache_lock", reader._io_lock)
         file_lock = getattr(reader, "_file_lock", reader._io_lock)
         stats_lock = getattr(reader, "_stats_lock", reader._io_lock)
@@ -278,16 +279,17 @@ def _decode_group_kind(
                 tuple(int(x) for x in node["shape"]), int(node["itemsize"])
             )
             futures[future] = group
-            submitted_bytes += estimate
+            submitted_encoded_bytes += stored_size
+            submitted_working_set_bytes += estimate
 
         metrics["max_pending_decode_tasks"] = max(
             metrics["max_pending_decode_tasks"], len(futures)
         )
         metrics["max_pending_decode_bytes"] = max(
-            metrics["max_pending_decode_bytes"], submitted_bytes
+            metrics["max_pending_decode_bytes"], submitted_encoded_bytes
         )
         metrics["max_estimated_inflight_bytes"] = max(
-            metrics["max_estimated_inflight_bytes"], reserved_bytes
+            metrics["max_estimated_inflight_bytes"], submitted_working_set_bytes
         )
         decode_start = time.perf_counter()
         for group, raw in immediate:
@@ -473,7 +475,7 @@ def _apply_recursive_delta_to_parameter(
             "decode_cache_hits": int(delta_metrics["cache_hits"] + replacement_metrics["cache_hits"]),
             "decode_workers_configured": max(1, int(decode_workers)),
             "decode_max_pending_tasks": max(int(delta_metrics["max_pending_decode_tasks"]), int(replacement_metrics["max_pending_decode_tasks"])),
-            "decode_max_pending_bytes": max(int(delta_metrics["max_pending_decode_bytes"]), int(replacement_metrics["max_pending_decode_bytes"])),
+            "decode_max_pending_encoded_bytes": max(int(delta_metrics["max_pending_decode_bytes"]), int(replacement_metrics["max_pending_decode_bytes"])),
             "decode_max_estimated_inflight_bytes": max(int(delta_metrics["max_estimated_inflight_bytes"]), int(replacement_metrics["max_estimated_inflight_bytes"])),
             "decode_pending_bytes_budget": max(int(delta_metrics["max_pending_bytes_budget"]), int(replacement_metrics["max_pending_bytes_budget"])),
             "decode_oversized_leaf_task_count": int(delta_metrics["oversized_decode_task_count"]) + int(replacement_metrics["oversized_decode_task_count"]),
@@ -524,7 +526,7 @@ def _apply_recursive_version_to_model(
     totals["target_parameter_bytes_retained_noop"] = 0
     totals["target_parameter_bytes_committed"] = 0
     max_decode_pending_tasks = 0
-    max_decode_pending_bytes = 0
+    max_decode_pending_encoded_bytes = 0
     max_estimated_inflight_bytes = 0
     max_decode_pending_bytes_budget = 0
     keys = (
@@ -549,7 +551,10 @@ def _apply_recursive_version_to_model(
             )
             tensor_reports.append(item)
             max_decode_pending_tasks = max(max_decode_pending_tasks, int(item.get("decode_max_pending_tasks", 0)))
-            max_decode_pending_bytes = max(max_decode_pending_bytes, int(item.get("decode_max_pending_bytes", 0)))
+            max_decode_pending_encoded_bytes = max(
+                max_decode_pending_encoded_bytes,
+                int(item.get("decode_max_pending_encoded_bytes", 0)),
+            )
             max_estimated_inflight_bytes = max(
                 max_estimated_inflight_bytes,
                 int(item.get("decode_max_estimated_inflight_bytes", 0)),
@@ -582,7 +587,7 @@ def _apply_recursive_version_to_model(
         "decode_workers_configured": int(decode_workers),
         "decode_memory_budget_bytes": int(decode_memory_budget_bytes),
         "decode_max_pending_tasks": max_decode_pending_tasks,
-        "decode_max_pending_bytes": max_decode_pending_bytes,
+        "decode_max_pending_encoded_bytes": max_decode_pending_encoded_bytes,
         "decode_max_estimated_inflight_bytes": max_estimated_inflight_bytes,
         "decode_pending_bytes_budget": max_decode_pending_bytes_budget,
         "target_base_dependency_nodes_read": int(totals["base_dependency_nodes_read"]),
