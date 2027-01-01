@@ -223,3 +223,139 @@ def test_cpu_streaming_linear_writes_into_single_preallocated_result():
     assert torch.allclose(output, expected, atol=1e-6, rtol=1e-6)
     assert tuple(output.shape) == (5, 37)
     assert stats["full_weight_materialized"] is False
+
+
+def test_w16_5_decode_queue_respects_weighted_byte_budget(monkeypatch):
+    from collections import OrderedDict
+    from concurrent.futures import ThreadPoolExecutor
+    from io import BytesIO
+    from threading import RLock
+    from types import SimpleNamespace
+
+    import rfs2.w16_5_adaptive_delta_runtime as w165
+
+    class ReaderStub:
+        def __init__(self, total_bytes: int):
+            self._file = BytesIO(b"x" * total_bytes)
+            self._io_lock = RLock()
+            self._file_lock = self._io_lock
+            self._cache_lock = RLock()
+            self._stats_lock = RLock()
+            self._cache = OrderedDict()
+            self._cache_size = 0
+            self.cache_limit = 0
+            self.data_offset = 0
+            self.stats = {
+                "leaf_cache_hits": 0,
+                "leaf_decode_count": 0,
+                "decoded_raw_bytes": 0,
+            }
+
+        def _ensure_open(self):
+            assert not self._file.closed
+
+    def fake_decode(encoded, node, shape, itemsize):
+        assert len(encoded) == int(node["stored_size"])
+        return bytes(int(node["raw_size"]))
+
+    monkeypatch.setattr(w165, "_decode_encoded_leaf", fake_decode)
+
+    groups = {}
+    for index in range(4):
+        node_id = f"n{index}"
+        node = {
+            "offset": index * 40,
+            "stored_size": 40,
+            "raw_size": 70,
+            "shape": [70],
+            "itemsize": 1,
+        }
+        groups[node_id] = w165._LeafGroup(
+            node_id=node_id,
+            node=node,
+            uses=[w165._LeafUse("xor", (), (70,))],
+        )
+
+    reader = ReaderStub(total_bytes=4 * 40)
+    consumed = []
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        metrics = w165._decode_group_kind(
+            reader,
+            groups,
+            "xor",
+            executor=executor,
+            max_pending=8,
+            max_pending_bytes=220,
+            consume=lambda group, raw: consumed.append((group.node_id, len(raw))),
+        )
+
+    assert len(consumed) == 4
+    assert metrics["max_pending_decode_tasks"] <= 2
+    assert metrics["max_pending_decode_bytes"] <= 220
+    assert metrics["max_estimated_inflight_bytes"] <= 220
+    assert metrics["oversized_decode_task_count"] == 0
+
+
+def test_w16_5_oversized_leaf_runs_alone_and_is_reported(monkeypatch):
+    from collections import OrderedDict
+    from concurrent.futures import ThreadPoolExecutor
+    from io import BytesIO
+    from threading import RLock
+
+    import rfs2.w16_5_adaptive_delta_runtime as w165
+
+    class ReaderStub:
+        def __init__(self):
+            self._file = BytesIO(b"x" * (2 * 120))
+            self._io_lock = RLock()
+            self._file_lock = self._io_lock
+            self._cache_lock = RLock()
+            self._stats_lock = RLock()
+            self._cache = OrderedDict()
+            self._cache_size = 0
+            self.cache_limit = 0
+            self.data_offset = 0
+            self.stats = {
+                "leaf_cache_hits": 0,
+                "leaf_decode_count": 0,
+                "decoded_raw_bytes": 0,
+            }
+
+        def _ensure_open(self):
+            assert not self._file.closed
+
+    monkeypatch.setattr(
+        w165,
+        "_decode_encoded_leaf",
+        lambda encoded, node, shape, itemsize: bytes(int(node["raw_size"])),
+    )
+    groups = {}
+    for index in range(2):
+        node_id = f"large{index}"
+        node = {
+            "offset": index * 120,
+            "stored_size": 120,
+            "raw_size": 280,
+            "shape": [280],
+            "itemsize": 1,
+        }
+        groups[node_id] = w165._LeafGroup(
+            node_id=node_id,
+            node=node,
+            uses=[w165._LeafUse("xor", (), (280,))],
+        )
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        metrics = w165._decode_group_kind(
+            ReaderStub(),
+            groups,
+            "xor",
+            executor=executor,
+            max_pending=8,
+            max_pending_bytes=200,
+            consume=lambda group, raw: None,
+        )
+
+    assert metrics["max_pending_decode_tasks"] == 1
+    assert metrics["oversized_decode_task_count"] == 2
+    assert metrics["max_estimated_inflight_bytes"] == 400
