@@ -8046,3 +8046,80 @@ CPU acceptance проверяет synthetic fixtures, exact copy/immutability, g
 - Security scan run `53102777386` для текущего code commit оставался `in_progress` при последней проверке; security acceptance этого commit пока не заявляется.
 
 CPU acceptance подтверждает диагностическую арифметику, path safety, checkpoint metadata consistency и synthetic candidate resume/save. Он всё ещё не является обучением candidate на реальном RU checkpoint и не заменяет paired validation или независимую оценку качества.
+## 52. Обучение centered shared-signal candidate и полученные RFS2 checkpoints
+
+**Дата записи:** 2027-01-01. Дата/время самого training run не записаны в metadata обоих checkpoint.  
+**База кода на момент записи:** main 0e810cd9698eea303ff70d8c73faefb40e01e59a513178c4ea364fa9417c7380; последний code commit candidate/trainer ea789b925895bb9fa23adb7544477d5c1a226ef95c9b1f17c013940b642ee135.  
+**Тип записи:** фактические user-provided trained checkpoint artifacts, проверка структуры и целостности RFS2, фиксация результата candidate training. Это не paired acceptance и не promotion baseline.
+
+### 52.1. Что было добавлено и пересобрано после диагностики §49
+
+После read-only диагностики из §49 реализован отдельный вариант center_shared_signal_v1 из §51 и последовательно исправлен экспериментальный tooling:
+
+1. Candidate-модель создаётся отдельным checkpoint из неизменённого baseline: center_shared_signal=true, context_bytes=128, width=128. Начальные trainable tensors копируются точно; число параметров и tensor shapes не меняются. Centering применяется только к сумме трёх shared content-dependent terms (left/right/cross) по оси channels на каждом узле, до level residual bias и node residual. Остальные residual и bias terms сохранены.
+2. HEL_FRACTAL_01_DIAGNOSE.py стал учитывать centered forward path: в attribution добавлен десятый term shared_signal_centering_correction. Regression проверяет реконструкцию фактического preactivation mean/RMS centered operator, а не baseline-формулы.
+3. Candidate initializer получил проверки symlink-компонентов для baseline/output/config paths и запись выбранного device в generated config.
+4. Trainer исправлен так, чтобы resolved фактический output directory сохранялся в checkpoint training metadata, включая случай CLI --output-dir override. Добавлена интеграционная проверка соответствия metadata и фактического output path.
+5. Исправлен test-only scalar-conversion warning в диагностической regression. Эти изменения описаны в §51.7–§51.8; архитектурная гипотеза не была превращена в утверждение о доказанном причинном механизме.
+
+### 52.2. Code-level verification после исправлений
+
+- Commit a145b2722608d31db8168471a57c174235ac61afa8ab9ff08f0c087afc86cb23: CPU Actions run 53102524079 — success; compileall passed; **46 passed**.
+- Commit 014fe3d792e81f600ec9eeb7fa91dfabc469c215bfa05da5421eab416c949e26: CPU Actions run 53102644144 — success; compileall passed; **46 passed**.
+- Code commit ea789b925895bb9fa23adb7544477d5c1a226ef95c9b1f17c013940b642ee135: CPU Actions run 53102777450 — completed/success; compileall passed; **46 passed in 2.28s**.
+- Security scan для code commit ea789b9, run 53102777386, после проверки §51.8 завершился **completed/success**. Security scan для последующего docs-only main commit 0e810cd, run 53102930247, также **completed/success**.
+
+Эти Actions runs подтверждают CPU-side code/test correctness. Они не выполняли user checkpoint training и не являются доказательством качества модели.
+
+### 52.3. Provenance обученных checkpoint
+
+Оба предоставленных файла прочитаны как RFS2 2.0. Для каждого успешно проверены header CRC32, container body SHA-256, footer marker, все chunk SHA-256/CRC32, размеры и SHA-256 восстановленных tensors. В каждом архиве — **19 chunks, 19 tensors**, все trainable tensors имеют ожидаемый F32 dtype/shape; суммарно **23,425 параметров**.
+
+Оба checkpoint содержат:
+- model_format=HEL-FRACTAL-MODEL, model_version=0.2.0;
+- center_shared_signal=true, context_bytes=128, width=128;
+- candidate variant center_shared_signal_v1;
+- baseline checkpoint SHA-256 e4fe8784474166e8f1c442a60a26a62ec132c252949e7d075e3e79266a204c46;
+- baseline initialization parameter digest 417ff5ce2aa5dc9b28d22496b05e35c9475f8b65f5430e149b1150dacffc1d16, одинаковый в полях baseline_parameter_digest и initialized_parameter_digest, что подтверждает точную исходную копию параметров;
+- dataset manifest SHA-256 2ab69b37095a487fb3b5a32572cdb2fbf0ed24a7ae1418a8c9d9827eb171a993;
+- RU train stream SHA-256 d8b477dc4e611e84c08ca5842415706567a52579db91b03d8998a50ac3edba1d;
+- RU validation stream SHA-256 7d29d4222c51846f4639760a1a69941d4226c6b8c23fcfb8a87f68bdf3563acf;
+- test_split_accessed=false в candidate metadata.
+
+Dataset provenance совпадает с исходным baseline provenance. Архивы не содержат диагностического JSON отчёта, а только model tensors, metadata и training validation history. Флаги test_split_accessed=false — записанные checkpoint metadata; test split этим анализом не открывался.
+
+### 52.4. Training configuration, сохранённая в checkpoint
+
+- Candidate был инициализирован от baseline step **19,600**, но candidate training counter сброшен и обучение candidate началось с нулевого шага.
+- Optimizer: FractalGraphFlow; precision: FP32.
+- Training config: **20,000 steps**, batch size **32**, learning rate **0.02**, seed **42**, evaluation interval **200 steps**, **8 evaluation batches**.
+- Optimizer config: base_rule_lr_scale=0.5, residual_lr_scale=0.5, residual_l2=0.0005, scale_coupling=0.002, max_grad_norm=1.5.
+- Config сохраняет device=auto, а не фактическую выбранную runtime-платформу. Поэтому только по этим двум архивам нельзя независимо подтвердить, что обучение выполнялось именно на CUDA/GTX 1650; точная runtime device provenance отсутствует.
+
+### 52.5. Полученные веса и validation history
+
+| Артефакт | Checkpoint step | Candidate steps completed | best validation loss в metadata | Последняя записанная validation оценка | Bytes seen |
+|---|---:|---:|---:|---:|---:|
+| best(1).rfs2 | 18,800 | 18,800 | **1.9631989151** | 1.9631989151 на step 18,800 | 77,004,800 |
+| latest.rfs2 | 20,000 | 20,000 | **1.9631989151** (исторический best) | **1.9967258424** на step 20,000 | 81,920,000 |
+
+- best(1).rfs2 — лучший сохранённый checkpoint по встроенной training validation history; его лучший результат достигнут на step **18,800**.
+- latest.rfs2 — финальный checkpoint на step **20,000**. Поле best_validation_loss в нём остаётся историческим минимумом 1.9631989151, а не loss последнего шага; последняя validation запись равна 1.9967258424.
+- Baseline metadata сообщала best validation loss **2.6021457911**. Новый candidate best ниже на **0.6389468759** (примерно **24.55%** относительно baseline scalar). Это полезный положительный сигнал, но сравнение не является formal paired gate: обычная training validation history не заменяет оценку baseline и candidate на одном и том же заранее зафиксированном наборе окон.
+- Весовые состояния действительно изменились после инициализации и различаются между best/latest. Parameter digest, вычисленный тем же алгоритмом model_parameter_digest из experiment code:
+  - initialization/baseline parameter digest: 417ff5ce2aa5dc9b28d22496b05e35c9475f8b65f5430e149b1150dacffc1d16;
+  - best step 18,800: 837c36582cd926929edc4df9088b4d9ec60780cebffacd67db2bc9772f86560b;
+  - latest step 20,000: ca1af5ab960f99789b20de86257e6e54e7838455987c96535574fe6168df14be.
+- SHA-256 файлов:
+  - best(1).rfs2: 20e506db4fc96128afd992b615224a2910b880b7e154466a80302b44446061c2 (114,376 bytes);
+  - latest.rfs2: 4c2b0a1e27916c125f90374ecff9d5611cec8e31dc3de0eeed3b6a78a78e7443 (114,387 bytes).
+
+Файлы предоставлены как пользовательские артефакты и в этот commit репозитория не добавлялись; ledger фиксирует их имена, SHA-256 и checkpoint metadata для воспроизводимой идентификации.
+
+### 52.6. Интерпретация и следующий acceptance gate
+
+**Вывод по обучению:** candidate center_shared_signal_v1 успешно прошёл 20,000 записанных training steps. Встроенный scalar validation best улучшился относительно baseline metadata; best checkpoint находится на step 18,800, а final/latest на step 20,000 показывает более высокую последнюю validation loss. Это указывает, что best checkpoint следует проверять в первую очередь; latest сохраняется как отдельная финальная точка и не подменяет best.
+
+**Не утверждается:** что centering устранил root representation collapse; что улучшились per-span CE, root-state dispersion, activation saturation или byte prediction diversity; что улучшилась свободная генерация; что candidate прошёл §36 acceptance или может заменить baseline. Для этих выводов в предоставленном наборе нет новых read-only diagnostic JSON и generation probes.
+
+**Следующий шаг без обращения к test:** запустить исправленный HEL_FRACTAL_01_DIAGNOSE.py на неизменённом baseline и на обоих candidate artifacts (best и latest) с одним manifest и одинаковыми train/validation окнами, например samples=512, batch-size=8, seed=20270101, gradient-probes=2, без ablation. Сопоставить per-scale CE/top-1 и frequency baseline, prediction diversity/histograms, root pairwise cosine/dispersion, composer preactivation terms (включая десятый centering correction), tanh saturation и gradients. Затем отдельно провести generation probes. Не открывать test для candidate tuning; текущий RU test split derived from source train и независимость его от прежних моделей не доказана. До завершения paired validation и качественной generation review baseline остаётся canonical checkpoint, а trained candidate — exploratory.
