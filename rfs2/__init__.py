@@ -23,10 +23,27 @@ _DISCOVERY_EXPORTS = {
 }
 
 
+_RFSRF2_EXPORTS = {
+    "RFSRF2Writer", "RFSRF2Reader", "RFSRF2Runtime",
+    "RFSRecursiveFamilyV2Writer", "build_rfsrf2_from_safetensors",
+}
+_APPROX_EXPORTS = {
+    "validate_approximate_descriptor", "decode_approximate_block",
+    "apply_approximate_linear", "fit_low_rank_approximation",
+    "fit_affine_only_approximation", "fit_sparse_approximation",
+    "fit_quantized_dense_approximation", "select_approximate_candidate",
+}
+
+
 def __getattr__(name: str) -> Any:
-    if name not in _DISCOVERY_EXPORTS:
+    if name in _DISCOVERY_EXPORTS:
+        module = import_module(".fractal_discovery", __name__)
+    elif name in _RFSRF2_EXPORTS:
+        module = import_module(".rfsrf2", __name__)
+    elif name in _APPROX_EXPORTS:
+        module = import_module(".fractal_approx", __name__)
+    else:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    module = import_module(".fractal_discovery", __name__)
     value = getattr(module, name)
     globals()[name] = value
     return value
@@ -46,6 +63,19 @@ __all__ = [
     "discover_fractal_patterns",
     "iter_tensor_blocks",
     "iter_safetensors_blocks",
+    "RFSRF2Writer",
+    "RFSRF2Reader",
+    "RFSRF2Runtime",
+    "RFSRecursiveFamilyV2Writer",
+    "build_rfsrf2_from_safetensors",
+    "validate_approximate_descriptor",
+    "decode_approximate_block",
+    "apply_approximate_linear",
+    "fit_low_rank_approximation",
+    "fit_affine_only_approximation",
+    "fit_sparse_approximation",
+    "fit_quantized_dense_approximation",
+    "select_approximate_candidate",
 ]
 
 __version__ = "2.0.6-w15.6-transformers-parity"
