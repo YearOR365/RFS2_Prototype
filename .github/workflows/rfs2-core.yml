@@ -27,7 +27,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - name: Download immutable source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            "https://codeload.github.com/YearOR365/RFS2_Prototype/zip/${GITHUB_SHA}" \
+            --output "$RUNNER_TEMP/rfs2-core.zip"
+          mkdir -p "$RUNNER_TEMP/rfs2-core"
+          unzip -q "$RUNNER_TEMP/rfs2-core.zip" -d "$RUNNER_TEMP/rfs2-core"
+          ROOT="$(find "$RUNNER_TEMP/rfs2-core" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          test -n "$ROOT"
+          echo "RFS2_ROOT=$ROOT" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -36,9 +47,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install numpy pytest
       - name: Compile RFS2 package
-        run: python -m compileall -q rfs2
+        run: |
+          cd "$RFS2_ROOT"
+          python -m compileall -q rfs2
       - name: Run RFS2 core and streaming compactor regressions
         run: |
+          cd "$RFS2_ROOT"
           python -m pytest -q \
             experiments/tests/test_rfs2_core.py \
             experiments/tests/test_rfs2_streaming_compactor.py
