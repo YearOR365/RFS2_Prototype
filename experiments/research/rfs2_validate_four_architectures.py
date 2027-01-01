@@ -119,13 +119,14 @@ def main() -> int:
                         metavar=("LABEL", "SAFETENSORS_PATH", "SHA256"))
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--native-kernel", type=Path, required=True)
+    parser.add_argument("--native-workers", type=int, default=0)
     parser.add_argument("--block-words", type=int, default=524288)
     args = parser.parse_args()
 
     if args.block_words < 1:
         raise ValueError("--block-words must be positive")
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    search.load_native_decoder(args.native_kernel)
+    search.load_native_decoder(args.native_kernel, workers=args.native_workers)
     search.verify_codec_selftests()
 
     labels = [x[0] for x in args.model]
