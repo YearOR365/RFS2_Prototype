@@ -1,7 +1,8 @@
 """Random-access RFS2 reader and integrity verification."""
 from __future__ import annotations
 
-import hashlibimport os
+import hashlib
+import os
 import threading
 import zlib
 from pathlib import Path
