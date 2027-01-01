@@ -165,6 +165,7 @@ def prepare_cached_candidates(model, source_hashes, quantum_seconds: float, cach
                 cache_file.write(encoded)
                 payloads[key] = (offset, len(encoded))
                 item = qopt.Candidate(key, len(piece), len(encoded))
+                item.occurrences = 1
                 item.deflate_encode_cpu = encode_cpu
                 item.benefit_bytes = len(piece) - len(encoded) - (len("deflate") - len("raw"))
                 item.cost_units = max(1, math.ceil(encode_cpu / quantum_seconds)) if item.benefit_bytes > 0 else 0
