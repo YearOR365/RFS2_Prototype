@@ -167,8 +167,8 @@ std::vector<uint8_t> encode_byte_lane(const uint8_t* source, size_t count) {
             return frequencies[a] > frequencies[b];
         });
 
-        uint64_t covered = 0;
         for (unsigned palette_size : palette_sizes) {
+            uint64_t covered = 0;
             for (unsigned i = 0; i < palette_size; ++i) {
                 covered += frequencies[order[i]];
             }
