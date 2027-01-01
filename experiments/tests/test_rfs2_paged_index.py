@@ -124,3 +124,30 @@ def test_paged_writer_rolls_back_failed_tensor_metadata_and_payload(tmp_path) ->
     with RFS2Reader(archive) as reader:
         assert reader.read_tensor("kept") == good
         assert reader.read_tensor("after") == b"after"
+
+
+
+def test_paged_writer_rolls_back_if_native_index_sync_fails(tmp_path, monkeypatch) -> None:
+    archive = tmp_path / "paged-sync-rollback.rfs2"
+    payload = bytes(range(16))
+    with RFS2Writer(
+        archive, max_chunk_bytes=8, paged_index=True, index_page_entries=2
+    ) as writer:
+        original_sync = writer._paged_index.sync
+
+        def fail_sync():
+            raise OSError("simulated native-index sync failure")
+
+        monkeypatch.setattr(writer._paged_index, "sync", fail_sync)
+        with pytest.raises(OSError, match="simulated native-index sync failure"):
+            writer.add_tensor("failed", payload, dtype="U8", shape=(16,), codec="raw")
+
+        assert writer._chunk_count == 0
+        assert writer._spool_size == 0
+        assert writer._paged_index.record_count == 0
+        monkeypatch.setattr(writer._paged_index, "sync", original_sync)
+        writer.add_tensor("valid", payload, dtype="U8", shape=(16,), codec="raw")
+        writer.finalize()
+
+    with RFS2Reader(archive) as reader:
+        assert reader.read_tensor("valid") == payload

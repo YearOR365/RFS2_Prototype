@@ -308,6 +308,9 @@ class RFS2Writer:
                 if len(pending) % itemsize:
                     raise ValueError(f"Tensor {name!r}: final chunk is not dtype-aligned")
                 chunk_ids.append(self._store_piece(bytes(pending), codec, codec_impl))
+            if self.paged_index:
+                assert self._paged_index is not None
+                self._paged_index.sync()
         except Exception:
             # Roll back any newly written chunks so a caller may safely recover
             # from a failed tensor and still finalize the other valid tensors.
@@ -323,10 +326,6 @@ class RFS2Writer:
                 del self._chunk_index[index_checkpoint:]
             self._chunk_count = chunk_count_checkpoint
             raise
-
-        if self.paged_index:
-            assert self._paged_index is not None
-            self._paged_index.sync()
 
         tensor = {
             "name": name,
