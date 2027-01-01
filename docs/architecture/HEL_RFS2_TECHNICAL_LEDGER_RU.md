@@ -7938,11 +7938,11 @@ Per-scale gradient report дополнен:
 Для входов (L) и (R), после существующих channel rolls, вычисляется:
 
 [
-S=b_0odot L+b_1odot R+b_2odot(Lodot R)
+S=b_0\odot L+b_1\odot R+b_2\odot(L\odot R)
 ]
 
 [
-S_c=S-operatorname{mean}_{channels}(S)
+S_c=S-\operatorname{mean}_{channels}(S)
 ]
 
 Затем к (S_c) добавляются без центрирования:
