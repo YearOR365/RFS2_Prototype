@@ -1,4 +1,5 @@
 name: W16.10 RFS2 CPU integration (E1/E2)
+# Keep the W16 source-pin contract exercised after bounded RFS2/RFSRF2 parallel execution changes.
 
 on:
   push:
