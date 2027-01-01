@@ -6,12 +6,15 @@ import json
 import os
 import tempfile
 import zlib
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, BinaryIO, Iterable
 
 from .codecs import get_codec
 from .native_index import NativeDiskIndex
 from .paged_index import PAGE_DESCRIPTOR, PAGED_INDEX_HEADER, PAGED_INDEX_MAGIC
+from .parallel import resolve_max_pending, resolve_parallel_workers
 from .format import (
     DEFAULT_MAX_CHUNK_RAW_BYTES,
     DTYPE_SIZES,
@@ -44,6 +47,8 @@ class RFS2Writer:
         deflate_level: int = 6,
         paged_index: bool = False,
         index_page_entries: int = 4096,
+        parallel_workers: int | None = None,
+        max_pending_chunks: int | None = None,
     ) -> None:
         if max_chunk_bytes <= 0:
             raise ValueError("max_chunk_bytes must be positive")
@@ -65,6 +70,11 @@ class RFS2Writer:
         self.index_page_entries = index_page_entries
         self.max_chunk_bytes = max_chunk_bytes
         self.deflate_level = deflate_level
+        self.parallel_workers = resolve_parallel_workers(parallel_workers)
+        self.max_pending_chunks = resolve_max_pending(
+            max_pending_chunks, self.parallel_workers
+        )
+        self._executor: ThreadPoolExecutor | None = None
         self.model_metadata = {} if model_metadata is None else model_metadata
         if not isinstance(self.model_metadata, dict):
             raise TypeError("model_metadata must be a dictionary")
@@ -105,6 +115,10 @@ class RFS2Writer:
                 self._spool.close()
                 self._spool_path.unlink(missing_ok=True)
                 raise
+        if self.parallel_workers > 1:
+            self._executor = ThreadPoolExecutor(
+                max_workers=self.parallel_workers, thread_name_prefix="rfs2-writer"
+            )
         self._closed = False
         self._finalized = False
 
@@ -141,16 +155,16 @@ class RFS2Writer:
             canonical_json_bytes(metadata)
         return dtype, clean_shape, expected_size
 
-    def _store_piece(self, piece: bytes, codec: str, codec_impl: Any | None) -> str:
+    def _prepare_piece(
+        self, piece: bytes, codec: str, codec_impl: Any | None
+    ) -> tuple[bytes, str, str, int, int]:
+        """Encode and checksum one independent chunk; safe to run on a worker."""
         if not piece:
             raise ValueError("Internal error: empty chunks are not stored")
 
-        encoded: bytes | None = None
         stored_codec = codec
         if codec == "auto":
-            # Select independently for each chunk. Require both a meaningful
-            # absolute saving and at least ~1% reduction to avoid spending CPU
-            # on DEFLATE output that barely shrinks or grows the payload.
+            # Selection is independent for each chunk. Avoid tiny DEFLATE wins.
             deflated = get_codec("deflate").encode(piece, self.deflate_level)
             min_savings = max(16, (len(piece) + 99) // 100)
             if len(deflated) <= len(piece) - min_savings:
@@ -159,14 +173,24 @@ class RFS2Writer:
             else:
                 stored_codec = "raw"
                 encoded = piece
-        elif codec_impl is None:
-            raise RuntimeError("Internal error: explicit codec implementation is missing")
+        else:
+            if codec_impl is None:
+                raise RuntimeError("Internal error: explicit codec implementation is missing")
+            encoded = codec_impl.encode(piece, self.deflate_level)
 
         raw_hash = hashlib.sha256(piece).hexdigest()
+        raw_crc32 = zlib.crc32(piece) & 0xFFFFFFFF
+        return encoded, stored_codec, raw_hash, raw_crc32, len(piece)
+
+    def _store_prepared_piece(
+        self, prepared: tuple[bytes, str, str, int, int]
+    ) -> str:
+        """Commit a prepared chunk in deterministic order on the writer thread."""
+        encoded, stored_codec, raw_hash, raw_crc32, raw_size = prepared
         dedup_key = (raw_hash, stored_codec)
+        native_key = b"D" + bytes.fromhex(raw_hash) + stored_codec.encode("ascii")
         if self.paged_index:
             assert self._paged_index is not None
-            native_key = b"D" + bytes.fromhex(raw_hash) + stored_codec.encode("ascii")
             existing_raw = self._paged_index.get(native_key)
             existing_id = None if existing_raw is None else existing_raw.decode("ascii")
         else:
@@ -177,19 +201,15 @@ class RFS2Writer:
         if self._chunk_count >= MAX_CHUNKS:
             raise ValueError("Chunk count exceeds format limit")
         chunk_id = f"c{self._chunk_count:08d}"
-        if encoded is None:
-            assert codec_impl is not None
-            encoded = codec_impl.encode(piece, self.deflate_level)
         relative_offset = self._spool_size
         self._spool.write(encoded)
-        raw_crc32 = zlib.crc32(piece) & 0xFFFFFFFF
         if self.paged_index:
             assert self._paged_index is not None
             chunk_entry = {
                 "id": chunk_id,
                 "relative_offset": relative_offset,
                 "stored_size": len(encoded),
-                "raw_size": len(piece),
+                "raw_size": raw_size,
                 "codec": stored_codec,
                 "raw_sha256": raw_hash,
                 "raw_crc32": raw_crc32,
@@ -210,7 +230,7 @@ class RFS2Writer:
                 "id": chunk_id,
                 "relative_offset": relative_offset,
                 "stored_size": len(encoded),
-                "raw_size": len(piece),
+                "raw_size": raw_size,
                 "codec": stored_codec,
                 "raw_sha256": raw_hash,
                 "raw_crc32": raw_crc32,
@@ -219,6 +239,10 @@ class RFS2Writer:
         self._spool_size += len(encoded)
         self._chunk_count += 1
         return chunk_id
+
+    def _store_piece(self, piece: bytes, codec: str, codec_impl: Any | None) -> str:
+        """Serial compatibility path used for small/single-threaded writes."""
+        return self._store_prepared_piece(self._prepare_piece(piece, codec, codec_impl))
 
     def add_tensor(
         self,
@@ -269,6 +293,7 @@ class RFS2Writer:
             itemsize, (self.max_chunk_bytes // itemsize) * itemsize
         )
         pending = bytearray()
+        pending_futures: deque[Future[tuple[bytes, str, str, int, int]]] = deque()
         consumed = 0
         chunk_ids: list[str] = []
         tensor_digest = hashlib.sha256()
@@ -278,6 +303,21 @@ class RFS2Writer:
             else self._chunk_count
         )
         chunk_count_checkpoint = self._chunk_count
+
+        def commit_ready(wait_for_one: bool = False) -> None:
+            while pending_futures and (wait_for_one or len(pending_futures) >= self.max_pending_chunks):
+                future = pending_futures.popleft()
+                chunk_ids.append(self._store_prepared_piece(future.result()))
+                wait_for_one = False
+
+        def enqueue_piece(piece: bytes) -> None:
+            if self._executor is None:
+                chunk_ids.append(self._store_piece(piece, codec, codec_impl))
+                return
+            pending_futures.append(
+                self._executor.submit(self._prepare_piece, piece, codec, codec_impl)
+            )
+            commit_ready()
 
         try:
             for block in raw_blocks:
@@ -294,7 +334,7 @@ class RFS2Writer:
                 pos = 0
                 while len(pending) - pos >= aligned_chunk_size:
                     piece = bytes(memoryview(pending)[pos : pos + aligned_chunk_size])
-                    chunk_ids.append(self._store_piece(piece, codec, codec_impl))
+                    enqueue_piece(piece)
                     pos += aligned_chunk_size
                 if pos:
                     del pending[:pos]
@@ -307,11 +347,15 @@ class RFS2Writer:
             if pending:
                 if len(pending) % itemsize:
                     raise ValueError(f"Tensor {name!r}: final chunk is not dtype-aligned")
-                chunk_ids.append(self._store_piece(bytes(pending), codec, codec_impl))
+                enqueue_piece(bytes(pending))
+            while pending_futures:
+                commit_ready(wait_for_one=True)
             if self.paged_index:
                 assert self._paged_index is not None
                 self._paged_index.sync()
         except Exception:
+            for future in pending_futures:
+                future.cancel()
             # Roll back any newly written chunks so a caller may safely recover
             # from a failed tensor and still finalize the other valid tensors.
             self._spool.truncate(spool_checkpoint)
@@ -548,6 +592,9 @@ class RFS2Writer:
 
     def close(self) -> None:
         if not self._closed:
+            if self._executor is not None:
+                self._executor.shutdown(wait=True, cancel_futures=True)
+                self._executor = None
             try:
                 self._spool.close()
             finally:
