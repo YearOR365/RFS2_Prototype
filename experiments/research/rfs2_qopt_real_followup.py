@@ -179,7 +179,7 @@ def prepare_cached_candidates(model, source_hashes, quantum_seconds: float, cach
     cache_file.flush()
     wall, cpu = time.perf_counter() - wall_start, time.process_time() - cpu_start
     items = list(groups.values())
-    total_deflate_cpu = sum(x.deflate_encode_cpu for x in items if x.benefit_bytes > 0)
+    total_deflate_cpu = sum(x.deflate_encode_cpu for x in items)
     return items, payloads, {
         "candidate_unique_contents": len(items),
         "candidate_chunk_occurrences": occurrences,
