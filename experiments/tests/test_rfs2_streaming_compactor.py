@@ -478,3 +478,42 @@ def test_w16_5_applies_xor_leaves_in_single_base_target_staging_buffer(tmp_path)
     assert result["decode_memory_budget_bytes"] == 16 * 1024
     assert result["cpu_xor_seconds"] >= 0.0
     assert parameter.detach().contiguous().numpy().tobytes(order="C") == expected_bytes
+
+
+def test_streaming_compactor_never_replaces_existing_output_without_flag(tmp_path):
+    base = b"A" * 8192
+    middle = b"B" * 8192
+    final = b"C" * 8192
+    first = tmp_path / "first.rfs2"
+    second = tmp_path / "second.rfs2"
+    output = tmp_path / "already-there.rfs2"
+    _write_family_pair(first, base, middle, base_version="v1", target_version="v2", max_chunk_bytes=1024)
+    _write_family_pair(second, middle, final, base_version="v2", target_version="v3", max_chunk_bytes=2048)
+    sentinel = b"existing output must survive"
+    output.write_bytes(sentinel)
+
+    with pytest.raises(FileExistsError):
+        compact_family_lineage([first, second], output)
+
+    assert output.read_bytes() == sentinel
+
+
+def test_streaming_compactor_overwrite_replaces_only_the_output(tmp_path):
+    base = b"A" * 8192
+    middle = b"B" * 8192
+    final = b"C" * 8192
+    first = tmp_path / "first.rfs2"
+    second = tmp_path / "second.rfs2"
+    output = tmp_path / "existing-output.rfs2"
+    _write_family_pair(first, base, middle, base_version="v1", target_version="v2", max_chunk_bytes=1024)
+    _write_family_pair(second, middle, final, base_version="v2", target_version="v3", max_chunk_bytes=2048)
+    first_hash = hashlib.sha256(first.read_bytes()).hexdigest()
+    second_hash = hashlib.sha256(second.read_bytes()).hexdigest()
+    output.write_bytes(b"old output")
+
+    report = compact_family_lineage([first, second], output, overwrite=True, io_block_bytes=513)
+
+    assert report["ok"] is True
+    assert verify_family_archive(output)["ok"] is True
+    assert hashlib.sha256(first.read_bytes()).hexdigest() == first_hash
+    assert hashlib.sha256(second.read_bytes()).hexdigest() == second_hash
