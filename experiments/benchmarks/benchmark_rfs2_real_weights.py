@@ -322,6 +322,8 @@ def render(report: dict[str, Any]) -> str:
         ("rfs2_v20_raw", "RFS2 v2.0 RAW"), ("rfs2_v20_auto", "RFS2 v2.0 auto"),
         ("rfs2_v21_auto", "RFS2 v2.1 auto, paged index"), ("rfsrf2", "RFSRF2 cross-checkpoint graph")):
         v = report["methods"][key]
+        if not v:
+            continue
         footer = v.get("footer_sha256_seconds")
         footer_text = "n/a" if footer is None else f"{footer:.2f}s"
         lines.append(f'| {title} | {v["file_bytes"]/MIB:.2f} MiB | {v["raw_to_file_ratio"]:.3f}x | {v["write_mib_s"]:.1f} | {v["read_mib_s"]:.1f} | {footer_text} |')
@@ -347,6 +349,8 @@ def main() -> int:
     p.add_argument("--output-dir", type=Path, required=True)
     p.add_argument("--base-sha256", required=True)
     p.add_argument("--instruct-sha256", required=True)
+    p.add_argument("--skip-rfsrf2", action="store_true",
+                   help="Run the real-weight RFS2/zlib benchmark only; omit the slower graph pass.")
     a = p.parse_args()
     a.output_dir.mkdir(parents=True, exist_ok=True)
     models = [parse_safetensors(a.base, "base", a.base_sha256),
@@ -392,9 +396,12 @@ def main() -> int:
     print("Starting RFS2 v2.1 paged auto", flush=True)
     report["methods"]["rfs2_v21_auto"] = run_rfs2(models, a.output_dir, "auto", True)
     print("Completed RFS2 v2.1 paged auto", flush=True)
-    print("Starting bounded RFSRF2 graph build", flush=True)
-    report["methods"]["rfsrf2"] = run_rfsrf2(models, a.output_dir)
-    print("Completed RFSRF2 graph build", flush=True)
+    if a.skip_rfsrf2:
+        report["rfsrf2_omitted"] = "Skipped by command-line option; RFS2 and zlib full-checkpoint results remain complete."
+    else:
+        print("Starting bounded RFSRF2 graph build", flush=True)
+        report["methods"]["rfsrf2"] = run_rfsrf2(models, a.output_dir)
+        print("Completed RFSRF2 graph build", flush=True)
     (a.output_dir / "rfs2_real_weights_results.json").write_text(
         json.dumps(report, indent=2, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
     (a.output_dir / "rfs2_real_weights_results.md").write_text(render(report), encoding="utf-8")

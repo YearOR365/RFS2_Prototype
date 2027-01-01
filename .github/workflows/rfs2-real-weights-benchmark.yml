@@ -8,13 +8,6 @@ on:
       - "rfs2/**"
       - "experiments/benchmarks/benchmark_rfs2_real_weights.py"
       - ".github/workflows/rfs2-real-weights-benchmark.yml"
-  pull_request:
-    branches:
-      - main
-    paths:
-      - "rfs2/**"
-      - "experiments/benchmarks/benchmark_rfs2_real_weights.py"
-      - ".github/workflows/rfs2-real-weights-benchmark.yml"
   workflow_dispatch:
 
 permissions:
@@ -23,6 +16,9 @@ permissions:
 jobs:
   real-weights:
     runs-on: ubuntu-latest
+    concurrency:
+      group: rfs2-real-smollm2-checkpoints
+      cancel-in-progress: true
     timeout-minutes: 90
     steps:
       - name: Download immutable RFS2 source ZIP
@@ -71,6 +67,7 @@ jobs:
             --base-sha256 80521b40281d6ce74e35c9282c22539e75aa0ac8578892b2a59955ef78d55da1 \
             --instruct-sha256 5af571cbf074e6d21a03528d2330792e532ca608f24ac70a143f6b369968ab8c \
             --output-dir "$GITHUB_WORKSPACE/rfs2-real-results" \
+            --skip-rfsrf2 \
             | tee "$GITHUB_WORKSPACE/rfs2-real-results/rfs2-real-weights.log"
           cat "$GITHUB_WORKSPACE/rfs2-real-results/rfs2_real_weights_results.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload real-weight benchmark reports
