@@ -324,6 +324,10 @@ class RFS2Writer:
             self._chunk_count = chunk_count_checkpoint
             raise
 
+        if self.paged_index:
+            assert self._paged_index is not None
+            self._paged_index.sync()
+
         tensor = {
             "name": name,
             "dtype": dtype,

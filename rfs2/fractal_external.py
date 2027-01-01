@@ -657,6 +657,7 @@ def discover_fractal_patterns_external(
 
         for index in (records, exact_index, lsh_index, summary_index):
             index.verify()
+        blobs.sync()
         sidecar_files = [
             ("records_table", sidecars["records"]),
             ("records_journal", Path(str(sidecars["records"]) + ".log")),

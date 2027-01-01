@@ -121,7 +121,6 @@ class NativeDiskIndex:
         )
         self._table.seek(0)
         self._table.write(raw)
-        self._table.flush()
 
     def _read_header(self) -> tuple[int, int, int]:
         assert self._table is not None
@@ -373,7 +372,6 @@ class NativeDiskIndex:
             ))
             self._log.write(key)
             self._log.write(value)
-            self._log.flush()
             self._write_slot(slot_index, digest, offset)
             self.record_count += 1
             if not exists:
@@ -433,9 +431,18 @@ class NativeDiskIndex:
                 position += _RECORD.size + key_size + value_size
                 yield key, value
 
+    def sync(self) -> None:
+        """Flush the journal and hash table at an explicit transaction boundary."""
+        with self._lock:
+            self._ensure_open()
+            assert self._table is not None and self._log is not None
+            self._log.flush()
+            self._table.flush()
+
     def verify(self) -> dict[str, int | str]:
         with self._lock:
             self._ensure_open()
+            self.sync()
             self._recover_into_table()
             return {
                 "format": "RFS2-NATIVE-DISK-INDEX",
@@ -522,7 +529,6 @@ class NativeBlobStore:
             offset = self._file.seek(0, os.SEEK_END)
             self._file.write(_BLOB_RECORD.pack(_BLOB_RECORD_MAGIC, len(data), crc, digest))
             self._file.write(data)
-            self._file.flush()
         return offset, len(data), digest.hex()
 
     def read(
@@ -575,10 +581,18 @@ class NativeBlobStore:
             self._file.truncate(checkpoint)
             self._file.flush()
 
+    def sync(self) -> None:
+        """Flush appended blob records at an explicit transaction boundary."""
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("NativeBlobStore is closed")
+            self._file.flush()
+
     def verify(self) -> dict[str, int | str]:
         with self._lock:
             if self._closed:
                 raise RuntimeError("NativeBlobStore is closed")
+            self.sync()
             end = self._file.seek(0, os.SEEK_END)
             position = _BLOB_HEADER.size
             record_count = 0
