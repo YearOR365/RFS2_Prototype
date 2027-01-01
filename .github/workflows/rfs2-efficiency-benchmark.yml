@@ -1,0 +1,67 @@
+name: RFS2 compression and throughput benchmark
+
+on:
+  push:
+    branches:
+      - fix/rfs2-reader-writer-hardening-2027-01-01
+    paths:
+      - "rfs2/**"
+      - "experiments/benchmarks/benchmark_rfs2_efficiency.py"
+      - ".github/workflows/rfs2-efficiency-benchmark.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "rfs2/**"
+      - "experiments/benchmarks/benchmark_rfs2_efficiency.py"
+      - ".github/workflows/rfs2-efficiency-benchmark.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download immutable source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            "https://codeload.github.com/YearOR365/RFS2_Prototype/zip/\${GITHUB_SHA}" \
+            --output "$RUNNER_TEMP/rfs2-benchmark.zip"
+          mkdir -p "$RUNNER_TEMP/rfs2-benchmark"
+          unzip -q "$RUNNER_TEMP/rfs2-benchmark.zip" -d "$RUNNER_TEMP/rfs2-benchmark"
+          ROOT="$(find "$RUNNER_TEMP/rfs2-benchmark" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          test -n "$ROOT"
+          echo "RFS2_ROOT=$ROOT" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install benchmark dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy safetensors
+      - name: Compile RFS2
+        run: python -m compileall -q "$RFS2_ROOT/rfs2"
+      - name: Run deterministic efficiency benchmark
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RFS2_ROOT"
+          python -u experiments/benchmarks/benchmark_rfs2_efficiency.py \
+            --output-dir "$RUNNER_TEMP/rfs2-efficiency-results" --size-mib 4 --repeats 2 \
+            | tee "$RUNNER_TEMP/rfs2-efficiency-benchmark.log"
+          cat "$RUNNER_TEMP/rfs2-efficiency-results/rfs2_efficiency_results.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload benchmark reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: rfs2-efficiency-benchmark-\${{ github.sha }}
+          path: |
+            \${{ runner.temp }}/rfs2-efficiency-results/rfs2_efficiency_results.json
+            \${{ runner.temp }}/rfs2-efficiency-results/rfs2_efficiency_results.md
+            \${{ runner.temp }}/rfs2-efficiency-benchmark.log
+          if-no-files-found: error
+          retention-days: 30
