@@ -7929,7 +7929,7 @@ Per-scale gradient report дополнен:
 **Дата:** 2027-01-01.  
 **База реализации:** `0a30d0c158146b342e61b77120e0a25679b0dcebbfe0e4bc4f6067969a9e50ee`.  
 **Тип изменения:** конфигурируемый архитектурный candidate; существующая baseline-конфигурация и старые checkpoints по умолчанию сохраняют прежний forward path.  
-**Статус:** реализация и regression coverage добавлены; empirical validation candidate ещё не выполнялась. CI acceptance фиксируется отдельной записью после завершения workflow.
+**Статус:** реализация и regression coverage добавлены; CPU workflow для code commit `66bc9fa9f313348634fc355fb74b5844a7f4f772be827f6d35a43a1e0f7e8c15` — completed/success (44 tests passed). Empirical validation на пользовательском checkpoint ещё не выполнялась.
 
 ### 51.1. Мотивация и точная область изменения
 
@@ -8007,3 +8007,14 @@ Candidate использует исходные optimizer/training settings, н�
 
 **Не утверждается:** что centering улучшает validation loss или генерацию; что положительный drift устранён на реальном checkpoint; что candidate принят. Это минимальная экспериментальная гипотеза. Возможен и регресс, если общая компонента несёт полезную информацию. До фактического train/validation сравнения baseline остаётся канонической рабочей точкой.
 
+
+
+### 51.6. CPU acceptance
+
+- Первый запуск после implementation commit `0a757d85367668925f4d3dd5b034616202d50cb43136acfe2961c8c42e1eed94`: Actions run `53100842804` — `compileall` passed, tests `1 failed, 43 passed`; единственный отказ — пропущенный import `pathlib.Path` в новом candidate-initializer test, не runtime model code.
+- Исправление test import и формул ledger: commit `66bc9fa9f313348634fc355fb74b5844a7f4f772be827f6d35a43a1e0f7e8c15`.
+- CPU Actions run `53100930358` на исправленном code commit: **completed/success**; `python -m compileall -q hel experiments` passed; `python -m pytest -q experiments/tests` — **44 passed in 1.30s**.
+- Последующие commits `49212e7279692f5279598d76d3349b6dbfe288ba83720d0cc1b2cf4ee512cd01` и текущая ledger-only запись меняют только документацию; исполняемый код остался тем же, что прошёл run `53100930358`.
+- Security scan run `53100930347` для исправленного code commit оставался `in_progress` при последней проверке; security acceptance пока не заявляется.
+
+CPU acceptance проверяет synthetic fixtures, exact copy/immutability, graph manifest, legacy arithmetic and one-step candidate resume/save. Он не означает, что GPU candidate обучен или что его train/validation качество лучше baseline.
