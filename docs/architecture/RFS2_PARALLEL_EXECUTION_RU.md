@@ -46,11 +46,12 @@ Worker не изменяет spool, индекс, dedup-таблицу и счё
 - RFS2 v2.1 выполняет валидацию независимых страниц индекса параллельно на том же Reader pool.
 - Per-page locks coalesce одинаковые cache misses; один медленный page load не блокирует чтение остальных страниц.
 - Family, streaming compactor, Safetensors adapter и обычные клиенты Writer/Reader наследуют автоматическую параллельность через общие RFS2 API.
-- Чтение RFSRF2 уже имело отдельную конкурентную модель (single-flight, file/cache/stats locks и общий working-set admission); этот механизм не заменяется новым pool.
+- `RFSRF2Reader` использует ограниченный пул (до 8 потоков) для независимой проверки пар version/tensor в `verify_all()`. `max_pending_tensors` ограничивает submitted задачи (по умолчанию равно числу workers), а существующий `_WorkingSetBudget` продолжает управлять памятью одновременных region-декодирований. POSIX LEAF payload читаются через `os.pread`; на других платформах используется короткий file lock. Существующие single-flight/cache/stats locks сохранены.
 
 ## Что намеренно остаётся последовательным
 
 - выдача chunk ID, последовательное расположение chunk payloads и spool writes;
+- RFSRF2 graph build и зависимые SPLIT/XOR/REF/DOMAIN_REF реконструкции внутри одного tensor: порядок графа и зависимости источников не позволяют безопасно распараллелить их простым fan-out;
 - dedup lookup+commit и операции с NativeDiskIndex journal/table;
 - rollback транзакции одного tensor и sync журнала;
 - последовательная публикация manifest/index/footer и атомарный `os.replace`;
@@ -78,6 +79,7 @@ C API:
 - побайтовое равенство архивов Writer при 1 и 4 потоках;
 - фактическое одновременное исполнение независимых Reader chunk задач;
 - параллельную проверку и загрузку страниц RFS2 v2.1;
+- параллельную `RFSRF2Reader.verify_all()` на независимых тензорах с соблюдением `max_pending_tensors`;
 - exact round-trip, SHA-256/CRC32 и существующий rollback.
 
 Исследовательский C++ self-test дополнительно должен доказать, что однопоточное и многопоточное кодирование R2PAL001 производят идентичные байты, а оба режима декодирования восстанавливают исходные данные. Четырёхмодельный real-weight validator измеряет фактическую пропускную способность C++-ядра для режима 1 worker и automatic workers на образцах весов.
