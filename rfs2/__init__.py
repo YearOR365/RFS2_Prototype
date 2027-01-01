@@ -35,6 +35,9 @@ _APPROX_EXPORTS = {
 }
 
 
+_EXTERNAL_EXPORTS = {"discover_fractal_patterns_external"}
+
+
 def __getattr__(name: str) -> Any:
     if name in _DISCOVERY_EXPORTS:
         module = import_module(".fractal_discovery", __name__)
@@ -42,6 +45,8 @@ def __getattr__(name: str) -> Any:
         module = import_module(".rfsrf2", __name__)
     elif name in _APPROX_EXPORTS:
         module = import_module(".fractal_approx", __name__)
+    elif name in _EXTERNAL_EXPORTS:
+        module = import_module(".fractal_external", __name__)
     else:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     value = getattr(module, name)
@@ -50,7 +55,7 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | _DISCOVERY_EXPORTS | _RFSRF2_EXPORTS | _APPROX_EXPORTS)
+    return sorted(set(globals()) | _DISCOVERY_EXPORTS | _RFSRF2_EXPORTS | _APPROX_EXPORTS | _EXTERNAL_EXPORTS)
 
 
 __all__ = [
@@ -76,6 +81,7 @@ __all__ = [
     "fit_sparse_approximation",
     "fit_quantized_dense_approximation",
     "select_approximate_candidate",
+    "discover_fractal_patterns_external",
 ]
 
 __version__ = "2.0.6-w15.6-transformers-parity"
