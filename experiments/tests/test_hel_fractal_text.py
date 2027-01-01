@@ -642,6 +642,9 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
     assert metadata["training_state"]["step"] == 4
     history = metadata["training_state"]["validation_history"]
     assert [item["step"] for item in history] == [1, 2, 3, 4]
+    assert metadata["training_state"]["training_config"]["output_dir"] == str(
+        checkpoint_dir.resolve()
+    )
     assert all(
         set(item) == {"step", "ru", "en", "zh", "mean"}
         and all(math.isfinite(float(item[key])) for key in ("ru", "en", "zh", "mean"))
@@ -687,16 +690,16 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
             "--data-dir", str(dataset_dir),
             "--resume", str(centered_init),
             "--steps", "1",
+            "--output-dir", str(centered_dir / "checkpoints"),
         ],
     )
     trainer.main()
-    centered_latest = (
-        centered_dir
-        / "initialization_run"
-        / "checkpoints"
-        / "latest.rfs2"
-    )
+    centered_output = centered_dir / "checkpoints"
+    centered_latest = centered_output / "latest.rfs2"
     centered_trained, centered_metadata, _ = load_fractal_rfs2(centered_latest)
+    assert centered_metadata["training_state"]["training_config"]["output_dir"] == str(
+        centered_output.resolve()
+    )
     assert centered_trained.config.center_shared_signal is True
     assert centered_metadata["candidate"]["training_started"] is True
     assert centered_metadata["candidate"]["candidate_steps_completed"] == 1

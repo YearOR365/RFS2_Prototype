@@ -564,10 +564,17 @@ def main() -> None:
     if min(eval_interval, save_interval, eval_batches, progress_interval) <= 0:
         raise ValueError("Evaluation, save and progress intervals must be positive")
 
-    output_dir = Path(args.output_dir or train_config.get(
-        "output_dir", "experiments/hel_fractal_01/checkpoints"
-    ))
+    output_dir = Path(
+        args.output_dir or train_config.get(
+            "output_dir", "experiments/hel_fractal_01/checkpoints"
+        )
+    ).expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
+    # Store the actual destination, including a CLI override, in every checkpoint.
+    # This keeps resume metadata and the physical checkpoint location consistent.
+    train_config["output_dir"] = str(output_dir)
+    raw_config = dict(raw_config)
+    raw_config["training"] = train_config
 
     print(
         f"HEL Fractal 0.2 | device={device} | precision=FP32 | "
