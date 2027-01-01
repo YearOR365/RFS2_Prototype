@@ -39,13 +39,29 @@ PALETTE_SIZES = (1, 3, 7, 15, 31, 63, 127)
 NATIVE_LIBRARY = None
 NATIVE_DECODE = None
 NATIVE_ENCODE = None
+NATIVE_SET_WORKERS = None
+NATIVE_GET_WORKERS = None
+NATIVE_ACTIVE_WORKERS = 1
 
 
-def load_native_decoder(path: Path) -> None:
-    """Load the original C++ research decoder; it has no external codec dependency."""
+def set_native_worker_count(workers: int) -> int:
+    """Set native palette workers (0 selects the capped automatic policy)."""
+    global NATIVE_ACTIVE_WORKERS
+    if NATIVE_SET_WORKERS is None or NATIVE_GET_WORKERS is None:
+        raise RuntimeError("native palette worker controls are not loaded")
+    result = NATIVE_SET_WORKERS(workers)
+    if result != 0:
+        raise ValueError(f"native palette rejected worker count: {workers}")
+    NATIVE_ACTIVE_WORKERS = int(NATIVE_GET_WORKERS())
+    return NATIVE_ACTIVE_WORKERS
+
+
+def load_native_decoder(path: Path, *, workers: int = 0) -> None:
+    """Load the original C++ research codec and configure its bounded worker pool."""
     import ctypes
 
     global NATIVE_LIBRARY, NATIVE_DECODE, NATIVE_ENCODE
+    global NATIVE_SET_WORKERS, NATIVE_GET_WORKERS, NATIVE_ACTIVE_WORKERS
     library = ctypes.CDLL(str(path))
     decode_fn = library.rfs2_palette_decode
     decode_fn.argtypes = [
@@ -64,9 +80,19 @@ def load_native_decoder(path: Path) -> None:
     ]
     encode_fn.restype = ctypes.c_int
 
+    set_workers_fn = library.rfs2_palette_set_worker_count
+    set_workers_fn.argtypes = [ctypes.c_uint32]
+    set_workers_fn.restype = ctypes.c_int
+    get_workers_fn = library.rfs2_palette_get_worker_count
+    get_workers_fn.argtypes = []
+    get_workers_fn.restype = ctypes.c_uint32
+
     NATIVE_LIBRARY = library
     NATIVE_DECODE = decode_fn
     NATIVE_ENCODE = encode_fn
+    NATIVE_SET_WORKERS = set_workers_fn
+    NATIVE_GET_WORKERS = get_workers_fn
+    set_native_worker_count(workers)
 
 
 def native_decode_stream(encoded: bytes, raw_size: int) -> bytes:
@@ -474,6 +500,26 @@ def verify_codec_selftests() -> None:
                             f"native encoder roundtrip failed: lane/{block_words}"
                         )
 
+        if NATIVE_ENCODE is not None:
+            # Exercise multiple independent blocks and prove that 1-worker and
+            # multi-worker encoders produce identical native stream bytes.
+            multi_block = np.resize(fixtures[2], 4 * 32768).astype("<u2", copy=False)
+            raw = multi_block.tobytes()
+            original_workers = NATIVE_ACTIVE_WORKERS
+            try:
+                set_native_worker_count(1)
+                serial_encoded = native_encode_stream(raw, 32768)
+                serial_decoded = native_decode_stream(serial_encoded, len(raw))
+                set_native_worker_count(0)
+                parallel_encoded = native_encode_stream(raw, 32768)
+                parallel_decoded = native_decode_stream(parallel_encoded, len(raw))
+                if serial_encoded != parallel_encoded:
+                    raise RuntimeError("native palette output changed with worker count")
+                if serial_decoded != raw or parallel_decoded != raw:
+                    raise RuntimeError("native palette worker-count roundtrip failed")
+            finally:
+                set_native_worker_count(original_workers)
+
 
 def make_codec(name: str, kind: str, block_words: int, metrics: dict[str, float], *, native_decode: bool = False, native_encode: bool = False) -> Codec:
     def encode(data: bytes, level: int = 0) -> bytes:
@@ -658,6 +704,7 @@ def run_custom(
         "kind": kind,
         "native_decode": native_decode,
         "native_encode": native_encode,
+        "native_worker_count": NATIVE_ACTIVE_WORKERS if (native_decode or native_encode) else None,
         "internal_block_words": block_words,
         "b1_enabled": use_b1,
         "b1_candidate_sources": b1_candidates if use_b1 else 0,
@@ -745,10 +792,14 @@ def main() -> int:
     parser.add_argument("--instruct", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--native-kernel", type=Path)
+    parser.add_argument(
+        "--native-workers", type=int, default=0,
+        help="Native palette workers; 0 selects automatic (capped) parallelism.",
+    )
     args = parser.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
     if args.native_kernel is not None:
-        load_native_decoder(args.native_kernel)
+        load_native_decoder(args.native_kernel, workers=args.native_workers)
 
     verify_codec_selftests()
     models = [
@@ -798,6 +849,7 @@ def main() -> int:
         "python": platform.python_version(),
         "numpy": np.__version__,
         "platform": platform.platform(),
+        "native_palette_workers": NATIVE_ACTIVE_WORKERS if NATIVE_LIBRARY is not None else None,
         "cpu": next((
             line.split(":", 1)[1].strip()
             for line in Path("/proc/cpuinfo").read_text().splitlines()
