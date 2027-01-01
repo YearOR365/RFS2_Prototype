@@ -9,6 +9,7 @@ on:
       - "experiments/tests/test_rfs2_core.py"
       - "experiments/tests/test_rfs2_streaming_compactor.py"
       - "experiments/tests/test_rfsrf2_concurrency.py"
+      - "experiments/tests/test_native_index.py"
       - "experiments/tests/test_fractal_external.py"
       - "experiments/tests/test_rfs2_paged_index.py"
       - "experiments/tests/test_fractal_planner.py"
@@ -67,6 +68,7 @@ jobs:
             experiments/tests/test_rfs2_core.py \
             experiments/tests/test_rfs2_streaming_compactor.py \
             experiments/tests/test_rfsrf2_concurrency.py \
+            experiments/tests/test_native_index.py \
             experiments/tests/test_fractal_external.py \
             experiments/tests/test_rfs2_paged_index.py \
             experiments/tests/test_fractal_planner.py \

@@ -780,6 +780,7 @@ def verify_native_fractal_index(
         raise ValueError("Unsupported native RFS2 F2 index manifest")
     verified_files = []
     index_reports = []
+    blob_report = None
     for item in manifest.get("files", []):
         file_path = path.parent / item["name"]
         if not file_path.is_file() or file_path.stat().st_size != item["size"]:
@@ -793,12 +794,19 @@ def verify_native_fractal_index(
                 index_reports.append(index.verify())
             finally:
                 index.close()
+        elif item["role"] == "blob_store":
+            blob_store = NativeBlobStore(file_path, create=False)
+            try:
+                blob_report = blob_store.verify()
+            finally:
+                blob_store.close()
     return {
         "ok": True,
         "format": manifest["format"],
         "version": manifest["format_version"],
         "verified_files": verified_files,
         "indexes": index_reports,
+        "blob_store": blob_report,
         "summary": manifest.get("summary", {}),
     }
 

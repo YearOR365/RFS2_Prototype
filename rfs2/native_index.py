@@ -265,8 +265,25 @@ class NativeDiskIndex:
 
     def _open_existing(self) -> None:
         self._ensure_open()
-        table_capacity, _old_records, _old_keys = self._read_header()
-        self.capacity = table_capacity
+        self._validate_log_header()
+        try:
+            table_capacity, _old_records, _old_keys = self._read_header()
+            self.capacity = table_capacity
+        except ValueError:
+            # The append journal is authoritative. If the disposable hash
+            # table header/slots were torn, rebuild a safely oversized sparse
+            # table from the validated record log.
+            assert self._log is not None
+            log_size = self._log.seek(0, os.SEEK_END)
+            approximate_records = max(
+                1, (log_size - _LOG_HEADER.size) // (_RECORD.size + 1)
+            )
+            self.capacity = _next_power_of_two(
+                max(1024, approximate_records * 2)
+            )
+            assert self._table is not None
+            self._table.seek(0)
+            self._table.truncate(0)
         self._recover_into_table()
 
     def _resize(self) -> None:
@@ -557,6 +574,43 @@ class NativeBlobStore:
                 raise ValueError("Native blob checkpoint is beyond file end")
             self._file.truncate(checkpoint)
             self._file.flush()
+
+    def verify(self) -> dict[str, int | str]:
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("NativeBlobStore is closed")
+            end = self._file.seek(0, os.SEEK_END)
+            position = _BLOB_HEADER.size
+            record_count = 0
+            raw_bytes = 0
+            while position < end:
+                self._file.seek(position)
+                raw_header = self._file.read(_BLOB_RECORD.size)
+                if len(raw_header) != _BLOB_RECORD.size:
+                    raise ValueError("Native RFS blob store has a truncated record header")
+                magic, size, crc, digest = _BLOB_RECORD.unpack(raw_header)
+                if magic != _BLOB_RECORD_MAGIC or size <= 0 or size > self.max_blob_bytes:
+                    raise ValueError("Native RFS blob store record header is invalid")
+                record_end = position + _BLOB_RECORD.size + size
+                if record_end > end:
+                    raise ValueError("Native RFS blob store has a truncated record payload")
+                raw = self._file.read(size)
+                if len(raw) != size:
+                    raise ValueError("Native RFS blob store has a truncated record payload")
+                if hashlib.sha256(raw).digest() != digest:
+                    raise ValueError("Native RFS blob SHA-256 mismatch during verification")
+                if zlib.crc32(raw) & 0xFFFFFFFF != crc:
+                    raise ValueError("Native RFS blob CRC32 mismatch during verification")
+                raw_bytes += size
+                record_count += 1
+                position = record_end
+            return {
+                "format": "RFS2-NATIVE-BLOB-STORE",
+                "version": _INDEX_VERSION,
+                "records": record_count,
+                "raw_bytes": raw_bytes,
+                "file_bytes": end,
+            }
 
     def close(self, *, remove: bool = False) -> None:
         with self._lock:
