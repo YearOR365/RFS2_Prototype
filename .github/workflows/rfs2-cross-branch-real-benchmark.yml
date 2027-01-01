@@ -1,0 +1,134 @@
+name: RFS2 cross-branch real-weight audit
+
+on:
+  push:
+    branches:
+      - research/rfs2-cross-branch-real-benchmark-2027-01-02
+    paths:
+      - "experiments/research/three_way_storage_benchmark.py"
+      - ".github/workflows/rfs2-cross-branch-real-benchmark.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rfs2-cross-branch-real-weight-audit
+  cancel-in-progress: false
+
+jobs:
+  compare-real-checkpoints:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Check out audit harness
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install audit dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest numpy safetensors
+
+      - name: Download immutable source snapshots
+        shell: bash
+        run: |
+          set -euo pipefail
+          fetch_snapshot() {
+            local sha="$1"
+            local label="$2"
+            local out="$RUNNER_TEMP/$label"
+            mkdir -p "$out"
+            curl --fail --location --retry 5 --retry-all-errors \
+              "https://codeload.github.com/YearOR365/RFS2_Prototype/tar.gz/$sha" \
+              --output "$RUNNER_TEMP/$label.tar.gz"
+            tar -xzf "$RUNNER_TEMP/$label.tar.gz" -C "$out"
+            local root
+            root="$(find "$out" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+            test -n "$root"
+            local label_upper
+            label_upper="$(echo "$label" | tr '[:lower:]' '[:upper:]')"
+            printf '%s_ROOT=%s\n' "$label_upper" "$root" >> "$GITHUB_ENV"
+          }
+          fetch_snapshot "d5098f503fa252e882ef86e824117b37fc998f170287accaf194301bca8e8dd8" "main_snapshot"
+          fetch_snapshot "1956986deee2aed6010679212d8ffa2757b66293f4706247d70b3ac11ab93f64" "qopt_snapshot"
+          fetch_snapshot "87ac75797386a28ab6798fef2aacca0420e60c95c59040080010b44188f8bfad" "tkr_snapshot"
+
+          mkdir -p "$RUNNER_TEMP/tkr-unpacked"
+          tar -xzf "$TKR_SNAPSHOT_ROOT/research/tkr-real-validation-sources.tar.gz" \
+            -C "$RUNNER_TEMP/tkr-unpacked"
+          echo "TKR_SOURCE_ROOT=$RUNNER_TEMP/tkr-unpacked" >> "$GITHUB_ENV"
+
+      - name: Download two pinned official real checkpoints
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/real-models" "$GITHUB_WORKSPACE/rfs2-cross-branch-results"
+          curl --fail --location --retry 5 --retry-all-errors \
+            "https://huggingface.co/google-bert/bert-base-uncased/resolve/main/model.safetensors" \
+            --output "$RUNNER_TEMP/real-models/bert.safetensors"
+          curl --fail --location --retry 5 --retry-all-errors \
+            "https://huggingface.co/openai-community/gpt2/resolve/ca2fb2126851846203760056ed55b201030ee9d5/model.safetensors" \
+            --output "$RUNNER_TEMP/real-models/gpt2.safetensors"
+          echo "68d45e234eb4a928074dfd868cead0219ab85354cc53d20e772753c6bb9169d3  $RUNNER_TEMP/real-models/bert.safetensors" | sha256sum --check
+          echo "248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707  $RUNNER_TEMP/real-models/gpt2.safetensors" | sha256sum --check
+
+      - name: Compile and test each snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m compileall -q "$MAIN_SNAPSHOT_ROOT/rfs2"
+          (
+            cd "$QOPT_SNAPSHOT_ROOT"
+            python -m compileall -q rfs2
+            python -m pytest -q \
+              experiments/tests/test_rfs2_core.py \
+              experiments/tests/test_rfs2_paged_index.py \
+              experiments/tests/test_rfs2_qopt.py
+          )
+          (
+            cd "$TKR_SOURCE_ROOT"
+            python -m compileall -q rfs2/tkr.py experiments/research/tkr_real_validation.py
+            PYTHONPATH="$TKR_SOURCE_ROOT" python -m pytest -q experiments/tests/test_tkr.py
+          )
+
+      - name: Benchmark current main and QOPT on the same weights
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -u experiments/research/three_way_storage_benchmark.py \
+            --main-root "$MAIN_SNAPSHOT_ROOT" \
+            --qopt-root "$QOPT_SNAPSHOT_ROOT" \
+            --model bert-base-uncased "$RUNNER_TEMP/real-models/bert.safetensors" 68d45e234eb4a928074dfd868cead0219ab85354cc53d20e772753c6bb9169d3 \
+            --model gpt2 "$RUNNER_TEMP/real-models/gpt2.safetensors" 248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707 \
+            --output-dir "$GITHUB_WORKSPACE/rfs2-cross-branch-results/rfs2" \
+            --repeats 2 | tee "$GITHUB_WORKSPACE/rfs2-cross-branch-results/rfs2-benchmark.log"
+
+      - name: Run TKR real-weight validation on the same two checkpoints
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/rfs2-cross-branch-results/tkr"
+          cd "$TKR_SOURCE_ROOT"
+          PYTHONPATH="$TKR_SOURCE_ROOT" python -u experiments/research/tkr_real_validation.py \
+            --model bert-base-uncased --source "$RUNNER_TEMP/real-models/bert.safetensors" \
+            --expected-sha256 68d45e234eb4a928074dfd868cead0219ab85354cc53d20e772753c6bb9169d3 \
+            --output-dir "$GITHUB_WORKSPACE/rfs2-cross-branch-results/tkr" \
+            | tee "$GITHUB_WORKSPACE/rfs2-cross-branch-results/tkr-bert.log"
+          PYTHONPATH="$TKR_SOURCE_ROOT" python -u experiments/research/tkr_real_validation.py \
+            --model gpt2 --source "$RUNNER_TEMP/real-models/gpt2.safetensors" \
+            --expected-sha256 248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707 \
+            --output-dir "$GITHUB_WORKSPACE/rfs2-cross-branch-results/tkr" \
+            | tee "$GITHUB_WORKSPACE/rfs2-cross-branch-results/tkr-gpt2.log"
+
+      - name: Upload source-pinned audit results
+        uses: actions/upload-artifact@v4
+        with:
+          name: rfs2-cross-branch-real-weight-audit
+          path: rfs2-cross-branch-results/
+          if-no-files-found: error
+          retention-days: 30
