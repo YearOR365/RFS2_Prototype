@@ -70,8 +70,10 @@ CPU projection по-прежнему не собирает полную weight m
 
 По умолчанию бюджет равен 64 MiB. Leaf, который один превышает бюджет, выполняется отдельной задачей без соседних decode jobs; его превышение отражается в отчёте. Это осознанное поведение: формат допускает leaf больше общего concurrency budget, и отказ только из-за его размера не нужен.
 
+XOR leaf применяется непосредственно в соответствующую непересекающуюся область staging-копии Base. Эта staging-копия затем становится Target buffer; отдельный full-size dense Delta tensor больше не создаётся. Полный Target SHA-256 по-прежнему проверяется до commit.
+
 RAM preflight учитывает:
-- размер resident Base copy и dense XOR staging;
+- одну host staging copy максимального model parameter (Base → Target);
 - configured byte budget;
 - largest single leaf `stored_size + raw_size`, если он больше configured budget;
 - recursive graph LRU cache и существующий memory reserve.
@@ -149,7 +151,7 @@ python experiments/RFS2_COMPACT_FAMILY_LINEAGE.py --source ./artifacts/v1-v2.rfs
 
 Порядок `--source` имеет значение и должен соответствовать version lineage. Скрипт печатает JSON report с source/output bytes, version path, tensor count, integrity status и elapsed time.
 
-`--overwrite` разрешает заменить только output path. Output path, совпадающий с source archive, запрещён. Source symlinks запрещены. Compactor не запускает retention/GC и не удаляет исходные archives.
+`--overwrite` разрешает заменить только output path. Output path, совпадающий с source archive, запрещён. Source symlinks запрещены. Без `--overwrite` output name атомарно резервируется hard link'ом в том же каталоге; если файловая система не поддерживает такую операцию, compactor завершается отказом, а не переходит к потенциально перезаписывающему fallback. Compactor не запускает retention/GC и не удаляет исходные archives.
 
 ### Memory and performance caveats
 
