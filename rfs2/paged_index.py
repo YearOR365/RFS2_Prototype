@@ -71,7 +71,8 @@ class PagedChunkIndex(Mapping[str, dict[str, Any]]):
         self.page_entries = page_entries
         self.page_count = page_count
         self.total_entries = total_entries
-        self._page_locks = [threading.Lock() for _ in range(page_count)]
+        # Striped locks avoid allocating one lock per page on very large indexes.
+        self._page_locks = [threading.Lock() for _ in range(min(max(1, page_count), 64))]
         self._descriptors: list[tuple[int, int, int, int, int, int, bytes]] = []
         next_index = 0
         next_page_offset = payload_start
@@ -131,7 +132,7 @@ class PagedChunkIndex(Mapping[str, dict[str, Any]]):
 
         # A per-page lock coalesces duplicate misses without serializing I/O,
         # hashing and JSON validation for unrelated pages.
-        with self._page_locks[page_number]:
+        with self._page_locks[page_number % len(self._page_locks)]:
             with self._lock:
                 cached = self._pages.get(page_number)
                 if cached is not None:
@@ -187,10 +188,12 @@ class PagedChunkIndex(Mapping[str, dict[str, Any]]):
         *,
         executor: Executor | None = None,
         max_pending: int = 1,
+        submission_gate: Any = None,
     ) -> None:
         page_numbers = range(self.page_count)
         for _entries in ordered_parallel_map(
-            executor, self._load_page, page_numbers, max_pending=max_pending
+            executor, self._load_page, page_numbers, max_pending=max_pending,
+            submission_gate=submission_gate,
         ):
             pass
 
