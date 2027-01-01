@@ -5,7 +5,12 @@ import argparse, hashlib, json, os, platform, struct, tempfile, time, zlib
 from collections import Counter
 from pathlib import Path
 from typing import Any, Iterator
+import sys
 import numpy as np
+
+# Direct script execution places the benchmark directory, not repo root, on sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 from rfs2 import RFS2Reader, RFS2Writer, RFSRF2Reader, RFSRF2Writer
 from rfs2.fractal_discovery import DiscoveryConfig
 
