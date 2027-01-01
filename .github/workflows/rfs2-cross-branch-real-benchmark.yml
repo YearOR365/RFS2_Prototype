@@ -63,6 +63,7 @@ jobs:
           fetch_snapshot "d5098f503fa252e882ef86e824117b37fc998f170287accaf194301bca8e8dd8" "main_snapshot" "main"
           fetch_snapshot "1956986deee2aed6010679212d8ffa2757b66293f4706247d70b3ac11ab93f64" "qopt_snapshot" "research/qopt-real-validation-2027-01-01"
           fetch_snapshot "87ac75797386a28ab6798fef2aacca0420e60c95c59040080010b44188f8bfad" "tkr_snapshot" "research/tkr-real-validation-2027-01-02"
+          fetch_snapshot "ed7ba28bf986b4bb062247f4e9213ad711651432ed84f4a8db937d563b8b2401" "candidate_snapshot" "research/rfs2-mainline-storage-optimization-2027-01-02"
 
           mkdir -p "$RUNNER_TEMP/tkr-unpacked"
           tar -xzf "$TKR_SNAPSHOT_ROOT/research/tkr-real-validation-sources.tar.gz" \
@@ -107,6 +108,9 @@ jobs:
             python -m compileall -q rfs2/tkr.py experiments/research/tkr_real_validation.py
             PYTHONPATH="$TKR_SOURCE_ROOT" python -m pytest -q experiments/tests/test_tkr.py
           )
+          python -m compileall -q "$CANDIDATE_SNAPSHOT_ROOT/rfs2"
+          PYTHONPATH="$CANDIDATE_SNAPSHOT_ROOT" python -m pytest -q \
+            "$CANDIDATE_SNAPSHOT_ROOT/experiments/tests/test_rfs2_parallel.py"
 
       - name: Benchmark current main and QOPT on the same weights
         shell: bash
@@ -115,6 +119,7 @@ jobs:
           python -u "$AUDIT_SNAPSHOT_ROOT/experiments/research/three_way_storage_benchmark.py" \
             --main-root "$MAIN_SNAPSHOT_ROOT" \
             --qopt-root "$QOPT_SNAPSHOT_ROOT" \
+            --candidate-root "$CANDIDATE_SNAPSHOT_ROOT" \
             --model bert-base-uncased "$RUNNER_TEMP/real-models/bert.safetensors" 68d45e234eb4a928074dfd868cead0219ab85354cc53d20e772753c6bb9169d3 \
             --model gpt2 "$RUNNER_TEMP/real-models/gpt2.safetensors" 248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707 \
             --output-dir "$GITHUB_WORKSPACE/rfs2-cross-branch-results/rfs2" \
