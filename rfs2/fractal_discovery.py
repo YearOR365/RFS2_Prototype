@@ -1462,7 +1462,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "sha256": _checkpoint_sha256(source),
         }
         for source, version_id in zip(sources, versions)
-    )
+    ]
 
     def ordered_source_blocks() -> Iterator[FractalBlock]:
         for source, version_id in zip(sources, versions):
