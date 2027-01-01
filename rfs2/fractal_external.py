@@ -783,6 +783,7 @@ def verify_native_fractal_index(
     index_reports = []
     blob_report = None
     recovered_tables: list[str] = []
+    recovered_journals: list[str] = []
     manifest_changed = False
     for item in manifest.get("files", []):
         file_path = path.parent / item["name"]
@@ -808,6 +809,24 @@ def verify_native_fractal_index(
                 item["size"] = recovered_size
                 item["sha256"] = recovered_sha
                 manifest_changed = True
+            journal_role = item["role"].removesuffix("_table") + "_journal"
+            journal_item = next(
+                (entry for entry in manifest.get("files", [])
+                 if entry.get("role") == journal_role),
+                None,
+            )
+            if journal_item is not None:
+                journal_path = path.parent / journal_item["name"]
+                journal_size = journal_path.stat().st_size
+                journal_sha = _hash_file(journal_path)
+                if (
+                    journal_size != journal_item["size"]
+                    or journal_sha != journal_item["sha256"]
+                ):
+                    journal_item["size"] = journal_size
+                    journal_item["sha256"] = journal_sha
+                    manifest_changed = True
+                    recovered_journals.append(journal_item["name"])
             index_reports.append(report)
         else:
             if file_path.stat().st_size != item["size"]:
@@ -831,6 +850,7 @@ def verify_native_fractal_index(
         "indexes": index_reports,
         "blob_store": blob_report,
         "recovered_hash_tables": recovered_tables,
+        "recovered_journals": recovered_journals,
         "manifest_updated": manifest_changed,
         "summary": manifest.get("summary", {}),
     }

@@ -124,3 +124,33 @@ def test_f2_manifest_recovers_hash_table_but_rejects_blob_corruption(tmp_path) -
     assert records_table["name"] in recovered["recovered_hash_tables"]
     assert recovered["manifest_updated"] is False
     assert recovered["blob_store"]["records"] >= 2
+
+
+def test_f2_manifest_recovers_torn_journal_tail_and_refreshes_hash(tmp_path) -> None:
+    import json
+    from rfs2 import verify_native_fractal_index
+
+    manifest_path = tmp_path / "tail-recovery.rfsidx"
+    discover_fractal_patterns_external(
+        iter(_blocks()), _config(), index_path=manifest_path
+    )
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    item = next(
+        entry for entry in manifest["files"]
+        if entry["role"] == "records_journal"
+    )
+    journal = manifest_path.parent / item["name"]
+    valid_size = journal.stat().st_size
+    with journal.open("ab") as handle:
+        handle.write(b"RIDX" + b"\0" * 7)
+
+    recovered = verify_native_fractal_index(manifest_path)
+    assert recovered["ok"] is True
+    assert item["name"] in recovered["recovered_journals"]
+    assert recovered["manifest_updated"] is True
+    updated_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    updated = next(
+        entry for entry in updated_manifest["files"]
+        if entry["role"] == "records_journal"
+    )
+    assert updated["size"] == valid_size
