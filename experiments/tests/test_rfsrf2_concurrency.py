@@ -178,3 +178,69 @@ def test_domain_ref_accepts_canonical_discovery_block_identity(tmp_path) -> None
         assert reader.verify_all()["ok"] is True
         np.testing.assert_array_equal(reader.read_tensor("v1", "base"), base)
         np.testing.assert_array_equal(reader.read_tensor("v1", "target"), target)
+
+
+
+def test_rfsrf2_verify_all_uses_bounded_parallel_tensor_workers(
+    tmp_path, monkeypatch
+) -> None:
+    archive = tmp_path / "parallel-verify-all.rfsrf"
+    config = DiscoveryConfig(
+        max_blocks=8,
+        max_block_bytes=4096,
+        max_total_input_bytes=1024 * 1024,
+        max_approximate_block_bytes=4096,
+        allow_approximate=False,
+        include_non_saving=True,
+    )
+    expected = {}
+    with RFSRF2Writer(
+        archive,
+        version="v1",
+        object_id="rfsrf2-parallel-verify",
+        leaf_bytes=4096,
+        discovery_config=config,
+    ) as writer:
+        for index in range(4):
+            value = (
+                np.arange(64, dtype=np.float32).reshape(8, 8)
+                + np.float32(index * 1000)
+            )
+            expected[f"weights_{index}"] = value
+            writer.add_tensor(f"weights_{index}", value)
+        assert writer.finalize()["ok"] is True
+
+    active = 0
+    peak_active = 0
+    lock = threading.Lock()
+    with RFSRF2Reader(
+        archive,
+        cache_bytes=0,
+        parallel_workers=4,
+        max_pending_tensors=2,
+    ) as reader:
+        original = reader.iter_tensor_blocks
+
+        def delayed_iter(*args, **kwargs):
+            nonlocal active, peak_active
+            with lock:
+                active += 1
+                peak_active = max(peak_active, active)
+            try:
+                time.sleep(0.03)
+                yield from original(*args, **kwargs)
+            finally:
+                with lock:
+                    active -= 1
+
+        monkeypatch.setattr(reader, "iter_tensor_blocks", delayed_iter)
+        report = reader.verify_all()
+
+        assert report["ok"] is True
+        assert report["versions"] == [{
+            "version": "v1",
+            "tensor_count": len(expected),
+            "logical_bytes": sum(x.nbytes for x in expected.values()),
+        }]
+        assert peak_active > 1
+        assert peak_active <= 2
