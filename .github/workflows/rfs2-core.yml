@@ -60,6 +60,32 @@ jobs:
         run: |
           cd "$RFS2_ROOT"
           python -m compileall -q rfs2
+      - name: Print exact SHA-256 values for the RFS2 source-pin refresh
+        shell: bash
+        run: |
+          cd "$RFS2_ROOT"
+          python - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          paths = [
+              "rfs2/__init__.py",
+              "rfs2/format.py",
+              "rfs2/reader.py",
+              "rfs2/writer.py",
+              "rfs2/paged_index.py",
+              "rfs2/rfsrf2.py",
+              "rfs2/fractal_approx.py",
+              "rfs2/fractal_discovery.py",
+              "rfs2/fractal_external.py",
+              "rfs2/fractal_planner.py",
+              "rfs2/rfsrf3.py",
+          ]
+          print("RFS2_SOURCE_SHA256=" + json.dumps({
+              path: hashlib.sha256(Path(path).read_bytes()).hexdigest()
+              for path in paths
+          }, sort_keys=True))
+          PY
       - name: Run RFS2 core and streaming compactor regressions
         run: |
           cd "$RFS2_ROOT"
