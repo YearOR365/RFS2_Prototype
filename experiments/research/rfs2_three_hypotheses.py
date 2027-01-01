@@ -575,8 +575,8 @@ def main() -> int:
         "methods": methods,
         "methodology": {
             "codec": "experimental RFS bit-topology prototype; no external compression library",
-            "A": "two local same-position bit dependencies plus at most one causal lag per bit plane; exact sparse-gap or bit-map residual representation",
-            "B": "same exact local predictor with either a prior same-checkpoint tensor of identical schema or the aligned Base tensor from the other checkpoint; measured as separate runs",
+            "A": "up to two local same-position bit dependencies plus one causal lag per bit plane, searched at offsets from 1 through 4096 words; exact sparse-gap or bit-map residual representation",
+            "B": "same exact local predictor with either a prior same-checkpoint tensor of identical schema or the most recent earlier same-checkpoint tensor with identical dtype/shape, or the aligned Base tensor from the other checkpoint; measured as separate runs",
             "C": "same exact local predictor with variable boundaries chosen from 64 KiB bit-plane density/transition signatures; 256 KiB minimum and 1 MiB maximum",
             "limits": [
                 "experimental stream-size estimate, not a finalized .rfs2 archive",
@@ -596,7 +596,7 @@ def main() -> int:
         "- Sources: official SmolLM2-135M and SmolLM2-135M-Instruct, source SHA-256 verified.",
         "- Round-trip: every coded segment was decoded and checked via SHA-256.",
         "",
-        "| Hypothesis | Experimental stream | Savings | Ratio | Segments | Cross-version pairs |",
+        "| Hypothesis | Experimental stream | Savings | Ratio | Segments | Reference pairs |",
         "|---|---:|---:|---:|---:|---:|",
     ]
     titles = {
@@ -610,7 +610,7 @@ def main() -> int:
         lines.append(
             f"| {title} | {v['experimental_stream_bytes']/MIB:.2f} MiB | "
             f"{v['savings_percent']:.2f}% | {v['ratio_raw_over_stream']:.3f}x | "
-            f"{v['segment_count']} | {v['cross_checkpoint_pairs']} |"
+            f"{v['segment_count']} | {v['reference_pairs']} |"
         )
     lines += ["", "## Method limits", ""]
     lines += ["- " + item for item in report["methodology"]["limits"]]
