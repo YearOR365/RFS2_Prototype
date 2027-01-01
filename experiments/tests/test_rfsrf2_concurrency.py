@@ -140,6 +140,9 @@ def test_domain_ref_accepts_canonical_discovery_block_identity(tmp_path) -> None
     rng = np.random.default_rng(20270101)
     base = rng.standard_normal((1024, 1024), dtype=np.float32)
     target = base.copy()
+    # Four tiles have sparse exact XOR residuals; this forces DOMAIN_REF
+    # rather than the ordinary exact-block REF path.
+    target[:16, :] += np.float32(0.001)
     archive = tmp_path / "canonical-domain-ref.rfsrf"
     config = DiscoveryConfig(
         max_blocks=64,
@@ -169,7 +172,7 @@ def test_domain_ref_accepts_canonical_discovery_block_identity(tmp_path) -> None
         report = writer.finalize()
 
     assert report["selected_domain_ref_count"] > 0
-    assert report["zero_residual_domain_ref_count"] > 0
+    assert report["exact_residual_domain_ref_count"] > 0
 
     with RFSRF2Reader(archive, verify_footer=True, cache_bytes=2 * 1024 * 1024) as reader:
         assert reader.verify_all()["ok"] is True
