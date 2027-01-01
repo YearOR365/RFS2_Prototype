@@ -357,6 +357,14 @@ class RFS2Writer:
         except Exception:
             for future in pending_futures:
                 future.cancel()
+            # Wait for already-running pure preparation jobs before returning
+            # from the failed transaction. Workers never mutate archive state,
+            # but this releases their input/output buffers deterministically.
+            for future in pending_futures:
+                try:
+                    future.result()
+                except BaseException:
+                    pass
             # Roll back any newly written chunks so a caller may safely recover
             # from a failed tensor and still finalize the other valid tensors.
             self._spool.truncate(spool_checkpoint)
