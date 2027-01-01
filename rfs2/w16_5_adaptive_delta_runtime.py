@@ -3,8 +3,8 @@
 This iteration attacks W16.3's per-leaf CUDA transfer/kernel overhead:
 - collect target graph operations per tensor;
 - decode compressed leaves with a bounded ThreadPoolExecutor;
-- assemble all XOR leaves in one dense uint8 host buffer;
-- copy resident Base bytes to host once, verify Base SHA, XOR once with NumPy;
+- copy resident Base bytes to one host staging buffer and verify Base SHA;
+- decode bounded leaf batches and XOR each leaf directly into its disjoint staging region;
 - apply any FULL/non-base REF replacements, verify Target SHA;
 - commit the validated tensor with one CPU->CPU or CPU->CUDA copy.
 
@@ -180,14 +180,16 @@ def _collect_target_leaf_groups(
 def _cache_put(reader: RFSRecursiveFamilyReader, node_id: str, raw: bytes) -> None:
     if not reader.cache_limit or len(raw) > reader.cache_limit:
         return
-    previous = reader._cache.pop(node_id, None)
-    if previous is not None:
-        reader._cache_size -= len(previous)
-    reader._cache[node_id] = raw
-    reader._cache_size += len(raw)
-    while reader._cache_size > reader.cache_limit and reader._cache:
-        _, evicted = reader._cache.popitem(last=False)
-        reader._cache_size -= len(evicted)
+    cache_lock = getattr(reader, "_cache_lock", reader._io_lock)
+    with cache_lock:
+        previous = reader._cache.pop(node_id, None)
+        if previous is not None:
+            reader._cache_size -= len(previous)
+        reader._cache[node_id] = raw
+        reader._cache_size += len(raw)
+        while reader._cache_size > reader.cache_limit and reader._cache:
+            _, evicted = reader._cache.popitem(last=False)
+            reader._cache_size -= len(evicted)
 
 
 def _decode_group_kind(
@@ -197,8 +199,15 @@ def _decode_group_kind(
     *,
     executor: ThreadPoolExecutor,
     max_pending: int,
+    max_pending_bytes: int = 64 * 1024 * 1024,
     consume,
 ) -> dict[str, Any]:
+    """Decode selected leaves with both task-count and byte-weighted bounds.
+
+    The byte estimate includes the encoded payload retained by the Future and
+    its decoded raw result. A single leaf larger than the budget is processed
+    alone and reported as oversized; it never shares a batch with other leaves.
+    """
     selected = [g for g in groups.values() if any(use.kind == kind for use in g.uses)]
     selected.sort(key=lambda g: (int(g.node["offset"]), g.node_id))
     metrics = {
@@ -208,25 +217,59 @@ def _decode_group_kind(
         "decode_wall_seconds": 0.0,
         "cache_hits": 0,
         "max_pending_decode_tasks": 0,
+        "max_pending_encoded_bytes": 0,
+        "max_estimated_inflight_bytes": 0,
+        "max_pending_bytes_budget": max(1, int(max_pending_bytes)),
+        "oversized_decode_task_count": 0,
     }
     batch_limit = max(1, int(max_pending))
-    for batch_start in range(0, len(selected), batch_limit):
-        batch = selected[batch_start:batch_start + batch_limit]
+    byte_budget = max(1, int(max_pending_bytes))
+    cursor = 0
+
+    while cursor < len(selected):
+        batch: list[tuple[_LeafGroup, int]] = []
+        reserved_bytes = 0
+        while cursor < len(selected) and len(batch) < batch_limit:
+            group = selected[cursor]
+            node = group.node
+            estimate = int(node["stored_size"]) + int(node["raw_size"])
+            if batch and reserved_bytes + estimate > byte_budget:
+                break
+            batch.append((group, estimate))
+            reserved_bytes += estimate
+            cursor += 1
+            if estimate > byte_budget:
+                metrics["oversized_decode_task_count"] += 1
+                # One over-budget leaf may run alone, never alongside another.
+                break
+
         futures = {}
         immediate = []
-        for group in batch:
-            cached = reader._cache.get(group.node_id)
+        submitted_encoded_bytes = 0
+        submitted_working_set_bytes = 0
+        cache_lock = getattr(reader, "_cache_lock", reader._io_lock)
+        file_lock = getattr(reader, "_file_lock", reader._io_lock)
+        stats_lock = getattr(reader, "_stats_lock", reader._io_lock)
+
+        for group, estimate in batch:
+            with cache_lock:
+                cached = reader._cache.get(group.node_id)
+                if cached is not None:
+                    reader._cache.move_to_end(group.node_id)
             if cached is not None:
-                reader._cache.move_to_end(group.node_id)
-                reader.stats["leaf_cache_hits"] += 1
+                with stats_lock:
+                    reader.stats["leaf_cache_hits"] += 1
                 metrics["cache_hits"] += 1
                 immediate.append((group, cached))
                 continue
+
             node = group.node
             stored_size = int(node["stored_size"])
             read_start = time.perf_counter()
-            reader._file.seek(reader.data_offset + int(node["offset"]))
-            encoded = reader._file.read(stored_size)
+            with file_lock:
+                reader._ensure_open()
+                reader._file.seek(reader.data_offset + int(node["offset"]))
+                encoded = reader._file.read(stored_size)
             metrics["payload_read_seconds"] += time.perf_counter() - read_start
             if len(encoded) != stored_size:
                 raise ValueError(f"Truncated payload for graph leaf {group.node_id}")
@@ -236,20 +279,48 @@ def _decode_group_kind(
                 tuple(int(x) for x in node["shape"]), int(node["itemsize"])
             )
             futures[future] = group
-        metrics["max_pending_decode_tasks"] = max(metrics["max_pending_decode_tasks"], len(futures))
+            submitted_encoded_bytes += stored_size
+            submitted_working_set_bytes += estimate
+
+        metrics["max_pending_decode_tasks"] = max(
+            metrics["max_pending_decode_tasks"], len(futures)
+        )
+        metrics["max_pending_encoded_bytes"] = max(
+            metrics["max_pending_encoded_bytes"], submitted_encoded_bytes
+        )
+        metrics["max_estimated_inflight_bytes"] = max(
+            metrics["max_estimated_inflight_bytes"], submitted_working_set_bytes
+        )
         decode_start = time.perf_counter()
         for group, raw in immediate:
             consume(group, raw)
+
+        last_future = None
+        last_raw = None
         for future in as_completed(futures):
             group = futures[future]
             raw = future.result()  # SHA-256 and CRC32 are verified inside the decoder.
-            reader.stats["leaf_decode_count"] += 1
-            reader.stats["decoded_raw_bytes"] += len(raw)
+            with stats_lock:
+                reader.stats["leaf_decode_count"] += 1
+                reader.stats["decoded_raw_bytes"] += len(raw)
             _cache_put(reader, group.node_id, raw)
             consume(group, raw)
-        metrics["decode_wall_seconds"] += time.perf_counter() - decode_start
-    return metrics
+            last_future = future
+            last_raw = raw
 
+        metrics["decode_wall_seconds"] += time.perf_counter() - decode_start
+        # Release completed Future results before scheduling the next batch.
+        futures.clear()
+        immediate.clear()
+        batch.clear()
+        if last_raw is not None:
+            del last_raw
+            del raw
+        if last_future is not None:
+            del future
+            del last_future
+
+    return metrics
 
 def _apply_recursive_delta_to_parameter(
     torch: Any,
@@ -261,7 +332,10 @@ def _apply_recursive_delta_to_parameter(
     *,
     executor: ThreadPoolExecutor | None = None,
     decode_workers: int = 4,
+    decode_memory_budget_bytes: int = 64 * 1024 * 1024,
 ) -> dict[str, Any]:
+    if int(decode_memory_budget_bytes) <= 0:
+        raise ValueError("decode_memory_budget_bytes must be positive")
     tensor = reader.tensors[tensor_name]
     shape = tuple(int(x) for x in tensor["shape"])
     dtype_name = str(tensor["dtype"]).upper()
@@ -320,19 +394,24 @@ def _apply_recursive_delta_to_parameter(
                 "host_to_device_bytes": 0, "device_to_host_bytes": byte_count if parameter.device.type == "cuda" else 0,
                 "cuda_commit_copy_count": 0, "cuda_xor_kernel_count": 0,
                 "decode_workers_configured": max(1, int(decode_workers)),
+                "decode_memory_budget_bytes": int(decode_memory_budget_bytes),
                 "decode_max_pending_tasks": 0,
             }
 
         groups, counts = _collect_target_leaf_groups(reader, tensor_name, base_version, target_version)
-        # The resident Base copy becomes the target staging buffer after exact Base verification.
+        # The verified Base host copy is also the Target staging buffer. SPLIT
+        # regions are disjoint, so each decoded XOR leaf is applied directly to
+        # its target region without allocating a second full-tensor Delta.
         target_view = base_host.reshape(shape + (itemsize,))
-        delta_host = np.zeros(byte_count, dtype=np.uint8) if counts["xor_leaf_apply_count"] else None
-        delta_view = delta_host.reshape(shape + (itemsize,)) if delta_host is not None else None
         max_pending = max(1, max(1, int(decode_workers)) * 2)
+        cpu_xor_seconds = 0.0
 
         def put_leaf(group: _LeafGroup, raw: bytes, kind: str) -> None:
+            nonlocal cpu_xor_seconds
             raw_view_shape = group.uses[0].region_shape + (itemsize,)
-            raw_array = np.frombuffer(raw, dtype=np.uint8).reshape(raw_view_shape if group.uses[0].region_shape else (itemsize,))
+            raw_array = np.frombuffer(raw, dtype=np.uint8).reshape(
+                raw_view_shape if group.uses[0].region_shape else (itemsize,)
+            )
             for use in group.uses:
                 if use.kind != kind:
                     continue
@@ -340,24 +419,25 @@ def _apply_recursive_delta_to_parameter(
                     raise ValueError(f"Leaf byte length mismatch for {tensor_name}/{group.node_id}")
                 if use.region_shape:
                     dest_slices = use.dst_slices + (slice(None),)
-                    destination = (delta_view if kind == "xor" else target_view)[dest_slices]
+                    destination = target_view[dest_slices]
                 else:
-                    destination = delta_view if kind == "xor" else target_view
-                destination[...] = raw_array
+                    destination = target_view
+                if kind == "xor":
+                    xor_start = time.perf_counter()
+                    np.bitwise_xor(destination, raw_array, out=destination)
+                    cpu_xor_seconds += time.perf_counter() - xor_start
+                else:
+                    destination[...] = raw_array
 
         before_stats = dict(reader.stats)
         delta_metrics = _decode_group_kind(
             reader, groups, "xor", executor=pool, max_pending=max_pending,
+            max_pending_bytes=int(decode_memory_budget_bytes),
             consume=lambda g, raw: put_leaf(g, raw, "xor"),
         )
-        cpu_xor_seconds = 0.0
-        if delta_host is not None:
-            xor_start = time.perf_counter()
-            np.bitwise_xor(base_host, delta_host, out=base_host)
-            cpu_xor_seconds = time.perf_counter() - xor_start
-
         replacement_metrics = _decode_group_kind(
             reader, groups, "replace", executor=pool, max_pending=max_pending,
+            max_pending_bytes=int(decode_memory_budget_bytes),
             consume=lambda g, raw: put_leaf(g, raw, "replace"),
         )
         target_hash_start = time.perf_counter()
@@ -399,8 +479,13 @@ def _apply_recursive_delta_to_parameter(
             "replacement_unique_leaf_decodes": int(replacement_metrics["unique_leaf_count"]),
             "decode_cache_hits": int(delta_metrics["cache_hits"] + replacement_metrics["cache_hits"]),
             "decode_workers_configured": max(1, int(decode_workers)),
+            "decode_memory_budget_bytes": int(decode_memory_budget_bytes),
             "decode_max_pending_tasks": max(int(delta_metrics["max_pending_decode_tasks"]), int(replacement_metrics["max_pending_decode_tasks"])),
-            "host_stage_peak_bytes": byte_count * (2 if delta_host is not None else 1),
+            "decode_max_pending_encoded_bytes": max(int(delta_metrics["max_pending_encoded_bytes"]), int(replacement_metrics["max_pending_encoded_bytes"])),
+            "decode_max_estimated_inflight_bytes": max(int(delta_metrics["max_estimated_inflight_bytes"]), int(replacement_metrics["max_estimated_inflight_bytes"])),
+            "decode_pending_bytes_budget": max(int(delta_metrics["max_pending_bytes_budget"]), int(replacement_metrics["max_pending_bytes_budget"])),
+            "decode_oversized_leaf_task_count": int(delta_metrics["oversized_decode_task_count"]) + int(replacement_metrics["oversized_decode_task_count"]),
+            "host_stage_peak_bytes": byte_count,
             "device_to_host_bytes": byte_count if parameter.device.type == "cuda" else 0,
             "host_to_device_bytes": byte_count if parameter.device.type == "cuda" else 0,
             "cuda_commit_copy_count": 1 if parameter.device.type == "cuda" else 0,
@@ -426,9 +511,12 @@ def _apply_recursive_version_to_model(
     *,
     progress_every: int = 24,
     decode_workers: int = 4,
+    decode_memory_budget_bytes: int = 64 * 1024 * 1024,
 ) -> dict[str, Any]:
     if not 1 <= int(decode_workers) <= 8:
         raise ValueError("decode_workers must be between 1 and 8")
+    if int(decode_memory_budget_bytes) <= 0:
+        raise ValueError("decode_memory_budget_bytes must be positive")
     params = dict(model.named_parameters())
     missing = sorted(set(params) - set(reader.tensors))
     if missing:
@@ -444,6 +532,9 @@ def _apply_recursive_version_to_model(
     totals["target_parameter_bytes_retained_noop"] = 0
     totals["target_parameter_bytes_committed"] = 0
     max_decode_pending_tasks = 0
+    max_decode_pending_encoded_bytes = 0
+    max_estimated_inflight_bytes = 0
+    max_decode_pending_bytes_budget = 0
     keys = (
         "xor_leaf_apply_count", "full_leaf_apply_count", "ref_noop_count", "ref_payload_read_count",
         "split_visit_count", "delta_raw_bytes", "full_raw_bytes", "ref_raw_bytes",
@@ -454,15 +545,30 @@ def _apply_recursive_version_to_model(
         "host_stage_peak_bytes", "base_copy_seconds", "base_hash_seconds", "delta_payload_read_seconds",
         "delta_decode_wall_seconds", "replacement_payload_read_seconds", "replacement_decode_wall_seconds",
         "cpu_xor_seconds", "target_hash_seconds", "commit_seconds",
+        "decode_oversized_leaf_task_count",
     )
     with ThreadPoolExecutor(max_workers=int(decode_workers), thread_name_prefix="rfs-decode") as executor:
         for index, (name, parameter) in enumerate(params.items(), start=1):
             item = _apply_recursive_delta_to_parameter(
                 torch, parameter, reader, name, base_version, target_version,
-                executor=executor, decode_workers=decode_workers,
+                executor=executor,
+                decode_workers=decode_workers,
+                decode_memory_budget_bytes=decode_memory_budget_bytes,
             )
             tensor_reports.append(item)
             max_decode_pending_tasks = max(max_decode_pending_tasks, int(item.get("decode_max_pending_tasks", 0)))
+            max_decode_pending_encoded_bytes = max(
+                max_decode_pending_encoded_bytes,
+                int(item.get("decode_max_pending_encoded_bytes", 0)),
+            )
+            max_estimated_inflight_bytes = max(
+                max_estimated_inflight_bytes,
+                int(item.get("decode_max_estimated_inflight_bytes", 0)),
+            )
+            max_decode_pending_bytes_budget = max(
+                max_decode_pending_bytes_budget,
+                int(item.get("decode_pending_bytes_budget", 0)),
+            )
             if item.get("identical_tensor_noop"):
                 totals["identical_tensor_noop_count"] += 1
             for key in keys:
@@ -485,7 +591,11 @@ def _apply_recursive_version_to_model(
         "transactional_per_tensor_commit": True,
         "per_tensor_target_sha256_verified_before_commit": True,
         "decode_workers_configured": int(decode_workers),
+        "decode_memory_budget_bytes": int(decode_memory_budget_bytes),
         "decode_max_pending_tasks": max_decode_pending_tasks,
+        "decode_max_pending_encoded_bytes": max_decode_pending_encoded_bytes,
+        "decode_max_estimated_inflight_bytes": max_estimated_inflight_bytes,
+        "decode_pending_bytes_budget": max_decode_pending_bytes_budget,
         "target_base_dependency_nodes_read": int(totals["base_dependency_nodes_read"]),
         "base_graph_dependency_nodes_read": int(totals["base_dependency_nodes_read"]),
         "reader_stats_delta": _stats_delta(stats_before, stats_after),
@@ -551,16 +661,34 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         (int(np.prod(shape, dtype=np.int64) if shape else 1) * dtype_sizes[dtype]
          for dtype, shape in source_schema_preflight.values()), default=0
     )
-    # One resident parameter copy in host RAM plus one dense XOR staging buffer.
-    # The decode queue is separately bounded to at most 2 * workers leaf payloads.
-    host_stage_bytes = 2 * largest_tensor_bytes
-    decode_queue_bytes = max(1, int(args.decode_workers)) * 2 * 2 * 1024 * 1024
+    # One resident Base copy doubles as the Target staging buffer; XOR leaves
+    # are applied directly into disjoint regions, so no dense Delta tensor is needed.
+    host_stage_bytes = largest_tensor_bytes
+    decode_memory_budget_bytes = int(args.decode_memory_budget_mib) * 1024 * 1024
+    if decode_memory_budget_bytes <= 0:
+        raise ValueError("--decode-memory-budget-mib must be positive")
+
+    # A single graph leaf may exceed the configured concurrency budget. W16.5
+    # runs such a leaf alone, so preflight must include that one-leaf working
+    # set rather than pretending the configured budget is a hard per-leaf cap.
+    with RFSRecursiveFamilyReader(graph_path, verify_footer=False, cache_bytes=0) as graph_probe:
+        max_single_leaf_decode_bytes = max(
+            (
+                int(node.get("stored_size", 0)) + int(node.get("raw_size", 0))
+                for node in graph_probe.nodes.values()
+                if node.get("op") == "leaf"
+            ),
+            default=0,
+        )
+    decode_queue_bytes = max(decode_memory_budget_bytes, max_single_leaf_decode_bytes)
     ram_preflight = _memory_preflight(
         sources["step142000"], reserve_bytes=int(args.ram_reserve_mib) * 1024 * 1024
     )
     ram_preflight["recursive_graph_leaf_cache_bytes"] = cache_bytes
     ram_preflight["adaptive_delta_host_stage_bytes"] = host_stage_bytes
     ram_preflight["adaptive_delta_decode_queue_bytes"] = decode_queue_bytes
+    ram_preflight["adaptive_delta_decode_budget_bytes"] = decode_memory_budget_bytes
+    ram_preflight["adaptive_delta_largest_single_leaf_decode_bytes"] = max_single_leaf_decode_bytes
     ram_preflight["adaptive_delta_largest_tensor_bytes"] = largest_tensor_bytes
     ram_preflight["required_available_ram_bytes"] = (
         int(ram_preflight["required_available_ram_bytes"]) + cache_bytes + host_stage_bytes + decode_queue_bytes
@@ -618,6 +746,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "gpu_preflight": graph_vram_preflight,
             "graph_cache_limit_bytes": cache_bytes,
             "decode_workers": int(args.decode_workers),
+            "decode_memory_budget_bytes": decode_memory_budget_bytes,
+            "decode_largest_single_leaf_working_set_bytes": max_single_leaf_decode_bytes,
             "delta_apply_mode": "cpu_staged_batched_xor_threaded_decode",
             "compute_dtype": "FP16",
             "device": "CUDA",
@@ -631,9 +761,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "This reuses the already verified W15.12 mixed CPU/CUDA execution path; it is not a new inference algorithm.",
                 "All 24 transformer layers, final LayerNorm and root RoPE are on CUDA; input embedding and LM head remain on CPU.",
                 "One FP16 model instance and one persistent graph reader are reused.",
-                "Target XOR leaves are decoded in a bounded thread pool, assembled into one host-side delta buffer per tensor, XORed once on CPU, and committed once to the resident parameter.",
-                "One target parameter and one dense delta staging buffer are held in host RAM at a time; the target SHA-256 is checked before a single commit copy.",
-                "GPU resident Base parameters are copied to host once for Base SHA-256 and exact host-side XOR; verified Target bytes are copied back once for commit.",
+                "Target XOR leaves are decoded in a byte-budgeted thread pool and applied directly to disjoint regions in the Base host staging buffer.",
+                "One host copy of the active parameter doubles as the Target staging buffer; no second full-tensor Delta buffer is allocated. The complete Target SHA-256 is checked before a single commit copy.",
+                "GPU resident Base parameters are copied to host once for Base SHA-256 and exact host-side leaf XOR; verified Target bytes are copied back once for commit.",
                 "FULL and non-base REF leaves still need their own payload reads.",
                 "Leaf payloads are read by the parent Reader and decoded by a bounded ThreadPoolExecutor; these are local diagnostic measurements, not standardized benchmarks.",
             ],
@@ -713,6 +843,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 torch, model, reader, "step142000", "step143000",
                 progress_every=int(args.progress_every),
                 decode_workers=int(args.decode_workers),
+                decode_memory_budget_bytes=decode_memory_budget_bytes,
             )
             torch.cuda.synchronize(device)
             gc.collect()
@@ -787,11 +918,16 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "host_stage_peak_bytes": target_delta_apply["host_stage_peak_bytes"],
                 "delta_encoded_payload_bytes_read": target_delta_apply["delta_encoded_payload_bytes_read"],
                 "decode_max_pending_tasks": target_delta_apply["decode_max_pending_tasks"],
+                "decode_max_pending_encoded_bytes": target_delta_apply["decode_max_pending_encoded_bytes"],
+                "decode_max_estimated_inflight_bytes": target_delta_apply["decode_max_estimated_inflight_bytes"],
+                "decode_pending_bytes_budget": target_delta_apply["decode_pending_bytes_budget"],
+                "decode_memory_budget_bytes": target_delta_apply["decode_memory_budget_bytes"],
+                "decode_oversized_leaf_task_count": target_delta_apply["decode_oversized_leaf_task_count"],
                 "base_graph_load_reader_stats_delta": base_graph_load["graph_reader_stats_delta"],
                 "resident_base_bytes_hashed": target_delta_apply["resident_base_bytes_hashed"],
                 "target_bytes_verified": target_delta_apply["target_bytes_verified"],
                 "interpretation": (
-                    "The switch copies each resident Base tensor to host once, verifies Base SHA-256, decodes target leaves using a bounded thread pool, assembles one dense XOR buffer, applies XOR once on CPU, verifies Target SHA-256, then commits the target tensor in one copy."
+                    "The switch copies each resident Base tensor to one host staging buffer, verifies Base SHA-256, applies byte-budgeted decoded XOR leaves directly to their disjoint regions, applies FULL/REF replacements, verifies complete Target SHA-256, and commits the same staging buffer in one copy."
                 ),
             }
             del target_graph_output, target_reference_output
@@ -842,6 +978,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--report", required=True)
     parser.add_argument("--threads", type=int, default=6, help="PyTorch CPU intra-op threads")
     parser.add_argument("--decode-workers", type=int, default=4, help="Bounded parallel leaf decoder threads (1-8)")
+    parser.add_argument(
+        "--decode-memory-budget-mib",
+        type=int,
+        default=64,
+        help="Estimated in-flight encoded+decoded leaf memory budget in MiB (single oversized leaf may exceed it)",
+    )
     parser.add_argument("--seed", type=int, default=20261216)
     parser.add_argument("--prompt-ids", default="1,42,314,2718")
     parser.add_argument("--max-new-tokens", type=int, default=4)
@@ -869,6 +1011,7 @@ def _chat_summary(report: dict[str, Any]) -> dict[str, Any]:
         "stage": report.get("stage"),
         "versions_passed": report.get("versions_passed", 0),
         "decode_workers_configured": switch.get("decode_workers_configured"),
+        "decode_memory_budget_bytes": switch.get("decode_memory_budget_bytes"),
         "switch_mode": switch.get("switch_mode"),
         "target_load_seconds": switch.get("target_load_seconds"),
         "target_delta_raw_bytes_decoded": switch.get("target_delta_raw_bytes_decoded"),
@@ -883,6 +1026,10 @@ def _chat_summary(report: dict[str, Any]) -> dict[str, Any]:
         "cuda_commit_copy_count": switch.get("cuda_commit_copy_count"),
         "host_stage_peak_bytes": switch.get("host_stage_peak_bytes"),
         "decode_max_pending_tasks": switch.get("decode_max_pending_tasks"),
+        "decode_max_pending_encoded_bytes": switch.get("decode_max_pending_encoded_bytes"),
+        "decode_max_estimated_inflight_bytes": switch.get("decode_max_estimated_inflight_bytes"),
+        "decode_pending_bytes_budget": switch.get("decode_pending_bytes_budget"),
+        "decode_oversized_leaf_task_count": switch.get("decode_oversized_leaf_task_count"),
         "prefill_max_absolute_error": prefill.get("max_absolute_error"),
         "decode_max_absolute_error": decode.get("max_absolute_error"),
         "generated_token_ids_match": comparison.get("generated_token_ids_match"),

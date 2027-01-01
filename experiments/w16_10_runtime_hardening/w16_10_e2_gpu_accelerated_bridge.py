@@ -128,18 +128,40 @@ def verify_pinned_e2_sources(
     expected = manifest.get("sha256")
     if not isinstance(expected, dict) or len(expected) != 4:
         raise RFS2E2SourcePinError("E2 source pin manifest must contain exactly four W16.6-W16.9 pins")
+
+    # W16.9 was intentionally hardened after the historical E2 snapshot.
+    # Accept that replacement only when it matches the separate, exact E3 pin;
+    # every other E2 source remains pinned to the original E2 manifest.
+    e3_pins_file = pins_file.with_name("w16_10_e3_source_pins.json")
+    if not e3_pins_file.is_file():
+        raise RFS2E2SourcePinError(f"E3 source pin manifest not found: {e3_pins_file}")
+    e3_manifest = json.loads(e3_pins_file.read_text(encoding="utf-8"))
+    e3_expected = e3_manifest.get("sha256")
+    w16_9_path = "rfs2/w16_9_gpu_integrity_runtime.py"
+    e3_w16_9_digest = e3_expected.get(w16_9_path) if isinstance(e3_expected, dict) else None
+    if not isinstance(e3_w16_9_digest, str) or len(e3_w16_9_digest) != 64:
+        raise RFS2E2SourcePinError("E3 source pin manifest has no valid W16.9 SHA-256 pin")
+
     actual: dict[str, str] = {}
     missing: list[str] = []
     mismatches: list[str] = []
+    e3_compatible_overlays: dict[str, dict[str, str]] = {}
     for relative, wanted in sorted(expected.items()):
-        path = root / relative
-        if not path.is_file():
+        source_path = root / relative
+        if not source_path.is_file():
             missing.append(relative)
             continue
-        digest = _sha256_file(path)
+        digest = _sha256_file(source_path)
         actual[relative] = digest
-        if digest != wanted:
-            mismatches.append(relative)
+        if digest == wanted:
+            continue
+        if relative == w16_9_path and digest == e3_w16_9_digest:
+            e3_compatible_overlays[relative] = {
+                "e2_baseline_sha256": wanted,
+                "e3_hardened_sha256": e3_w16_9_digest,
+            }
+            continue
+        mismatches.append(relative)
     if missing or mismatches:
         raise RFS2E2SourcePinError(
             f"W16.6-W16.9 source pins failed; missing={missing}, sha256_mismatch={mismatches}"
@@ -150,6 +172,8 @@ def verify_pinned_e2_sources(
         "snapshot": manifest.get("snapshot"),
         "source_count": len(expected),
         "sha256": actual,
+        "e3_compatible_overlays": e3_compatible_overlays,
+        "e3_source_pin_manifest": e3_pins_file.name,
     }
 
 

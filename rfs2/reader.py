@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
+import threading
 import zlib
 from pathlib import Path
 from typing import Any, Iterator
 
 from .codecs import get_codec
+from .paged_index import PagedChunkIndex
 from .format import (
+    DEFAULT_MAX_CHUNK_RAW_BYTES,
     DTYPE_SIZES,
     FOOTER_MAGIC,
     FOOTER_SIZE,
@@ -18,28 +20,45 @@ from .format import (
     HEADER_STRUCT,
     MAX_CHUNKS,
     MAX_INDEX_SIZE,
+    MAX_PAGED_INDEX_SIZE,
     MAX_MANIFEST_SIZE,
     MAX_TENSORS,
     parse_header,
+    strict_json_loads,
 )
 
 
 class RFS2Reader:
+    """Random-access reader with serialized file-cursor access for concurrent reads.
+
+    Call ``close()`` only after active read operations/iterators have finished.
+    """
+
     def __init__(
         self,
         path: str | os.PathLike[str],
         *,
-        max_chunk_raw_bytes: int = 64 * 1024 * 1024,
+        max_chunk_raw_bytes: int = DEFAULT_MAX_CHUNK_RAW_BYTES,
     ) -> None:
         self.path = Path(path)
         self.max_chunk_raw_bytes = max_chunk_raw_bytes
         self._file = self.path.open("rb")
+        self._io_lock = threading.RLock()
         self._closed = False
         try:
             self._load_metadata()
         except Exception:
             self.close()
             raise
+
+    def _read_at(self, offset: int, size: int) -> bytes:
+        with self._io_lock:
+            self._ensure_open()
+            self._file.seek(offset)
+            data = self._file.read(size)
+        if len(data) != size:
+            raise ValueError("Truncated RFS2 section read")
+        return data
 
     def _load_metadata(self) -> None:
         self._file.seek(0, os.SEEK_END)
@@ -59,8 +78,12 @@ class RFS2Reader:
             raise ValueError("Unsupported manifest offset")
         if h["manifest_size"] > MAX_MANIFEST_SIZE:
             raise ValueError("Manifest exceeds configured format limit")
-        if h["index_size"] > MAX_INDEX_SIZE:
+        if h["minor"] == 0 and h["index_size"] > MAX_INDEX_SIZE:
             raise ValueError("Chunk index exceeds configured format limit")
+        if h["minor"] == 1 and h["index_size"] > MAX_PAGED_INDEX_SIZE:
+            raise ValueError("Paged chunk index exceeds configured format limit")
+        if h["minor"] not in (0, 1):
+            raise ValueError(f"Unsupported RFS2 minor version: {h['minor']}")
         if h["manifest_offset"] + h["manifest_size"] != h["data_offset"]:
             raise ValueError("Manifest/data offsets are inconsistent")
         if h["data_offset"] + h["data_size"] != h["index_offset"]:
@@ -69,39 +92,32 @@ class RFS2Reader:
             raise ValueError("Index/footer offsets are inconsistent")
         if h["footer_offset"] + FOOTER_SIZE != h["file_size"]:
             raise ValueError("Footer/file size offsets are inconsistent")
-        if h["minor"] > 0:
-            # Forward minor versions are accepted only while the fixed layout
-            # remains compatible; unknown flags are rejected below.
-            pass
         if h["flags"] != 0:
             raise ValueError(f"Unsupported header flags: {h['flags']:#x}")
 
-        self._file.seek(h["manifest_offset"])
-        manifest_raw = self._file.read(h["manifest_size"])
-        self._file.seek(h["index_offset"])
-        index_raw = self._file.read(h["index_size"])
-        if len(manifest_raw) != h["manifest_size"] or len(index_raw) != h["index_size"]:
-            raise ValueError("Truncated metadata section")
-        try:
-            self.manifest = json.loads(manifest_raw.decode("utf-8"))
-            index_obj = json.loads(index_raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValueError(f"Invalid JSON metadata: {exc}") from exc
+        manifest_raw = self._read_at(h["manifest_offset"], h["manifest_size"])
+        self.manifest = strict_json_loads(manifest_raw, section="manifest")
+        index_obj = None
+        if h["minor"] == 0:
+            index_raw = self._read_at(h["index_offset"], h["index_size"])
+            index_obj = strict_json_loads(index_raw, section="chunk index")
 
         if not isinstance(self.manifest, dict) or self.manifest.get("format") != "RFS2":
             raise ValueError("Manifest format marker is missing or invalid")
-        if self.manifest.get("format_version") != "2.0":
-            raise ValueError("Unsupported manifest format version")
+        expected_format_version = "2.0" if h["minor"] == 0 else "2.1"
+        if self.manifest.get("format_version") != expected_format_version:
+            raise ValueError("Manifest version does not match RFS2 header minor version")
+        if h["minor"] == 1 and self.manifest.get("index_format") != "paged-json-v1":
+            raise ValueError("RFS2 2.1 requires index_format='paged-json-v1'")
         model_metadata = self.manifest.get("model", {})
         if not isinstance(model_metadata, dict):
             raise ValueError("Manifest model metadata must be an object")
         tensors = self.manifest.get("tensors")
         if not isinstance(tensors, list) or len(tensors) > MAX_TENSORS:
             raise ValueError("Manifest tensor list is missing or exceeds limit")
-        chunks = index_obj.get("chunks") if isinstance(index_obj, dict) else None
-        if not isinstance(chunks, list) or len(chunks) > MAX_CHUNKS:
-            raise ValueError("Chunk index is missing or exceeds limit")
 
+        # Tensor descriptors are common to v2.0 and v2.1; keep their original
+        # validation independent from the selected chunk-index backend.
         self.tensors: dict[str, dict[str, Any]] = {}
         for tensor in tensors:
             if not isinstance(tensor, dict):
@@ -132,51 +148,68 @@ class RFS2Reader:
                 or any(c not in "0123456789abcdef" for c in tensor_sha)
             ):
                 raise ValueError(f"Tensor {name}: invalid raw SHA-256 field")
-            if not isinstance(chunk_ids, list) or any(not isinstance(x, str) for x in chunk_ids):
+            if not isinstance(chunk_ids, list) or any(
+                not isinstance(x, str) for x in chunk_ids
+            ):
                 raise ValueError(f"Tensor {name}: invalid chunk reference list")
             self.tensors[name] = tensor
 
-        self.chunks: dict[str, dict[str, Any]] = {}
-        data_start = h["data_offset"]
-        data_end = data_start + h["data_size"]
-        ranges: list[tuple[int, int, str]] = []
-        for chunk in chunks:
-            if not isinstance(chunk, dict):
-                raise ValueError("Chunk index entry must be an object")
-            chunk_id = chunk.get("id")
-            if not isinstance(chunk_id, str) or not chunk_id or chunk_id in self.chunks:
-                raise ValueError("Chunk IDs must be non-empty and unique")
-            offset = chunk.get("offset")
-            stored_size = chunk.get("stored_size")
-            raw_size = chunk.get("raw_size")
-            codec = chunk.get("codec")
-            if any(isinstance(v, bool) or not isinstance(v, int) or v < 0
-                   for v in (offset, stored_size, raw_size)):
-                raise ValueError(f"Chunk {chunk_id}: invalid offsets or sizes")
-            if raw_size > self.max_chunk_raw_bytes:
-                raise ValueError(f"Chunk {chunk_id}: raw size exceeds reader limit")
-            if offset < data_start or offset + stored_size > data_end:
-                raise ValueError(f"Chunk {chunk_id}: outside data section")
-            if not isinstance(chunk.get("raw_sha256"), str) or len(chunk["raw_sha256"]) != 64:
-                raise ValueError(f"Chunk {chunk_id}: invalid SHA-256 field")
-            crc = chunk.get("raw_crc32")
-            if isinstance(crc, bool) or not isinstance(crc, int) or not 0 <= crc <= 0xFFFFFFFF:
-                raise ValueError(f"Chunk {chunk_id}: invalid CRC32 field")
-            get_codec(codec)
-            self.chunks[chunk_id] = chunk
-            ranges.append((offset, offset + stored_size, chunk_id))
+        if h["minor"] == 0:
+            chunks = index_obj.get("chunks") if isinstance(index_obj, dict) else None
+            if not isinstance(chunks, list) or len(chunks) > MAX_CHUNKS:
+                raise ValueError("Chunk index is missing or exceeds limit")
 
-        ranges.sort()
-        previous_end = data_start
-        for start, end, chunk_id in ranges:
-            if start != previous_end:
-                raise ValueError(f"Chunk storage has a gap or overlap near {chunk_id}")
-            if end <= start:
-                raise ValueError(f"Chunk {chunk_id}: empty stored chunk is not permitted")
-            previous_end = end
-        if previous_end != data_end:
-            if not (not ranges and data_start == data_end):
-                raise ValueError("Chunk index does not cover the complete data section")
+            self.chunks: dict[str, dict[str, Any]] = {}
+            data_start = h["data_offset"]
+            data_end = data_start + h["data_size"]
+            ranges: list[tuple[int, int, str]] = []
+            for chunk in chunks:
+                if not isinstance(chunk, dict):
+                    raise ValueError("Chunk index entry must be an object")
+                chunk_id = chunk.get("id")
+                if not isinstance(chunk_id, str) or not chunk_id or chunk_id in self.chunks:
+                    raise ValueError("Chunk IDs must be non-empty and unique")
+                offset = chunk.get("offset")
+                stored_size = chunk.get("stored_size")
+                raw_size = chunk.get("raw_size")
+                codec = chunk.get("codec")
+                if any(isinstance(v, bool) or not isinstance(v, int) or v < 0
+                       for v in (offset, stored_size, raw_size)):
+                    raise ValueError(f"Chunk {chunk_id}: invalid offsets or sizes")
+                if raw_size > self.max_chunk_raw_bytes:
+                    raise ValueError(f"Chunk {chunk_id}: raw size exceeds reader limit")
+                if offset < data_start or offset + stored_size > data_end:
+                    raise ValueError(f"Chunk {chunk_id}: outside data section")
+                if not isinstance(chunk.get("raw_sha256"), str) or len(chunk["raw_sha256"]) != 64:
+                    raise ValueError(f"Chunk {chunk_id}: invalid SHA-256 field")
+                crc = chunk.get("raw_crc32")
+                if isinstance(crc, bool) or not isinstance(crc, int) or not 0 <= crc <= 0xFFFFFFFF:
+                    raise ValueError(f"Chunk {chunk_id}: invalid CRC32 field")
+                get_codec(codec)
+                self.chunks[chunk_id] = chunk
+                ranges.append((offset, offset + stored_size, chunk_id))
+
+            ranges.sort()
+            previous_end = data_start
+            for start, end, chunk_id in ranges:
+                if start != previous_end:
+                    raise ValueError(f"Chunk storage has a gap or overlap near {chunk_id}")
+                if end <= start:
+                    raise ValueError(f"Chunk {chunk_id}: empty stored chunk is not permitted")
+                previous_end = end
+            if previous_end != data_end:
+                if not (not ranges and data_start == data_end):
+                    raise ValueError("Chunk index does not cover the complete data section")
+        else:
+            self.chunks = PagedChunkIndex(
+                self._read_at,
+                h["index_offset"],
+                h["index_size"],
+                data_start=h["data_offset"],
+                data_size=h["data_size"],
+                max_chunk_raw_bytes=self.max_chunk_raw_bytes,
+            )
+            self.chunks.validate_all_pages()
 
         for name, tensor in self.tensors.items():
             total = 0
@@ -204,8 +237,13 @@ class RFS2Reader:
             entry = self.chunks[chunk_id]
         except KeyError as exc:
             raise KeyError(f"Unknown chunk ID: {chunk_id}") from exc
-        self._file.seek(entry["offset"])
-        encoded = self._file.read(entry["stored_size"])
+        # Only the shared seek/read pair needs serialization. Decode and
+        # integrity checks operate on this immutable byte string and may run
+        # concurrently for independent chunks.
+        with self._io_lock:
+            self._ensure_open()
+            self._file.seek(entry["offset"])
+            encoded = self._file.read(entry["stored_size"])
         if len(encoded) != entry["stored_size"]:
             raise ValueError(f"Chunk {chunk_id}: truncated stored data")
         try:
@@ -242,14 +280,21 @@ class RFS2Reader:
     def verify_integrity(self) -> bool:
         """Verify SHA-256 over manifest + data + index, excluding header/footer."""
         h = self.header
-        self._file.seek(h["manifest_offset"])
         remaining = h["footer_offset"] - h["manifest_offset"]
+        position = h["manifest_offset"]
         digest = hashlib.sha256()
         while remaining:
-            block = self._file.read(min(1024 * 1024, remaining))
+            requested = min(1024 * 1024, remaining)
+            # Re-seek for each block so random reads may proceed between body
+            # hash blocks without corrupting this sequential integrity scan.
+            with self._io_lock:
+                self._ensure_open()
+                self._file.seek(position)
+                block = self._file.read(requested)
             if not block:
                 raise ValueError("Unexpected EOF while verifying container digest")
             digest.update(block)
+            position += len(block)
             remaining -= len(block)
         if digest.digest() != self._expected_body_sha256:
             raise ValueError("Container body SHA-256 mismatch")
@@ -279,9 +324,14 @@ class RFS2Reader:
         }
 
     def close(self) -> None:
-        if not self._closed:
-            self._file.close()
-            self._closed = True
+        with self._io_lock:
+            if not self._closed:
+                self._file.close()
+                self._closed = True
+
+    def _ensure_open(self) -> None:
+        if self._closed or self._file.closed:
+            raise RuntimeError("RFS2Reader is closed")
 
     def __enter__(self) -> "RFS2Reader":
         return self

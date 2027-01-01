@@ -99,7 +99,11 @@ def stream_linear_from_chunks(
     }[dtype_name]
     row_bytes = in_features * itemsize
     carry = bytearray()
-    output_parts: list[Any] = []
+    # Allocate the required result once. Accumulating one output tensor per
+    # input block and torch.cat'ing them later temporarily doubled result RAM.
+    output = torch.empty(
+        (int(x.shape[0]), out_features), dtype=torch.float32, device="cpu"
+    )
     rows_done = 0
     chunks_seen = 0
     max_input_chunk_bytes = 0
@@ -132,8 +136,10 @@ def stream_linear_from_chunks(
         del carry[:complete_bytes]
 
         block_bias = b[rows_done : rows_done + rows] if b is not None else None
-        output_parts.append(F.linear(x, weight, block_bias))
+        block_output = F.linear(x, weight, block_bias)
+        output[:, rows_done : rows_done + rows].copy_(block_output)
         rows_done += rows
+        del block_output
         max_weight_block_bytes = max(max_weight_block_bytes, complete_bytes)
         del weight
 
@@ -147,10 +153,6 @@ def stream_linear_from_chunks(
         raise ValueError(
             f"Weight stream supplied {rows_done} rows, expected {out_features}"
         )
-    if not output_parts:
-        raise ValueError("Weight stream contained no data")
-
-    output = torch.cat(output_parts, dim=1)
     expected_shape = (int(x.shape[0]), out_features)
     if tuple(output.shape) != expected_shape:
         raise RuntimeError(f"Runtime output shape {tuple(output.shape)} != {expected_shape}")

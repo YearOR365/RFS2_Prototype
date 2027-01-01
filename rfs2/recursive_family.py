@@ -24,6 +24,7 @@ import os
 import struct
 import sys
 import tempfile
+import threading
 import zlib
 from collections import OrderedDict
 from pathlib import Path
@@ -824,7 +825,13 @@ def build_recursive_family_from_safetensors(
 
 
 class RFSRecursiveFamilyReader:
-    """Random-access reader for RFS Recursive Family Graph archives."""
+    """Thread-safe random-access reader for RFS Recursive Family Graph archives.
+
+    File-position reads, decoded-leaf cache mutation and statistics have separate
+    locks. Independent regions can decode concurrently after their payload bytes
+    have been copied out of the shared file cursor. Close only after active
+    iterators have been exhausted or abandoned.
+    """
 
     def __init__(
         self,
@@ -835,6 +842,12 @@ class RFSRecursiveFamilyReader:
     ) -> None:
         self.path = Path(path)
         self._file = open(self.path, "rb")
+        # Keep _io_lock as a compatibility alias for internal W16 callers;
+        # it now protects file seek/read only, never whole decode traversals.
+        self._io_lock = threading.RLock()
+        self._file_lock = self._io_lock
+        self._cache_lock = threading.RLock()
+        self._stats_lock = threading.RLock()
         self.cache_limit = max(0, int(cache_bytes))
         self._cache: OrderedDict[str, bytes] = OrderedDict()
         self._cache_size = 0
@@ -885,16 +898,27 @@ class RFSRecursiveFamilyReader:
         size = self.path.stat().st_size
         if size < HEADER.size + FOOTER_SIZE:
             raise ValueError("Archive is too small")
-        self._file.seek(0)
         digest = hashlib.sha256()
+        position = 0
         remaining = size - FOOTER_SIZE
         while remaining:
-            block = self._file.read(min(4 * 1024 * 1024, remaining))
+            requested = min(4 * 1024 * 1024, remaining)
+            # Other region reads may use the shared file between blocks, so
+            # every block is addressed explicitly instead of relying on cursor
+            # position across lock releases.
+            with self._file_lock:
+                self._ensure_open()
+                self._file.seek(position)
+                block = self._file.read(requested)
             if not block:
                 raise ValueError("Truncated archive while checking footer SHA-256")
             digest.update(block)
+            position += len(block)
             remaining -= len(block)
-        stored = self._file.read(FOOTER_SIZE)
+        with self._file_lock:
+            self._ensure_open()
+            self._file.seek(size - FOOTER_SIZE)
+            stored = self._file.read(FOOTER_SIZE)
         if stored != digest.digest():
             raise ValueError("Recursive Family footer SHA-256 mismatch")
 
@@ -1048,21 +1072,40 @@ class RFSRecursiveFamilyReader:
         return {key: item[key] for key in ("name", "dtype", "shape", "nbytes")}
 
     def _decode_leaf(self, node_id: str, node: dict[str, Any]) -> bytes:
-        cached = self._cache.get(node_id)
-        if cached is not None:
-            self._cache.move_to_end(node_id)
-            self.stats["leaf_cache_hits"] += 1
-            return cached
-        self._file.seek(self.data_offset + int(node["offset"]))
-        encoded = self._file.read(int(node["stored_size"]))
-        if len(encoded) != int(node["stored_size"]):
+        # A cache hit needs no file access. Cache and file locks are independent.
+        with self._cache_lock:
+            cached = self._cache.get(node_id)
+            if cached is not None:
+                self._cache.move_to_end(node_id)
+                with self._stats_lock:
+                    self.stats["leaf_cache_hits"] += 1
+                return cached
+
+        stored_size = int(node["stored_size"])
+        with self._file_lock:
+            self._ensure_open()
+            self._file.seek(self.data_offset + int(node["offset"]))
+            encoded = self._file.read(stored_size)
+        if len(encoded) != stored_size:
             raise ValueError(f"Truncated payload for graph leaf {node_id}")
+
+        # DEFLATE, SHA-256 and CRC32 are CPU work; do not hold the file/cache
+        # locks while decoding so separate leaves can progress concurrently.
         raw = _decode_encoded_leaf(
             encoded, node, tuple(int(x) for x in node["shape"]), int(node["itemsize"])
         )
-        self.stats["leaf_decode_count"] += 1
-        self.stats["decoded_raw_bytes"] += len(raw)
-        if self.cache_limit and len(raw) <= self.cache_limit:
+        with self._stats_lock:
+            self.stats["leaf_decode_count"] += 1
+            self.stats["decoded_raw_bytes"] += len(raw)
+
+        if not self.cache_limit or len(raw) > self.cache_limit:
+            return raw
+        with self._cache_lock:
+            # Another reader may have decoded and cached this leaf in parallel.
+            existing = self._cache.get(node_id)
+            if existing is not None:
+                self._cache.move_to_end(node_id)
+                return existing
             self._cache[node_id] = raw
             self._cache_size += len(raw)
             while self._cache_size > self.cache_limit and self._cache:
@@ -1086,7 +1129,8 @@ class RFSRecursiveFamilyReader:
         node_id: str,
         bounds: tuple[tuple[int, int], ...],
     ) -> tuple[bytes, tuple[int, ...]]:
-        self.stats["node_visit_count"] += 1
+        with self._stats_lock:
+            self.stats["node_visit_count"] += 1
         node = self.nodes[node_id]
         shape = tuple(int(x) for x in node["shape"])
         clipped = self._clip_bounds(bounds, shape)
@@ -1171,6 +1215,8 @@ class RFSRecursiveFamilyReader:
     ) -> tuple[bytes, tuple[int, ...]]:
         if version not in self.versions:
             raise KeyError(f"Unknown version: {version}")
+        with self._file_lock:
+            self._ensure_open()
         try:
             tensor = self.tensors[name]
         except KeyError as exc:
@@ -1204,6 +1250,51 @@ class RFSRecursiveFamilyReader:
             raise ValueError(f"Tensor SHA-256 mismatch for {name}/{version}")
         return value
 
+    @staticmethod
+    def _iter_bounded_region_slices(
+        shape: tuple[int, ...],
+        itemsize: int,
+        max_block_bytes: int,
+    ) -> Iterator[tuple[slice, ...] | None]:
+        """Yield C-order rectangular regions whose raw size is bounded.
+
+        If the trailing row itself is wider than the requested block, recurse
+        into leading dimensions and split the final dimension. This avoids the
+        former one-row minimum that could exceed max_block_bytes by many times.
+        """
+        if not shape:
+            yield None
+            return
+        if any(dim == 0 for dim in shape):
+            return
+
+        def visit(prefix: tuple[slice, ...], current: tuple[int, ...]) -> Iterator[tuple[slice, ...]]:
+            current_bytes = _numel(current) * itemsize
+            if current_bytes <= max_block_bytes:
+                yield prefix + tuple(slice(None) for _ in current)
+                return
+            if len(current) == 1:
+                elements = max(1, max_block_bytes // itemsize)
+                for start in range(0, current[0], elements):
+                    yield prefix + (slice(start, min(current[0], start + elements)),)
+                return
+
+            trailing_bytes = _numel(current[1:]) * itemsize
+            if trailing_bytes <= max_block_bytes:
+                rows = max(1, max_block_bytes // max(1, trailing_bytes))
+                for start in range(0, current[0], rows):
+                    yield prefix + (
+                        slice(start, min(current[0], start + rows)),
+                    ) + tuple(slice(None) for _ in current[1:])
+                return
+
+            # The first row is itself too large. Walk one leading coordinate at
+            # a time and recursively tile the remaining contiguous suffix.
+            for index in range(current[0]):
+                yield from visit(prefix + (slice(index, index + 1),), current[1:])
+
+        yield from visit((), shape)
+
     def iter_tensor_blocks(
         self,
         version: str,
@@ -1217,31 +1308,25 @@ class RFSRecursiveFamilyReader:
         tensor = self.tensors[name]
         shape = tuple(int(x) for x in tensor["shape"])
         itemsize = DTYPE_SIZES[tensor["dtype"]]
+        if max_block_bytes < itemsize:
+            raise ValueError(f"max_block_bytes must be at least one {itemsize}-byte element")
         digest = hashlib.sha256()
-        if not shape:
-            blocks = [self.read_region_bytes(version, name, None)[0]]
-        elif len(shape) == 1:
-            items_per_block = max(1, max_block_bytes // itemsize)
-            blocks = (
-                self.read_region_bytes(version, name, (slice(start, min(shape[0], start + items_per_block)),))[0]
-                for start in range(0, shape[0], items_per_block)
-            )
-        else:
-            row_bytes = _numel(shape[1:]) * itemsize
-            rows_per_block = max(1, max_block_bytes // max(1, row_bytes))
-            def row_blocks() -> Iterator[bytes]:
-                for start in range(0, shape[0], rows_per_block):
-                    stop = min(shape[0], start + rows_per_block)
-                    region = (slice(start, stop),) + tuple(slice(None) for _ in shape[1:])
-                    yield self.read_region_bytes(version, name, region)[0]
-            blocks = row_blocks()
         total = 0
-        for block in blocks:
+        for region in self._iter_bounded_region_slices(shape, itemsize, max_block_bytes):
+            block, _block_shape = self.read_region_bytes(version, name, region)
+            if len(block) > max_block_bytes:
+                raise RuntimeError(
+                    f"Internal bounded-read error: emitted {len(block)} bytes "
+                    f"for max_block_bytes={max_block_bytes}"
+                )
             digest.update(block)
             total += len(block)
             yield block
         if total != int(tensor["nbytes"]):
-            raise ValueError(f"Tensor stream size mismatch for {name}/{version}: {total} != {tensor['nbytes']}")
+            raise ValueError(
+                f"Tensor stream size mismatch for {name}/{version}: "
+                f"{total} != {tensor['nbytes']}"
+            )
         if verify_tensor_hash and digest.hexdigest() != tensor["sha256"][version]:
             raise ValueError(f"Tensor stream SHA-256 mismatch for {name}/{version}")
 
@@ -1263,17 +1348,30 @@ class RFSRecursiveFamilyReader:
             "node_count": len(self.nodes),
             "payload_bytes": self.manifest["payload_bytes"],
             "footer_sha256_verified_on_open": self._footer_verified,
-            "reader_stats": dict(self.stats),
+            "reader_stats": self._stats_snapshot(),
         }
 
+    def _stats_snapshot(self) -> dict[str, int]:
+        with self._stats_lock:
+            return dict(self.stats)
+
     def reset_stats(self) -> None:
-        for key in self.stats:
-            self.stats[key] = 0
+        with self._stats_lock:
+            for key in self.stats:
+                self.stats[key] = 0
 
     def close(self) -> None:
-        file_obj = getattr(self, "_file", None)
-        if file_obj is not None and not file_obj.closed:
-            file_obj.close()
+        with self._file_lock:
+            file_obj = getattr(self, "_file", None)
+            if file_obj is not None and not file_obj.closed:
+                file_obj.close()
+        with self._cache_lock:
+            self._cache.clear()
+            self._cache_size = 0
+
+    def _ensure_open(self) -> None:
+        if self._file.closed:
+            raise RuntimeError("RFSRecursiveFamilyReader is closed")
 
     def __enter__(self) -> "RFSRecursiveFamilyReader":
         return self

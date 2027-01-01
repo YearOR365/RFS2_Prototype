@@ -1,0 +1,114 @@
+name: RFS2 four-architecture real weight validation
+
+on:
+  push:
+    branches:
+      - fix/rfs2-reader-writer-hardening-2027-01-01
+    paths:
+      - "experiments/research/rfs2_validate_four_architectures.py"
+      - "experiments/research/rfs2_codec_search.py"
+      - "experiments/research/rfs2_palette_kernel.cpp"
+      - ".github/workflows/rfs2-four-architecture-validation.yml"
+      - "experiments/benchmarks/benchmark_rfs2_real_weights.py"
+      - "rfs2/**"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "experiments/research/rfs2_validate_four_architectures.py"
+      - "experiments/research/rfs2_codec_search.py"
+      - "experiments/research/rfs2_palette_kernel.cpp"
+      - ".github/workflows/rfs2-four-architecture-validation.yml"
+      - "experiments/benchmarks/benchmark_rfs2_real_weights.py"
+      - "rfs2/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  four-architecture-validation:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: rfs2-four-architecture-real-weights
+      cancel-in-progress: true
+    timeout-minutes: 120
+    steps:
+      - name: Download immutable RFS2 source tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            "https://codeload.github.com/YearOR365/RFS2_Prototype/zip/$GITHUB_SHA" \
+            --output "$RUNNER_TEMP/rfs2-four-models.zip"
+          mkdir -p "$RUNNER_TEMP/rfs2-four-models"
+          unzip -q "$RUNNER_TEMP/rfs2-four-models.zip" -d "$RUNNER_TEMP/rfs2-four-models"
+          ROOT="$(find "$RUNNER_TEMP/rfs2-four-models" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          test -n "$ROOT"
+          echo "RFS2_ROOT=$ROOT" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install research runtime
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy
+      - name: Download four pinned official checkpoints
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/rfs2-four-models"
+          curl --fail --location --retry 5 --retry-all-errors \
+            "https://huggingface.co/google-bert/bert-base-uncased/resolve/main/model.safetensors" \
+            --output "$RUNNER_TEMP/rfs2-four-models/bert.safetensors"
+          curl --fail --location --retry 5 --retry-all-errors \
+            "https://huggingface.co/openai-community/gpt2/resolve/ca2fb2126851846203760056ed55b201030ee9d5/model.safetensors" \
+            --output "$RUNNER_TEMP/rfs2-four-models/gpt2.safetensors"
+          curl --fail --location --retry 5 --retry-all-errors \
+            "https://huggingface.co/EleutherAI/pythia-70m/resolve/main/model.safetensors" \
+            --output "$RUNNER_TEMP/rfs2-four-models/pythia-70m.safetensors"
+          curl --fail --location --retry 5 --retry-all-errors \
+            "https://huggingface.co/google/flan-t5-small/resolve/e66514951879c720e656fa5ffb5e52f5ba452c9e/model.safetensors" \
+            --output "$RUNNER_TEMP/rfs2-four-models/flan-t5-small.safetensors"
+          echo "68d45e234eb4a928074dfd868cead0219ab85354cc53d20e772753c6bb9169d3  $RUNNER_TEMP/rfs2-four-models/bert.safetensors" | sha256sum --check
+          echo "248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707  $RUNNER_TEMP/rfs2-four-models/gpt2.safetensors" | sha256sum --check
+          echo "ebfa4e2f18696ebd83716a0d39fe2c025f2ff8483f72a83ca59c475692fc9d15  $RUNNER_TEMP/rfs2-four-models/pythia-70m.safetensors" | sha256sum --check
+          echo "495fa51e204676f1a857a9fc13c4c89f3f5ba9f480b898cebca02add25e6d749  $RUNNER_TEMP/rfs2-four-models/flan-t5-small.safetensors" | sha256sum --check
+      - name: Compile RFS2 and native research encoder/decoder
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m compileall -q "$RFS2_ROOT/rfs2"
+          python -m py_compile "$RFS2_ROOT/experiments/benchmarks/benchmark_rfs2_real_weights.py"
+          python -m py_compile "$RFS2_ROOT/experiments/research/rfs2_codec_search.py"
+          python -m py_compile "$RFS2_ROOT/experiments/research/rfs2_validate_four_architectures.py"
+          g++ -std=c++17 -O3 -march=native -fPIC -shared \
+            "$RFS2_ROOT/experiments/research/rfs2_palette_kernel.cpp" \
+            -o "$RUNNER_TEMP/librfs2_palette_kernel.so"
+          echo "NATIVE_KERNEL=$RUNNER_TEMP/librfs2_palette_kernel.so" >> "$GITHUB_ENV"
+      - name: Run independent full-archive validation on four models
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RFS2_ROOT"
+          mkdir -p "$GITHUB_WORKSPACE/rfs2-four-architecture-results"
+          python -u experiments/research/rfs2_validate_four_architectures.py \
+            --model bert-base-uncased "$RUNNER_TEMP/rfs2-four-models/bert.safetensors" 68d45e234eb4a928074dfd868cead0219ab85354cc53d20e772753c6bb9169d3 \
+            --model gpt2 "$RUNNER_TEMP/rfs2-four-models/gpt2.safetensors" 248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707 \
+            --model pythia-70m "$RUNNER_TEMP/rfs2-four-models/pythia-70m.safetensors" ebfa4e2f18696ebd83716a0d39fe2c025f2ff8483f72a83ca59c475692fc9d15 \
+            --model flan-t5-small "$RUNNER_TEMP/rfs2-four-models/flan-t5-small.safetensors" 495fa51e204676f1a857a9fc13c4c89f3f5ba9f480b898cebca02add25e6d749 \
+            --output-dir "$GITHUB_WORKSPACE/rfs2-four-architecture-results" \
+            --native-kernel "$NATIVE_KERNEL" \
+            --block-words 524288 \
+            | tee "$GITHUB_WORKSPACE/rfs2-four-architecture-results/rfs2-four-architecture.log"
+          cat "$GITHUB_WORKSPACE/rfs2-four-architecture-results/rfs2_four_architectures_results.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload four-architecture reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: rfs2-four-architecture-validation
+          path: |
+            rfs2-four-architecture-results/rfs2_four_architectures_results.json
+            rfs2-four-architecture-results/rfs2_four_architectures_results.md
+            rfs2-four-architecture-results/rfs2-four-architecture.log
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,99 @@
+name: RFS2 experimental codec search on real weights
+
+on:
+  push:
+    branches:
+      - fix/rfs2-reader-writer-hardening-2027-01-01
+    paths:
+      - "experiments/research/**"
+      - ".github/workflows/rfs2-codec-search-research.yml"
+      - "rfs2/**"
+      - "experiments/benchmarks/benchmark_rfs2_real_weights.py"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "experiments/research/**"
+      - ".github/workflows/rfs2-codec-search-research.yml"
+      - "rfs2/**"
+      - "experiments/benchmarks/benchmark_rfs2_real_weights.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  codec-search:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: rfs2-codec-search-real-smollm2
+      cancel-in-progress: true
+    timeout-minutes: 90
+    steps:
+      - name: Download immutable RFS2 source tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            "https://codeload.github.com/YearOR365/RFS2_Prototype/zip/$GITHUB_SHA" \
+            --output "$RUNNER_TEMP/rfs2-codec-search.zip"
+          mkdir -p "$RUNNER_TEMP/rfs2-codec-search"
+          unzip -q "$RUNNER_TEMP/rfs2-codec-search.zip" -d "$RUNNER_TEMP/rfs2-codec-search"
+          ROOT="$(find "$RUNNER_TEMP/rfs2-codec-search" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          test -n "$ROOT"
+          echo "RFS2_ROOT=$ROOT" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install research runtime
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy
+      - name: Download pinned official SmolLM2 checkpoints
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/smollm2"
+          curl --fail --location --retry 5 --retry-all-errors \
+            "https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/model.safetensors" \
+            --output "$RUNNER_TEMP/smollm2/base.safetensors"
+          curl --fail --location --retry 5 --retry-all-errors \
+            "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/model.safetensors" \
+            --output "$RUNNER_TEMP/smollm2/instruct.safetensors"
+          echo "80521b40281d6ce74e35c9282c22539e75aa0ac8578892b2a59955ef78d55da1  $RUNNER_TEMP/smollm2/base.safetensors" | sha256sum --check
+          echo "5af571cbf074e6d21a03528d2330792e532ca608f24ac70a143f6b369968ab8c  $RUNNER_TEMP/smollm2/instruct.safetensors" | sha256sum --check
+      - name: Compile RFS2 and native research decoder
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m compileall -q "$RFS2_ROOT/rfs2"
+          python -m py_compile "$RFS2_ROOT/experiments/benchmarks/benchmark_rfs2_real_weights.py"
+          python -m py_compile "$RFS2_ROOT/experiments/research/rfs2_codec_search.py"
+          g++ --version
+          g++ -std=c++17 -O3 -march=native -fPIC -shared \
+            "$RFS2_ROOT/experiments/research/rfs2_palette_kernel.cpp" \
+            -o "$RUNNER_TEMP/librfs2_palette_kernel.so"
+          echo "NATIVE_KERNEL=$RUNNER_TEMP/librfs2_palette_kernel.so" >> "$GITHUB_ENV"
+      - name: Run codec search with full RFS2 archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RFS2_ROOT"
+          mkdir -p "$GITHUB_WORKSPACE/rfs2-codec-search-results"
+          python -u experiments/research/rfs2_codec_search.py \
+            --base "$RUNNER_TEMP/smollm2/base.safetensors" \
+            --instruct "$RUNNER_TEMP/smollm2/instruct.safetensors" \
+            --output-dir "$GITHUB_WORKSPACE/rfs2-codec-search-results" \
+            --native-kernel "$NATIVE_KERNEL" \
+            | tee "$GITHUB_WORKSPACE/rfs2-codec-search-results/rfs2-codec-search.log"
+          cat "$GITHUB_WORKSPACE/rfs2-codec-search-results/rfs2_codec_search_results.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload experiment reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: rfs2-codec-search-smollm2
+          path: |
+            rfs2-codec-search-results/rfs2_codec_search_results.json
+            rfs2-codec-search-results/rfs2_codec_search_results.md
+            rfs2-codec-search-results/rfs2-codec-search.log
+          if-no-files-found: error
+          retention-days: 30

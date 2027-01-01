@@ -22,6 +22,11 @@ FOOTER_SIZE = FOOTER_STRUCT.size
 
 MAX_MANIFEST_SIZE = 64 * 1024 * 1024
 MAX_INDEX_SIZE = 64 * 1024 * 1024
+# Version 2.1 uses independently hashed JSON pages and a small page directory.
+MAX_PAGED_INDEX_SIZE = 8 * 1024 * 1024 * 1024
+PAGED_INDEX_MINOR_VERSION = 1
+# Keep the writer's largest emitted chunk compatible with the default reader.
+DEFAULT_MAX_CHUNK_RAW_BYTES = 64 * 1024 * 1024
 MAX_TENSORS = 2_000_000
 MAX_CHUNKS = 8_000_000
 
@@ -53,6 +58,38 @@ def canonical_json_bytes(value: Any) -> bytes:
     ).encode("utf-8")
 
 
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Build a JSON object while rejecting duplicate keys at every depth."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key: {key!r}")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"non-standard JSON constant: {value}")
+
+
+def strict_json_loads(raw: bytes, *, section: str) -> Any:
+    """Decode UTF-8 JSON, rejecting duplicate keys and NaN/Infinity values.
+
+    Python's default ``json.loads`` accepts duplicate object keys (keeping the
+    last value) and non-standard numeric constants. Neither is valid in the
+    canonical RFS2 metadata contract, so archive readers fail closed instead.
+    """
+    try:
+        text = raw.decode("utf-8")
+        return json.loads(
+            text,
+            object_pairs_hook=_unique_json_object,
+            parse_constant=_reject_json_constant,
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise ValueError(f"Invalid {section} JSON: {exc}") from exc
+
+
 def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -68,11 +105,14 @@ def make_header(
     footer_offset: int,
     file_size: int,
     flags: int = 0,
+    minor: int = MINOR_VERSION,
 ) -> bytes:
+    if isinstance(minor, bool) or not isinstance(minor, int) or not 0 <= minor <= PAGED_INDEX_MINOR_VERSION:
+        raise ValueError("Unsupported RFS2 minor version")
     values = (
         MAGIC,
         MAJOR_VERSION,
-        MINOR_VERSION,
+        minor,
         HEADER_SIZE,
         flags,
         manifest_offset,

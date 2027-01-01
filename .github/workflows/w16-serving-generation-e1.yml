@@ -1,16 +1,22 @@
-name: W16.10-E1 RFS2 production bridge
+name: W16.10 RFS2 CPU integration (E1/E2)
 
 on:
   push:
     branches:
       - rfs2/w16-10-e1-rfs2-production-bridge
+      - fix/rfs2-reader-writer-hardening-2027-01-01
     paths:
       - "rfs2/**"
       - "experiments/w16_10_runtime_hardening/w16_10_e1_rfs2_production_bridge.py"
       - "experiments/w16_10_runtime_hardening/test_w16_10_e1_rfs2_production_bridge.py"
+      - "experiments/w16_10_runtime_hardening/w16_10_e1_source_pins.json"
+      - "experiments/w16_10_runtime_hardening/w16_10_e1_hardening_source_inventory_20270101.json"
+      - "experiments/w16_10_runtime_hardening/w16_10_e2_gpu_accelerated_bridge.py"
+      - "experiments/w16_10_runtime_hardening/test_w16_10_e2_gpu_accelerated_bridge.py"
+      - "experiments/w16_10_runtime_hardening/w16_10_e2_source_pins.json"
+      - "experiments/w16_10_runtime_hardening/w16_10_e3_source_pins.json"
       - "experiments/w16_10_runtime_hardening/w16_10_torch_executor_integration.py"
       - "experiments/w16_10_runtime_hardening/w16_10_serving_generation_isolation.py"
-      - "experiments/w16_10_runtime_hardening/w16_10_e1_source_pins.json"
       - ".github/workflows/w16-serving-generation-e1.yml"
   workflow_dispatch:
 
@@ -18,28 +24,43 @@ permissions:
   contents: read
 
 jobs:
-  rfs2-production-bridge:
+  rfs2-cpu-integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - name: Download immutable source ZIP without Git checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            "https://codeload.github.com/YearOR365/RFS2_Prototype/zip/${GITHUB_SHA}" \
+            --output "$RUNNER_TEMP/rfs2-cpu.zip"
+          mkdir -p "$RUNNER_TEMP/rfs2-cpu"
+          unzip -q "$RUNNER_TEMP/rfs2-cpu.zip" -d "$RUNNER_TEMP/rfs2-cpu"
+          ROOT="$(find "$RUNNER_TEMP/rfs2-cpu" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          test -n "$ROOT"
+          echo "RFS2_ROOT=$ROOT" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: pip
       - name: Install CPU test dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install numpy safetensors
           python -m pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
-      - name: Compile production source and bridge
+      - name: Compile production source and bridges
         run: |
-          python -m compileall -q rfs2
+          python -m compileall -q "$RFS2_ROOT/rfs2"
           python -m py_compile \
-            experiments/w16_10_runtime_hardening/w16_10_serving_generation_isolation.py \
-            experiments/w16_10_runtime_hardening/w16_10_torch_executor_integration.py \
-            experiments/w16_10_runtime_hardening/w16_10_e1_rfs2_production_bridge.py \
-            experiments/w16_10_runtime_hardening/test_w16_10_e1_rfs2_production_bridge.py
-      - name: Run real .rfsrf to private Target tests
+            "$RFS2_ROOT/experiments/w16_10_runtime_hardening/w16_10_serving_generation_isolation.py" \
+            "$RFS2_ROOT/experiments/w16_10_runtime_hardening/w16_10_torch_executor_integration.py" \
+            "$RFS2_ROOT/experiments/w16_10_runtime_hardening/w16_10_e1_rfs2_production_bridge.py" \
+            "$RFS2_ROOT/experiments/w16_10_runtime_hardening/w16_10_e2_gpu_accelerated_bridge.py" \
+            "$RFS2_ROOT/experiments/w16_10_runtime_hardening/test_w16_10_e1_rfs2_production_bridge.py" \
+            "$RFS2_ROOT/experiments/w16_10_runtime_hardening/test_w16_10_e2_gpu_accelerated_bridge.py"
+      - name: Run E1 real .rfsrf to private Target CPU tests
         run: |
-          python -u experiments/w16_10_runtime_hardening/test_w16_10_e1_rfs2_production_bridge.py
+          python -u "$RFS2_ROOT/experiments/w16_10_runtime_hardening/test_w16_10_e1_rfs2_production_bridge.py"
+      - name: Run E2 W16.6 CPU pipeline and source pin tests
+        run: |
+          python -u "$RFS2_ROOT/experiments/w16_10_runtime_hardening/test_w16_10_e2_gpu_accelerated_bridge.py"
