@@ -262,7 +262,7 @@ class NativeDiskIndex:
             if hashlib.sha256(key).digest()[:16] != digest:
                 raise ValueError(f"Native RFS2 index key digest mismatch at offset {position}")
             if _record_crc(digest, previous, key_size, value_size, key, value) != checksum:
-                raise ValueError(f"Native RFS2 index CRC32 mismatch at offset {position}")
+                raise ValueError(f"Native RFS2 index record CRC32 mismatch at offset {position}")
             if previous:
                 if previous >= position:
                     raise ValueError("Native RFS2 index duplicate chain points forward")

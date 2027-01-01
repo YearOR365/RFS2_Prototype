@@ -817,8 +817,15 @@ def verify_native_fractal_index(
             )
             if journal_item is not None:
                 journal_path = path.parent / journal_item["name"]
+                before_journal_size = journal_path.stat().st_size
+                before_journal_sha = _hash_file(journal_path)
                 journal_size = journal_path.stat().st_size
                 journal_sha = _hash_file(journal_path)
+                if (
+                    journal_size != before_journal_size
+                    or journal_sha != before_journal_sha
+                ):
+                    recovered_journals.append(journal_item["name"])
                 if (
                     journal_size != journal_item["size"]
                     or journal_sha != journal_item["sha256"]
@@ -826,7 +833,6 @@ def verify_native_fractal_index(
                     journal_item["size"] = journal_size
                     journal_item["sha256"] = journal_sha
                     manifest_changed = True
-                    recovered_journals.append(journal_item["name"])
             index_reports.append(report)
         else:
             if file_path.stat().st_size != item["size"]:

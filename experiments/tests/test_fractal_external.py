@@ -46,7 +46,7 @@ def test_external_discovery_finds_exact_match_and_keeps_source_order(tmp_path) -
     assert report["status"] == "ANALYSIS_ONLY"
     assert report["candidate_generation"] == "rfs2_native_external_exact_digest_plus_simhash_lsh"
     assert report["summary"]["native_index_engine"] == (
-        "RFS2-native-open-addressed-hash-and-append-log"
+        "RFS2-native-open-addressed-hash-and-append-log-v2"
     )
     verified = verify_native_fractal_index(index)
     assert verified["ok"] is True
