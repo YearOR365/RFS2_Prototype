@@ -79,3 +79,6 @@ It writes the full test output and a JSON summary under \`experiments/w16_10_run
 4. CUDA archive-to-private-Target test executes on GTX 1650 (not skipped) and passes.
 
 Only after these criteria should W16.10-E1 be marked validated. The next phase can route the private builder through W16.6–W16.9, with separate evidence for actual GPU XOR and hashing behavior.
+
+
+The native RFS2 disk-index implementation is included in the 23-file fail-closed E1 source inventory.
