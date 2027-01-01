@@ -10,6 +10,7 @@ from typing import Any
 
 from .reader import RFS2Reader
 from .writer import RFS2Writer
+from .compactor import compact_family_lineage
 
 
 _DISCOVERY_EXPORTS = {
@@ -38,6 +39,7 @@ def __dir__() -> list[str]:
 __all__ = [
     "RFS2Reader",
     "RFS2Writer",
+    "compact_family_lineage",
     "DiscoveryConfig",
     "FractalBlock",
     "FractalPatternDiscoverer",
