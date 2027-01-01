@@ -34,7 +34,7 @@ def test_f7_beam_accounts_for_source_fanout_not_only_local_cost() -> None:
         "candidates": [
             _candidate("B", 1, "A", 0, 10),
             _candidate("C", 2, "A", 0, 10),
-            _candidate("C", 2, "B", 1, 11),
+            _candidate("C", 2, "B", 1, 150),
         ],
     }
     config = FractalPlannerConfig(

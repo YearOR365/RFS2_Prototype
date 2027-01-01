@@ -37,6 +37,7 @@ _APPROX_EXPORTS = {
 
 _EXTERNAL_EXPORTS = {"discover_fractal_patterns_external"}
 _PLANNER_EXPORTS = {"FractalPlannerConfig", "plan_fractal_graph"}
+_RFSRF3_EXPORTS = {"RFSRF3Writer", "RFSRF3Reader"}
 
 
 def __getattr__(name: str) -> Any:
@@ -50,6 +51,8 @@ def __getattr__(name: str) -> Any:
         module = import_module(".fractal_external", __name__)
     elif name in _PLANNER_EXPORTS:
         module = import_module(".fractal_planner", __name__)
+    elif name in _RFSRF3_EXPORTS:
+        module = import_module(".rfsrf3", __name__)
     else:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     value = getattr(module, name)
@@ -58,7 +61,7 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | _DISCOVERY_EXPORTS | _RFSRF2_EXPORTS | _APPROX_EXPORTS | _EXTERNAL_EXPORTS | _PLANNER_EXPORTS)
+    return sorted(set(globals()) | _DISCOVERY_EXPORTS | _RFSRF2_EXPORTS | _APPROX_EXPORTS | _EXTERNAL_EXPORTS | _PLANNER_EXPORTS | _RFSRF3_EXPORTS)
 
 
 __all__ = [
@@ -87,6 +90,8 @@ __all__ = [
     "discover_fractal_patterns_external",
     "FractalPlannerConfig",
     "plan_fractal_graph",
+    "RFSRF3Writer",
+    "RFSRF3Reader",
 ]
 
 __version__ = "2.0.6-w15.6-transformers-parity"
