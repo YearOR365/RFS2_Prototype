@@ -3,7 +3,7 @@
   "snapshot": "W16_10_E1_RFS2_NATIVE_INDEX_SELF_CONTAINED_20270101",
   "generated_on": "2027-01-01",
   "source_ref": "fix/rfs2-reader-writer-hardening-2027-01-01",
-  "supersedes_snapshot": "W16_10_E1_RFS2_FRACTAL_PAGED21_RFSRF3_REFRESH_20270101",
+  "supersedes_snapshot": "W16_10_E1_RFS2_NATIVE_INDEX_SELF_CONTAINED_20270101",
   "refresh_reason": "Refreshed fail-closed source inventory after removing SQLite from RFS2 internals. Paged .rfs2 v2.1 Writer and external F2 discovery now use RFS2-owned append-only index journals, open-addressed hash tables and native blob spools with CRC32/SHA-256 and journal-driven recovery. Exact RFS2 v2.0/RFSRF1 compatibility remains covered.",
   "sha256": {
     "rfs2/__init__.py": "791b0b1ffcfa74ad87a835276371140f9b780785d86430a00297effb158c2574",
@@ -14,7 +14,7 @@
     "rfs2/reader.py": "6fc162eefe8785169028d2b7ca1f8b8806f1c8f76461aafa0aa61e1bf0eb4e56",
     "rfs2/family.py": "c7c057d98c64304c108b7e7960fb11258c8e2b0e3116cceb26f0dc6eaac08573",
     "rfs2/runtime.py": "89fb24971bfc028381fce2314078a299b450f45a658731cd41389f799ba5f8ef",
-    "rfs2/writer.py": "a35aa19a1db44c5067a58176ee10090b84531464948d2582041dc312b74866a5",
+    "rfs2/writer.py": "3526efdee27f5cf195e1d21e208c4d1f7ba036fc56135c85559a22d850bcd4ff",
     "rfs2/recursive_family.py": "75220e947a16c04c8ad4c684627e67f2414505de7d415bc790d30ea2933831cd",
     "rfs2/w15_12_all_gpu.py": "fbc664e087352f5d2e22cef77bb94ea22b2a12244ea6deb100b06ea3e5e5a160",
     "rfs2/w15_5_gpt_neox_layer.py": "ca8a009280974822abd5eaec11bcbf9a245305637e4f2bd04be11b9260b78c79",
@@ -25,10 +25,10 @@
     "rfs2/rfsrf2.py": "8cd2e4171619de605205d41babff07e1ef903d4ebcad26fdb2565d020dfdb5d5",
     "rfs2/fractal_approx.py": "88e403a0026e42c3ff3e5eae7ea9026c747b97387bd49c3bfd26fb4bf3f74120",
     "rfs2/fractal_discovery.py": "5c5ac81d97629cf4685bdb1d156b1bd28bedf030a8b3fc19f0863bd9d2461221",
-    "rfs2/fractal_external.py": "54026b4c9ac28655f422948d70356f7042d57b3f1d05d48a49791a96c94acfcc",
+    "rfs2/fractal_external.py": "84f53237d2063f8a2818bc5e7e0c193297f55e9720c8315ed79c61b862ccae98",
     "rfs2/fractal_planner.py": "223dd1272886949e8785a1c7630b55cefaab4e94bc0ccbd7370ef02d70649866",
     "rfs2/rfsrf3.py": "28f1252ee16b280d4b8ab1e3c71fcda8f0026398e7dcf5f48fb38c4832e947d2",
-    "rfs2/native_index.py": "39e96485036a8c48f93284ae8d943dca10c7caa87034fd84ac767a1cf69f6866"
+    "rfs2/native_index.py": "bcb214c50c48e6920fd2a5bd266737a3a96ab323aefbcfde04874b85f56a9bbf"
   },
   "refreshed_on": "2027-01-01"
 }

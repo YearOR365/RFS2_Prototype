@@ -114,3 +114,6 @@ formats, database schemas and database query semantics are not part of the
 RFS2 implementation contract. External tools may import/export index data
 through adapters, but the native reader/writer does not delegate its storage
 or recovery behaviour to them.
+
+
+The native binary index implementation is part of the 23-file fail-closed E1 production source inventory.
