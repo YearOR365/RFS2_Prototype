@@ -55,6 +55,8 @@ jobs:
             test -n "$root"
             local label_upper
             label_upper="$(echo "$label" | tr '[:lower:]' '[:upper:]')"
+            printf -v "${label_upper}_ROOT" '%s' "$root"
+            export "${label_upper}_ROOT"
             printf '%s_ROOT=%s\n' "$label_upper" "$root" >> "$GITHUB_ENV"
           }
           fetch_snapshot "$GITHUB_SHA" "audit_snapshot" "research/rfs2-cross-branch-real-benchmark-2027-01-02"
