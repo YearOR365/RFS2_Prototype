@@ -73,6 +73,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/rfs2-qopt-followup-results"
           cd "$RFS2_ROOT"
           python -u experiments/research/rfs2_qopt_real_followup.py \
             --model bert-base-uncased "$RUNNER_TEMP/rfs2-qopt-models/bert.safetensors" 68d45e234eb4a928074dfd868cead0219ab85354cc53d20e772753c6bb9169d3 \
