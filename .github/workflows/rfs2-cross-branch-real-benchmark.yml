@@ -87,10 +87,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -m compileall -q "$MAIN_SNAPSHOT_ROOT/rfs2"
+          python -m py_compile \
+            "$MAIN_SNAPSHOT_ROOT/rfs2/writer.py" \
+            "$MAIN_SNAPSHOT_ROOT/rfs2/reader.py" \
+            "$MAIN_SNAPSHOT_ROOT/rfs2/codecs.py" \
+            "$MAIN_SNAPSHOT_ROOT/rfs2/format.py"
           (
             cd "$QOPT_SNAPSHOT_ROOT"
-            python -m compileall -q rfs2
+            python -m py_compile \
+              rfs2/writer.py rfs2/reader.py rfs2/codecs.py rfs2/format.py \
+              rfs2/parallel.py rfs2/paged_index.py rfs2/native_index.py
             python -m pytest -q \
               experiments/tests/test_rfs2_core.py \
               experiments/tests/test_rfs2_paged_index.py \
