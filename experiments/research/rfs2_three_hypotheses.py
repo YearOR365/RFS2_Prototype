@@ -97,45 +97,47 @@ def read_tensor(model: dict[str, Any], tensor: dict[str, Any]) -> bytes:
     return raw
 
 
-def uleb_encode(values: np.ndarray) -> bytes:
-    """Vectorized unsigned LEB128 for delta-coded sparse bit positions."""
-    vals = np.asarray(values, dtype=np.uint32)
-    if vals.size == 0:
-        return b""
-    lengths = np.ones(vals.size, dtype=np.uint8)
-    for shift in (7, 14, 21, 28):
-        lengths += (vals >> shift) != 0
-    width = int(lengths.max())
-    matrix = np.zeros((vals.size, width), dtype=np.uint8)
-    for k in range(width):
-        matrix[:, k] = ((vals >> (7 * k)) & 0x7F).astype(np.uint8)
-        if k < width - 1:
-            matrix[:, k] |= (lengths > (k + 1)).astype(np.uint8) * 0x80
-    return matrix[np.arange(width)[None, :] < lengths[:, None]].tobytes()
+def gapblock_encode(gaps: np.ndarray) -> bytes:
+    """RFS experimental gap blocks: 32 deltas share a locally chosen bit width."""
+    vals = np.asarray(gaps, dtype=np.uint32)
+    out = bytearray()
+    for start in range(0, len(vals), 32):
+        group = vals[start:start + 32]
+        width = max(1, max((int(x).bit_length() for x in group), default=1))
+        if width > 32:
+            raise ValueError("gap value exceeds experimental 32-bit block limit")
+        packed = 0
+        for index, value in enumerate(group):
+            packed |= int(value) << (index * width)
+        byte_count = (len(group) * width + 7) // 8
+        out.extend((width, len(group)))
+        out.extend(packed.to_bytes(byte_count, "little"))
+    return bytes(out)
 
 
-def uleb_decode(payload: bytes, count: int) -> np.ndarray:
-    if count == 0:
-        if payload:
-            raise ValueError("nonempty zero-count sparse payload")
-        return np.empty(0, dtype=np.uint32)
-    data = np.frombuffer(payload, dtype=np.uint8)
-    ends = np.flatnonzero((data & 0x80) == 0)
-    if len(ends) != count or int(ends[-1]) != len(data) - 1:
-        raise ValueError("invalid sparse gap stream")
-    starts = np.empty_like(ends)
-    starts[0] = 0
-    starts[1:] = ends[:-1] + 1
-    lengths = ends - starts + 1
-    vals = np.zeros(count, dtype=np.uint32)
-    for k in range(5):
-        mask = lengths > k
-        if np.any(mask):
-            vals[mask] |= (
-                (data[starts[mask] + k] & 0x7F).astype(np.uint32) << (7 * k)
-            )
-    return vals
-
+def gapblock_decode(payload: bytes, count: int) -> np.ndarray:
+    values = []
+    pos = 0
+    while len(values) < count:
+        if pos + 2 > len(payload):
+            raise ValueError("truncated experimental gap block")
+        width, group_count = payload[pos], payload[pos + 1]
+        pos += 2
+        if not 1 <= width <= 32 or not 1 <= group_count <= 32:
+            raise ValueError("invalid experimental gap block header")
+        if len(values) + group_count > count:
+            raise ValueError("experimental gap block exceeds declared count")
+        byte_count = (group_count * width + 7) // 8
+        if pos + byte_count > len(payload):
+            raise ValueError("truncated experimental gap block payload")
+        packed = int.from_bytes(payload[pos:pos + byte_count], "little")
+        pos += byte_count
+        mask = (1 << width) - 1
+        for index in range(group_count):
+            values.append((packed >> (index * width)) & mask)
+    if pos != len(payload):
+        raise ValueError("experimental gap stream has trailing bytes")
+    return np.asarray(values, dtype=np.uint32)
 
 def pack_plane(bits: np.ndarray) -> bytes:
     return np.packbits(np.asarray(bits, dtype=np.uint8), bitorder="little").tobytes()
@@ -249,7 +251,7 @@ def encode_plane(residual: np.ndarray) -> tuple[int, int, bytes]:
     if selected.size:
         gaps[0] = selected[0]
         gaps[1:] = selected[1:] - selected[:-1] - 1
-    sparse = uleb_encode(gaps)
+    sparse = gapblock_encode(gaps)
     bitmap = pack_plane(residual)
     if len(sparse) < len(bitmap):
         return 1, polarity, struct.pack("<I", len(selected)) + sparse
@@ -264,7 +266,7 @@ def decode_plane(mode: int, polarity: int, payload: bytes, n: int) -> np.ndarray
     if mode != 1 or len(payload) < 4:
         raise ValueError("unknown bitplane encoding")
     count = struct.unpack("<I", payload[:4])[0]
-    gaps = uleb_decode(payload[4:], count).astype(np.uint64)
+    gaps = gapblock_decode(payload[4:], count).astype(np.uint64)
     positions = np.cumsum(gaps + 1, dtype=np.uint64) - 1
     if positions.size and int(positions[-1]) >= n:
         raise ValueError("sparse bit position outside plane")
