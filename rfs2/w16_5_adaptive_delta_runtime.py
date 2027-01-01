@@ -217,7 +217,7 @@ def _decode_group_kind(
         "decode_wall_seconds": 0.0,
         "cache_hits": 0,
         "max_pending_decode_tasks": 0,
-        "max_pending_decode_bytes": 0,
+        "max_pending_encoded_bytes": 0,
         "max_estimated_inflight_bytes": 0,
         "max_pending_bytes_budget": max(1, int(max_pending_bytes)),
         "oversized_decode_task_count": 0,
@@ -285,8 +285,8 @@ def _decode_group_kind(
         metrics["max_pending_decode_tasks"] = max(
             metrics["max_pending_decode_tasks"], len(futures)
         )
-        metrics["max_pending_decode_bytes"] = max(
-            metrics["max_pending_decode_bytes"], submitted_encoded_bytes
+        metrics["max_pending_encoded_bytes"] = max(
+            metrics["max_pending_encoded_bytes"], submitted_encoded_bytes
         )
         metrics["max_estimated_inflight_bytes"] = max(
             metrics["max_estimated_inflight_bytes"], submitted_working_set_bytes
@@ -476,7 +476,7 @@ def _apply_recursive_delta_to_parameter(
             "decode_cache_hits": int(delta_metrics["cache_hits"] + replacement_metrics["cache_hits"]),
             "decode_workers_configured": max(1, int(decode_workers)),
             "decode_max_pending_tasks": max(int(delta_metrics["max_pending_decode_tasks"]), int(replacement_metrics["max_pending_decode_tasks"])),
-            "decode_max_pending_encoded_bytes": max(int(delta_metrics["max_pending_decode_bytes"]), int(replacement_metrics["max_pending_decode_bytes"])),
+            "decode_max_pending_encoded_bytes": max(int(delta_metrics["max_pending_encoded_bytes"]), int(replacement_metrics["max_pending_encoded_bytes"])),
             "decode_max_estimated_inflight_bytes": max(int(delta_metrics["max_estimated_inflight_bytes"]), int(replacement_metrics["max_estimated_inflight_bytes"])),
             "decode_pending_bytes_budget": max(int(delta_metrics["max_pending_bytes_budget"]), int(replacement_metrics["max_pending_bytes_budget"])),
             "decode_oversized_leaf_task_count": int(delta_metrics["oversized_decode_task_count"]) + int(replacement_metrics["oversized_decode_task_count"]),
@@ -1005,6 +1005,7 @@ def _chat_summary(report: dict[str, Any]) -> dict[str, Any]:
         "stage": report.get("stage"),
         "versions_passed": report.get("versions_passed", 0),
         "decode_workers_configured": switch.get("decode_workers_configured"),
+        "decode_memory_budget_bytes": switch.get("decode_memory_budget_bytes"),
         "switch_mode": switch.get("switch_mode"),
         "target_load_seconds": switch.get("target_load_seconds"),
         "target_delta_raw_bytes_decoded": switch.get("target_delta_raw_bytes_decoded"),
