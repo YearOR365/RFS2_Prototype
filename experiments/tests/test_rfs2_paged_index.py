@@ -65,3 +65,60 @@ def test_default_writer_remains_rfs2_v20(tmp_path) -> None:
         assert reader.header["minor"] == 0
         assert reader.manifest["format_version"] == "2.0"
         assert reader.read_tensor("x") == b"legacy"
+
+
+
+def test_paged_writer_keeps_chunk_index_and_dedup_in_sqlite(tmp_path) -> None:
+    archive = tmp_path / "paged-sqlite-metadata.rfs2"
+    payload = bytes(range(80))
+    with RFS2Writer(
+        archive, max_chunk_bytes=8, paged_index=True, index_page_entries=2
+    ) as writer:
+        writer.add_tensor("first", payload, dtype="U8", shape=(80,), codec="raw")
+        writer.add_tensor("second", payload, dtype="U8", shape=(80,), codec="raw")
+        assert writer._chunk_count == 10
+        assert writer._chunk_index == []
+        assert writer._dedup == {}
+        assert writer._paged_index_db is not None
+        rows = writer._paged_index_db.execute(
+            "SELECT COUNT(*) FROM chunks"
+        ).fetchone()[0]
+        dedup_rows = writer._paged_index_db.execute(
+            "SELECT COUNT(*) FROM dedup"
+        ).fetchone()[0]
+        assert rows == 10
+        assert dedup_rows == 10
+        writer.finalize()
+
+    with RFS2Reader(archive) as reader:
+        assert reader.header["minor"] == 1
+        assert reader.read_tensor("first") == payload
+        assert reader.read_tensor("second") == payload
+
+
+def test_paged_writer_rolls_back_failed_tensor_metadata_and_payload(tmp_path) -> None:
+    archive = tmp_path / "paged-rollback.rfs2"
+    good = bytes(range(16))
+    with RFS2Writer(
+        archive, max_chunk_bytes=8, paged_index=True, index_page_entries=2
+    ) as writer:
+        writer.add_tensor("kept", good, dtype="U8", shape=(16,), codec="raw")
+        checkpoint = writer._chunk_count
+        with pytest.raises(ValueError, match="does not match shape/dtype expectation"):
+            writer.add_tensor_stream(
+                "bad", [b"too-short"], dtype="U8", shape=(16,), codec="raw"
+            )
+        assert writer._chunk_count == checkpoint
+        assert writer._spool_size == len(good)
+        count = writer._paged_index_db.execute(
+            "SELECT COUNT(*) FROM chunks"
+        ).fetchone()[0]
+        assert count == checkpoint
+        writer.add_tensor(
+            "after", b"after", dtype="U8", shape=(5,), codec="raw"
+        )
+        writer.finalize()
+
+    with RFS2Reader(archive) as reader:
+        assert reader.read_tensor("kept") == good
+        assert reader.read_tensor("after") == b"after"

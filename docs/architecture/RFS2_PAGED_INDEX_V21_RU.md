@@ -17,8 +17,15 @@ constructs an O(chunk_count) dict or sorted ranges list for v2.1. Open-time
 validation still scans every page, so validation time is O(chunk_count), while
 metadata RAM is O(page_directory + one page + LRU).
 
-**Important limitation:** this first writer implementation still accumulates
-`_chunk_index` and the dedup table in Python memory while writing. It bounds
-index serialization and enables low-memory reading, but it does not yet make
-the complete write path O(page_size). The manifest also retains tensor-to-chunk
-references. A disk-backed writer/dedup index is a separate follow-up.
+**Writer metadata path:** with `paged_index=True`, chunk metadata and the
+dedup key table are stored in a temporary SQLite side index with an 8 MiB
+configured SQLite page cache. Finalization reads that table in batches of
+`index_page_entries` and writes canonical pages to a spool; it does not build
+a Python list/dict of all chunks. The default v2.0 Writer continues using the
+historical in-memory metadata structures.
+
+**Remaining bound:** the tensor manifest and each tensor's chunk-reference
+list are still accumulated in memory and the manifest remains capped at 64 MiB.
+Thus v2.1 removes the O(chunk_count) Python chunk-index/dedup structures, but
+does not claim fully constant-memory writing when one manifest contains an
+extremely large number of tensor-to-chunk references. A disk-backed writer/dedup index is a separate follow-up.
