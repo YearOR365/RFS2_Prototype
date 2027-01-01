@@ -180,14 +180,16 @@ def _collect_target_leaf_groups(
 def _cache_put(reader: RFSRecursiveFamilyReader, node_id: str, raw: bytes) -> None:
     if not reader.cache_limit or len(raw) > reader.cache_limit:
         return
-    previous = reader._cache.pop(node_id, None)
-    if previous is not None:
-        reader._cache_size -= len(previous)
-    reader._cache[node_id] = raw
-    reader._cache_size += len(raw)
-    while reader._cache_size > reader.cache_limit and reader._cache:
-        _, evicted = reader._cache.popitem(last=False)
-        reader._cache_size -= len(evicted)
+    cache_lock = getattr(reader, "_cache_lock", reader._io_lock)
+    with cache_lock:
+        previous = reader._cache.pop(node_id, None)
+        if previous is not None:
+            reader._cache_size -= len(previous)
+        reader._cache[node_id] = raw
+        reader._cache_size += len(raw)
+        while reader._cache_size > reader.cache_limit and reader._cache:
+            _, evicted = reader._cache.popitem(last=False)
+            reader._cache_size -= len(evicted)
 
 
 def _decode_group_kind(
@@ -197,8 +199,15 @@ def _decode_group_kind(
     *,
     executor: ThreadPoolExecutor,
     max_pending: int,
+    max_pending_bytes: int = 64 * 1024 * 1024,
     consume,
 ) -> dict[str, Any]:
+    """Decode selected leaves with both task-count and byte-weighted bounds.
+
+    The byte estimate includes the encoded payload retained by the Future and
+    its decoded raw result. A single leaf larger than the budget is processed
+    alone and reported as oversized; it never shares a batch with other leaves.
+    """
     selected = [g for g in groups.values() if any(use.kind == kind for use in g.uses)]
     selected.sort(key=lambda g: (int(g.node["offset"]), g.node_id))
     metrics = {
@@ -208,25 +217,58 @@ def _decode_group_kind(
         "decode_wall_seconds": 0.0,
         "cache_hits": 0,
         "max_pending_decode_tasks": 0,
+        "max_pending_decode_bytes": 0,
+        "max_estimated_inflight_bytes": 0,
+        "max_pending_bytes_budget": max(1, int(max_pending_bytes)),
+        "oversized_decode_task_count": 0,
     }
     batch_limit = max(1, int(max_pending))
-    for batch_start in range(0, len(selected), batch_limit):
-        batch = selected[batch_start:batch_start + batch_limit]
+    byte_budget = max(1, int(max_pending_bytes))
+    cursor = 0
+
+    while cursor < len(selected):
+        batch: list[tuple[_LeafGroup, int]] = []
+        reserved_bytes = 0
+        while cursor < len(selected) and len(batch) < batch_limit:
+            group = selected[cursor]
+            node = group.node
+            estimate = int(node["stored_size"]) + int(node["raw_size"])
+            if batch and reserved_bytes + estimate > byte_budget:
+                break
+            batch.append((group, estimate))
+            reserved_bytes += estimate
+            cursor += 1
+            if estimate > byte_budget:
+                metrics["oversized_decode_task_count"] += 1
+                # One over-budget leaf may run alone, never alongside another.
+                break
+
         futures = {}
         immediate = []
-        for group in batch:
-            cached = reader._cache.get(group.node_id)
+        submitted_bytes = 0
+        cache_lock = getattr(reader, "_cache_lock", reader._io_lock)
+        file_lock = getattr(reader, "_file_lock", reader._io_lock)
+        stats_lock = getattr(reader, "_stats_lock", reader._io_lock)
+
+        for group, estimate in batch:
+            with cache_lock:
+                cached = reader._cache.get(group.node_id)
+                if cached is not None:
+                    reader._cache.move_to_end(group.node_id)
             if cached is not None:
-                reader._cache.move_to_end(group.node_id)
-                reader.stats["leaf_cache_hits"] += 1
+                with stats_lock:
+                    reader.stats["leaf_cache_hits"] += 1
                 metrics["cache_hits"] += 1
                 immediate.append((group, cached))
                 continue
+
             node = group.node
             stored_size = int(node["stored_size"])
             read_start = time.perf_counter()
-            reader._file.seek(reader.data_offset + int(node["offset"]))
-            encoded = reader._file.read(stored_size)
+            with file_lock:
+                reader._ensure_open()
+                reader._file.seek(reader.data_offset + int(node["offset"]))
+                encoded = reader._file.read(stored_size)
             metrics["payload_read_seconds"] += time.perf_counter() - read_start
             if len(encoded) != stored_size:
                 raise ValueError(f"Truncated payload for graph leaf {group.node_id}")
@@ -236,20 +278,45 @@ def _decode_group_kind(
                 tuple(int(x) for x in node["shape"]), int(node["itemsize"])
             )
             futures[future] = group
-        metrics["max_pending_decode_tasks"] = max(metrics["max_pending_decode_tasks"], len(futures))
+            submitted_bytes += estimate
+
+        metrics["max_pending_decode_tasks"] = max(
+            metrics["max_pending_decode_tasks"], len(futures)
+        )
+        metrics["max_pending_decode_bytes"] = max(
+            metrics["max_pending_decode_bytes"], submitted_bytes
+        )
+        metrics["max_estimated_inflight_bytes"] = max(
+            metrics["max_estimated_inflight_bytes"], reserved_bytes
+        )
         decode_start = time.perf_counter()
         for group, raw in immediate:
             consume(group, raw)
+
+        last_future = None
+        last_raw = None
         for future in as_completed(futures):
             group = futures[future]
             raw = future.result()  # SHA-256 and CRC32 are verified inside the decoder.
-            reader.stats["leaf_decode_count"] += 1
-            reader.stats["decoded_raw_bytes"] += len(raw)
+            with stats_lock:
+                reader.stats["leaf_decode_count"] += 1
+                reader.stats["decoded_raw_bytes"] += len(raw)
             _cache_put(reader, group.node_id, raw)
             consume(group, raw)
-        metrics["decode_wall_seconds"] += time.perf_counter() - decode_start
-    return metrics
+            last_future = future
+            last_raw = raw
 
+        metrics["decode_wall_seconds"] += time.perf_counter() - decode_start
+        # Release completed Future results before scheduling the next batch.
+        futures.clear()
+        immediate.clear()
+        batch.clear()
+        if last_raw is not None:
+            del last_raw
+        if last_future is not None:
+            del last_future
+
+    return metrics
 
 def _apply_recursive_delta_to_parameter(
     torch: Any,
@@ -400,6 +467,10 @@ def _apply_recursive_delta_to_parameter(
             "decode_cache_hits": int(delta_metrics["cache_hits"] + replacement_metrics["cache_hits"]),
             "decode_workers_configured": max(1, int(decode_workers)),
             "decode_max_pending_tasks": max(int(delta_metrics["max_pending_decode_tasks"]), int(replacement_metrics["max_pending_decode_tasks"])),
+            "decode_max_pending_bytes": max(int(delta_metrics["max_pending_decode_bytes"]), int(replacement_metrics["max_pending_decode_bytes"])),
+            "decode_max_estimated_inflight_bytes": max(int(delta_metrics["max_estimated_inflight_bytes"]), int(replacement_metrics["max_estimated_inflight_bytes"])),
+            "decode_pending_bytes_budget": max(int(delta_metrics["max_pending_bytes_budget"]), int(replacement_metrics["max_pending_bytes_budget"])),
+            "decode_oversized_leaf_task_count": int(delta_metrics["oversized_decode_task_count"]) + int(replacement_metrics["oversized_decode_task_count"]),
             "host_stage_peak_bytes": byte_count * (2 if delta_host is not None else 1),
             "device_to_host_bytes": byte_count if parameter.device.type == "cuda" else 0,
             "host_to_device_bytes": byte_count if parameter.device.type == "cuda" else 0,
