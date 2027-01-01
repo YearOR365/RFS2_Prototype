@@ -54,13 +54,18 @@ jobs:
             --output "$RUNNER_TEMP/smollm2/instruct.safetensors"
           echo "80521b40281d6ce74e35c9282c22539e75aa0ac8578892b2a59955ef78d55da1  $RUNNER_TEMP/smollm2/base.safetensors" | sha256sum --check
           echo "5af571cbf074e6d21a03528d2330792e532ca608f24ac70a143f6b369968ab8c  $RUNNER_TEMP/smollm2/instruct.safetensors" | sha256sum --check
-      - name: Compile RFS2 and codec search
+      - name: Compile RFS2 and native research decoder
         shell: bash
         run: |
           set -euo pipefail
           python -m compileall -q "$RFS2_ROOT/rfs2"
           python -m py_compile "$RFS2_ROOT/experiments/benchmarks/benchmark_rfs2_real_weights.py"
           python -m py_compile "$RFS2_ROOT/experiments/research/rfs2_codec_search.py"
+          g++ --version
+          g++ -std=c++17 -O3 -march=native -fPIC -shared \
+            "$RFS2_ROOT/experiments/research/rfs2_palette_kernel.cpp" \
+            -o "$RUNNER_TEMP/librfs2_palette_kernel.so"
+          echo "NATIVE_KERNEL=$RUNNER_TEMP/librfs2_palette_kernel.so" >> "$GITHUB_ENV"
       - name: Run codec search with full RFS2 archives
         shell: bash
         run: |
@@ -71,6 +76,7 @@ jobs:
             --base "$RUNNER_TEMP/smollm2/base.safetensors" \
             --instruct "$RUNNER_TEMP/smollm2/instruct.safetensors" \
             --output-dir "$GITHUB_WORKSPACE/rfs2-codec-search-results" \
+            --native-kernel "$NATIVE_KERNEL" \
             | tee "$GITHUB_WORKSPACE/rfs2-codec-search-results/rfs2-codec-search.log"
           cat "$GITHUB_WORKSPACE/rfs2-codec-search-results/rfs2_codec_search_results.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload experiment reports
