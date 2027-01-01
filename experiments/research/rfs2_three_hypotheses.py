@@ -24,7 +24,7 @@ MIB = 1024 * 1024
 BASE_SHA = "80521b40281d6ce74e35c9282c22539e75aa0ac8578892b2a59955ef78d55da1"
 INSTRUCT_SHA = "5af571cbf074e6d21a03528d2330792e532ca608f24ac70a143f6b369968ab8c"
 TWO_BYTE_DTYPES = {"BF16", "F16", "U16", "I16"}
-LAGS = (1, 2, 4, 8)
+LAGS = (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096)
 TILE_BYTES = 64 * 1024
 MIN_ADAPTIVE_BYTES = 256 * 1024
 MAX_ADAPTIVE_BYTES = 1024 * 1024
@@ -106,12 +106,10 @@ def gapblock_encode(gaps: np.ndarray) -> bytes:
         width = max(1, max((int(x).bit_length() for x in group), default=1))
         if width > 32:
             raise ValueError("gap value exceeds experimental 32-bit block limit")
-        packed = 0
-        for index, value in enumerate(group):
-            packed |= int(value) << (index * width)
-        byte_count = (len(group) * width + 7) // 8
+        shifts = np.arange(width, dtype=np.uint32)
+        bit_matrix = ((group[:, None] >> shifts[None, :]) & 1).astype(np.uint8)
         out.extend((width, len(group)))
-        out.extend(packed.to_bytes(byte_count, "little"))
+        out.extend(np.packbits(bit_matrix.reshape(-1), bitorder="little").tobytes())
     return bytes(out)
 
 
@@ -127,14 +125,18 @@ def gapblock_decode(payload: bytes, count: int) -> np.ndarray:
             raise ValueError("invalid experimental gap block header")
         if len(values) + group_count > count:
             raise ValueError("experimental gap block exceeds declared count")
-        byte_count = (group_count * width + 7) // 8
+        bit_count = group_count * width
+        byte_count = (bit_count + 7) // 8
         if pos + byte_count > len(payload):
             raise ValueError("truncated experimental gap block payload")
-        packed = int.from_bytes(payload[pos:pos + byte_count], "little")
+        bit_values = np.unpackbits(
+            np.frombuffer(payload[pos:pos + byte_count], dtype=np.uint8),
+            count=bit_count, bitorder="little"
+        ).reshape(group_count, width).astype(np.uint64)
+        shifts = np.arange(width, dtype=np.uint64)
+        decoded = np.sum(bit_values << shifts[None, :], axis=1, dtype=np.uint64)
+        values.extend(int(x) for x in decoded)
         pos += byte_count
-        mask = (1 << width) - 1
-        for index in range(group_count):
-            values.append((packed >> (index * width)) & mask)
     if pos != len(payload):
         raise ValueError("experimental gap stream has trailing bytes")
     return np.asarray(values, dtype=np.uint32)
@@ -181,7 +183,7 @@ def feature_full(words: np.ndarray, ref: np.ndarray | None, bit: int,
     return ((ref >> ref_bit) & 1).astype(np.uint8)
 
 
-def candidate_descs(bit: int, with_ref: bool) -> tuple[list[int], list[int]]:
+def candidate_descs(bit: int, with_ref: bool, n: int) -> tuple[list[int], list[int]]:
     known = []
     if bit >= 1:
         known.append(4)
@@ -193,18 +195,25 @@ def candidate_descs(bit: int, with_ref: bool) -> tuple[list[int], list[int]]:
             known.append(7)
         if bit <= 14:
             known.append(8)
-    return known, [0, 1, 2, 3]
+    # Explore multiple spatial scales in the linearized tensor, not only
+    # immediate neighbours. Candidate lags remain causal and exactly invertible.
+    lag_descs = [i for i, lag in enumerate(LAGS) if lag < max(2, n // 4)]
+    return known, lag_descs
 
 
 def learn_plane_model(words: np.ndarray, ref: np.ndarray | None,
                       bit: int) -> tuple[list[tuple[int, int]], tuple[int, int] | None]:
     n = len(words)
-    if n <= 16:
+    if n <= 32:
         return [], None
-    sample = np.linspace(16, n - 1, num=min(1024, n - 16), dtype=np.int64)
+    known_descs, lag_descs = candidate_descs(bit, ref is not None, n)
+    first_sample = max((LAGS[i] for i in lag_descs), default=1) + 1
+    if first_sample >= n:
+        return [], None
+    sample = np.linspace(first_sample, n - 1,
+                         num=min(1024, n - first_sample), dtype=np.int64)
     target = ((words[sample] >> bit) & 1).astype(np.uint8)
     residual = target.copy()
-    known_descs, lag_descs = candidate_descs(bit, ref is not None)
     selected_known: list[tuple[int, int]] = []
     remaining = list(known_descs)
 
@@ -336,7 +345,7 @@ def decode_segment(encoded: bytes, ref_raw: bytes | None) -> bytes:
             pos += 1
             known.append((desc_byte & 0x7F, desc_byte >> 7))
         lag = None if lag_byte == 0xFF else (lag_byte & 0x7F, lag_byte >> 7)
-        if lag is not None and (lag[0] > 3 or len(known) > 2):
+        if lag is not None and (lag[0] >= len(LAGS) or len(known) > 2):
             raise ValueError("invalid lag descriptor")
         payload = encoded[pos:pos + payload_len]
         pos += payload_len
@@ -460,13 +469,20 @@ def run_method(models: list[dict[str, Any]], method: str) -> dict[str, Any]:
     pairs = 0
     for model_index, model in enumerate(models):
         source_model = models[0] if model_index == 1 else None
+        prior_by_schema: dict[tuple[str, tuple[int, ...]], dict[str, Any]] = {}
         for name, tensor in model["tensors"].items():
             raw = read_tensor(model, tensor)
             raw_total += len(raw)
             tensor_count += 1
             ref_raw = None
-            if (method == "B_intertensor" and source_model is not None
-                    and name in source_model["tensors"]):
+            if method == "B_intertensor" and tensor["dtype"] in TWO_BYTE_DTYPES:
+                schema = (tensor["dtype"], tuple(tensor["shape"]))
+                source_tensor = prior_by_schema.get(schema)
+                if source_tensor is not None:
+                    ref_raw = read_tensor(model, source_tensor)
+                    pairs += 1
+            elif (method == "B_cross_checkpoint" and source_model is not None
+                  and name in source_model["tensors"]):
                 source_tensor = source_model["tensors"][name]
                 if (source_tensor["shape"] == tensor["shape"]
                         and source_tensor["dtype"] == tensor["dtype"]
@@ -484,13 +500,12 @@ def run_method(models: list[dict[str, Any]], method: str) -> dict[str, Any]:
                 bounds = fixed_boundaries(len(raw), 1024 * 1024)
             segment_sizes.extend(stop - start for start, stop in bounds)
             encoded, count, elapsed = encode_decode_tensor(raw, ref_raw, bounds)
-            # Split the combined measured time into a conservative 2:1 model
-            # estimate; a later native implementation must remeasure separately.
             write_seconds += elapsed * (2.0 / 3.0)
             read_seconds += elapsed * (1.0 / 3.0)
             encoded_total += encoded
             segment_count += count
-    # Account for an experimental per-tensor descriptor, plus per-segment table.
+            if method == "B_intertensor" and tensor["dtype"] in TWO_BYTE_DTYPES:
+                prior_by_schema[(tensor["dtype"], tuple(tensor["shape"]))] = tensor
     metadata_bytes = tensor_count * 64 + segment_count * 16
     total_bytes = encoded_total + metadata_bytes
     return {
@@ -508,10 +523,9 @@ def run_method(models: list[dict[str, Any]], method: str) -> dict[str, Any]:
         "mean_segment_bytes": (float(np.mean(segment_sizes)) if segment_sizes else 0.0),
         "min_segment_bytes": (int(min(segment_sizes)) if segment_sizes else 0),
         "max_segment_bytes": (int(max(segment_sizes)) if segment_sizes else 0),
-        "cross_checkpoint_pairs": pairs,
+        "reference_pairs": pairs,
         "bit_exact_roundtrip": True,
     }
-
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
@@ -535,7 +549,7 @@ def main() -> int:
                 continue
 
     methods = {}
-    for method in ("A_bit_topology", "B_intertensor", "C_adaptive_geometry"):
+    for method in ("A_bit_topology", "B_intertensor", "B_cross_checkpoint", "C_adaptive_geometry"):
         print(f"RUN {method}", flush=True)
         methods[method] = run_method(models, method)
         print(json.dumps({method: methods[method]}, sort_keys=True), flush=True)
@@ -562,7 +576,7 @@ def main() -> int:
         "methodology": {
             "codec": "experimental RFS bit-topology prototype; no external compression library",
             "A": "two local same-position bit dependencies plus at most one causal lag per bit plane; exact sparse-gap or bit-map residual representation",
-            "B": "same exact local predictor with up to three aligned source-checkpoint bit dependencies for matching tensor schemas",
+            "B": "same exact local predictor with either a prior same-checkpoint tensor of identical schema or the aligned Base tensor from the other checkpoint; measured as separate runs",
             "C": "same exact local predictor with variable boundaries chosen from 64 KiB bit-plane density/transition signatures; 256 KiB minimum and 1 MiB maximum",
             "limits": [
                 "experimental stream-size estimate, not a finalized .rfs2 archive",
@@ -588,6 +602,7 @@ def main() -> int:
     titles = {
         "A_bit_topology": "A — bit dependency topology",
         "B_intertensor": "B — intertensor dependency",
+        "B_cross_checkpoint": "B2 — cross-checkpoint reference",
         "C_adaptive_geometry": "C — adaptive geometry",
     }
     for key, title in titles.items():
