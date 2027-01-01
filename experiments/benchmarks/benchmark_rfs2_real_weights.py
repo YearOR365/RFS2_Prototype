@@ -197,18 +197,25 @@ def run_zlib(models: list[dict[str, Any]], outdir: Path) -> dict[str, Any]:
             "read_seconds": round(read_s, 3),
             "write_mib_s": round(raw / MIB / write_s, 2),
             "read_mib_s": round(raw / MIB / read_s, 2),
+            "writer_workers": writer_workers, "reader_workers": reader_workers,
             "raw_to_file_ratio": round(raw / size, 4), "round_trip_verified": True}
 
 
-def run_rfs2(models: list[dict[str, Any]], outdir: Path, codec: str, paged: bool) -> dict[str, Any]:
+def run_rfs2(models: list[dict[str, Any]], outdir: Path, codec: str, paged: bool, *, parallel_workers: int | None = None) -> dict[str, Any]:
     records = [t for m in models for t in m["tensors"]]
     raw = sum(t["raw_bytes"] for t in records)
-    label = "rfs2_v21_auto" if paged else "rfs2_v20_" + codec
+    label = (
+        "rfs2_v21_auto_serial"
+        if paged and parallel_workers == 1
+        else ("rfs2_v21_auto" if paged else "rfs2_v20_" + codec)
+    )
     out = outdir / (label + ".rfs2")
     start = time.perf_counter()
     with RFS2Writer(out, max_chunk_bytes=CHUNK, deflate_level=6, paged_index=paged,
+        parallel_workers=parallel_workers,
         model_metadata={"benchmark": "real-smollm2-135m", "source_models": [m["label"] for m in models],
                         "source_sha256": {m["label"]: m["sha256"] for m in models}}) as w:
+        writer_workers = w.parallel_workers
         for m in models:
             for t in m["tensors"]:
                 w.add_tensor_stream(t["name"], raw_blocks(m, t), dtype=t["dtype"],
@@ -217,7 +224,8 @@ def run_rfs2(models: list[dict[str, Any]], outdir: Path, codec: str, paged: bool
     write_s = time.perf_counter() - start
 
     start = time.perf_counter()
-    with RFS2Reader(out) as reader:
+    with RFS2Reader(out, parallel_workers=parallel_workers) as reader:
+        reader_workers = reader.parallel_workers
         if set(reader.tensors) != {t["name"] for t in records}:
             raise RuntimeError("RFS2 tensor inventory mismatch")
         for t in records:
@@ -320,13 +328,21 @@ def render(report: dict[str, Any]) -> str:
         "|---|---:|---:|---:|---:|---:|"]
     for key, title in (("zlib6", "Independent zlib 6 per tensor"),
         ("rfs2_v20_raw", "RFS2 v2.0 RAW"), ("rfs2_v20_auto", "RFS2 v2.0 auto"),
-        ("rfs2_v21_auto", "RFS2 v2.1 auto, paged index"), ("rfsrf2", "RFSRF2 cross-checkpoint graph")):
+        ("rfs2_v21_auto", "RFS2 v2.1 auto, paged index"),
+        ("rfs2_v21_auto_serial", "RFS2 v2.1 auto, serial workers=1"),
+        ("rfsrf2", "RFSRF2 cross-checkpoint graph")):
         v = report["methods"].get(key)
         if not v:
             continue
         footer = v.get("footer_sha256_seconds")
         footer_text = "n/a" if footer is None else f"{footer:.2f}s"
         lines.append(f'| {title} | {v["file_bytes"]/MIB:.2f} MiB | {v["raw_to_file_ratio"]:.3f}x | {v["write_mib_s"]:.1f} | {v["read_mib_s"]:.1f} | {footer_text} |')
+    lines += ["", "## Parallel worker comparison", "",
+        "- The RFS2 v2.1 automatic-worker run is compared with the same full checkpoint archive using one worker.",
+        "- Both runs must pass exact per-tensor SHA-256 restoration and footer verification.",
+        f'- Writer: {report["methods"]["rfs2_v21_auto_serial"]["write_mib_s"]:.1f} MiB/s (1 worker) → {report["methods"]["rfs2_v21_auto"]["write_mib_s"]:.1f} MiB/s ({report["methods"]["rfs2_v21_auto"]["writer_workers"]} workers).',
+        f'- Reader: {report["methods"]["rfs2_v21_auto_serial"]["read_mib_s"]:.1f} MiB/s (1 worker) → {report["methods"]["rfs2_v21_auto"]["read_mib_s"]:.1f} MiB/s ({report["methods"]["rfs2_v21_auto"]["reader_workers"]} workers).',
+        ""]
     exact = report["cross_checkpoint_exact_tensor_matches"]
     lines += ["", "## Cross-checkpoint overlap", "",
         f'- Comparable tensor names/schemas: {exact["comparable_tensor_names"]}.',
@@ -397,6 +413,11 @@ def main() -> int:
     print("Starting RFS2 v2.1 paged auto", flush=True)
     report["methods"]["rfs2_v21_auto"] = run_rfs2(models, a.output_dir, "auto", True)
     print("Completed RFS2 v2.1 paged auto", flush=True)
+    print("Starting RFS2 v2.1 paged auto serial worker control", flush=True)
+    report["methods"]["rfs2_v21_auto_serial"] = run_rfs2(
+        models, a.output_dir, "auto", True, parallel_workers=1
+    )
+    print("Completed RFS2 v2.1 paged auto serial worker control", flush=True)
     if a.skip_rfsrf2:
         report["rfsrf2_omitted"] = "Skipped by command-line option; RFS2 and zlib full-checkpoint results remain complete."
     else:
