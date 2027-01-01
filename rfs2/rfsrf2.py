@@ -2360,11 +2360,21 @@ class RFSRF2Reader:
                             or pair[0] < 0 or pair[1] < pair[0]
                             or pair[1] - pair[0] != source_shape[axis]):
                         raise ValueError(f"DOMAIN_REF source region is invalid in node {node_id}")
-                expected_block_id = (
-                    f"{locator['object_id']}/{locator['version_id']}/"
-                    f"{locator['tensor_name']}@"
-                    + ",".join(f"{start}-{stop}" for start, stop in locator_region)
-                )
+                # FractalBlock identity is a hash of the complete logical
+                # locator (object, version, tensor and region), not a path-like
+                # rendering of those fields. Keep Reader validation identical
+                # to fractal_discovery._logical_block_id().
+                identity = json.dumps(
+                    [
+                        locator["object_id"],
+                        locator["version_id"],
+                        locator["tensor_name"],
+                        locator_region,
+                    ],
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                expected_block_id = "rfs-block-" + hashlib.sha256(identity).hexdigest()
                 if locator["block_id"] != expected_block_id:
                     raise ValueError(f"DOMAIN_REF source block_id is non-canonical in node {node_id}")
                 group = locator.get("group")

@@ -131,3 +131,47 @@ def test_rfsrf2_reader_wide_working_set_rejects_one_oversized_region(tmp_path) -
     ) as reader:
         with pytest.raises(MemoryError, match="One region requires"):
             reader.read_region_bytes("v1", "weights")
+
+
+def test_domain_ref_accepts_canonical_discovery_block_identity(tmp_path) -> None:
+    """Writer and Reader agree on FractalBlock's hashed logical block ID."""
+    from rfs2.fractal_discovery import DiscoveryConfig
+
+    rng = np.random.default_rng(20270101)
+    base = rng.standard_normal((1024, 1024), dtype=np.float32)
+    target = base.copy()
+    archive = tmp_path / "canonical-domain-ref.rfsrf"
+    config = DiscoveryConfig(
+        max_blocks=64,
+        max_block_bytes=256 * 1024,
+        max_total_input_bytes=16 * 1024 * 1024,
+        max_approximate_block_bytes=256 * 1024,
+        max_candidates_per_target=8,
+        max_total_candidates=1024,
+        max_bucket_entries_per_target=512,
+        max_index_entries=8192,
+        max_pair_evaluations=4096,
+        max_pair_raw_bytes=128 * 1024 * 1024,
+        allow_approximate=False,
+        include_non_saving=True,
+        cross_group_search=True,
+    )
+
+    with RFSRF2Writer(
+        archive,
+        version="v1",
+        object_id="canonical-domain-ref-test",
+        leaf_bytes=256 * 1024,
+        discovery_config=config,
+    ) as writer:
+        writer.add_tensor("base", base, block_shape=(256, 256))
+        writer.add_tensor("target", target, block_shape=(256, 256))
+        report = writer.finalize()
+
+    assert report["selected_domain_ref_count"] > 0
+    assert report["zero_residual_domain_ref_count"] > 0
+
+    with RFSRF2Reader(archive, verify_footer=True, cache_bytes=2 * 1024 * 1024) as reader:
+        assert reader.verify_all()["ok"] is True
+        np.testing.assert_array_equal(reader.read_tensor("v1", "base"), base)
+        np.testing.assert_array_equal(reader.read_tensor("v1", "target"), target)
