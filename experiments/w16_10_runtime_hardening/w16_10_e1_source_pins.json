@@ -1,26 +1,26 @@
 {
   "stage": "W16_10_E1_RFS2_PRODUCTION_SOURCE_PINS",
-  "snapshot": "W16_10_E1_RFS2_HARDENING_PIN_REFRESH_20270101",
-  "supersedes_snapshot": "W16_10_B_SOURCE_SNAPSHOT_20261217_183502",
+  "snapshot": "W16_10_E1_RFS2_STREAMING_PERF_COMPACTION_REFRESH_20270101",
+  "supersedes_snapshot": "W16_10_E1_RFS2_HARDENING_PIN_REFRESH_20270101",
   "inventory": "w16_10_e1_hardening_source_inventory_20270101.json",
   "source_ref": "fix/rfs2-reader-writer-hardening-2027-01-01",
   "refreshed_on": "2027-01-01",
-  "refresh_reason": "The original December 2026 source pins predated the current repository RFS2 sources and the reader/writer hardening. The strict SHA-256 verification remains enabled against this refreshed 15-file inventory.",
+  "refresh_reason": "Strict SHA-256 source pins refreshed after the RFS2 performance and streaming work: chunk decode no longer holds the shared file cursor lock, recursive family reads use separate cache/stat locks and hard-bounded region blocks, CPU streaming projections avoid a second full output allocation, and W16.5 decode batching is bounded by both task count and estimated in-flight bytes. Source-pin verification remains enabled.",
   "sha256": {
-    "rfs2/__init__.py": "100a7bb475f0b763f6e749e15856f6cafb41bedf90148fb6e19638b8846e187e",
+    "rfs2/__init__.py": "0d5404eb8d35d1010c17088bc9ab1ceaaa582c322206c7c954ae22101d13d2a4",
     "rfs2/codecs.py": "e1e39e5a67fba0b10eb30087e786a571ae0bfaa1bdb3372a3cb15a8c12937eb2",
     "rfs2/format.py": "e5b47f7aae95ffb3016bd7721ca61202968474751e4e8ba8d8852e402598cd4d",
     "rfs2/safetensors_adapter.py": "8d8e238b86d3a3a8546ae9ce6c1a61f5b48e9720742c6455d3ef35176fedb345",
     "rfs2/w16_recursive_codec.py": "067e18f9a0b11e43226d9bed74c365baffa665c0d3ab17d50962c7672f7b028a",
-    "rfs2/reader.py": "216853663f5e424bb825bc718f39a416e6056093cf8aed1ef1a2caa5419952f7",
+    "rfs2/reader.py": "a84eb98c3fc9bbce37e87ed0293ffd031845f86b753e67b87182167e885b79ba",
     "rfs2/family.py": "c7c057d98c64304c108b7e7960fb11258c8e2b0e3116cceb26f0dc6eaac08573",
-    "rfs2/runtime.py": "9ee2e85a66973a1c430165859e63b296d6b6c2975a38c04ea3dca5ca1628707e",
+    "rfs2/runtime.py": "89fb24971bfc028381fce2314078a299b450f45a658731cd41389f799ba5f8ef",
     "rfs2/writer.py": "9117a7492f6477ddee77ddc23c5e3491acad7309c280023dd7a67e05052612de",
-    "rfs2/recursive_family.py": "1c778dd382b0e64dfabeb22361251f41a2dc8fe5e64b45a2be1642545068dbf7",
+    "rfs2/recursive_family.py": "75220e947a16c04c8ad4c684627e67f2414505de7d415bc790d30ea2933831cd",
     "rfs2/w15_12_all_gpu.py": "fbc664e087352f5d2e22cef77bb94ea22b2a12244ea6deb100b06ea3e5e5a160",
     "rfs2/w15_5_gpt_neox_layer.py": "ca8a009280974822abd5eaec11bcbf9a245305637e4f2bd04be11b9260b78c79",
     "rfs2/w15_9_persistent_reader.py": "6b3a4ab51ea0dfd81efa9de304352a5402f11593db25b5df195d9973a782ec9f",
     "rfs2/w16_2_recursive_runtime.py": "a21514ce56e004b00811d8514c2c9a7ee22e6aad226772c4eb9e98085f67b816",
-    "rfs2/w16_5_adaptive_delta_runtime.py": "ed8faed53611b33247999ed9616dafdaf502443ae90955cad723194c93cc8540"
+    "rfs2/w16_5_adaptive_delta_runtime.py": "6b428872652e98f91ad803b69fca3af12510c6398d629d83e503c8296705b929"
   }
 }
