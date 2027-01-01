@@ -5,7 +5,15 @@ on:
     branches:
       - fix/rfs2-reader-writer-hardening-2027-01-01
     paths:
-      - "experiments/research/rfs2_codec_search.py"
+      - "experiments/research/**"
+      - ".github/workflows/rfs2-codec-search-research.yml"
+      - "rfs2/**"
+      - "experiments/benchmarks/benchmark_rfs2_real_weights.py"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "experiments/research/**"
       - ".github/workflows/rfs2-codec-search-research.yml"
       - "rfs2/**"
       - "experiments/benchmarks/benchmark_rfs2_real_weights.py"
