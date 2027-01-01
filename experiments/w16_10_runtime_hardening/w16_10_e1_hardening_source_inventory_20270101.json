@@ -1,10 +1,10 @@
 {
   "inventory_format": "W16_10_E1_RFS2_SOURCE_INVENTORY_V1",
-  "snapshot": "W16_10_E1_RFS2_STREAMING_PERF_COMPACTION_REFRESH_20270101",
+  "snapshot": "W16_10_E1_RFS2_STREAMING_BUDGET_COMPACTION_REFRESH_20270101",
   "generated_on": "2027-01-01",
   "source_ref": "fix/rfs2-reader-writer-hardening-2027-01-01",
-  "supersedes_snapshot": "W16_10_E1_RFS2_HARDENING_PIN_REFRESH_20270101",
-  "refresh_reason": "Refresh the strict 15-file E1 source inventory after separating Reader I/O locks from chunk decode, adding RFSRF bounded C-order region streams, removing duplicate CPU projection output allocation, and adding a byte-weighted W16.5 decode queue. Integrity validation remains fail-closed.",
+  "supersedes_snapshot": "W16_10_E1_RFS2_STREAMING_PERF_COMPACTION_REFRESH_20270101",
+  "refresh_reason": "Refresh strict E1 source inventory after making the W16.5 byte-weighted decode-memory budget configurable, passing it through the production delta apply path, and including the configured budget plus largest single-leaf working set in RAM preflight. Existing source-pin validation remains enabled.",
   "sha256": {
     "rfs2/__init__.py": "0d5404eb8d35d1010c17088bc9ab1ceaaa582c322206c7c954ae22101d13d2a4",
     "rfs2/codecs.py": "e1e39e5a67fba0b10eb30087e786a571ae0bfaa1bdb3372a3cb15a8c12937eb2",
@@ -20,6 +20,6 @@
     "rfs2/w15_5_gpt_neox_layer.py": "ca8a009280974822abd5eaec11bcbf9a245305637e4f2bd04be11b9260b78c79",
     "rfs2/w15_9_persistent_reader.py": "6b3a4ab51ea0dfd81efa9de304352a5402f11593db25b5df195d9973a782ec9f",
     "rfs2/w16_2_recursive_runtime.py": "a21514ce56e004b00811d8514c2c9a7ee22e6aad226772c4eb9e98085f67b816",
-    "rfs2/w16_5_adaptive_delta_runtime.py": "6b428872652e98f91ad803b69fca3af12510c6398d629d83e503c8296705b929"
+    "rfs2/w16_5_adaptive_delta_runtime.py": "6eee8232535954c499f0d4e20c491f90ec94e2a1559fbbc11ca058c472d1c3ef"
   }
 }
