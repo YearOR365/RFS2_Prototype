@@ -435,3 +435,45 @@ def test_recursive_family_reader_decodes_distinct_leaves_concurrently(tmp_path, 
                 executor.map(lambda item: reader._decode_leaf(item[0], item[1]), leaves)
             )
         assert all(len(raw) == int(node["raw_size"]) for raw, (_node_id, node) in zip(decoded, leaves))
+
+
+def test_w16_5_applies_xor_leaves_in_single_base_target_staging_buffer(tmp_path):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("safetensors")
+    from rfs2.w16_5_adaptive_delta_runtime import _apply_recursive_delta_to_parameter
+
+    archive = tmp_path / "w16-5-inplace-leaf-apply.rfsrf"
+    base = np.arange(128 * 128, dtype=np.float32).reshape(128, 128)
+    target = base.copy()
+    target[7:11, 13:19] += np.float32(0.375)
+    target[91:96, 101:109] -= np.float32(0.625)
+
+    with RFSRecursiveFamilyWriter(
+        archive,
+        leaf_bytes=4096,
+        sample_bytes=4096,
+        codec_search="sampled",
+    ) as writer:
+        writer.add_tensor_pair("weights", base, target)
+        writer.finalize()
+
+    parameter = torch.nn.Parameter(torch.from_numpy(base.copy()))
+    expected_bytes = target.tobytes(order="C")
+    with RFSRecursiveFamilyReader(archive, cache_bytes=64 * 1024) as reader:
+        result = _apply_recursive_delta_to_parameter(
+            torch,
+            parameter,
+            reader,
+            "weights",
+            "base",
+            "target",
+            decode_workers=4,
+            decode_memory_budget_bytes=16 * 1024,
+        )
+
+    assert result["committed"] is True
+    assert result["target_sha256_verified_before_commit"] is True
+    assert result["host_stage_peak_bytes"] == len(expected_bytes)
+    assert result["decode_memory_budget_bytes"] == 16 * 1024
+    assert result["cpu_xor_seconds"] >= 0.0
+    assert parameter.detach().contiguous().numpy().tobytes(order="C") == expected_bytes
