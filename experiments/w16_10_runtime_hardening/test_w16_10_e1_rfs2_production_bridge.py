@@ -106,7 +106,10 @@ class RFS2ProductionBridgeTests(unittest.TestCase):
     def test_source_bundle_matches_exact_pins(self):
         report = verify_pinned_rfs2_sources()
         self.assertTrue(report["ok"])
-        self.assertEqual(report["source_count"], 15)
+        manifest_path = Path(__file__).with_name("w16_10_e1_source_pins.json")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(report["source_count"], len(manifest["sha256"]))
+        self.assertEqual(report["sha256"], manifest["sha256"])
 
     def test_real_rfsrf_build_publishes_private_target_and_preserves_base(self):
         base_before = {
