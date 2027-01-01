@@ -136,3 +136,14 @@ def test_native_index_rebuilds_corrupt_hash_table_from_journal(tmp_path) -> None
     report = recovered.verify()
     assert report["keys"] == 25
     recovered.close()
+
+
+def test_native_index_binary_layout_is_versioned_and_fixed(tmp_path) -> None:
+    from rfs2 import native_index
+
+    assert native_index._HEADER.size == 64
+    assert native_index._SLOT.size == 24
+    assert native_index._LOG_HEADER.size == 32
+    assert native_index._RECORD.size == 40
+    assert native_index._BLOB_HEADER.size == 32
+    assert native_index._BLOB_RECORD.size == 48
