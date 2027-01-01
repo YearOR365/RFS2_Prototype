@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from collections import deque
 from concurrent.futures import Executor, Future
+from threading import BoundedSemaphore
 from typing import Callable, Iterable, Iterator, TypeVar
 
 T = TypeVar("T")
@@ -36,6 +37,7 @@ def ordered_parallel_map(
     items: Iterable[T],
     *,
     max_pending: int,
+    submission_gate: BoundedSemaphore | None = None,
 ) -> Iterator[R]:
     """Apply function concurrently while yielding in input order.
 
@@ -63,7 +65,17 @@ def ordered_parallel_map(
         except StopIteration:
             exhausted = True
             return
-        pending.append(executor.submit(function, item))
+        if submission_gate is not None:
+            submission_gate.acquire()
+        try:
+            future = executor.submit(function, item)
+        except BaseException:
+            if submission_gate is not None:
+                submission_gate.release()
+            raise
+        if submission_gate is not None:
+            future.add_done_callback(lambda _future: submission_gate.release())
+        pending.append(future)
 
     try:
         for _ in range(max_pending):
