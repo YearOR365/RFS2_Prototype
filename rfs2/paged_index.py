@@ -49,7 +49,6 @@ class PagedChunkIndex(Mapping[str, dict[str, Any]]):
         self.max_chunk_raw_bytes = max_chunk_raw_bytes
         self.cache_pages = cache_pages
         self._lock = threading.RLock()
-        self._page_locks = [threading.Lock() for _ in range(self.page_count)]
         self._pages: OrderedDict[int, tuple[list[dict[str, Any]], int]] = OrderedDict()
         raw_header = read_at(index_offset, PAGED_INDEX_HEADER.size)
         magic, version, page_entries, page_count, total_entries = PAGED_INDEX_HEADER.unpack(raw_header)
@@ -72,6 +71,7 @@ class PagedChunkIndex(Mapping[str, dict[str, Any]]):
         self.page_entries = page_entries
         self.page_count = page_count
         self.total_entries = total_entries
+        self._page_locks = [threading.Lock() for _ in range(page_count)]
         self._descriptors: list[tuple[int, int, int, int, int, int, bytes]] = []
         next_index = 0
         next_page_offset = payload_start
