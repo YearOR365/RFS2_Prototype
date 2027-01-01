@@ -15,6 +15,7 @@ import os
 import platform
 import struct
 import time
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -466,77 +467,243 @@ def fixed_boundaries(n: int, chunk_bytes: int = 1024 * 1024) -> list[tuple[int, 
 
 
 def run_method(models: list[dict[str, Any]], method: str) -> dict[str, Any]:
-    raw_total = 0
-    encoded_total = 0
-    tensor_count = 0
-    segment_count = 0
-    eligible_bytes = 0
-    eligible_tensor_count = 0
-    write_seconds = 0.0
-    read_seconds = 0.0
-    segment_sizes = []
-    pairs = 0
-    for model_index, model in enumerate(models):
-        source_model = models[0] if model_index == 1 else None
-        prior_by_schema: dict[tuple[str, tuple[int, ...]], dict[str, Any]] = {}
+    """Independently measure encode, decode, archive write and archive read."""
+    raw_cache: dict[str, bytes] = {}
+    records: list[dict[str, Any]] = []
+    raw_total = eligible_bytes = eligible_tensor_count = 0
+
+    # Load original files before timing codec operations.
+    for model in models:
         for name, tensor in model["tensors"].items():
+            key = model["label"] + "/" + name
             raw = read_tensor(model, tensor)
+            raw_cache[key] = raw
             raw_total += len(raw)
-            tensor_count += 1
-            ref_raw = None
-            if method == "B_intertensor" and tensor["dtype"] in TWO_BYTE_DTYPES:
-                schema = (tensor["dtype"], tuple(tensor["shape"]))
-                source_tensor = prior_by_schema.get(schema)
-                if source_tensor is not None:
-                    ref_raw = read_tensor(model, source_tensor)
-                    pairs += 1
-            elif (method == "B_cross_checkpoint" and source_model is not None
-                  and name in source_model["tensors"]):
-                source_tensor = source_model["tensors"][name]
-                if (source_tensor["shape"] == tensor["shape"]
-                        and source_tensor["dtype"] == tensor["dtype"]
-                        and tensor["dtype"] in TWO_BYTE_DTYPES):
-                    ref_raw = read_tensor(source_model, source_tensor)
-                    pairs += 1
-            if tensor["dtype"] not in TWO_BYTE_DTYPES:
-                encoded_total += len(raw)
-                continue
-            eligible_bytes += len(raw)
-            eligible_tensor_count += 1
-            if method == "C_adaptive_geometry":
-                bounds = adaptive_boundaries(raw)
+            if tensor["dtype"] in TWO_BYTE_DTYPES:
+                eligible_bytes += len(raw)
+                eligible_tensor_count += 1
+            records.append({
+                "key": key, "model": model["label"], "name": name,
+                "dtype": tensor["dtype"], "shape": tensor["shape"],
+                "raw_bytes": len(raw), "raw_sha256": hashlib.sha256(raw).hexdigest(),
+            })
+
+    by_model_name = {(e["model"], e["name"]): e for e in records}
+    prior_by_schema: dict[str, dict[tuple[str, tuple[int, ...]], str]] = {
+        model["label"]: {} for model in models
+    }
+    reference_pairs = 0
+    for entry in records:
+        ref_key = None
+        if entry["dtype"] in TWO_BYTE_DTYPES:
+            if method == "B_intertensor":
+                schema = (entry["dtype"], tuple(entry["shape"]))
+                ref_key = prior_by_schema[entry["model"]].get(schema)
+            elif method == "B_cross_checkpoint" and entry["model"] == models[1]["label"]:
+                source_entry = by_model_name.get((models[0]["label"], entry["name"]))
+                if (source_entry is not None
+                        and source_entry["dtype"] == entry["dtype"]
+                        and source_entry["shape"] == entry["shape"]):
+                    ref_key = source_entry["key"]
+        entry["ref_key"] = ref_key
+        if ref_key is not None:
+            reference_pairs += 1
+        if method == "B_intertensor" and entry["dtype"] in TWO_BYTE_DTYPES:
+            schema = (entry["dtype"], tuple(entry["shape"]))
+            prior_by_schema[entry["model"]][schema] = entry["key"]
+
+    # 1) Encoding throughput: transform and bitstream generation in memory.
+    encode_start = time.perf_counter()
+    for entry in records:
+        raw = raw_cache[entry["key"]]
+        ref_raw = raw_cache.get(entry["ref_key"]) if entry["ref_key"] else None
+        if entry["dtype"] in TWO_BYTE_DTYPES:
+            bounds = (adaptive_boundaries(raw) if method == "C_adaptive_geometry"
+                      else fixed_boundaries(len(raw), 1024 * 1024))
+            entry["segments"] = []
+            for seg_start, seg_stop in bounds:
+                ref_segment = None if ref_raw is None else ref_raw[seg_start:seg_stop]
+                encoded = encode_segment(raw[seg_start:seg_stop], ref_segment)
+                entry["segments"].append({
+                    "raw_start": seg_start, "raw_stop": seg_stop, "data": encoded,
+                })
+        else:
+            entry["segments"] = [{"raw_start": 0, "raw_stop": len(raw), "data": raw}]
+    encode_seconds = time.perf_counter() - encode_start
+
+    # 2) Decoding throughput: dependencies are reconstructed in source order.
+    decode_start = time.perf_counter()
+    restored: dict[str, bytes] = {}
+    for entry in records:
+        ref_raw = restored.get(entry["ref_key"]) if entry["ref_key"] else None
+        pieces = []
+        for segment in entry["segments"]:
+            seg_start, seg_stop = segment["raw_start"], segment["raw_stop"]
+            if entry["dtype"] in TWO_BYTE_DTYPES:
+                ref_segment = None if ref_raw is None else ref_raw[seg_start:seg_stop]
+                piece = decode_segment(segment["data"], ref_segment)
             else:
-                bounds = fixed_boundaries(len(raw), 1024 * 1024)
-            segment_sizes.extend(stop - start for start, stop in bounds)
-            encoded, count, encode_s, decode_s = encode_decode_tensor(raw, ref_raw, bounds)
-            write_seconds += encode_s
-            read_seconds += decode_s
-            encoded_total += encoded
-            segment_count += count
-            if method == "B_intertensor" and tensor["dtype"] in TWO_BYTE_DTYPES:
-                prior_by_schema[(tensor["dtype"], tuple(tensor["shape"]))] = tensor
-    metadata_bytes = tensor_count * 64 + segment_count * 16
-    total_bytes = encoded_total + metadata_bytes
-    return {
+                piece = segment["data"]
+            if len(piece) != seg_stop - seg_start:
+                raise RuntimeError(f"decoded segment length mismatch: {entry['key']}")
+            pieces.append(piece)
+        rebuilt = b"".join(pieces)
+        original = raw_cache[entry["key"]]
+        if (rebuilt != original
+                or hashlib.sha256(rebuilt).hexdigest() != entry["raw_sha256"]):
+            raise RuntimeError(f"bit-exact decode verification failed: {entry['key']}")
+        restored[entry["key"]] = rebuilt
+    decode_seconds = time.perf_counter() - decode_start
+
+    # Assemble a self-contained research archive with explicit references.
+    payload_parts: list[bytes] = []
+    manifest_entries = []
+    payload_offset = 0
+    segment_count = 0
+    for entry in records:
+        segment_descriptors = []
+        for segment in entry["segments"]:
+            data = segment["data"]
+            segment_descriptors.append({
+                "raw_start": segment["raw_start"], "raw_stop": segment["raw_stop"],
+                "payload_offset": payload_offset, "payload_length": len(data),
+            })
+            payload_parts.append(data)
+            payload_offset += len(data)
+            segment_count += 1
+        manifest_entries.append({
+            "key": entry["key"], "name": entry["name"], "model": entry["model"],
+            "dtype": entry["dtype"], "shape": entry["shape"],
+            "raw_bytes": entry["raw_bytes"], "raw_sha256": entry["raw_sha256"],
+            "ref_key": entry["ref_key"], "segments": segment_descriptors,
+        })
+    manifest = json.dumps({
+        "format": "RFS2-HYPOTHESIS-RESEARCH-ARCHIVE-1",
+        "method": method, "entries": manifest_entries,
+    }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    magic = b"RFSXHYP1"
+    header = magic + struct.pack("<Q", len(manifest))
+    temp_dir = Path(tempfile.mkdtemp(prefix="rfs2-hypothesis-"))
+    archive_path = temp_dir / f"{method}.rfsx"
+    archive_hash = hashlib.sha256()
+
+    # 3) Write throughput: complete archive, directory, payload and digest footer.
+    write_start = time.perf_counter()
+    with archive_path.open("wb") as target:
+        for block in (header, manifest):
+            target.write(block)
+            archive_hash.update(block)
+        for data in payload_parts:
+            target.write(data)
+            archive_hash.update(data)
+        target.write(archive_hash.digest())
+        target.flush()
+        os.fsync(target.fileno())
+    write_seconds = time.perf_counter() - write_start
+    archive_bytes = archive_path.stat().st_size
+
+    # 4) Read throughput: read complete file, parse directory and verify footer.
+    read_start = time.perf_counter()
+    with archive_path.open("rb") as source:
+        read_magic = source.read(8)
+        len_raw = source.read(8)
+        if read_magic != magic or len(len_raw) != 8:
+            raise RuntimeError("experimental archive header invalid")
+        manifest_len = struct.unpack("<Q", len_raw)[0]
+        if manifest_len > 256 * MIB:
+            raise RuntimeError("experimental archive manifest exceeds limit")
+        manifest_raw = source.read(manifest_len)
+        if len(manifest_raw) != manifest_len:
+            raise RuntimeError("truncated experimental archive manifest")
+        parsed_manifest = json.loads(manifest_raw.decode("utf-8"))
+        remaining = archive_bytes - 24 - manifest_len - 32
+        if remaining < 0:
+            raise RuntimeError("experimental archive size is invalid")
+        payload_read = bytearray()
+        digest = hashlib.sha256()
+        digest.update(read_magic + len_raw + manifest_raw)
+        while remaining:
+            block = source.read(min(8 * MIB, remaining))
+            if not block:
+                raise RuntimeError("truncated experimental archive payload")
+            payload_read.extend(block)
+            digest.update(block)
+            remaining -= len(block)
+        footer = source.read(32)
+        if len(footer) != 32 or source.read(1):
+            raise RuntimeError("experimental archive footer or file length invalid")
+        if digest.digest() != footer:
+            raise RuntimeError("experimental archive SHA-256 footer mismatch")
+        if parsed_manifest.get("format") != "RFS2-HYPOTHESIS-RESEARCH-ARCHIVE-1":
+            raise RuntimeError("experimental archive format marker invalid")
+    read_seconds = time.perf_counter() - read_start
+
+    # A second decode from bytes actually read from disk verifies I/O artefact.
+    archive_decode_start = time.perf_counter()
+    disk_restored: dict[str, bytes] = {}
+    for entry in parsed_manifest["entries"]:
+        ref_raw = disk_restored.get(entry["ref_key"]) if entry["ref_key"] else None
+        pieces = []
+        for segment in entry["segments"]:
+            p0 = segment["payload_offset"]
+            p1 = p0 + segment["payload_length"]
+            encoded = bytes(payload_read[p0:p1])
+            seg_start, seg_stop = segment["raw_start"], segment["raw_stop"]
+            if entry["dtype"] in TWO_BYTE_DTYPES:
+                ref_segment = None if ref_raw is None else ref_raw[seg_start:seg_stop]
+                piece = decode_segment(encoded, ref_segment)
+            else:
+                piece = encoded
+            pieces.append(piece)
+        rebuilt = b"".join(pieces)
+        if (len(rebuilt) != entry["raw_bytes"]
+                or hashlib.sha256(rebuilt).hexdigest() != entry["raw_sha256"]):
+            raise RuntimeError(f"disk archive decode verification failed: {entry['key']}")
+        disk_restored[entry["key"]] = rebuilt
+    archive_decode_seconds = time.perf_counter() - archive_decode_start
+
+    encoded_bytes = sum(len(part) for part in payload_parts)
+    metadata_bytes = len(header) + len(manifest) + 32
+    result = {
         "logical_bytes": raw_total,
         "eligible_16bit_bytes": eligible_bytes,
         "eligible_tensor_count": eligible_tensor_count,
-        "tensor_count": tensor_count,
+        "tensor_count": len(records),
         "segment_count": segment_count,
-        "metadata_estimate_bytes": metadata_bytes,
-        "experimental_stream_bytes": total_bytes,
-        "ratio_raw_over_stream": (raw_total / total_bytes) if total_bytes else 1.0,
-        "savings_percent": (1.0 - total_bytes / raw_total) * 100.0 if raw_total else 0.0,
-        "write_seconds": round(write_seconds, 6),
-        "read_seconds": round(read_seconds, 6),
-        "write_mib_s": (raw_total / MIB / write_seconds) if write_seconds else 0.0,
-        "read_mib_s": (raw_total / MIB / read_seconds) if read_seconds else 0.0,
-        "mean_segment_bytes": (float(np.mean(segment_sizes)) if segment_sizes else 0.0),
-        "min_segment_bytes": (int(min(segment_sizes)) if segment_sizes else 0),
-        "max_segment_bytes": (int(max(segment_sizes)) if segment_sizes else 0),
-        "reference_pairs": pairs,
-        "bit_exact_roundtrip": True,
+        "reference_pairs": reference_pairs,
+        "encoded_payload_bytes": encoded_bytes,
+        "metadata_and_footer_bytes": metadata_bytes,
+        "archive_bytes": archive_bytes,
+        "archive_mib": archive_bytes / MIB,
+        "payload_mib": encoded_bytes / MIB,
+        "savings_percent": (1.0 - archive_bytes / raw_total) * 100.0,
+        "ratio_raw_over_archive": raw_total / archive_bytes if archive_bytes else 1.0,
+        "encode_seconds": encode_seconds, "decode_seconds": decode_seconds,
+        "write_seconds": write_seconds, "read_seconds": read_seconds,
+        "archive_decode_seconds": archive_decode_seconds,
+        "encode_mib_s": raw_total / MIB / encode_seconds if encode_seconds else 0.0,
+        "decode_mib_s": raw_total / MIB / decode_seconds if decode_seconds else 0.0,
+        "write_mib_s": raw_total / MIB / write_seconds if write_seconds else 0.0,
+        "read_mib_s": raw_total / MIB / read_seconds if read_seconds else 0.0,
+        "physical_write_mib_s": archive_bytes / MIB / write_seconds if write_seconds else 0.0,
+        "physical_read_mib_s": archive_bytes / MIB / read_seconds if read_seconds else 0.0,
+        "archive_decode_mib_s": raw_total / MIB / archive_decode_seconds if archive_decode_seconds else 0.0,
+        "mean_segment_bytes": float(np.mean([
+            seg["raw_stop"] - seg["raw_start"]
+            for entry in records for seg in entry["segments"]
+        ])) if segment_count else 0.0,
+        "bit_exact_roundtrip": True, "archive_footer_verified": True,
+        "timing_scope": {
+            "encode": "in-memory transform + bitstream generation; source reads excluded",
+            "decode": "in-memory decode; reference tensors must have been reconstructed earlier",
+            "write": "custom full research archive write, SHA-256 footer and fsync",
+            "read": "complete archive sequential read, manifest parse and SHA-256 footer verification; likely warm OS cache",
+            "archive_decode": "decode from bytes read back from disk; reported as additional end-to-end validation",
+        },
     }
+    archive_path.unlink(missing_ok=True)
+    temp_dir.rmdir()
+    return result
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
@@ -590,9 +757,10 @@ def main() -> int:
             "B": "same exact local predictor with either a prior same-checkpoint tensor of identical schema or the most recent earlier same-checkpoint tensor with identical dtype/shape, or the aligned Base tensor from the other checkpoint; measured as separate runs",
             "C": "same exact local predictor with variable boundaries chosen from 64 KiB bit-plane density/transition signatures; 256 KiB minimum and 1 MiB maximum",
             "limits": [
-                "experimental stream-size estimate, not a finalized .rfs2 archive",
-                "per-tensor and per-segment metadata are estimated, not serialized using the production RFS2 manifest/index",
-                "CPU-only; encoding and decoding are timed separately in memory; source reads and destination disk I/O are excluded",
+                "archive is a self-contained research wrapper with complete manifest, payload and SHA-256 footer; it is not the production .rfs2 container",
+                "encode/decode are measured in memory; write/read measure the research archive on the runner filesystem",
+                "read timing includes complete sequential file read, manifest parse and SHA-256 check; OS page cache is likely warm after write",
+                "write/read throughput columns are normalized by original logical tensor bytes; physical archive MiB/s are also present in JSON",
                 "the prototype is a research probe, not a claim of novelty or state-of-the-art performance",
             ],
         },
@@ -607,8 +775,8 @@ def main() -> int:
         "- Sources: official SmolLM2-135M and SmolLM2-135M-Instruct, source SHA-256 verified.",
         "- Round-trip: every coded segment was decoded and checked via SHA-256.",
         "",
-        "| Hypothesis | Experimental stream | Savings | Ratio | Encode MiB/s | Decode MiB/s | Segments | Reference pairs |",
-        "|---|---:|---:|---:|---:|---:|",
+        "| Hypothesis | Archive | Savings | Encode MiB/s | Decode MiB/s | Write MiB/s* | Read MiB/s* | Segments | Ref pairs |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     titles = {
         "A_bit_topology": "A — bit dependency topology",
@@ -619,12 +787,12 @@ def main() -> int:
     for key, title in titles.items():
         v = methods[key]
         lines.append(
-            f"| {title} | {v['experimental_stream_bytes']/MIB:.2f} MiB | "
-            f"{v['savings_percent']:.2f}% | {v['ratio_raw_over_stream']:.3f}x | "
-            f"{v['write_mib_s']:.1f} | {v['read_mib_s']:.1f} | "
-            f"{v['segment_count']} | {v['reference_pairs']} |"
+            f"| {title} | {v['archive_mib']:.2f} MiB | "
+            f"{v['savings_percent']:.2f}% | {v['encode_mib_s']:.1f} | "
+            f"{v['decode_mib_s']:.1f} | {v['write_mib_s']:.1f} | "
+            f"{v['read_mib_s']:.1f} | {v['segment_count']} | {v['reference_pairs']} |"
         )
-    lines += ["", "## Method limits", ""]
+    lines += ["", "*Write/read MiB/s are normalized by original logical bytes; JSON also reports physical archive throughput.", "", "## Method limits", ""]
     lines += ["- " + item for item in report["methodology"]["limits"]]
     lines += ["", "## Environment", "",
               f"- CPU: {report['environment']['cpu']}",
