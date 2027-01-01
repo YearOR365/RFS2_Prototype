@@ -73,6 +73,8 @@ def import_safetensors_to_rfs2(
     deflate_level: int = 6,
     overwrite: bool = False,
     model_metadata: dict[str, Any] | None = None,
+    parallel_workers: int | None = None,
+    max_pending_chunks: int | None = None,
 ) -> Path:
     """Stream a Safetensors checkpoint into RFS2 without loading it all at once.
 
@@ -122,6 +124,8 @@ def import_safetensors_to_rfs2(
             model_metadata=model_info,
             max_chunk_bytes=max_chunk_bytes,
             deflate_level=deflate_level,
+            parallel_workers=parallel_workers,
+            max_pending_chunks=max_pending_chunks,
         ) as writer:
             for name in names:
                 tensor_slice = safe_file.get_slice(name)
