@@ -390,3 +390,55 @@ def test_parallel_paged_index_validation_and_chunk_reads(tmp_path) -> None:
     ) as reader:
         assert reader.read_tensor("weights") == payload
         assert reader.verify_all()["ok"] is True
+
+
+
+def test_reader_bounds_total_inflight_tasks_across_concurrent_tensor_reads(
+    tmp_path,
+) -> None:
+    archive = tmp_path / "reader-global-admission.rfs2"
+    payloads = {
+        f"tensor_{i}": _payload(16 * 4096, 200 + i)
+        for i in range(4)
+    }
+    with RFS2Writer(
+        archive, max_chunk_bytes=4096, parallel_workers=1
+    ) as writer:
+        for name, payload in payloads.items():
+            writer.add_tensor(
+                name, payload, dtype="U8", shape=(len(payload),), codec="raw"
+            )
+        writer.finalize()
+
+    pending = 0
+    peak_pending = 0
+    lock = threading.Lock()
+    with RFS2Reader(
+        archive, parallel_workers=4, max_pending_chunks=2
+    ) as reader:
+        original_submit = reader._executor.submit
+
+        def counted_submit(function, *args, **kwargs):
+            nonlocal pending, peak_pending
+            future = original_submit(function, *args, **kwargs)
+            with lock:
+                pending += 1
+                peak_pending = max(peak_pending, pending)
+
+            def done(_future):
+                nonlocal pending
+                with lock:
+                    pending -= 1
+
+            future.add_done_callback(done)
+            return future
+
+        reader._executor.submit = counted_submit
+
+        names = list(payloads)
+        with ThreadPoolExecutor(max_workers=4) as caller_pool:
+            results = list(caller_pool.map(reader.read_tensor, names))
+
+        assert results == [payloads[name] for name in names]
+        assert peak_pending <= 2
+        assert pending == 0
