@@ -56,10 +56,12 @@ class RFS2Reader:
         self._io_lock = threading.RLock()
         self._closed = False
         self._executor: ThreadPoolExecutor | None = None
+        self._submission_gate = None
         if self.parallel_workers > 1:
             self._executor = ThreadPoolExecutor(
                 max_workers=self.parallel_workers, thread_name_prefix="rfs2-reader"
             )
+            self._submission_gate = threading.BoundedSemaphore(self.max_pending_chunks)
         try:
             self._load_metadata()
         except Exception:
@@ -233,7 +235,8 @@ class RFS2Reader:
                 max_chunk_raw_bytes=self.max_chunk_raw_bytes,
             )
             self.chunks.validate_all_pages(
-                executor=self._executor, max_pending=self.max_pending_chunks
+                executor=self._executor, max_pending=self.max_pending_chunks,
+                submission_gate=self._submission_gate,
             )
 
         for name, tensor in self.tensors.items():
@@ -297,6 +300,7 @@ class RFS2Reader:
             self.read_chunk,
             chunk_ids,
             max_pending=self.max_pending_chunks,
+            submission_gate=self._submission_gate,
         )
 
     def read_tensor(self, name: str) -> bytes:
