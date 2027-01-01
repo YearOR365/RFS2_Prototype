@@ -507,6 +507,7 @@ def run_custom(
                 if hashlib.sha256(raw).hexdigest() != original_sha[tensor["name"]]:
                     raise RuntimeError("custom codec bit-exact SHA-256 mismatch: " + tensor["name"])
                 restored[tensor["name"]] = raw
+        sequential_codec_decode_seconds = metrics["codec_decode_seconds"]
         read_seconds = time.perf_counter() - read_start
         footer_start = time.perf_counter()
         reader.verify_integrity()
@@ -530,7 +531,7 @@ def run_custom(
 
     size_mib = archive_bytes / MIB
     codec_encode_s = metrics["codec_encode_seconds"] + metrics["b1_probe_seconds"] + metrics["b1_transform_encode_seconds"]
-    codec_decode_s = metrics["codec_decode_seconds"] + reconstruction_seconds
+    codec_decode_s = sequential_codec_decode_seconds + reconstruction_seconds
     result = {
         "name": name,
         "kind": kind,
@@ -548,7 +549,8 @@ def run_custom(
         "codec_encode_seconds": metrics["codec_encode_seconds"],
         "b1_probe_seconds": metrics["b1_probe_seconds"],
         "b1_transform_encode_seconds": metrics["b1_transform_encode_seconds"],
-        "codec_decode_seconds": metrics["codec_decode_seconds"],
+        "codec_decode_seconds": sequential_codec_decode_seconds,
+        "random_access_extra_decode_seconds": metrics["codec_decode_seconds"] - sequential_codec_decode_seconds,
         "b1_transform_decode_seconds": reconstruction_seconds,
         "encode_mib_s_including_b1": logical_bytes / MIB / codec_encode_s if codec_encode_s else 0.0,
         "decode_mib_s_including_b1": logical_bytes / MIB / codec_decode_s if codec_decode_s else 0.0,
@@ -577,6 +579,41 @@ def run_custom(
 
     out.unlink(missing_ok=True)
     return result
+
+
+def benchmark_deflate_auto_codec(models: list[dict[str, Any]]) -> dict[str, Any]:
+    """In-memory codec-only baseline using the existing production DEFLATE+RAW policy."""
+    compressed: list[tuple[bytes, int]] = []
+    raw_bytes = 0
+    encode_start = time.perf_counter()
+    for model in models:
+        for tensor in model["tensors"]:
+            for piece in baseline.raw_blocks(model, tensor, block_bytes=1024 * 1024):
+                raw_bytes += len(piece)
+                packed = CODECS["deflate"].encode(piece, 6)
+                min_savings = max(16, (len(piece) + 99) // 100)
+                if len(packed) <= len(piece) - min_savings:
+                    compressed.append((packed, len(piece)))
+    encode_seconds = time.perf_counter() - encode_start
+
+    decode_start = time.perf_counter()
+    decoded_bytes = 0
+    for packed, raw_size in compressed:
+        restored = CODECS["deflate"].decode(packed, raw_size, 64 * MIB)
+        if len(restored) != raw_size:
+            raise RuntimeError("DEFLATE codec microbenchmark length mismatch")
+        decoded_bytes += raw_size
+    decode_seconds = time.perf_counter() - decode_start
+    return {
+        "logical_bytes": raw_bytes,
+        "compressed_chunks_decoded": len(compressed),
+        "decoded_compressed_bytes": decoded_bytes,
+        "encode_seconds": encode_seconds,
+        "decode_seconds": decode_seconds,
+        "encode_mib_s": raw_bytes / MIB / encode_seconds if encode_seconds else 0.0,
+        "effective_decode_mib_s": raw_bytes / MIB / decode_seconds if decode_seconds else 0.0,
+        "scope": "in-memory 1 MiB source chunks, existing RFS2 DEFLATE+RAW acceptance rule; file I/O and archive metadata excluded",
+    }
 
 
 def main() -> int:
@@ -611,12 +648,14 @@ def main() -> int:
     configs = [
         ("r2lane32", "lane", 16384, False, 3),
         ("r2lane128", "lane", 65536, False, 3),
+        ("r2lane256", "lane", 131072, False, 3),
+        ("r2lane512", "lane", 262144, False, 3),
+        ("r2lane1024", "lane", 524288, False, 3),
         ("r2word32", "word", 16384, False, 3),
-        ("r2port32", "portfolio", 16384, False, 3),
         ("r2port128", "portfolio", 65536, False, 3),
-        ("r2b1port32", "portfolio", 16384, True, 3),
         ("r2b1port128", "portfolio", 65536, True, 3),
-        ("r2b1port128x5", "portfolio", 65536, True, 5),
+        ("r2b1lane512", "lane", 262144, True, 3),
+        ("r2b1lane1024", "lane", 524288, True, 3),
     ]
     results = []
     for name, kind, block_words, use_b1, candidate_count in configs:
@@ -628,6 +667,8 @@ def main() -> int:
         )
         results.append(result)
         print(json.dumps({name: result}, sort_keys=True), flush=True)
+
+    deflate_microbenchmark = benchmark_deflate_auto_codec(models)
 
     environment = {
         "python": platform.python_version(),
@@ -654,6 +695,7 @@ def main() -> int:
         "tensor_count": tensor_count,
         "baseline_raw": raw_baseline,
         "baseline_auto": auto_baseline,
+        "deflate_microbenchmark": deflate_microbenchmark,
         "results": results,
         "comparison_baseline": {
             "previous_rfs2_v21_auto_archive_mib": 407.86,
