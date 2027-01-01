@@ -442,7 +442,11 @@ extern "C" int rfs2_palette_set_worker_count(uint32_t workers) {
 }
 
 extern "C" uint32_t rfs2_palette_get_worker_count() {
-    return static_cast<uint32_t>(effective_worker_count(kDefaultWorkerCap));
+    const uint32_t requested = g_requested_workers.load(std::memory_order_relaxed);
+    if (requested != 0) return requested;
+    unsigned workers = std::thread::hardware_concurrency();
+    if (workers == 0) workers = 1;
+    return std::min(workers, kDefaultWorkerCap);
 }
 
 extern "C" int rfs2_palette_encode(
