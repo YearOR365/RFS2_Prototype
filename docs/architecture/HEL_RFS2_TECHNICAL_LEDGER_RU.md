@@ -8123,3 +8123,150 @@ Dataset provenance совпадает с исходным baseline provenance. �
 **Не утверждается:** что centering устранил root representation collapse; что улучшились per-span CE, root-state dispersion, activation saturation или byte prediction diversity; что улучшилась свободная генерация; что candidate прошёл §36 acceptance или может заменить baseline. Для этих выводов в предоставленном наборе нет новых read-only diagnostic JSON и generation probes.
 
 **Следующий шаг без обращения к test:** запустить исправленный HEL_FRACTAL_01_DIAGNOSE.py на неизменённом baseline и на обоих candidate artifacts (best и latest) с одним manifest и одинаковыми train/validation окнами, например samples=512, batch-size=8, seed=20270101, gradient-probes=2, без ablation. Сопоставить per-scale CE/top-1 и frequency baseline, prediction diversity/histograms, root pairwise cosine/dispersion, composer preactivation terms (включая десятый centering correction), tanh saturation и gradients. Затем отдельно провести generation probes. Не открывать test для candidate tuning; текущий RU test split derived from source train и независимость его от прежних моделей не доказана. До завершения paired validation и качественной generation review baseline остаётся canonical checkpoint, а trained candidate — exploratory.
+## 53. Парная read-only диагностика baseline и centered candidate на фиксированных RU train/validation окнах
+
+**Дата:** 2027-01-01.  
+**Цель:** проверить, изменились ли multi-scale byte prediction и root-context geometry после center_shared_signal_v1, используя одни и те же детерминированные окна для baseline и обоих candidate checkpoints.  
+**Тип записи:** пользовательские checkpoint artifacts + read-only paired evaluation. Test split не открывался.
+
+### 53.1. Checkpoint provenance и соответствие baseline
+
+Для сравнения использованы четыре checkpoint:
+
+| Роль | Файл | SHA-256 | Step | Config |
+|---|---|---|---:|---|
+| Baseline best | best(2).rfs2 | e4fe8784474166e8f1c442a60a26a62ec132c252949e7d075e3e79266a204c46 | 19,600 | centering=false |
+| Baseline latest | latest(3).rfs2 | 16225904b26995a98b77fc73d0a235cda948d0f5bc522cb1b5a2fc77e0e43d96 | 20,000 | centering=false |
+| Candidate best | best(1).rfs2 | 20e506db4fc96128afd992b615224a2910b880b7e154466a80302b44446061c2 | 18,800 | centering=true |
+| Candidate latest | latest.rfs2 | 4c2b0a1e27916c125f90374ecff9d5611cec8e31dc3de0eeed3b6a78a78e7443 | 20,000 | centering=true |
+
+Все четыре модели имеют context=128, width=128 и **23,425 параметров**. Candidate metadata содержит:
+- baseline checkpoint SHA e4fe8784474166e8f1c442a60a26a62ec132c252949e7d075e3e79266a204c46;
+- baseline step 19,600 и baseline validation best 2.6021457911;
+- variant=center_shared_signal_v1, training_started=true, candidate_steps_completed 18,800 / 20,000;
+- baseline и initialized parameter digest 417ff5ce2aa5dc9b28d22496b05e35c9475f8b65f5430e149b1150dacffc1d16, то есть candidate был инициализирован точной копией baseline trainable state.
+
+Baseline-best SHA точно совпадает с baseline reference внутри candidate metadata. Parameter digests после обучения различны: baseline 417ff5..., candidate best 837c36582cd926929edc4df9088b4d9ec60780cebffacd67db2bc9772f86560b, candidate latest ca1af5ab960f99789b20de86257e6e54e7838455987c96535574fe6168df14be. Следовательно, сравнение относится к ожидаемой линии происхождения, а не к произвольным checkpoint с похожими именами.
+
+### 53.2. Dataset provenance и запрет test
+
+Загруженный metadata.json имеет SHA-256 2ab69b37095a487fb3b5a32572cdb2fbf0ed24a7ae1418a8c9d9827eb171a993, совпадающий с provenance всех checkpoint. Проверены размеры и SHA самих train/validation потоков:
+
+| Split | File | Bytes | SHA-256 |
+|---|---|---:|---|
+| train | train_ru.u8 | 107,809,222 | d8b477dc4e611e84c08ca5842415706567a52579db91b03d8998a50ac3edba1d |
+| validation | val_ru.u8 | 12,445,359 | 7d29d4222c51846f4639760a1a69941d4226c6b8c23fcfb8a87f68bdf3563acf |
+
+Оба потока точно совпали с byte count и SHA из metadata и checkpoint provenance. Файл test_ru.u8 был приложен к сообщению, но **не открывался и не читался**. Metadata описывает test как 5% выборку, детерминированно выделенную из source train exact-content groups; поэтому сам по себе этот split не доказывает независимость от ранее обучавшихся моделей.
+
+### 53.3. Фиксированный протокол
+
+- Для каждого split выбрано по **512 уникальных окон** длиной 129 bytes (128-byte context + target), без replacement.
+- Sampling: random.Random(20270101).sample(...); train и validation sampled отдельно. Один и тот же массив окон внутри split использован для всех четырёх checkpoints.
+- Batch size 8; все 512 окон участвуют в CE, top-1, prediction histogram, root-state и composer activation aggregates.
+- Gradient probes: один и тот же первый batch из 8 окон для каждой модели и каждого split; никаких optimizer steps.
+- Precision FP32, execution device CPU, PyTorch 2.10.0+cpu. В этой execution environment CUDA недоступна.
+- Ablation не запускался. Никаких файлов или содержимого test split не читали.
+
+**Implementation note:** paired execution использует forward/training-loss equations текущего hel/fractal_text.py и соответствующие формулы diagnostics, включая десятый shared_signal_centering_correction term. Локально был воспроизведён тот же model/diagnostic path для CPU execution; штатный CLI файл из репозитория не запускался как отдельный subprocess. Следовательно, это воспроизводимый paired CPU calculation, но не пользовательский GTX1650 run.
+
+### 53.4. Multi-scale cross-entropy
+
+Среднее восьми per-scale CE на фиксированных 512 окнах:
+
+| Split | Baseline best | Baseline latest | Candidate best | Candidate latest |
+|---|---:|---:|---:|---:|
+| train | 2.62683 | 2.60612 | 2.00169 | 1.99603 |
+| validation | 2.61896 | 2.59869 | 1.99640 | 1.99078 |
+
+Относительно baseline-best fixed-window validation macro CE candidate best ниже на **23.77%**, candidate latest — на **23.99%**. Даже baseline latest (step 20,000 без centering) остаётся существенно хуже candidate latest: снижение macro CE candidate относительно baseline latest — **23.39%** на validation. Это помогает отделить эффект candidate от простого продолжения исходного baseline ещё на 400 steps.
+
+Validation CE отдельно по каждому span:
+
+| Span | Baseline best | Baseline latest | Candidate best | Candidate latest |
+|---:|---:|---:|---:|---:|
+| 1 | 2.3965 | 2.3784 | 2.0032 | 1.9961 |
+| 2 | 2.3116 | 2.2669 | 1.9847 | 1.9829 |
+| 4 | 2.4581 | 2.4361 | 1.9532 | 1.9506 |
+| 8 | 2.5837 | 2.5660 | 1.9639 | 1.9625 |
+| 16 | 2.7682 | 2.7460 | 1.9989 | 1.9954 |
+| 32 | 2.7147 | 2.6888 | 1.9719 | 1.9670 |
+| 64 | 2.8867 | 2.8792 | 2.0266 | 2.0187 |
+| 128 | 2.8323 | 2.8281 | 2.0688 | 2.0529 |
+
+На этих fixed windows candidate CE ниже baseline на **каждом из восьми spans**. На span 128 validation top-1 baseline равен frequency baseline (**32.62%**) и предсказывает один уникальный byte. Candidate best достигает **39.06%** при пяти уникальных predicted bytes; candidate latest — **38.87%**, также пять уникальных bytes. На train pattern аналогичен: baseline span 128 top-1=29.49%, frequency baseline=29.49%, один predicted byte; candidate top-1=38.87% при шести unique (best) и 38.87% при семи unique (latest).
+
+Это уже не просто улучшение scalar best-validation metadata: оно воспроизводится на заранее зафиксированных одинаковых контекстах и видно по каждому recursive scale.
+
+### 53.5. Root-context representation geometry
+
+| Split / model | Mean pairwise cosine | Minimum cosine | Mean pairwise L2 | Mean channel std |
+|---|---:|---:|---:|---:|
+| train — baseline best | 0.999202 | — | 0.36499 | 0.006845 |
+| validation — baseline best | 0.999077 | 0.986629 | 0.38615 | 0.007577 |
+| validation — baseline latest | 0.999026 | 0.984910 | 0.39685 | 0.008062 |
+| train — candidate best | 0.971559 | — | 2.19125 | 0.053787 |
+| validation — candidate best | 0.972452 | 0.898068 | 2.15603 | 0.053286 |
+| validation — candidate latest | 0.972378 | 0.898567 | 2.15723 | 0.053147 |
+
+Centering materially increases root-state dispersion: validation mean pairwise cosine falls from approximately 0.9991 to 0.9724; mean channel standard deviation rises from approximately 0.0076 to 0.0533. This is strong evidence that the baseline's nearly collinear root representations are less collapsed in the candidate. However, cosine around 0.972 is still high; this must not be described as fully decorrelated or information-complete representations.
+
+### 53.6. Composer preactivation, centering contribution and saturation
+
+The centered diagnostic hook includes the exact tenth term shared_signal_centering_correction, and signed contribution means sum back to measured preactivation mean within the configured 1e-5 tolerance.
+
+Validation examples:
+
+| Model | Level | Preactivation mean | Preactivation RMS | tanh saturation abs(output)>=0.95 | Low-slope fraction |
+|---|---:|---:|---:|---:|---:|
+| Baseline best | 0 | 0.1640 | 0.7038 | 3.13% | 3.13% |
+| Baseline best | 5 | 1.0370 | 1.7310 | 37.93% | 38.28% |
+| Baseline best | 9 | 1.2750 | 1.8190 | 38.88% | 42.11% |
+| Candidate best | 0 | 0.0942 | 0.8157 | 4.11% | 4.20% |
+| Candidate best | 5 | 0.0815 | 1.6862 | 45.10% | 45.64% |
+| Candidate best | 9 | 0.0694 | 1.6707 | 37.40% | 39.23% |
+| Candidate latest | 0 | 0.0949 | 0.8187 | 4.12% | 4.28% |
+| Candidate latest | 5 | 0.0822 | 1.6892 | 45.25% | 45.76% |
+| Candidate latest | 9 | 0.0699 | 1.6717 | 37.78% | 39.80% |
+
+At level 9 the centering correction contributes signed mean about **-0.2724** for candidate best and **-0.2763** for candidate latest, balancing positive shared left/right/cross terms; baseline level-9 preactivation mean is about **1.275**. Thus centering suppresses the depth-accumulated positive DC component in the measured preactivation.
+
+**Important counter-signal:** tanh saturation is not reduced at every level. At level 5 candidate saturation is about **45.1–45.3%**, higher than baseline's **37.9%**. At level 9 candidate saturation is modestly lower than baseline, but still about **37–38%**. Therefore the experiment supports reduced DC drift and improved root-state dispersion; it does not demonstrate removal of saturation across the whole recursive tree.
+
+### 53.7. Gradient probes
+
+One identical 8-window minibatch per split/model was used for each per-scale gradient probe. Span-128 total parameter-gradient L2 values:
+
+| Model | Train | Validation |
+|---|---:|---:|
+| Baseline best | 16.575 | 9.653 |
+| Baseline latest | 17.131 | 9.750 |
+| Candidate best | 11.207 | 10.076 |
+| Candidate latest | 9.352 | 9.196 |
+
+Gradients remain non-zero. These are local minibatch measurements, not confidence intervals and not evidence that any parameter group is more valuable. Do not rank architecture components by these values alone.
+
+### 53.8. Greedy and sampled generation probes
+
+Four fixed prompts were taken from the validation windows; each model generated 96 bytes per prompt. No test context was used.
+
+**Greedy decoding:**
+- Baseline best: 0/4 outputs valid UTF-8; each output had one unique byte (0xD0 repeated 96 times).
+- Candidate best and latest: 3/4 outputs valid UTF-8; average **2.25 unique bytes** per output. Three prompts produce a repeated Cyrillic character «о»; the fourth output remains malformed and repetitive.
+
+**Sampling at temperature 1.0**, same prompts and seed:
+- Baseline best: 0/4 valid UTF-8; mean 24 unique bytes and 47.25 replacement characters per output.
+- Candidate best: 0/4 valid UTF-8; mean 26.25 unique bytes and 33.25 replacement characters.
+- Candidate latest: 0/4 valid UTF-8; mean 27 unique bytes and 30.25 replacement characters.
+
+Candidate generation is less degenerate than baseline under these probes, but still not acceptable as free-form language generation: greedy continuations repeat characters and stochastic continuations produce malformed UTF-8. These probes are small, deterministic qualitative tests, not a semantic benchmark.
+
+### 53.9. Decision and research status
+
+**Positive result:** center_shared_signal_v1 shows consistent held-sample gains across all eight byte scales, improved top-1 relative to the frequency baseline, more diverse long-span predictions, markedly greater root-context dispersion and substantially lower deep-level preactivation mean. The improvement remains when comparing to baseline latest, not only baseline best.
+
+**Remaining failure:** free generation is still highly repetitive; stochastic generation is not reliably valid UTF-8. Mid-level tanh saturation is higher than baseline. Root cosine remains high even after the improvement. The current report does not prove semantic competence or broad-corpus generalization.
+
+**Status:** this is a strong positive paired-validation result for the architecture hypothesis, but it does **not** close the full acceptance requirements of §§36–42 and does not promote the candidate to canonical baseline. Keep baseline as canonical until generation quality is materially improved and the project-specific acceptance policy is satisfied. Do not open the uploaded test stream for tuning; the metadata also states that its 5% test was selected from source train, so independence from previous training remains unproven.
+
+**Machine-readable report:** user-session artifact HEL_FRACTAL_PAIRED_DIAGNOSTIC_20270101.json; SHA-256 3938a05c835c2809455dd95dfe28999d673252d12335ceaf2b4be721d551f779. The report records all four checkpoints, fixed-window metrics, activation attribution, gradient probes and generation summaries. It is not stored as a binary file in the repository.
