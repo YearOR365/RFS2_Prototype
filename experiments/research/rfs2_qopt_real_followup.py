@@ -67,6 +67,7 @@ def improved_feasible_sa(items, budget_units: int, iterations: int, seed: int) -
                 pos_s[i] = len(selected)
                 selected.append(i)
 
+        current_value = sum(values[i] for i in selected)
         for step in range(per_restart):
             frac = step / max(1, per_restart - 1)
             temp = 0.12 * ((0.0002 / 0.12) ** frac)
@@ -106,8 +107,8 @@ def improved_feasible_sa(items, budget_units: int, iterations: int, seed: int) -
             if accept:
                 apply_move(removes, adds)
                 used = new_cost
+                current_value += delta_value
                 accepted_total += 1
-            current_value = sum(values[i] for i in selected)
             if current_value > best_value or (current_value == best_value and used < best_cost):
                 best_value, best_cost, best_set = current_value, used, set(selected)
 
