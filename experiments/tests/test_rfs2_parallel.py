@@ -78,6 +78,7 @@ def test_auto_codec_uses_raw_for_noise_and_deflate_for_repetition(tmp_path):
         writer.add_tensor(
             "repeat", repetitive, dtype="U8", shape=[len(repetitive)], codec="auto"
         )
+        writer.finalize()
 
     with RFS2Reader(path, parallel_workers=3) as reader:
         noise_codecs = {reader.chunks[cid]["codec"] for cid in reader.tensors["noise"]["chunks"]}
@@ -114,6 +115,7 @@ def test_failed_parallel_tensor_rolls_back_and_writer_can_continue(tmp_path):
             shape=[len(valid)],
             codec="deflate",
         )
+        writer.finalize()
 
     with RFS2Reader(path, parallel_workers=4) as reader:
         assert list(reader.tensors) == ["valid"]
