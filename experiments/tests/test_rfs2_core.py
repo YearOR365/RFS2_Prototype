@@ -261,7 +261,8 @@ def test_strict_metadata_json_accepts_canonical_utf8_and_nested_objects() -> Non
 def test_auto_codec_selects_raw_or_deflate_per_chunk_and_roundtrips(tmp_path) -> None:
     archive = tmp_path / "auto-codec.rfs2"
     repetitive = b"RFS2" * 2048
-    incompressible = bytes(Random(20270101).randrange(256) for _ in range(8192))
+    random_source = Random(20270101)
+    incompressible = bytes(random_source.randrange(256) for _ in range(8192))
 
     with RFS2Writer(archive, max_chunk_bytes=8192) as writer:
         writer.add_tensor(
