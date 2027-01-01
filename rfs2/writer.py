@@ -104,17 +104,37 @@ class RFS2Writer:
             canonical_json_bytes(metadata)
         return dtype, clean_shape, expected_size
 
-    def _store_piece(self, piece: bytes, codec: str, codec_impl: Any) -> str:
+    def _store_piece(self, piece: bytes, codec: str, codec_impl: Any | None) -> str:
         if not piece:
             raise ValueError("Internal error: empty chunks are not stored")
+
+        encoded: bytes | None = None
+        stored_codec = codec
+        if codec == "auto":
+            # Select independently for each chunk. Require both a meaningful
+            # absolute saving and at least ~1% reduction to avoid spending CPU
+            # on DEFLATE output that barely shrinks or grows the payload.
+            deflated = get_codec("deflate").encode(piece, self.deflate_level)
+            min_savings = max(16, (len(piece) + 99) // 100)
+            if len(deflated) <= len(piece) - min_savings:
+                stored_codec = "deflate"
+                encoded = deflated
+            else:
+                stored_codec = "raw"
+                encoded = piece
+        elif codec_impl is None:
+            raise RuntimeError("Internal error: explicit codec implementation is missing")
+
         raw_hash = hashlib.sha256(piece).hexdigest()
-        dedup_key = (raw_hash, codec)
+        dedup_key = (raw_hash, stored_codec)
         existing_id = self._dedup.get(dedup_key)
         if existing_id is not None:
             return existing_id
 
         chunk_id = f"c{len(self._chunk_index):08d}"
-        encoded = codec_impl.encode(piece, self.deflate_level)
+        if encoded is None:
+            assert codec_impl is not None
+            encoded = codec_impl.encode(piece, self.deflate_level)
         self._spool.write(encoded)
         self._chunk_index.append(
             {
@@ -122,7 +142,7 @@ class RFS2Writer:
                 "relative_offset": self._spool_size,
                 "stored_size": len(encoded),
                 "raw_size": len(piece),
-                "codec": codec,
+                "codec": stored_codec,
                 "raw_sha256": raw_hash,
                 "raw_crc32": zlib.crc32(piece) & 0xFFFFFFFF,
             }
@@ -167,12 +187,14 @@ class RFS2Writer:
 
         The concatenation of ``raw_blocks`` must be exactly the row-major raw
         tensor payload. Input block boundaries need not match RFS2 chunk sizes.
-        At most roughly one RFS2 chunk plus one input block is buffered.
+        At most roughly one RFS2 chunk plus one input block is buffered. Use
+        ``codec="auto"`` to choose RAW or DEFLATE independently for each chunk;
+        DEFLATE is used only when it saves at least max(16 bytes, 1%).
         """
         dtype, clean_shape, expected_size = self._validate_tensor(
             name, dtype, shape, metadata
         )
-        codec_impl = get_codec(codec)
+        codec_impl = None if codec == "auto" else get_codec(codec)
         if len(self._tensors) >= MAX_TENSORS:
             raise ValueError("Tensor count exceeds format limit")
         itemsize = DTYPE_SIZES[dtype]

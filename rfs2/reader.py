@@ -1,9 +1,7 @@
 """Random-access RFS2 reader and integrity verification."""
 from __future__ import annotations
 
-import hashlib
-import json
-import os
+import hashlibimport os
 import threading
 import zlib
 from pathlib import Path
@@ -23,6 +21,7 @@ from .format import (
     MAX_MANIFEST_SIZE,
     MAX_TENSORS,
     parse_header,
+    strict_json_loads,
 )
 
 
@@ -90,11 +89,8 @@ class RFS2Reader:
         index_raw = self._file.read(h["index_size"])
         if len(manifest_raw) != h["manifest_size"] or len(index_raw) != h["index_size"]:
             raise ValueError("Truncated metadata section")
-        try:
-            self.manifest = json.loads(manifest_raw.decode("utf-8"))
-            index_obj = json.loads(index_raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValueError(f"Invalid JSON metadata: {exc}") from exc
+        self.manifest = strict_json_loads(manifest_raw, section="manifest")
+        index_obj = strict_json_loads(index_raw, section="chunk index")
 
         if not isinstance(self.manifest, dict) or self.manifest.get("format") != "RFS2":
             raise ValueError("Manifest format marker is missing or invalid")

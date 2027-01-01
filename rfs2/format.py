@@ -55,6 +55,38 @@ def canonical_json_bytes(value: Any) -> bytes:
     ).encode("utf-8")
 
 
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Build a JSON object while rejecting duplicate keys at every depth."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key: {key!r}")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"non-standard JSON constant: {value}")
+
+
+def strict_json_loads(raw: bytes, *, section: str) -> Any:
+    """Decode UTF-8 JSON, rejecting duplicate keys and NaN/Infinity values.
+
+    Python's default ``json.loads`` accepts duplicate object keys (keeping the
+    last value) and non-standard numeric constants. Neither is valid in the
+    canonical RFS2 metadata contract, so archive readers fail closed instead.
+    """
+    try:
+        text = raw.decode("utf-8")
+        return json.loads(
+            text,
+            object_pairs_hook=_unique_json_object,
+            parse_constant=_reject_json_constant,
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise ValueError(f"Invalid {section} JSON: {exc}") from exc
+
+
 def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 

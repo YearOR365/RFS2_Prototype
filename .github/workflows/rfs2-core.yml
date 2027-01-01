@@ -1,0 +1,44 @@
+name: RFS2 core format tests
+
+on:
+  push:
+    branches:
+      - fix/rfs2-reader-writer-hardening-2027-01-01
+    paths:
+      - "rfs2/**"
+      - "experiments/tests/test_rfs2_core.py"
+      - "experiments/tests/test_rfs2_streaming_compactor.py"
+      - ".github/workflows/rfs2-core.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "rfs2/**"
+      - "experiments/tests/test_rfs2_core.py"
+      - "experiments/tests/test_rfs2_streaming_compactor.py"
+      - ".github/workflows/rfs2-core.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rfs2-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install CPU test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy pytest
+      - name: Compile RFS2 package
+        run: python -m compileall -q rfs2
+      - name: Run RFS2 core and streaming compactor regressions
+        run: |
+          python -m pytest -q \
+            experiments/tests/test_rfs2_core.py \
+            experiments/tests/test_rfs2_streaming_compactor.py

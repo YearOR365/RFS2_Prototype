@@ -185,3 +185,31 @@ PASS статического/CPU CI не означает CUDA или Windows �
 - новые codec types, format version bumps или mandatory model migration;
 - второй prefetch/cache/worker scheduler;
 - утверждение о hard upper bound на весь Python process RAM.
+
+
+## 6. Адаптивный codec и строгий metadata parser
+
+В `.rfs2` v2.0 добавлен opt-in режим `codec="auto"` на уровне `add_tensor()` / `add_tensor_stream()`:
+
+- решение принимается отдельно для каждого физического chunk;
+- DEFLATE выбирается, только если он экономит не менее `max(16 bytes, 1% размера raw chunk)`;
+- иначе chunk записывается как RAW;
+- фактический codec остаётся явно записан в chunk index, поэтому Reader не нуждается в эвристиках;
+- явные `codec="raw"` и `codec="deflate"` и прежний default не меняются.
+
+Порог является детерминированным policy данного Writer, а не утверждением о глобально оптимальном codec. Он предназначен убрать заведомо невыгодный DEFLATE для малосжимаемых блоков. Время CPU, ratio и latency для реальных весов по-прежнему нужно измерять отдельно.
+
+Reader теперь строго разбирает manifest и chunk index: повторяющиеся JSON-ключи на любой глубине и невалидные для JSON константы `NaN`, `Infinity`, `-Infinity` отклоняются. Это устраняет зависимость от Python-поведения «последнее значение ключа побеждает» и не допускает не-JSON числовые значения в metadata.
+
+## 7. Ограничения масштабирования формата v2.0 и совместимый путь вперёд
+
+Payload streaming не означает, что metadata path имеет константную память:
+
+- Writer держит descriptors tensors, chunk index и dedup map в памяти до `finalize()`;
+- при финализации manifest и index сериализуются в полные JSON byte strings;
+- Reader загружает весь manifest/index, создаёт словари tensors/chunks и дополнительный массив ranges для проверки физического покрытия;
+- текущие лимиты manifest/index (по 64 MiB) ограничивают размер метаданных, но не устраняют O(tensors + chunks) RAM/time.
+
+Это ограничение зафиксировано намеренно, а не скрыто под термином streaming. Удалять полный in-memory index или менять его layout внутри v2.0 нельзя: это изменит контракт архива и может сломать старые readers. Следующий шаг должен быть отдельной версией формата с явными capability/version fields, страничным индексом, проверкой диапазонов по страницам, lazy page cache и disk-backed Writer dedup/sort index. Reader v2.0 при этом остаётся поддерживаемым.
+
+Параллельная работа RFSRF2 graph Reader/Writer, глобальный working-set reservation, out-of-core F2/F3 discovery, F7 graph planning и физический RFSRF3 controlled-loss archive не входят в PR #5 source tree. Их нельзя считать исправленными этими коммитами или проверенными текущим RFS2 CPU suite. Они требуют отдельной интеграции экспериментального RFSRF2 прототипа, отдельной спецификации памяти/численной точности и тестов на его собственном reader/writer.

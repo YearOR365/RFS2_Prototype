@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from random import Random
 
 import numpy as np
 import pytest
 
-from rfs2.format import DEFAULT_MAX_CHUNK_RAW_BYTES
+from rfs2.format import DEFAULT_MAX_CHUNK_RAW_BYTES, strict_json_loads
 from rfs2.reader import RFS2Reader
 from rfs2.recursive_family import RFSRecursiveFamilyReader, RFSRecursiveFamilyWriter
 from rfs2.writer import RFS2Writer
@@ -233,3 +234,63 @@ def test_corrupt_header_crc_is_rejected_on_open(tmp_path) -> None:
 
     with pytest.raises(ValueError, match="Header CRC32 mismatch"):
         RFS2Reader(archive)
+
+
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        (b'{"outer":{"key":1,"key":2}}', "duplicate JSON object key"),
+        (b'{"value":NaN}', "non-standard JSON constant"),
+        (b'{"value":Infinity}', "non-standard JSON constant"),
+        (b'{"value":-Infinity}', "non-standard JSON constant"),
+    ],
+)
+def test_strict_metadata_json_rejects_ambiguous_or_nonstandard_values(raw, message) -> None:
+    with pytest.raises(ValueError, match=message):
+        strict_json_loads(raw, section="test metadata")
+
+
+def test_strict_metadata_json_accepts_canonical_utf8_and_nested_objects() -> None:
+    parsed = strict_json_loads(
+        '{"label":"веса","nested":{"count":3}}'.encode("utf-8"),
+        section="test metadata",
+    )
+    assert parsed == {"label": "веса", "nested": {"count": 3}}
+
+
+def test_auto_codec_selects_raw_or_deflate_per_chunk_and_roundtrips(tmp_path) -> None:
+    archive = tmp_path / "auto-codec.rfs2"
+    repetitive = b"RFS2" * 2048
+    incompressible = bytes(Random(20270101).randrange(256) for _ in range(8192))
+
+    with RFS2Writer(archive, max_chunk_bytes=8192) as writer:
+        writer.add_tensor(
+            "repetitive",
+            repetitive,
+            dtype="U8",
+            shape=(len(repetitive),),
+            codec="auto",
+        )
+        writer.add_tensor(
+            "incompressible",
+            incompressible,
+            dtype="U8",
+            shape=(len(incompressible),),
+            codec="auto",
+        )
+        writer.finalize()
+
+    with RFS2Reader(archive) as reader:
+        repetitive_codecs = {
+            reader.chunks[chunk_id]["codec"]
+            for chunk_id in reader.tensors["repetitive"]["chunks"]
+        }
+        incompressible_codecs = {
+            reader.chunks[chunk_id]["codec"]
+            for chunk_id in reader.tensors["incompressible"]["chunks"]
+        }
+        assert repetitive_codecs == {"deflate"}
+        assert incompressible_codecs == {"raw"}
+        assert reader.read_tensor("repetitive") == repetitive
+        assert reader.read_tensor("incompressible") == incompressible
+        assert reader.verify_all()["ok"] is True
