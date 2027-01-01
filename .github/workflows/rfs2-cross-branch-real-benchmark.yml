@@ -38,11 +38,17 @@ jobs:
           fetch_snapshot() {
             local sha="$1"
             local label="$2"
+            local ref="$3"
             local out="$RUNNER_TEMP/$label"
             mkdir -p "$out"
-            curl --fail --location --retry 5 --retry-all-errors \
+            if ! curl --fail --location --silent --show-error \
               "https://codeload.github.com/YearOR365/RFS2_Prototype/tar.gz/$sha" \
-              --output "$RUNNER_TEMP/$label.tar.gz"
+              --output "$RUNNER_TEMP/$label.tar.gz"; then
+              echo "SHA archive endpoint unavailable for $label; using immutable-at-start branch ref $ref"
+              curl --fail --location --retry 5 --retry-all-errors \
+                "https://codeload.github.com/YearOR365/RFS2_Prototype/tar.gz/refs/heads/$ref" \
+                --output "$RUNNER_TEMP/$label.tar.gz"
+            fi
             tar -xzf "$RUNNER_TEMP/$label.tar.gz" -C "$out"
             local root
             root="$(find "$out" -mindepth 1 -maxdepth 1 -type d -print -quit)"
@@ -51,10 +57,10 @@ jobs:
             label_upper="$(echo "$label" | tr '[:lower:]' '[:upper:]')"
             printf '%s_ROOT=%s\n' "$label_upper" "$root" >> "$GITHUB_ENV"
           }
-          fetch_snapshot "$GITHUB_SHA" "audit_snapshot"
-          fetch_snapshot "d5098f503fa252e882ef86e824117b37fc998f170287accaf194301bca8e8dd8" "main_snapshot"
-          fetch_snapshot "1956986deee2aed6010679212d8ffa2757b66293f4706247d70b3ac11ab93f64" "qopt_snapshot"
-          fetch_snapshot "87ac75797386a28ab6798fef2aacca0420e60c95c59040080010b44188f8bfad" "tkr_snapshot"
+          fetch_snapshot "$GITHUB_SHA" "audit_snapshot" "research/rfs2-cross-branch-real-benchmark-2027-01-02"
+          fetch_snapshot "d5098f503fa252e882ef86e824117b37fc998f170287accaf194301bca8e8dd8" "main_snapshot" "main"
+          fetch_snapshot "1956986deee2aed6010679212d8ffa2757b66293f4706247d70b3ac11ab93f64" "qopt_snapshot" "research/qopt-real-validation-2027-01-01"
+          fetch_snapshot "87ac75797386a28ab6798fef2aacca0420e60c95c59040080010b44188f8bfad" "tkr_snapshot" "research/tkr-real-validation-2027-01-02"
 
           mkdir -p "$RUNNER_TEMP/tkr-unpacked"
           tar -xzf "$TKR_SNAPSHOT_ROOT/research/tkr-real-validation-sources.tar.gz" \
