@@ -4,11 +4,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Iterator
 
 from .codecs import get_codec
+from .parallel import ordered_parallel_map, resolve_max_pending, resolve_parallel_workers
 from .format import (
     DTYPE_SIZES,
     FOOTER_MAGIC,
@@ -30,16 +33,46 @@ class RFS2Reader:
         path: str | os.PathLike[str],
         *,
         max_chunk_raw_bytes: int = 64 * 1024 * 1024,
+        parallel_workers: int = 1,
+        max_pending_chunks: int | None = None,
     ) -> None:
         self.path = Path(path)
         self.max_chunk_raw_bytes = max_chunk_raw_bytes
+        self.parallel_workers = resolve_parallel_workers(parallel_workers)
+        self.max_pending_chunks = resolve_max_pending(
+            max_pending_chunks, self.parallel_workers
+        )
         self._file = self.path.open("rb")
+        self._io_lock = threading.RLock()
         self._closed = False
+        self._executor: ThreadPoolExecutor | None = None
+        if self.parallel_workers > 1:
+            self._executor = ThreadPoolExecutor(
+                max_workers=self.parallel_workers, thread_name_prefix="rfs2-reader"
+            )
         try:
             self._load_metadata()
         except Exception:
             self.close()
             raise
+
+    def _read_at(self, offset: int, size: int) -> bytes:
+        """Read a fixed range without sharing a mutable file cursor."""
+        if hasattr(os, "pread"):
+            with self._io_lock:
+                if self._closed:
+                    raise RuntimeError("RFS2Reader is closed")
+                file_descriptor = self._file.fileno()
+            data = os.pread(file_descriptor, size, offset)
+        else:
+            with self._io_lock:
+                if self._closed:
+                    raise RuntimeError("RFS2Reader is closed")
+                self._file.seek(offset)
+                data = self._file.read(size)
+        if len(data) != size:
+            raise ValueError("Truncated RFS2 section read")
+        return data
 
     def _load_metadata(self) -> None:
         self._file.seek(0, os.SEEK_END)
@@ -204,10 +237,12 @@ class RFS2Reader:
             entry = self.chunks[chunk_id]
         except KeyError as exc:
             raise KeyError(f"Unknown chunk ID: {chunk_id}") from exc
-        self._file.seek(entry["offset"])
-        encoded = self._file.read(entry["stored_size"])
-        if len(encoded) != entry["stored_size"]:
-            raise ValueError(f"Chunk {chunk_id}: truncated stored data")
+        try:
+            encoded = self._read_at(entry["offset"], entry["stored_size"])
+        except ValueError as exc:
+            if "Truncated" in str(exc):
+                raise ValueError(f"Chunk {chunk_id}: truncated stored data") from exc
+            raise
         try:
             decoded = get_codec(entry["codec"]).decode(
                 encoded, entry["raw_size"], self.max_chunk_raw_bytes
@@ -225,8 +260,17 @@ class RFS2Reader:
             tensor = self.tensors[name]
         except KeyError as exc:
             raise KeyError(f"Unknown tensor: {name}") from exc
-        for chunk_id in tensor["chunks"]:
-            yield self.read_chunk(chunk_id)
+        chunk_ids = tensor["chunks"]
+        if self._executor is None or len(chunk_ids) < 2:
+            for chunk_id in chunk_ids:
+                yield self.read_chunk(chunk_id)
+            return
+        yield from ordered_parallel_map(
+            self._executor,
+            self.read_chunk,
+            chunk_ids,
+            max_pending=self.max_pending_chunks,
+        )
 
     def read_tensor(self, name: str) -> bytes:
         try:
@@ -242,14 +286,14 @@ class RFS2Reader:
     def verify_integrity(self) -> bool:
         """Verify SHA-256 over manifest + data + index, excluding header/footer."""
         h = self.header
-        self._file.seek(h["manifest_offset"])
+        position = h["manifest_offset"]
         remaining = h["footer_offset"] - h["manifest_offset"]
         digest = hashlib.sha256()
         while remaining:
-            block = self._file.read(min(1024 * 1024, remaining))
-            if not block:
-                raise ValueError("Unexpected EOF while verifying container digest")
+            requested = min(1024 * 1024, remaining)
+            block = self._read_at(position, requested)
             digest.update(block)
+            position += len(block)
             remaining -= len(block)
         if digest.digest() != self._expected_body_sha256:
             raise ValueError("Container body SHA-256 mismatch")
@@ -279,9 +323,13 @@ class RFS2Reader:
         }
 
     def close(self) -> None:
-        if not self._closed:
-            self._file.close()
-            self._closed = True
+        if self._executor is not None:
+            self._executor.shutdown(wait=True, cancel_futures=True)
+            self._executor = None
+        with self._io_lock:
+            if not self._closed:
+                self._file.close()
+                self._closed = True
 
     def __enter__(self) -> "RFS2Reader":
         return self
