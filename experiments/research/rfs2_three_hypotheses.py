@@ -616,7 +616,7 @@ def run_method(models: list[dict[str, Any]], method: str) -> dict[str, Any]:
         if len(manifest_raw) != manifest_len:
             raise RuntimeError("truncated experimental archive manifest")
         parsed_manifest = json.loads(manifest_raw.decode("utf-8"))
-        remaining = archive_bytes - 24 - manifest_len - 32
+        remaining = archive_bytes - 16 - manifest_len - 32
         if remaining < 0:
             raise RuntimeError("experimental archive size is invalid")
         payload_read = bytearray()
