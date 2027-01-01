@@ -8020,8 +8020,8 @@ Candidate использует настройки optimizer и corpus из basel
 - Первый запуск после implementation commit `0a757d85367668925f4d3dd5b034616202d50cb43136acfe2961c8c42e1eed94`: Actions run `53100842804` — `compileall` passed, tests `1 failed, 43 passed`; единственный отказ — пропущенный import `pathlib.Path` в новом candidate-initializer test, не runtime model code.
 - Исправление test import и формул ledger: commit `66bc9fa9f313348634fc355fb74b5844a7f4f772be827f6d35a43a1e0f7e8c15`.
 - CPU Actions run `53100930358` на исправленном code commit: **completed/success**; `python -m compileall -q hel experiments` passed; `python -m pytest -q experiments/tests` — **44 passed in 1.30s**.
-- Последующие commits `49212e7279692f5279598d76d3349b6dbfe288ba83720d0cc1b2cf4ee512cd01` и текущая ledger-only запись меняют только документацию; исполняемый код остался тем же, что прошёл run `53100930358`.
-- Security scan run `53100930347` для исправленного code commit позднее завершился **success**. Последующий scan latest main после docs-only записей: run `53101112690` — **completed/success**.
+- Commits `49212e7279692f5279598d76d3349b6dbfe288ba83720d0cc1b2cf4ee512cd01` и `d400566275c7f3b792ce1f1c3e994182b90278837060976ffb3ad2cfe6fe5ab0` были docs-only. Позднее code commits `a145b2722608d31db8168471a57c174235ac61afa8ab9ff08f0c087afc86cb23`, `014fe3d792e81f600ec9eeb7fa91dfabc469c215bfa05da5421eab416c949e26` и `ea789b925895bb9fa23adb7544477d5c1a226ef95c9b1f17c013940b642ee135` расширили candidate-aware diagnostics, path safety и training metadata; их свежие проверки приведены в §51.8.
+- Security scan run `53100930347` для code commit `66bc9fa` завершился **success**; run `53101112690` для более раннего docs-only main также **completed/success**. Они не заменяют scan актуального code commit, см. §51.8.
 
 CPU acceptance проверяет synthetic fixtures, exact copy/immutability, graph manifest, legacy arithmetic and one-step candidate resume/save. Он не означает, что GPU candidate обучен или что его train/validation качество лучше baseline.
 
@@ -8036,3 +8036,13 @@ CPU acceptance проверяет synthetic fixtures, exact copy/immutability, g
 4. Предыдущий PowerShell пример передавал CLI `--output-dir`, отличный от generated config. Раньше это создавало расхождение в metadata; trainer теперь записывает фактический resolved output path. Новая regression выполняет candidate resume с CLI override и сверяет путь в RFS2 metadata с физическим расположением checkpoints. Старые checkpoints, созданные до этого fix с несовпадающим override, автоматически не переписываются.
 
 **Статус acceptance:** code-level candidate plumbing — CPU tested; actual candidate training/paired validation на пользовательском checkpoint — не подтверждены этим ledger. После обучения baseline и trained candidate нужно измерить одними seed/sample/batch settings на train и validation. Тестовый split не использовать для подбора. Текущий RU test derivation из source train не является доказательством независимости от всех прежних моделей.
+
+
+### 51.8. Последующие code fixes и актуальная CPU acceptance
+
+- Commit `a145b2722608d31db8168471a57c174235ac61afa8ab9ff08f0c087afc86cb23`: candidate-aware composer attribution (добавлен `shared_signal_centering_correction`), initializer symlink guards и сохранение фактически выбранного device. CPU Actions run `53102524079` — **completed/success**, `compileall` passed, **46 passed in 1.95s**. В одном regression test был Python warning при преобразовании tensor-with-grad в scalar; численный тест прошёл.
+- Commit `014fe3d792e81f600ec9eeb7fa91dfabc469c215bfa05da5421eab416c949e26`: test-only detach для устранения warning. CPU Actions run `53102644144` — **completed/success**, `compileall` passed, **46 passed in 3.16s**, без warning из regression.
+- Текущий code commit `ea789b925895bb9fa23adb7544477d5c1a226ef95c9b1f17c013940b642ee135`: trainer теперь записывает resolved output directory в checkpoint metadata даже при CLI override; integration test сверяет metadata с фактическим расположением candidate checkpoint. CPU Actions run `53102777450` — **completed/success**, `compileall` passed, **46 passed in 2.28s**.
+- Security scan run `53102777386` для текущего code commit оставался `in_progress` при последней проверке; security acceptance этого commit пока не заявляется.
+
+CPU acceptance подтверждает диагностическую арифметику, path safety, checkpoint metadata consistency и synthetic candidate resume/save. Он всё ещё не является обучением candidate на реальном RU checkpoint и не заменяет paired validation или независимую оценку качества.
