@@ -413,7 +413,7 @@ def encode_decode_tensor(raw: bytes, ref_raw: bytes | None,
     if restored_bytes != len(raw) or digest.digest() != hashlib.sha256(raw).digest():
         raise RuntimeError("experimental lossless round-trip SHA-256 mismatch")
     total = sum(len(enc) for enc, _ in encoded_parts)
-    return total, len(boundaries), write_seconds + read_seconds
+    return total, len(boundaries), write_seconds, read_seconds
 
 
 def adaptive_boundaries(raw: bytes) -> list[tuple[int, int]]:
@@ -508,9 +508,9 @@ def run_method(models: list[dict[str, Any]], method: str) -> dict[str, Any]:
             else:
                 bounds = fixed_boundaries(len(raw), 1024 * 1024)
             segment_sizes.extend(stop - start for start, stop in bounds)
-            encoded, count, elapsed = encode_decode_tensor(raw, ref_raw, bounds)
-            write_seconds += elapsed * (2.0 / 3.0)
-            read_seconds += elapsed * (1.0 / 3.0)
+            encoded, count, encode_s, decode_s = encode_decode_tensor(raw, ref_raw, bounds)
+            write_seconds += encode_s
+            read_seconds += decode_s
             encoded_total += encoded
             segment_count += count
             if method == "B_intertensor" and tensor["dtype"] in TWO_BYTE_DTYPES:
@@ -527,8 +527,10 @@ def run_method(models: list[dict[str, Any]], method: str) -> dict[str, Any]:
         "experimental_stream_bytes": total_bytes,
         "ratio_raw_over_stream": (raw_total / total_bytes) if total_bytes else 1.0,
         "savings_percent": (1.0 - total_bytes / raw_total) * 100.0 if raw_total else 0.0,
-        "estimated_write_mib_s": (raw_total / MIB / write_seconds) if write_seconds else 0.0,
-        "estimated_read_mib_s": (raw_total / MIB / read_seconds) if read_seconds else 0.0,
+        "write_seconds": round(write_seconds, 6),
+        "read_seconds": round(read_seconds, 6),
+        "write_mib_s": (raw_total / MIB / write_seconds) if write_seconds else 0.0,
+        "read_mib_s": (raw_total / MIB / read_seconds) if read_seconds else 0.0,
         "mean_segment_bytes": (float(np.mean(segment_sizes)) if segment_sizes else 0.0),
         "min_segment_bytes": (int(min(segment_sizes)) if segment_sizes else 0),
         "max_segment_bytes": (int(max(segment_sizes)) if segment_sizes else 0),
@@ -590,7 +592,7 @@ def main() -> int:
             "limits": [
                 "experimental stream-size estimate, not a finalized .rfs2 archive",
                 "per-tensor and per-segment metadata are estimated, not serialized using the production RFS2 manifest/index",
-                "CPU-only; reported throughput is an estimated split of encode+decode wall time, not independently timed I/O",
+                "CPU-only; encoding and decoding are timed separately in memory; source reads and destination disk I/O are excluded",
                 "the prototype is a research probe, not a claim of novelty or state-of-the-art performance",
             ],
         },
@@ -605,7 +607,7 @@ def main() -> int:
         "- Sources: official SmolLM2-135M and SmolLM2-135M-Instruct, source SHA-256 verified.",
         "- Round-trip: every coded segment was decoded and checked via SHA-256.",
         "",
-        "| Hypothesis | Experimental stream | Savings | Ratio | Segments | Reference pairs |",
+        "| Hypothesis | Experimental stream | Savings | Ratio | Encode MiB/s | Decode MiB/s | Segments | Reference pairs |",
         "|---|---:|---:|---:|---:|---:|",
     ]
     titles = {
@@ -619,6 +621,7 @@ def main() -> int:
         lines.append(
             f"| {title} | {v['experimental_stream_bytes']/MIB:.2f} MiB | "
             f"{v['savings_percent']:.2f}% | {v['ratio_raw_over_stream']:.3f}x | "
+            f"{v['write_mib_s']:.1f} | {v['read_mib_s']:.1f} | "
             f"{v['segment_count']} | {v['reference_pairs']} |"
         )
     lines += ["", "## Method limits", ""]
