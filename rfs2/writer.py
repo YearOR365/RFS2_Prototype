@@ -4,13 +4,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sqlite3
 import tempfile
 import zlib
 from pathlib import Path
 from typing import Any, BinaryIO, Iterable
 
 from .codecs import get_codec
+from .native_index import NativeDiskIndex
 from .paged_index import PAGE_DESCRIPTOR, PAGED_INDEX_HEADER, PAGED_INDEX_MAGIC
 from .format import (
     DEFAULT_MAX_CHUNK_RAW_BYTES,
@@ -79,54 +79,29 @@ class RFS2Writer:
         self._spool: BinaryIO = os.fdopen(fd, "w+b")
         self._spool_size = 0
         self._tensors: list[dict[str, Any]] = []
-        # v2.0 keeps the historical Python list/dedup map. Opt-in v2.1 stores
-        # per-chunk metadata and dedup keys in a bounded-cache SQLite side index.
+        # v2.0 keeps the historical Python list/dedup map. Opt-in v2.1 uses
+        # RFS2's own append-only native journal and disk-resident hash table.
         self._chunk_index: list[dict[str, Any]] = []
         self._dedup: dict[tuple[str, str], str] = {}
         self._chunk_count = 0
-        self._paged_index_db: sqlite3.Connection | None = None
-        self._paged_index_db_path: Path | None = None
+        self._paged_index: NativeDiskIndex | None = None
+        self._paged_index_path: Path | None = None
         if self.paged_index:
-            db_fd, db_name = tempfile.mkstemp(
+            index_fd, index_name = tempfile.mkstemp(
                 prefix=f".{self.output_path.name}.rfs2-meta-",
-                suffix=".sqlite",
+                suffix=".rfsidx",
                 dir=str(self.output_path.parent),
             )
-            os.close(db_fd)
-            self._paged_index_db_path = Path(db_name)
+            os.close(index_fd)
+            self._paged_index_path = Path(index_name)
+            self._paged_index_path.unlink(missing_ok=True)
             try:
-                self._paged_index_db = sqlite3.connect(db_name)
-                self._paged_index_db.execute("PRAGMA journal_mode=OFF")
-                self._paged_index_db.execute("PRAGMA synchronous=OFF")
-                self._paged_index_db.execute("PRAGMA temp_store=FILE")
-                self._paged_index_db.execute("PRAGMA cache_size=-8192")
-                self._paged_index_db.execute("PRAGMA mmap_size=0")
-                self._paged_index_db.executescript(
-                    """
-                    CREATE TABLE chunks (
-                        ordinal INTEGER PRIMARY KEY,
-                        id TEXT NOT NULL UNIQUE,
-                        relative_offset INTEGER NOT NULL,
-                        stored_size INTEGER NOT NULL,
-                        raw_size INTEGER NOT NULL,
-                        codec TEXT NOT NULL,
-                        raw_sha256 TEXT NOT NULL,
-                        raw_crc32 INTEGER NOT NULL
-                    );
-                    CREATE TABLE dedup (
-                        raw_sha256 TEXT NOT NULL,
-                        codec TEXT NOT NULL,
-                        chunk_id TEXT NOT NULL,
-                        PRIMARY KEY(raw_sha256, codec)
-                    );
-                    """
+                self._paged_index = NativeDiskIndex(
+                    self._paged_index_path, initial_capacity=1024
                 )
-                self._paged_index_db.commit()
             except Exception:
-                if self._paged_index_db is not None:
-                    self._paged_index_db.close()
-                    self._paged_index_db = None
-                self._paged_index_db_path.unlink(missing_ok=True)
+                self._paged_index_path.unlink(missing_ok=True)
+                Path(str(self._paged_index_path) + ".log").unlink(missing_ok=True)
                 self._spool.close()
                 self._spool_path.unlink(missing_ok=True)
                 raise
@@ -190,12 +165,10 @@ class RFS2Writer:
         raw_hash = hashlib.sha256(piece).hexdigest()
         dedup_key = (raw_hash, stored_codec)
         if self.paged_index:
-            assert self._paged_index_db is not None
-            row = self._paged_index_db.execute(
-                "SELECT chunk_id FROM dedup WHERE raw_sha256 = ? AND codec = ?",
-                dedup_key,
-            ).fetchone()
-            existing_id = None if row is None else str(row[0])
+            assert self._paged_index is not None
+            native_key = b"D" + bytes.fromhex(raw_hash) + stored_codec.encode("ascii")
+            existing_raw = self._paged_index.get(native_key)
+            existing_id = None if existing_raw is None else existing_raw.decode("ascii")
         else:
             existing_id = self._dedup.get(dedup_key)
         if existing_id is not None:
@@ -211,23 +184,27 @@ class RFS2Writer:
         self._spool.write(encoded)
         raw_crc32 = zlib.crc32(piece) & 0xFFFFFFFF
         if self.paged_index:
-            assert self._paged_index_db is not None
-            self._paged_index_db.execute(
-                """
-                INSERT INTO chunks(
-                    ordinal, id, relative_offset, stored_size, raw_size,
-                    codec, raw_sha256, raw_crc32
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    self._chunk_count, chunk_id, relative_offset, len(encoded),
-                    len(piece), stored_codec, raw_hash, raw_crc32,
-                ),
+            assert self._paged_index is not None
+            chunk_entry = {
+                "id": chunk_id,
+                "relative_offset": relative_offset,
+                "stored_size": len(encoded),
+                "raw_size": len(piece),
+                "codec": stored_codec,
+                "raw_sha256": raw_hash,
+                "raw_crc32": raw_crc32,
+            }
+            chunk_key = b"C" + self._chunk_count.to_bytes(8, "big")
+            created = self._paged_index.put(
+                chunk_key, canonical_json_bytes(chunk_entry), allow_multiple=False
             )
-            self._paged_index_db.execute(
-                "INSERT INTO dedup(raw_sha256, codec, chunk_id) VALUES (?, ?, ?)",
-                (raw_hash, stored_codec, chunk_id),
+            if not created:
+                raise RuntimeError(f"Native RFS2 chunk ordinal already exists: {self._chunk_count}")
+            dedup_created = self._paged_index.put(
+                native_key, chunk_id.encode("ascii"), allow_multiple=False
             )
+            if not dedup_created:
+                raise RuntimeError("Native RFS2 dedup key unexpectedly exists during insertion")
         else:
             self._chunk_index.append({
                 "id": chunk_id,
@@ -296,7 +273,11 @@ class RFS2Writer:
         chunk_ids: list[str] = []
         tensor_digest = hashlib.sha256()
         spool_checkpoint = self._spool_size
-        index_checkpoint = self._chunk_count
+        index_checkpoint = (
+            self._paged_index.checkpoint() if self.paged_index
+            else self._chunk_count
+        )
+        chunk_count_checkpoint = self._chunk_count
 
         try:
             for block in raw_blocks:
@@ -334,30 +315,14 @@ class RFS2Writer:
             self._spool.seek(spool_checkpoint)
             self._spool_size = spool_checkpoint
             if self.paged_index:
-                assert self._paged_index_db is not None
-                self._paged_index_db.execute(
-                    """
-                    DELETE FROM dedup
-                    WHERE chunk_id IN (
-                        SELECT id FROM chunks WHERE ordinal >= ?
-                    )
-                    """,
-                    (index_checkpoint,),
-                )
-                self._paged_index_db.execute(
-                    "DELETE FROM chunks WHERE ordinal >= ?", (index_checkpoint,)
-                )
-                self._paged_index_db.commit()
+                assert self._paged_index is not None
+                self._paged_index.rollback(index_checkpoint)
             else:
                 for entry in self._chunk_index[index_checkpoint:]:
                     self._dedup.pop((entry["raw_sha256"], entry["codec"]), None)
                 del self._chunk_index[index_checkpoint:]
-            self._chunk_count = index_checkpoint
+            self._chunk_count = chunk_count_checkpoint
             raise
-
-        if self.paged_index:
-            assert self._paged_index_db is not None
-            self._paged_index_db.commit()
 
         tensor = {
             "name": name,
@@ -373,8 +338,8 @@ class RFS2Writer:
 
     def _build_paged_index(self, data_offset: int) -> BinaryIO:
         """Serialize SQLite-backed chunk metadata one bounded page at a time."""
-        if self._paged_index_db is None:
-            raise RuntimeError("Paged chunk metadata database is unavailable")
+        if self._paged_index is None:
+            raise RuntimeError("Native RFS2 paged metadata index is unavailable")
         page_count = (
             self._chunk_count + self.index_page_entries - 1
         ) // self.index_page_entries
@@ -382,41 +347,15 @@ class RFS2Writer:
         index_spool: BinaryIO | None = None
         descriptors: list[tuple[int, int, int, int, int, int, bytes]] = []
         try:
-            cursor = self._paged_index_db.execute(
-                """
-                SELECT ordinal, id, relative_offset, stored_size, raw_size,
-                       codec, raw_sha256, raw_crc32
-                FROM chunks ORDER BY ordinal
-                """
-            )
             first_index = 0
-            while True:
-                rows = cursor.fetchmany(self.index_page_entries)
-                if not rows:
-                    break
-                if len(rows) > self.index_page_entries:
-                    raise RuntimeError("SQLite returned more than one index page")
-                page_items: list[dict[str, Any]] = []
-                first_ordinal = int(rows[0][0])
-                if first_ordinal != first_index:
-                    raise ValueError("Paged Writer chunk ordinal sequence has a gap")
-                page_data_start = data_offset + int(rows[0][2])
-                page_data_end = page_data_start
-                for expected_ordinal, row in enumerate(rows, start=first_index):
-                    ordinal, chunk_id, relative_offset, stored_size, raw_size, codec, raw_sha, raw_crc = row
-                    if int(ordinal) != expected_ordinal:
-                        raise ValueError("Paged Writer chunk ordinal sequence is not contiguous")
-                    absolute_offset = data_offset + int(relative_offset)
-                    page_items.append({
-                        "id": str(chunk_id),
-                        "offset": absolute_offset,
-                        "stored_size": int(stored_size),
-                        "raw_size": int(raw_size),
-                        "codec": str(codec),
-                        "raw_sha256": str(raw_sha),
-                        "raw_crc32": int(raw_crc),
-                    })
-                    page_data_end = absolute_offset + int(stored_size)
+            page_items: list[dict[str, Any]] = []
+            page_data_start = 0
+            page_data_end = 0
+
+            def flush_page() -> None:
+                nonlocal first_index, page_items, page_data_start, page_data_end
+                if not page_items:
+                    return
                 page_raw = canonical_json_bytes({"chunks": page_items})
                 relative_page_offset = (
                     PAGED_INDEX_HEADER.size
@@ -433,10 +372,43 @@ class RFS2Writer:
                     hashlib.sha256(page_raw).digest(),
                 ))
                 pages_spool.write(page_raw)
-                first_index += len(rows)
+                first_index += len(page_items)
+                page_items = []
+                page_data_start = 0
+                page_data_end = 0
+
+            for key, value in self._paged_index.iter_records():
+                if not key.startswith(b"C"):
+                    continue
+                if len(key) != 9:
+                    raise ValueError("Native RFS2 chunk ordinal key has an invalid size")
+                ordinal = int.from_bytes(key[1:], "big")
+                if ordinal != first_index + len(page_items):
+                    raise ValueError("Native RFS2 chunk metadata order has a gap")
+                item = json.loads(value)
+                relative_offset = int(item["relative_offset"])
+                absolute_offset = data_offset + relative_offset
+                stored_size = int(item["stored_size"])
+                if not page_items:
+                    page_data_start = absolute_offset
+                elif absolute_offset != page_data_end:
+                    raise ValueError("Native RFS2 chunk metadata has a data gap or overlap")
+                page_data_end = absolute_offset + stored_size
+                page_items.append({
+                    "id": str(item["id"]),
+                    "offset": absolute_offset,
+                    "stored_size": stored_size,
+                    "raw_size": int(item["raw_size"]),
+                    "codec": str(item["codec"]),
+                    "raw_sha256": str(item["raw_sha256"]),
+                    "raw_crc32": int(item["raw_crc32"]),
+                })
+                if len(page_items) >= self.index_page_entries:
+                    flush_page()
+            flush_page()
 
             if first_index != self._chunk_count:
-                raise ValueError("Paged Writer SQLite metadata count mismatch")
+                raise ValueError("Native RFS2 paged metadata record count mismatch")
             index_spool = tempfile.TemporaryFile(mode="w+b")
             index_spool.write(PAGED_INDEX_HEADER.pack(
                 PAGED_INDEX_MAGIC, 1, self.index_page_entries,
@@ -576,13 +548,11 @@ class RFS2Writer:
             try:
                 self._spool.close()
             finally:
-                if self._paged_index_db is not None:
-                    self._paged_index_db.close()
-                    self._paged_index_db = None
+                if self._paged_index is not None:
+                    self._paged_index.close(remove=True)
+                    self._paged_index = None
                 self._spool_path.unlink(missing_ok=True)
-                if self._paged_index_db_path is not None:
-                    self._paged_index_db_path.unlink(missing_ok=True)
-                    self._paged_index_db_path = None
+                self._paged_index_path = None
                 self._closed = True
 
     def _ensure_open(self) -> None:
