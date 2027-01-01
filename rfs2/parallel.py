@@ -11,14 +11,22 @@ T = TypeVar("T")
 R = TypeVar("R")
 
 _DEFAULT_WORKER_CAP = 8
+_MAX_WORKERS = 64
 
 
 def resolve_parallel_workers(workers: int | None = None) -> int:
     """Resolve a safe worker count; explicit 1 selects the serial path."""
     if workers is None:
         return max(1, min(os.cpu_count() or 1, _DEFAULT_WORKER_CAP))
-    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
-        raise ValueError("parallel_workers must be a positive integer or None")
+    if (
+        isinstance(workers, bool)
+        or not isinstance(workers, int)
+        or workers < 1
+        or workers > _MAX_WORKERS
+    ):
+        raise ValueError(
+            f"parallel_workers must be an integer from 1 to {_MAX_WORKERS}, or None"
+        )
     return workers
 
 
