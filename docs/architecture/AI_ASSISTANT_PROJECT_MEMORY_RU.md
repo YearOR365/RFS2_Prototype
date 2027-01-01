@@ -241,3 +241,14 @@ HEL не является синонимом RFS2. INT4 и CUDA в HEL — оп�
 - В context inspection входят только direct Relations, закреплённые за переданным Episode; graph traversal и filtering кандидатов не выполняются.
 - `evaluate_surface_ambiguity` abstains при нескольких кандидатах, непроверенном Evidence или противоречивых прямых context Relations. Один проверенный lexical candidate передаётся на external review; автоматического Concept selection нет.
 - Код и четыре regression tests находятся в PR #4 (`hel/semantic-evidence-abstention`); CPU workflow run `53035224757` завершился success. До merge это не является mainline functionality.
+
+
+## RFS2 Native Byte-Lane Palette — принятый исследовательский baseline (2027-01-01)
+
+- Эксперимент Native Byte-Lane Palette / R2PAL001 признан успешным по точному round-trip, скорости и воспроизводимости и принят как baseline дальнейших исследований.
+- Evidence: PR #5, commit `0e8547503ffcab0d355d45df98e6b82729d7aa3771d535d927aa2ad3b981408b`; GitHub Actions run [53160811291](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53160811291), artifact [18409174465](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53160811291/artifacts/18409174465).
+- Четыре независимые модели прошли точное восстановление SHA-256 и все четыре скоростных условия. Encode speedup vs DEFLATE: 1.42–3.69x; decode: 2.98–3.58x; полный archive write vs AUTO: 1.32–2.43x; read: 1.77–1.95x.
+- Размер не универсально лучше: на этих четырёх моделях Palette в сумме на 0.62% больше AUTO; Pythia-70M на 5.00% меньше AUTO, три F32-only модели на 0.95–1.46% больше. Отдельная пара SmolLM2 ранее дала примерно 11.0% уменьшение; сумма шести независимых архивов — примерно 2.30% уменьшение, но это не единый объединённый тест.
+- Код находится в `experiments/research/rfs2_palette_kernel.cpp`, `rfs2_codec_search.py`, `rfs2_validate_four_architectures.py` и отдельном GitHub Actions workflow. Отчёт: [RFS2_NATIVE_PALETTE_CODEC_VALIDATION_RU.md](RFS2_NATIVE_PALETTE_CODEC_VALIDATION_RU.md).
+- **Важно:** это research-only метод. Постоянный registry `rfs2/codecs.py`, production Writer/Reader и HEL integration пока не обновлены. HEL потребуется совместимый RFS2 codec integration перед чтением/созданием таких архивов; HEL model architecture менять не нужно.
+- В дальнейшем считать этот метод подтверждённой экспериментальной отправной точкой, но не production default и не универсальным победителем по размеру. Следующие gates: собственная адаптивная политика по блокам, отдельная оптимизация F32, HEL checkpoint save/resume с точной проверкой и backward-compatibility tests.
