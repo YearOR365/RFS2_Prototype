@@ -112,3 +112,27 @@ def test_native_blob_store_checks_sha256_crc_and_reopen(tmp_path) -> None:
     with pytest.raises(ValueError, match="SHA-256 mismatch|CRC32 mismatch"):
         reader.read(offset)
     reader.close()
+
+
+def test_native_index_rebuilds_corrupt_hash_table_from_journal(tmp_path) -> None:
+    path = tmp_path / "table-recovery.rfsidx"
+    index = NativeDiskIndex(path, initial_capacity=16)
+    for number in range(25):
+        index.put(
+            f"key-{number}".encode(), f"value-{number}".encode(),
+            allow_multiple=False,
+        )
+    log_path = index.log_path
+    index.close()
+
+    data = bytearray(path.read_bytes())
+    # Corrupt the on-disk table header; append journal is still intact.
+    data[16] ^= 0x7F
+    path.write_bytes(data)
+
+    recovered = NativeDiskIndex(path, create=False)
+    for number in range(25):
+        assert recovered.get(f"key-{number}".encode()) == f"value-{number}".encode()
+    report = recovered.verify()
+    assert report["keys"] == 25
+    recovered.close()

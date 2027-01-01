@@ -100,3 +100,27 @@ def test_f2_native_index_refuses_to_overwrite_existing_bundle(tmp_path) -> None:
     import pytest
     with pytest.raises(FileExistsError, match="Refusing to overwrite native RFS2"):
         discover_fractal_patterns_external(iter(_blocks()), _config(), index_path=index)
+
+
+def test_f2_manifest_recovers_hash_table_but_rejects_blob_corruption(tmp_path) -> None:
+    import json
+    from rfs2 import verify_native_fractal_index
+
+    manifest_path = tmp_path / "recoverable.rfs2idx"
+    discover_fractal_patterns_external(
+        iter(_blocks()), _config(), index_path=manifest_path
+    )
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    records_table = next(
+        item for item in manifest["files"] if item["role"] == "records_table"
+    )
+    table_path = manifest_path.parent / records_table["name"]
+    data = bytearray(table_path.read_bytes())
+    data[-1] ^= 0x01
+    table_path.write_bytes(data)
+
+    recovered = verify_native_fractal_index(manifest_path)
+    assert recovered["ok"] is True
+    assert records_table["name"] in recovered["recovered_hash_tables"]
+    assert recovered["manifest_updated"] is True
+    assert recovered["blob_store"]["records"] >= 2

@@ -781,25 +781,43 @@ def verify_native_fractal_index(
     verified_files = []
     index_reports = []
     blob_report = None
+    recovered_tables: list[str] = []
+    manifest_changed = False
     for item in manifest.get("files", []):
         file_path = path.parent / item["name"]
-        if not file_path.is_file() or file_path.stat().st_size != item["size"]:
-            raise ValueError(f"Native RFS2 F2 index file missing/size mismatch: {item['name']}")
-        if _hash_file(file_path) != item["sha256"]:
-            raise ValueError(f"Native RFS2 F2 index SHA-256 mismatch: {item['name']}")
-        verified_files.append(item["name"])
+        if not file_path.is_file():
+            raise ValueError(f"Native RFS2 F2 index file is missing: {item['name']}")
         if item["role"].endswith("_table"):
+            # Hash slots are a rebuildable acceleration structure. The
+            # append-only journal is authoritative, so rebuild the table first
+            # and then update its manifest digest if recovery changed it.
             index = NativeDiskIndex(file_path, create=False)
             try:
-                index_reports.append(index.verify())
+                report = index.verify()
             finally:
                 index.close()
-        elif item["role"] == "blob_store":
-            blob_store = NativeBlobStore(file_path, create=False)
-            try:
-                blob_report = blob_store.verify()
-            finally:
-                blob_store.close()
+            recovered_size = file_path.stat().st_size
+            recovered_sha = _hash_file(file_path)
+            if recovered_size != item["size"] or recovered_sha != item["sha256"]:
+                item["size"] = recovered_size
+                item["sha256"] = recovered_sha
+                manifest_changed = True
+                recovered_tables.append(item["name"])
+            index_reports.append(report)
+        else:
+            if file_path.stat().st_size != item["size"]:
+                raise ValueError(f"Native RFS2 F2 index file size mismatch: {item['name']}")
+            if _hash_file(file_path) != item["sha256"]:
+                raise ValueError(f"Native RFS2 F2 index SHA-256 mismatch: {item['name']}")
+            if item["role"] == "blob_store":
+                blob_store = NativeBlobStore(file_path, create=False)
+                try:
+                    blob_report = blob_store.verify()
+                finally:
+                    blob_store.close()
+        verified_files.append(item["name"])
+    if manifest_changed:
+        _rewrite_native_manifest(path, manifest)
     return {
         "ok": True,
         "format": manifest["format"],
@@ -807,6 +825,8 @@ def verify_native_fractal_index(
         "verified_files": verified_files,
         "indexes": index_reports,
         "blob_store": blob_report,
+        "recovered_hash_tables": recovered_tables,
+        "manifest_updated": manifest_changed,
         "summary": manifest.get("summary", {}),
     }
 
