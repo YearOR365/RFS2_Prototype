@@ -256,13 +256,17 @@ def encode_plane(residual: np.ndarray) -> tuple[int, int, bytes]:
     ones = int(np.count_nonzero(residual))
     polarity = int(ones > n - ones)
     selected = np.flatnonzero(residual == (1 - polarity)).astype(np.uint32)
+    bitmap = pack_plane(residual)
+    # A sparse gap stream cannot win once the minority population is dense.
+    # This conservative gate prevents constructing huge candidate streams.
+    if selected.size > max(1, int(n * 0.08)):
+        return 0, 0, bitmap
     gaps = np.empty_like(selected)
     if selected.size:
         gaps[0] = selected[0]
         gaps[1:] = selected[1:] - selected[:-1] - 1
     sparse = gapblock_encode(gaps)
-    bitmap = pack_plane(residual)
-    if len(sparse) < len(bitmap):
+    if len(sparse) + 4 < len(bitmap):
         return 1, polarity, struct.pack("<I", len(selected)) + sparse
     return 0, 0, bitmap
 
