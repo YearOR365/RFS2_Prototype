@@ -321,7 +321,7 @@ def render(report: dict[str, Any]) -> str:
     for key, title in (("zlib6", "Independent zlib 6 per tensor"),
         ("rfs2_v20_raw", "RFS2 v2.0 RAW"), ("rfs2_v20_auto", "RFS2 v2.0 auto"),
         ("rfs2_v21_auto", "RFS2 v2.1 auto, paged index"), ("rfsrf2", "RFSRF2 cross-checkpoint graph")):
-        v = report["methods"][key]
+        v = report["methods"].get(key)
         if not v:
             continue
         footer = v.get("footer_sha256_seconds")
