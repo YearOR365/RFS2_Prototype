@@ -313,6 +313,7 @@ def _decode_group_kind(
         batch.clear()
         if last_raw is not None:
             del last_raw
+            del raw
         if last_future is not None:
             del last_future
 
