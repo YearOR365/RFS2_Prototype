@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, Sequence
 
 from .family import iter_family_tensor_chunks_from_reader, verify_family_archive
-from .format import DTYPE_SIZES
+from .format import DEFAULT_MAX_CHUNK_RAW_BYTES, DTYPE_SIZES
 from .reader import RFS2Reader
 from .writer import RFS2Writer
 
@@ -233,8 +233,11 @@ def compact_family_lineage(
         raise ValueError("Streaming compaction requires at least two family archives")
     if io_block_bytes <= 0:
         raise ValueError("io_block_bytes must be positive")
-    if max_chunk_bytes <= 0 or max_chunk_bytes > 64 * 1024 * 1024:
-        raise ValueError("max_chunk_bytes must be between 1 byte and the 64 MiB Reader limit")
+    if max_chunk_bytes <= 0 or max_chunk_bytes > DEFAULT_MAX_CHUNK_RAW_BYTES:
+        raise ValueError(
+            "max_chunk_bytes must be between 1 byte and the default Reader limit "
+            f"({DEFAULT_MAX_CHUNK_RAW_BYTES} bytes)"
+        )
     if not 0 <= deflate_level <= 9:
         raise ValueError("deflate_level must be between 0 and 9")
 
@@ -489,9 +492,24 @@ def compact_family_lineage(
         for path, snapshot in zip(source_paths, snapshots):
             _assert_source_unchanged(path, snapshot)
 
-        if output.exists() and not overwrite:
-            raise FileExistsError(f"Compacted output appeared during the operation: {output}")
-        os.replace(temporary, output)
+        if overwrite:
+            os.replace(temporary, output)
+        else:
+            # A second exists() check alone has a TOCTOU window. The temporary
+            # lives in the same directory, so hard-link creation atomically
+            # claims the output name and fails rather than replacing a file
+            # concurrently created by another process.
+            try:
+                os.link(temporary, output)
+            except FileExistsError:
+                raise FileExistsError(
+                    f"Compacted output appeared during the operation: {output}"
+                )
+            except OSError as exc:
+                raise RuntimeError(
+                    "Atomic no-overwrite publication requires same-directory hard-link support"
+                ) from exc
+            temporary.unlink()
     except Exception:
         temporary.unlink(missing_ok=True)
         raise
