@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Iterable
 
 from .codecs import get_codec
+from .paged_index import PAGE_DESCRIPTOR, PAGED_INDEX_HEADER, PAGED_INDEX_MAGIC
 from .format import (
     DEFAULT_MAX_CHUNK_RAW_BYTES,
     DTYPE_SIZES,
@@ -18,6 +19,8 @@ from .format import (
     MAX_CHUNKS,
     MAX_TENSORS,
     canonical_json_bytes,
+    MAX_PAGED_INDEX_SIZE,
+    PAGED_INDEX_MINOR_VERSION,
     make_header,
 )
 
@@ -38,6 +41,8 @@ class RFS2Writer:
         model_metadata: dict[str, Any] | None = None,
         max_chunk_bytes: int = 4 * 1024 * 1024,
         deflate_level: int = 6,
+        paged_index: bool = False,
+        index_page_entries: int = 4096,
     ) -> None:
         if max_chunk_bytes <= 0:
             raise ValueError("max_chunk_bytes must be positive")
@@ -50,6 +55,13 @@ class RFS2Writer:
             raise ValueError("deflate_level must be between 0 and 9")
         self.output_path = Path(output_path)
         self.output_path.parent.mkdir(parents=True, exist_ok=True)
+        if not isinstance(paged_index, bool):
+            raise TypeError("paged_index must be a boolean")
+        if (isinstance(index_page_entries, bool) or not isinstance(index_page_entries, int)
+                or not 1 <= index_page_entries <= 65536):
+            raise ValueError("index_page_entries must be an integer in [1, 65536]")
+        self.paged_index = paged_index
+        self.index_page_entries = index_page_entries
         self.max_chunk_bytes = max_chunk_bytes
         self.deflate_level = deflate_level
         self.model_metadata = {} if model_metadata is None else model_metadata
@@ -260,14 +272,79 @@ class RFS2Writer:
             tensor["metadata"] = metadata
         self._tensors.append(tensor)
 
+    def _build_paged_index(self, data_offset: int) -> BinaryIO:
+        """Serialize chunk metadata page-by-page to a temporary file."""
+        page_count = (
+            len(self._chunk_index) + self.index_page_entries - 1
+        ) // self.index_page_entries
+        pages_spool = tempfile.TemporaryFile(mode="w+b")
+        descriptors: list[tuple[int, int, int, int, int, int, bytes]] = []
+        for page_number, start in enumerate(
+            range(0, len(self._chunk_index), self.index_page_entries)
+        ):
+            page_items = []
+            page_data_start = data_offset + self._chunk_index[start]["relative_offset"]
+            page_data_end = page_data_start
+            for ordinal, item in enumerate(
+                self._chunk_index[start : start + self.index_page_entries],
+                start=start,
+            ):
+                absolute_offset = data_offset + item["relative_offset"]
+                page_items.append({
+                    "id": item["id"],
+                    "offset": absolute_offset,
+                    "stored_size": item["stored_size"],
+                    "raw_size": item["raw_size"],
+                    "codec": item["codec"],
+                    "raw_sha256": item["raw_sha256"],
+                    "raw_crc32": item["raw_crc32"],
+                })
+                page_data_end = absolute_offset + item["stored_size"]
+            page_raw = canonical_json_bytes({"chunks": page_items})
+            relative_offset = (
+                PAGED_INDEX_HEADER.size
+                + page_count * PAGE_DESCRIPTOR.size
+                + pages_spool.tell()
+            )
+            descriptors.append((
+                start,
+                relative_offset,
+                len(page_raw),
+                len(page_items),
+                page_data_start,
+                page_data_end,
+                hashlib.sha256(page_raw).digest(),
+            ))
+            pages_spool.write(page_raw)
+
+        index_spool = tempfile.TemporaryFile(mode="w+b")
+        index_spool.write(PAGED_INDEX_HEADER.pack(
+            PAGED_INDEX_MAGIC, 1, self.index_page_entries,
+            page_count, len(self._chunk_index),
+        ))
+        for descriptor in descriptors:
+            index_spool.write(PAGE_DESCRIPTOR.pack(*descriptor))
+        pages_spool.seek(0)
+        while True:
+            block = pages_spool.read(1024 * 1024)
+            if not block:
+                break
+            index_spool.write(block)
+        pages_spool.close()
+        index_spool.flush()
+        index_spool.seek(0)
+        return index_spool
+
     def finalize(self) -> Path:
         self._ensure_open()
         manifest = {
             "format": "RFS2",
-            "format_version": "2.0",
+            "format_version": "2.1" if self.paged_index else "2.0",
             "model": self.model_metadata,
             "tensors": self._tensors,
         }
+        if self.paged_index:
+            manifest["index_format"] = "paged-json-v1"
         manifest_bytes = canonical_json_bytes(manifest)
         if len(manifest_bytes) > 64 * 1024 * 1024:
             raise ValueError("Manifest exceeds 64 MiB limit")
@@ -278,10 +355,19 @@ class RFS2Writer:
         data_size = self._spool_size
         index_offset = data_offset + data_size
 
-        absolute_index = []
-        for item in self._chunk_index:
-            absolute_index.append(
-                {
+        index_spool: BinaryIO | None = None
+        index_bytes: bytes | None = None
+        if self.paged_index:
+            index_spool = self._build_paged_index(data_offset)
+            index_size = index_spool.seek(0, os.SEEK_END)
+            index_spool.seek(0)
+            if index_size > MAX_PAGED_INDEX_SIZE:
+                index_spool.close()
+                raise ValueError("Paged chunk index exceeds configured format limit")
+        else:
+            absolute_index = []
+            for item in self._chunk_index:
+                absolute_index.append({
                     "id": item["id"],
                     "offset": data_offset + item["relative_offset"],
                     "stored_size": item["stored_size"],
@@ -289,13 +375,12 @@ class RFS2Writer:
                     "codec": item["codec"],
                     "raw_sha256": item["raw_sha256"],
                     "raw_crc32": item["raw_crc32"],
-                }
-            )
-        index_bytes = canonical_json_bytes({"chunks": absolute_index})
-        if len(index_bytes) > 64 * 1024 * 1024:
-            raise ValueError("Chunk index exceeds 64 MiB limit")
+                })
+            index_bytes = canonical_json_bytes({"chunks": absolute_index})
+            if len(index_bytes) > 64 * 1024 * 1024:
+                raise ValueError("Chunk index exceeds 64 MiB limit")
+            index_size = len(index_bytes)
 
-        index_size = len(index_bytes)
         footer_offset = index_offset + index_size
         file_size = footer_offset + FOOTER_SIZE
         header = make_header(
@@ -307,6 +392,7 @@ class RFS2Writer:
             index_size=index_size,
             footer_offset=footer_offset,
             file_size=file_size,
+            minor=PAGED_INDEX_MINOR_VERSION if self.paged_index else 0,
         )
 
         fd, temp_name = tempfile.mkstemp(
@@ -329,8 +415,18 @@ class RFS2Writer:
                         break
                     out.write(block)
                     digest.update(block)
-                out.write(index_bytes)
-                digest.update(index_bytes)
+                if index_spool is not None:
+                    index_spool.seek(0)
+                    while True:
+                        block = index_spool.read(1024 * 1024)
+                        if not block:
+                            break
+                        out.write(block)
+                        digest.update(block)
+                else:
+                    assert index_bytes is not None
+                    out.write(index_bytes)
+                    digest.update(index_bytes)
                 out.write(FOOTER_MAGIC)
                 out.write(digest.digest())
                 out.flush()
@@ -343,6 +439,8 @@ class RFS2Writer:
                 pass
             raise
         finally:
+            if index_spool is not None:
+                index_spool.close()
             self.close()
 
         self._finalized = True

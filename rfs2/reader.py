@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .codecs import get_codec
+from .paged_index import PagedChunkIndex
 from .format import (
     DEFAULT_MAX_CHUNK_RAW_BYTES,
     DTYPE_SIZES,
@@ -19,6 +20,7 @@ from .format import (
     HEADER_STRUCT,
     MAX_CHUNKS,
     MAX_INDEX_SIZE,
+    MAX_PAGED_INDEX_SIZE,
     MAX_MANIFEST_SIZE,
     MAX_TENSORS,
     parse_header,
@@ -49,6 +51,15 @@ class RFS2Reader:
             self.close()
             raise
 
+    def _read_at(self, offset: int, size: int) -> bytes:
+        with self._io_lock:
+            self._ensure_open()
+            self._file.seek(offset)
+            data = self._file.read(size)
+        if len(data) != size:
+            raise ValueError("Truncated RFS2 section read")
+        return data
+
     def _load_metadata(self) -> None:
         self._file.seek(0, os.SEEK_END)
         actual_size = self._file.tell()
@@ -67,8 +78,12 @@ class RFS2Reader:
             raise ValueError("Unsupported manifest offset")
         if h["manifest_size"] > MAX_MANIFEST_SIZE:
             raise ValueError("Manifest exceeds configured format limit")
-        if h["index_size"] > MAX_INDEX_SIZE:
+        if h["minor"] == 0 and h["index_size"] > MAX_INDEX_SIZE:
             raise ValueError("Chunk index exceeds configured format limit")
+        if h["minor"] == 1 and h["index_size"] > MAX_PAGED_INDEX_SIZE:
+            raise ValueError("Paged chunk index exceeds configured format limit")
+        if h["minor"] not in (0, 1):
+            raise ValueError(f"Unsupported RFS2 minor version: {h['minor']}")
         if h["manifest_offset"] + h["manifest_size"] != h["data_offset"]:
             raise ValueError("Manifest/data offsets are inconsistent")
         if h["data_offset"] + h["data_size"] != h["index_offset"]:
@@ -77,111 +92,85 @@ class RFS2Reader:
             raise ValueError("Index/footer offsets are inconsistent")
         if h["footer_offset"] + FOOTER_SIZE != h["file_size"]:
             raise ValueError("Footer/file size offsets are inconsistent")
-        if h["minor"] > 0:
-            # Forward minor versions are accepted only while the fixed layout
-            # remains compatible; unknown flags are rejected below.
-            pass
         if h["flags"] != 0:
             raise ValueError(f"Unsupported header flags: {h['flags']:#x}")
 
-        self._file.seek(h["manifest_offset"])
-        manifest_raw = self._file.read(h["manifest_size"])
-        self._file.seek(h["index_offset"])
-        index_raw = self._file.read(h["index_size"])
-        if len(manifest_raw) != h["manifest_size"] or len(index_raw) != h["index_size"]:
-            raise ValueError("Truncated metadata section")
+        manifest_raw = self._read_at(h["manifest_offset"], h["manifest_size"])
         self.manifest = strict_json_loads(manifest_raw, section="manifest")
-        index_obj = strict_json_loads(index_raw, section="chunk index")
+        index_obj = None
+        if h["minor"] == 0:
+            index_raw = self._read_at(h["index_offset"], h["index_size"])
+            index_obj = strict_json_loads(index_raw, section="chunk index")
 
         if not isinstance(self.manifest, dict) or self.manifest.get("format") != "RFS2":
             raise ValueError("Manifest format marker is missing or invalid")
-        if self.manifest.get("format_version") != "2.0":
-            raise ValueError("Unsupported manifest format version")
+        expected_format_version = "2.0" if h["minor"] == 0 else "2.1"
+        if self.manifest.get("format_version") != expected_format_version:
+            raise ValueError("Manifest version does not match RFS2 header minor version")
+        if h["minor"] == 1 and self.manifest.get("index_format") != "paged-json-v1":
+            raise ValueError("RFS2 2.1 requires index_format='paged-json-v1'")
         model_metadata = self.manifest.get("model", {})
         if not isinstance(model_metadata, dict):
             raise ValueError("Manifest model metadata must be an object")
         tensors = self.manifest.get("tensors")
         if not isinstance(tensors, list) or len(tensors) > MAX_TENSORS:
             raise ValueError("Manifest tensor list is missing or exceeds limit")
-        chunks = index_obj.get("chunks") if isinstance(index_obj, dict) else None
-        if not isinstance(chunks, list) or len(chunks) > MAX_CHUNKS:
-            raise ValueError("Chunk index is missing or exceeds limit")
+        if h["minor"] == 0:
+            chunks = index_obj.get("chunks") if isinstance(index_obj, dict) else None
+            if not isinstance(chunks, list) or len(chunks) > MAX_CHUNKS:
+                raise ValueError("Chunk index is missing or exceeds limit")
 
-        self.tensors: dict[str, dict[str, Any]] = {}
-        for tensor in tensors:
-            if not isinstance(tensor, dict):
-                raise ValueError("Tensor descriptor must be an object")
-            name = tensor.get("name")
-            dtype = tensor.get("dtype")
-            shape = tensor.get("shape")
-            chunk_ids = tensor.get("chunks")
-            nbytes = tensor.get("nbytes")
-            if not isinstance(name, str) or not name or name in self.tensors:
-                raise ValueError("Tensor names must be non-empty and unique")
-            if dtype not in DTYPE_SIZES:
-                raise ValueError(f"Unsupported tensor dtype in manifest: {dtype!r}")
-            if not isinstance(shape, list):
-                raise ValueError(f"Tensor {name}: shape must be a list")
-            numel = 1
-            for dim in shape:
-                if isinstance(dim, bool) or not isinstance(dim, int) or dim < 0:
-                    raise ValueError(f"Tensor {name}: invalid shape dimension")
-                numel *= dim
-            expected = numel * DTYPE_SIZES[dtype]
-            if nbytes != expected:
-                raise ValueError(f"Tensor {name}: nbytes does not match shape/dtype")
-            tensor_sha = tensor.get("raw_sha256")
-            if tensor_sha is not None and (
-                not isinstance(tensor_sha, str)
-                or len(tensor_sha) != 64
-                or any(c not in "0123456789abcdef" for c in tensor_sha)
-            ):
-                raise ValueError(f"Tensor {name}: invalid raw SHA-256 field")
-            if not isinstance(chunk_ids, list) or any(not isinstance(x, str) for x in chunk_ids):
-                raise ValueError(f"Tensor {name}: invalid chunk reference list")
-            self.tensors[name] = tensor
+            self.chunks: dict[str, dict[str, Any]] = {}
+            data_start = h["data_offset"]
+            data_end = data_start + h["data_size"]
+            ranges: list[tuple[int, int, str]] = []
+            for chunk in chunks:
+                if not isinstance(chunk, dict):
+                    raise ValueError("Chunk index entry must be an object")
+                chunk_id = chunk.get("id")
+                if not isinstance(chunk_id, str) or not chunk_id or chunk_id in self.chunks:
+                    raise ValueError("Chunk IDs must be non-empty and unique")
+                offset = chunk.get("offset")
+                stored_size = chunk.get("stored_size")
+                raw_size = chunk.get("raw_size")
+                codec = chunk.get("codec")
+                if any(isinstance(v, bool) or not isinstance(v, int) or v < 0
+                       for v in (offset, stored_size, raw_size)):
+                    raise ValueError(f"Chunk {chunk_id}: invalid offsets or sizes")
+                if raw_size > self.max_chunk_raw_bytes:
+                    raise ValueError(f"Chunk {chunk_id}: raw size exceeds reader limit")
+                if offset < data_start or offset + stored_size > data_end:
+                    raise ValueError(f"Chunk {chunk_id}: outside data section")
+                if not isinstance(chunk.get("raw_sha256"), str) or len(chunk["raw_sha256"]) != 64:
+                    raise ValueError(f"Chunk {chunk_id}: invalid SHA-256 field")
+                crc = chunk.get("raw_crc32")
+                if isinstance(crc, bool) or not isinstance(crc, int) or not 0 <= crc <= 0xFFFFFFFF:
+                    raise ValueError(f"Chunk {chunk_id}: invalid CRC32 field")
+                get_codec(codec)
+                self.chunks[chunk_id] = chunk
+                ranges.append((offset, offset + stored_size, chunk_id))
 
-        self.chunks: dict[str, dict[str, Any]] = {}
-        data_start = h["data_offset"]
-        data_end = data_start + h["data_size"]
-        ranges: list[tuple[int, int, str]] = []
-        for chunk in chunks:
-            if not isinstance(chunk, dict):
-                raise ValueError("Chunk index entry must be an object")
-            chunk_id = chunk.get("id")
-            if not isinstance(chunk_id, str) or not chunk_id or chunk_id in self.chunks:
-                raise ValueError("Chunk IDs must be non-empty and unique")
-            offset = chunk.get("offset")
-            stored_size = chunk.get("stored_size")
-            raw_size = chunk.get("raw_size")
-            codec = chunk.get("codec")
-            if any(isinstance(v, bool) or not isinstance(v, int) or v < 0
-                   for v in (offset, stored_size, raw_size)):
-                raise ValueError(f"Chunk {chunk_id}: invalid offsets or sizes")
-            if raw_size > self.max_chunk_raw_bytes:
-                raise ValueError(f"Chunk {chunk_id}: raw size exceeds reader limit")
-            if offset < data_start or offset + stored_size > data_end:
-                raise ValueError(f"Chunk {chunk_id}: outside data section")
-            if not isinstance(chunk.get("raw_sha256"), str) or len(chunk["raw_sha256"]) != 64:
-                raise ValueError(f"Chunk {chunk_id}: invalid SHA-256 field")
-            crc = chunk.get("raw_crc32")
-            if isinstance(crc, bool) or not isinstance(crc, int) or not 0 <= crc <= 0xFFFFFFFF:
-                raise ValueError(f"Chunk {chunk_id}: invalid CRC32 field")
-            get_codec(codec)
-            self.chunks[chunk_id] = chunk
-            ranges.append((offset, offset + stored_size, chunk_id))
-
-        ranges.sort()
-        previous_end = data_start
-        for start, end, chunk_id in ranges:
-            if start != previous_end:
-                raise ValueError(f"Chunk storage has a gap or overlap near {chunk_id}")
-            if end <= start:
-                raise ValueError(f"Chunk {chunk_id}: empty stored chunk is not permitted")
-            previous_end = end
-        if previous_end != data_end:
-            if not (not ranges and data_start == data_end):
-                raise ValueError("Chunk index does not cover the complete data section")
+            ranges.sort()
+            previous_end = data_start
+            for start, end, chunk_id in ranges:
+                if start != previous_end:
+                    raise ValueError(f"Chunk storage has a gap or overlap near {chunk_id}")
+                if end <= start:
+                    raise ValueError(f"Chunk {chunk_id}: empty stored chunk is not permitted")
+                previous_end = end
+            if previous_end != data_end:
+                if not (not ranges and data_start == data_end):
+                    raise ValueError("Chunk index does not cover the complete data section")
+        else:
+            self.chunks = PagedChunkIndex(
+                self._read_at,
+                h["index_offset"],
+                h["index_size"],
+                data_start=h["data_offset"],
+                data_size=h["data_size"],
+                max_chunk_raw_bytes=self.max_chunk_raw_bytes,
+            )
+            self.chunks.validate_all_pages()
 
         for name, tensor in self.tensors.items():
             total = 0

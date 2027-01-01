@@ -22,6 +22,9 @@ FOOTER_SIZE = FOOTER_STRUCT.size
 
 MAX_MANIFEST_SIZE = 64 * 1024 * 1024
 MAX_INDEX_SIZE = 64 * 1024 * 1024
+# Version 2.1 uses independently hashed JSON pages and a small page directory.
+MAX_PAGED_INDEX_SIZE = 8 * 1024 * 1024 * 1024
+PAGED_INDEX_MINOR_VERSION = 1
 # Keep the writer's largest emitted chunk compatible with the default reader.
 DEFAULT_MAX_CHUNK_RAW_BYTES = 64 * 1024 * 1024
 MAX_TENSORS = 2_000_000
@@ -102,11 +105,14 @@ def make_header(
     footer_offset: int,
     file_size: int,
     flags: int = 0,
+    minor: int = MINOR_VERSION,
 ) -> bytes:
+    if isinstance(minor, bool) or not isinstance(minor, int) or not 0 <= minor <= PAGED_INDEX_MINOR_VERSION:
+        raise ValueError("Unsupported RFS2 minor version")
     values = (
         MAGIC,
         MAJOR_VERSION,
-        MINOR_VERSION,
+        minor,
         HEADER_SIZE,
         flags,
         manifest_offset,
