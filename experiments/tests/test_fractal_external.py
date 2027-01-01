@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import numpy as np
 
-from rfs2 import DiscoveryConfig, FractalBlock, discover_fractal_patterns_external
+from rfs2 import (
+    DiscoveryConfig, FractalBlock, discover_fractal_patterns_external,
+    verify_native_fractal_index,
+)
 from rfs2.fractal_discovery import FractalPatternDiscoverer
 
 
@@ -34,14 +37,20 @@ def _config():
 
 
 def test_external_discovery_finds_exact_match_and_keeps_source_order(tmp_path) -> None:
-    index = tmp_path / "fractal-index.sqlite"
+    index = tmp_path / "fractal-index.rfsidx"
     report = discover_fractal_patterns_external(
         (block for block in _blocks()), _config(), index_path=index
     )
 
     assert index.is_file()
     assert report["status"] == "ANALYSIS_ONLY"
-    assert report["candidate_generation"] == "sqlite_external_exact_digest_plus_simhash_lsh"
+    assert report["candidate_generation"] == "rfs2_native_external_exact_digest_plus_simhash_lsh"
+    assert report["summary"]["native_index_engine"] == (
+        "RFS2-native-open-addressed-hash-and-append-log"
+    )
+    verified = verify_native_fractal_index(index)
+    assert verified["ok"] is True
+    assert len(verified["verified_files"]) == 9
     assert report["summary"]["block_count"] == 2
     assert report["summary"]["max_source_blocks_retained_in_memory"] == 1
     assert report["summary"]["retained_input_bytes_upper_bound"] == 0
@@ -70,3 +79,24 @@ def test_external_discovery_matches_in_memory_exact_candidate_identity() -> None
         )
 
     assert identity(external) == identity(in_memory)
+
+
+def test_f2_native_index_bundle_does_not_depend_on_external_database(tmp_path) -> None:
+    import inspect
+    import rfs2.fractal_external as external_module
+    import rfs2.writer as writer_module
+
+    external_source = inspect.getsource(external_module)
+    writer_source = inspect.getsource(writer_module)
+    assert "sqlite3" not in external_source.lower()
+    assert "sqlite3" not in writer_source.lower()
+
+
+def test_f2_native_index_refuses_to_overwrite_existing_bundle(tmp_path) -> None:
+    index = tmp_path / "owned-index.rfsidx"
+    first = discover_fractal_patterns_external(iter(_blocks()), _config(), index_path=index)
+    assert first["summary"]["block_count"] == 2
+
+    import pytest
+    with pytest.raises(FileExistsError, match="Refusing to overwrite native RFS2"):
+        discover_fractal_patterns_external(iter(_blocks()), _config(), index_path=index)

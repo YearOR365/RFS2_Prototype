@@ -1,25 +1,37 @@
-# F2 — SQLite external-memory discovery
+# F2 — native RFS2 external-memory discovery
 
-**Статус:** opt-in analysis path в PR #5. Существующий
-`FractalPatternDiscoverer.discover()` оставлен без изменения.
+**Status:** opt-in analysis path in PR #5. The in-memory
+`FractalPatternDiscoverer.discover()` API remains unchanged.
 
 API: `discover_fractal_patterns_external(blocks, config, index_path=None,
-sqlite_cache_kib=32768)`.
+native_index_initial_capacity=1024)`.
 
-Внешний путь однократно потребляет iterable. Исходные байты блоков, exact
-digest index и SimHash/LSH buckets хранятся в SQLite на диске. Поиск текущей
-цели происходит до её индексации, поэтому источник любого кандидата строго
-предшествует цели. В памяти остаются только текущая цель, выбранный source
-variant и ограниченный shortlist; список результатов ограничен
-`max_total_candidates`.
+The external path uses only RFS2-owned binary scratch structures:
+- append-only index journal records with per-record CRC32;
+- open-addressed disk hash tables with SHA-256 key fingerprints and full-key
+  collision checks;
+- linked record chains for multi-value exact and LSH buckets;
+- a native blob spool with per-record SHA-256 and CRC32;
+- a native manifest that inventories sidecars by size and SHA-256.
 
-Сохранены exact byte-match, exact XOR кандидаты и ограниченные affine/
-quantized controlled-loss diagnostics. Это analysis-only: candidate edges
-проверяются заново exact encoder; controlled-loss candidates не допускаются
-в lossless RFSRF2 writer.
+No external database engine, SQL schema, or SQL query layer is used. When
+`index_path` is supplied it names the native manifest; neighboring
+`.rfsidx`, `.log`, and `.rfsblob` sidecars form the discovery index bundle.
+`verify_native_fractal_index()` checks the manifest, sidecar digests and native
+index journals. An incomplete final index-log record is truncated to the last
+complete record during recovery; checksum failures in complete records fail
+closed.
 
-Это снимает Python block-list и dict exact/LSH indexes с RAM. Но весь
-RFSRF2 archive builder ещё не out-of-core: текущий writer сохраняет входные
-массивы и граф/manifest metadata в памяти. SQLite page-cache cap не является
-ограничением RSS и не контролирует OS cache, Python allocator, zlib/native
-workspace.
+The input iterable is consumed once. Source block bytes, exact digest index
+and SimHash/LSH buckets live on disk. A target is queried before it is indexed,
+so every candidate source precedes its target. In memory remain the current
+target, one selected source variant, bounded shortlist and candidate output
+limited by `max_total_candidates`.
+
+Exact byte-match and exact-XOR candidate generation are retained. Controlled
+loss candidates remain diagnostics and are not eligible for the RFSRF2 exact
+writer.
+
+This removes the Python block list and input-sized exact/LSH dictionaries.
+It does not make the entire RFSRF2 archive build out-of-core: the current
+writer still keeps tensor inputs and graph/manifest metadata in memory.

@@ -68,8 +68,8 @@ def test_default_writer_remains_rfs2_v20(tmp_path) -> None:
 
 
 
-def test_paged_writer_keeps_chunk_index_and_dedup_in_sqlite(tmp_path) -> None:
-    archive = tmp_path / "paged-sqlite-metadata.rfs2"
+def test_paged_writer_uses_native_rfs2_index_and_dedup_journal(tmp_path) -> None:
+    archive = tmp_path / "paged-native-metadata.rfs2"
     payload = bytes(range(80))
     with RFS2Writer(
         archive, max_chunk_bytes=8, paged_index=True, index_page_entries=2
@@ -79,15 +79,18 @@ def test_paged_writer_keeps_chunk_index_and_dedup_in_sqlite(tmp_path) -> None:
         assert writer._chunk_count == 10
         assert writer._chunk_index == []
         assert writer._dedup == {}
-        assert writer._paged_index_db is not None
-        rows = writer._paged_index_db.execute(
-            "SELECT COUNT(*) FROM chunks"
-        ).fetchone()[0]
-        dedup_rows = writer._paged_index_db.execute(
-            "SELECT COUNT(*) FROM dedup"
-        ).fetchone()[0]
-        assert rows == 10
-        assert dedup_rows == 10
+        assert writer._paged_index is not None
+        chunk_records = [
+            (key, value) for key, value in writer._paged_index.iter_records()
+            if key.startswith(b"C")
+        ]
+        dedup_records = [
+            (key, value) for key, value in writer._paged_index.iter_records()
+            if key.startswith(b"D")
+        ]
+        assert len(chunk_records) == 10
+        assert len(dedup_records) == 10
+        assert writer._paged_index.verify()["format"] == "RFS2-NATIVE-DISK-INDEX"
         writer.finalize()
 
     with RFS2Reader(archive) as reader:
@@ -104,16 +107,15 @@ def test_paged_writer_rolls_back_failed_tensor_metadata_and_payload(tmp_path) ->
     ) as writer:
         writer.add_tensor("kept", good, dtype="U8", shape=(16,), codec="raw")
         checkpoint = writer._chunk_count
-        with pytest.raises(ValueError, match="does not match shape/dtype expectation"):
+        native_record_checkpoint = writer._paged_index.record_count
+        with pytest.raises(ValueError, match="does not match"):
             writer.add_tensor_stream(
                 "bad", [b"too-short"], dtype="U8", shape=(16,), codec="raw"
             )
         assert writer._chunk_count == checkpoint
         assert writer._spool_size == len(good)
-        count = writer._paged_index_db.execute(
-            "SELECT COUNT(*) FROM chunks"
-        ).fetchone()[0]
-        assert count == checkpoint
+        assert writer._paged_index.record_count == native_record_checkpoint
+        assert writer._paged_index.verify()["records"] == native_record_checkpoint
         writer.add_tensor(
             "after", b"after", dtype="U8", shape=(5,), codec="raw"
         )

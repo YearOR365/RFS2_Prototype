@@ -35,7 +35,10 @@ _APPROX_EXPORTS = {
 }
 
 
-_EXTERNAL_EXPORTS = {"discover_fractal_patterns_external"}
+_EXTERNAL_EXPORTS = {
+    "discover_fractal_patterns_external",
+    "verify_native_fractal_index",
+}
 _PLANNER_EXPORTS = {"FractalPlannerConfig", "plan_fractal_graph"}
 _RFSRF3_EXPORTS = {"RFSRF3Writer", "RFSRF3Reader"}
 
@@ -88,6 +91,7 @@ __all__ = [
     "fit_quantized_dense_approximation",
     "select_approximate_candidate",
     "discover_fractal_patterns_external",
+    "verify_native_fractal_index",
     "FractalPlannerConfig",
     "plan_fractal_graph",
     "RFSRF3Writer",
