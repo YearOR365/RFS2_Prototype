@@ -1,4 +1,4 @@
-"""Random-access RFS2 reader and integrity verification."""
+"""Parallel random-access RFS2 reader and integrity verification."""
 from __future__ import annotations
 
 import hashlib
@@ -31,9 +31,11 @@ from .format import (
 
 
 class RFS2Reader:
-    """Random-access reader with serialized file-cursor access for concurrent reads.
+    """Random-access reader with bounded parallel chunk decode and verification.
 
-    Call ``close()`` only after active read operations/iterators have finished.
+    Independent chunks are read and validated concurrently; tensor iteration
+    still yields bytes in archive order. Call ``close()`` only after active
+    read operations/iterators have finished.
     """
 
     def __init__(
