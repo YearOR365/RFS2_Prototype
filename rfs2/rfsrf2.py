@@ -28,7 +28,7 @@ import sys
 import tempfile
 import threading
 import zlib
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from collections import OrderedDict
 from pathlib import Path
@@ -37,6 +37,7 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 import numpy as np
 
 from .format import DTYPE_SIZES
+from .parallel import ordered_parallel_map, resolve_parallel_workers
 from .safetensors_adapter import _iter_tensor_blocks, _torch_tensor_to_bytes
 from .w16_recursive_codec import (
     _best_leaf, _candidate_transforms, _inflate, _inverse_transform, _transform,
@@ -2050,6 +2051,8 @@ class RFSRF2Reader:
         verify_footer: bool = True,
         cache_bytes: int = 64 * 1024 * 1024,
         max_concurrent_working_bytes: int | None = None,
+        parallel_workers: int | None = None,
+        max_pending_tensors: int | None = None,
     ) -> None:
         self.path = Path(path)
         self._file_lock = threading.RLock()
@@ -2057,6 +2060,17 @@ class RFSRF2Reader:
         self._stats_lock = threading.RLock()
         self._inflight: dict[str, Future[bytes]] = {}
         self._closed = False
+        self._executor: ThreadPoolExecutor | None = None
+        self.parallel_workers = resolve_parallel_workers(parallel_workers)
+        if max_pending_tensors is None:
+            self.max_pending_tensors = self.parallel_workers
+        elif (isinstance(max_pending_tensors, bool)
+              or not isinstance(max_pending_tensors, int)
+              or max_pending_tensors < 1):
+            raise ValueError("max_pending_tensors must be a positive integer or None")
+        else:
+            self.max_pending_tensors = max_pending_tensors
+        self._submission_gate = threading.BoundedSemaphore(self.max_pending_tensors)
         self._file = open(self.path, "rb")
         self.cache_limit = max(0, int(cache_bytes))
         self._working_set = _WorkingSetBudget(
@@ -2145,6 +2159,10 @@ class RFSRF2Reader:
         except Exception:
             self.close()
             raise
+        if self.parallel_workers > 1:
+            self._executor = ThreadPoolExecutor(
+                max_workers=self.parallel_workers, thread_name_prefix="rfsrf2-reader"
+            )
 
     def verify_footer(self) -> None:
         size = self.path.stat().st_size
@@ -2655,10 +2673,19 @@ class RFSRF2Reader:
 
         try:
             stored_size = int(node["stored_size"])
-            with self._file_lock:
-                self._ensure_open()
-                self._file.seek(self.data_offset + int(node["offset"]))
-                encoded = self._file.read(stored_size)
+            if hasattr(os, "pread"):
+                with self._file_lock:
+                    self._ensure_open()
+                    file_descriptor = self._file.fileno()
+                encoded = os.pread(
+                    file_descriptor, stored_size,
+                    self.data_offset + int(node["offset"]),
+                )
+            else:
+                with self._file_lock:
+                    self._ensure_open()
+                    self._file.seek(self.data_offset + int(node["offset"]))
+                    encoded = self._file.read(stored_size)
             if len(encoded) != stored_size:
                 raise ValueError(f"Truncated payload for graph leaf {node_id}")
             raw = _decode_encoded_leaf(
@@ -3208,19 +3235,49 @@ class RFSRF2Reader:
                      or not isinstance(max_working_bytes, int)
                      or max_working_bytes < 0)):
             raise ValueError("max_working_bytes must be a non-negative integer or None")
-        version_reports: list[dict[str, Any]] = []
-        for version in self.versions:
-            checked = 0
+        version_reports_by_name: dict[str, dict[str, int]] = {
+            version: {"tensor_count": 0, "logical_bytes": 0}
+            for version in self.versions
+        }
+
+        def verify_one_tensor(task: tuple[str, str]) -> tuple[str, int]:
+            version, name = task
             total_bytes = 0
-            for name in self.tensors:
-                for block in self.iter_tensor_blocks(
-                    version, name,
-                    verify_tensor_hash=True,
-                    max_working_bytes=max_working_bytes,
-                ):
-                    total_bytes += len(block)
-                checked += 1
-            version_reports.append({"version": version, "tensor_count": checked, "logical_bytes": total_bytes})
+            for block in self.iter_tensor_blocks(
+                version, name,
+                verify_tensor_hash=True,
+                max_working_bytes=max_working_bytes,
+            ):
+                total_bytes += len(block)
+            return version, total_bytes
+
+        tasks = (
+            (version, name)
+            for version in self.versions
+            for name in self.tensors
+        )
+        if self._executor is None:
+            verified = (
+                verify_one_tensor(task)
+                for task in tasks
+            )
+        else:
+            verified = ordered_parallel_map(
+                self._executor,
+                verify_one_tensor,
+                tasks,
+                max_pending=self.max_pending_tensors,
+                submission_gate=self._submission_gate,
+            )
+
+        for version, total_bytes in verified:
+            version_reports_by_name[version]["tensor_count"] += 1
+            version_reports_by_name[version]["logical_bytes"] += total_bytes
+
+        version_reports = [
+            {"version": version, **version_reports_by_name[version]}
+            for version in self.versions
+        ]
         return {
             "ok": True,
             "format": self.manifest["format"],
@@ -3247,7 +3304,11 @@ class RFSRF2Reader:
             raise RuntimeError("RFSRF2Reader is closed")
 
     def close(self) -> None:
-        # As with RFS2Reader, callers must finish active reads/iterators first.
+        # Stop queued graph verification jobs and wait for active leaf reads
+        # before closing the shared archive descriptor.
+        if self._executor is not None:
+            self._executor.shutdown(wait=True, cancel_futures=True)
+            self._executor = None
         with self._file_lock:
             if not self._closed:
                 self._closed = True
