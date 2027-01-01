@@ -70,7 +70,7 @@ jobs:
           python -m py_compile "$RFS2_ROOT/experiments/benchmarks/benchmark_rfs2_real_weights.py"
           python -m py_compile "$RFS2_ROOT/experiments/research/rfs2_codec_search.py"
           g++ --version
-          g++ -std=c++17 -O3 -march=native -fPIC -shared \
+          g++ -std=c++17 -O3 -march=native -pthread -fPIC -shared \
             "$RFS2_ROOT/experiments/research/rfs2_palette_kernel.cpp" \
             -o "$RUNNER_TEMP/librfs2_palette_kernel.so"
           echo "NATIVE_KERNEL=$RUNNER_TEMP/librfs2_palette_kernel.so" >> "$GITHUB_ENV"
@@ -85,6 +85,7 @@ jobs:
             --instruct "$RUNNER_TEMP/smollm2/instruct.safetensors" \
             --output-dir "$GITHUB_WORKSPACE/rfs2-codec-search-results" \
             --native-kernel "$NATIVE_KERNEL" \
+            --native-workers 0 \
             | tee "$GITHUB_WORKSPACE/rfs2-codec-search-results/rfs2-codec-search.log"
           cat "$GITHUB_WORKSPACE/rfs2-codec-search-results/rfs2_codec_search_results.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload experiment reports
