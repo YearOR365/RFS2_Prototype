@@ -5,7 +5,7 @@
   "inventory": "w16_10_e1_hardening_source_inventory_20270101.json",
   "source_ref": "fix/rfs2-reader-writer-hardening-2027-01-01",
   "refreshed_on": "2027-01-01",
-  "refresh_reason": "Refreshed fail-closed source inventory after migrating paged .rfs2 v2.1 Writer and F2 external discovery to RFS2-native append-only index journals, open-addressed hash tables and native blob spools. Added transaction-boundary sync and rollback coverage. No SQLite/database engine is used by the RFS2 package.",
+  "refresh_reason": "Refreshed fail-closed source inventory for native RFS2 disk index v2: RFSIDX02/RFSLOG02, SHA-256-fingerprinted open-addressed slots, CRC32-protected journal records covering duplicate-chain pointers and lengths, journal-authoritative recovery, and RFS2-native blob spool. F2 external discovery and paged v2.1 Writer use these native structures; no SQL/database engine is used by rfs2.",
   "sha256": {
     "rfs2/__init__.py": "791b0b1ffcfa74ad87a835276371140f9b780785d86430a00297effb158c2574",
     "rfs2/codecs.py": "e1e39e5a67fba0b10eb30087e786a571ae0bfaa1bdb3372a3cb15a8c12937eb2",
@@ -26,9 +26,9 @@
     "rfs2/rfsrf2.py": "8cd2e4171619de605205d41babff07e1ef903d4ebcad26fdb2565d020dfdb5d5",
     "rfs2/fractal_approx.py": "88e403a0026e42c3ff3e5eae7ea9026c747b97387bd49c3bfd26fb4bf3f74120",
     "rfs2/fractal_discovery.py": "5c5ac81d97629cf4685bdb1d156b1bd28bedf030a8b3fc19f0863bd9d2461221",
-    "rfs2/fractal_external.py": "3daf241c516294fd75421071268a4e0f839f57c6f066d11a2347220067b80d79",
+    "rfs2/fractal_external.py": "9cd363d398ff063d938bf245c7d348e0009061675b79d83f69c6594561a708e8",
     "rfs2/fractal_planner.py": "223dd1272886949e8785a1c7630b55cefaab4e94bc0ccbd7370ef02d70649866",
     "rfs2/rfsrf3.py": "28f1252ee16b280d4b8ab1e3c71fcda8f0026398e7dcf5f48fb38c4832e947d2",
-    "rfs2/native_index.py": "bcb214c50c48e6920fd2a5bd266737a3a96ab323aefbcfde04874b85f56a9bbf"
+    "rfs2/native_index.py": "9a301d70a87b709629bb55d4ac65ed57a64b83c2e924c30e5c524d6047766ce0"
   }
 }
