@@ -359,3 +359,79 @@ def test_w16_5_oversized_leaf_runs_alone_and_is_reported(monkeypatch):
     assert metrics["max_pending_decode_tasks"] == 1
     assert metrics["oversized_decode_task_count"] == 2
     assert metrics["max_estimated_inflight_bytes"] == 400
+
+
+def test_rfs2_reader_runs_chunk_decoders_concurrently(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from types import SimpleNamespace
+
+    import rfs2.reader as reader_module
+
+    archive = tmp_path / "parallel-decode.rfs2"
+    payloads = {f"tensor_{i}": bytes([i + 1]) * 4096 for i in range(4)}
+    with RFS2Writer(archive, max_chunk_bytes=4096) as writer:
+        for name, payload in payloads.items():
+            writer.add_tensor(name, payload, dtype="U8", shape=(len(payload),), codec="raw")
+        writer.finalize()
+
+    barrier = Barrier(4, timeout=3)
+
+    def decode(encoded, raw_size, max_output):
+        barrier.wait()
+        assert len(encoded) == raw_size <= max_output
+        return encoded
+
+    monkeypatch.setattr(
+        reader_module,
+        "get_codec",
+        lambda name: SimpleNamespace(decode=decode),
+    )
+
+    with RFS2Reader(archive) as reader:
+        chunk_ids = list(reader.chunks)
+        assert len(chunk_ids) == 4
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            decoded = list(executor.map(reader.read_chunk, chunk_ids))
+        assert decoded == list(payloads.values())
+
+
+def test_recursive_family_reader_decodes_distinct_leaves_concurrently(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    import rfs2.recursive_family as recursive_module
+
+    archive = tmp_path / "parallel-family-decode.rfsrf"
+    base = np.arange(64 * 64, dtype=np.float32).reshape(64, 64)
+    target = base.copy()
+    target[::2, ::3] += np.float32(0.125)
+    with RFSRecursiveFamilyWriter(
+        archive,
+        leaf_bytes=512,
+        sample_bytes=4096,
+        codec_search="sampled",
+    ) as writer:
+        writer.add_tensor_pair("weights", base, target)
+        writer.finalize()
+
+    original_decode = recursive_module._decode_encoded_leaf
+    barrier = Barrier(4, timeout=3)
+
+    def synchronized_decode(encoded, descriptor, shape, itemsize):
+        barrier.wait()
+        return original_decode(encoded, descriptor, shape, itemsize)
+
+    monkeypatch.setattr(recursive_module, "_decode_encoded_leaf", synchronized_decode)
+    with RFSRecursiveFamilyReader(archive, cache_bytes=64 * 1024) as reader:
+        leaves = [
+            (node_id, node)
+            for node_id, node in reader.nodes.items()
+            if node.get("op") == "leaf"
+        ][:4]
+        assert len(leaves) == 4
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            decoded = list(
+                executor.map(lambda item: reader._decode_leaf(item[0], item[1]), leaves)
+            )
+        assert all(len(raw) == int(node["raw_size"]) for raw, (_node_id, node) in zip(decoded, leaves))
