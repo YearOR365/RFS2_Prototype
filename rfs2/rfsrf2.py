@@ -3078,7 +3078,12 @@ class RFSRF2Reader:
         )
         dtype_name = self.tensors[name]["dtype"]
         dtype = _NP_DTYPE_BY_NAME[dtype_name]
-        return np.frombuffer(raw, dtype=dtype).reshape(out_shape).copy()
+        # raw bytes remain live while the detached ndarray is allocated.
+        # Account for both copies while they coexist; once returned, ownership
+        # of the ndarray belongs to the caller and is outside Reader accounting.
+        output_reservation = 2 * len(raw)
+        with self._working_set.reserve(output_reservation):
+            return np.frombuffer(raw, dtype=dtype).reshape(out_shape).copy()
 
     def read_tensor(
         self,
@@ -3260,10 +3265,12 @@ class RFSRF2Runtime:
         *,
         verify_footer: bool = True,
         cache_bytes: int = 64 * 1024 * 1024,
+        max_concurrent_working_bytes: int | None = None,
     ) -> None:
         self.archive_path = str(archive_path)
         self.reader = RFSRF2Reader(
-            archive_path, verify_footer=verify_footer, cache_bytes=cache_bytes
+            archive_path, verify_footer=verify_footer, cache_bytes=cache_bytes,
+            max_concurrent_working_bytes=max_concurrent_working_bytes,
         )
 
     def close(self) -> None:
@@ -3327,7 +3334,7 @@ class RFSRF2Runtime:
             "version": version,
             "weight": desc,
             "bias": bias_name,
-            "graph_reader_stats": dict(reader.stats),
+            "graph_reader_stats": reader._stats_snapshot(),
             "graph_reader_cache": reader.cache_info(),
             "reader_max_working_bytes_per_tile": reader_max_working_bytes,
             **stream_stats,

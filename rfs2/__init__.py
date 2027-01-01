@@ -50,7 +50,7 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | _DISCOVERY_EXPORTS)
+    return sorted(set(globals()) | _DISCOVERY_EXPORTS | _RFSRF2_EXPORTS | _APPROX_EXPORTS)
 
 
 __all__ = [

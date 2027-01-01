@@ -55,4 +55,5 @@ jobs:
           cd "$RFS2_ROOT"
           python -m pytest -q \
             experiments/tests/test_rfs2_core.py \
-            experiments/tests/test_rfs2_streaming_compactor.py
+            experiments/tests/test_rfs2_streaming_compactor.py \
+            experiments/tests/test_rfsrf2_concurrency.py
