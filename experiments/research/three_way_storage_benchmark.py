@@ -141,7 +141,7 @@ def run_case(root: Path, model: dict, tensors: list[dict], source_hashes: dict,
     chunk_bytes = BLOCK if mode.endswith("_1m") else 4 * MIB
     kwargs = {"max_chunk_bytes": chunk_bytes, "deflate_level": 6}
     codec = "deflate"
-    if mode.startswith("qopt"):
+    if mode.startswith(("qopt", "candidate")):
         workers = 1 if "serial" in mode else 4
         if "parallel_workers" in writer_params:
             kwargs["parallel_workers"] = workers
@@ -249,6 +249,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--main-root", type=Path, required=True)
     parser.add_argument("--qopt-root", type=Path, required=True)
+    parser.add_argument("--candidate-root", type=Path, required=True)
     parser.add_argument("--model", action="append", nargs=3,
                         metavar=("LABEL", "PATH", "SHA256"), required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -276,6 +277,10 @@ def main():
         ("qopt_v20_deflate_parallel_4m", args.qopt_root),
         ("qopt_v20_auto_parallel_4m", args.qopt_root),
         ("qopt_v21_auto_parallel_4m", args.qopt_root),
+        ("candidate_v20_deflate_serial_4m", args.candidate_root),
+        ("candidate_v20_deflate_parallel_4m", args.candidate_root),
+        ("candidate_v20_auto_parallel_4m", args.candidate_root),
+        ("candidate_v20_auto_parallel_1m", args.candidate_root),
     ]
     rng = random.Random(20270102)
     results = []
