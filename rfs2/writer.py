@@ -278,9 +278,10 @@ class RFS2Writer:
 
         The concatenation of ``raw_blocks`` must be exactly the row-major raw
         tensor payload. Input block boundaries need not match RFS2 chunk sizes.
-        At most roughly one RFS2 chunk plus one input block is buffered. Use
-        ``codec="auto"`` to choose RAW or DEFLATE independently for each chunk;
-        DEFLATE is used only when it saves at least max(16 bytes, 1%).
+        Input re-chunking remains bounded. At most max_pending_chunks chunk
+        preparation tasks are in flight; their results are committed in source
+        order. Use ``codec="auto"`` to choose RAW or DEFLATE independently
+        for each chunk; DEFLATE is used only when it saves at least max(16 bytes, 1%).
         """
         dtype, clean_shape, expected_size = self._validate_tensor(
             name, dtype, shape, metadata
