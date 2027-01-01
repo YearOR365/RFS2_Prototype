@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from random import Random
 
@@ -294,4 +296,97 @@ def test_auto_codec_selects_raw_or_deflate_per_chunk_and_roundtrips(tmp_path) ->
         assert incompressible_codecs == {"raw"}
         assert reader.read_tensor("repetitive") == repetitive
         assert reader.read_tensor("incompressible") == incompressible
+        assert reader.verify_all()["ok"] is True
+
+
+
+def test_parallel_writer_is_bit_deterministic_with_serial_writer(tmp_path) -> None:
+    payload = _payload(256 * 1024 + 17, 91)
+    serial_path = tmp_path / "serial.rfs2"
+    parallel_path = tmp_path / "parallel.rfs2"
+
+    with RFS2Writer(
+        serial_path, max_chunk_bytes=4096, parallel_workers=1
+    ) as writer:
+        writer.add_tensor(
+            "weights", payload, dtype="U8", shape=(len(payload),), codec="deflate"
+        )
+        writer.finalize()
+
+    with RFS2Writer(
+        parallel_path,
+        max_chunk_bytes=4096,
+        parallel_workers=4,
+        max_pending_chunks=5,
+    ) as writer:
+        writer.add_tensor(
+            "weights", payload, dtype="U8", shape=(len(payload),), codec="deflate"
+        )
+        writer.finalize()
+
+    # Worker completion order must never affect chunk IDs, offsets or archive bytes.
+    assert parallel_path.read_bytes() == serial_path.read_bytes()
+    with RFS2Reader(parallel_path, parallel_workers=4) as reader:
+        assert reader.read_tensor("weights") == payload
+        assert reader.verify_all()["ok"] is True
+
+
+def test_parallel_reader_decodes_independent_chunks_concurrently(
+    tmp_path, monkeypatch
+) -> None:
+    archive = tmp_path / "parallel-reader.rfs2"
+    payload = _payload(32 * 4096, 117)
+    with RFS2Writer(
+        archive, max_chunk_bytes=4096, parallel_workers=1
+    ) as writer:
+        writer.add_tensor(
+            "weights", payload, dtype="U8", shape=(len(payload),), codec="deflate"
+        )
+        writer.finalize()
+
+    active = 0
+    peak_active = 0
+    lock = threading.Lock()
+    with RFS2Reader(
+        archive, parallel_workers=4, max_pending_chunks=4
+    ) as reader:
+        original = reader.read_chunk
+
+        def delayed_read(chunk_id: str) -> bytes:
+            nonlocal active, peak_active
+            with lock:
+                active += 1
+                peak_active = max(peak_active, active)
+            try:
+                time.sleep(0.01)
+                return original(chunk_id)
+            finally:
+                with lock:
+                    active -= 1
+
+        monkeypatch.setattr(reader, "read_chunk", delayed_read)
+        assert reader.read_tensor("weights") == payload
+        assert peak_active > 1
+
+
+def test_parallel_paged_index_validation_and_chunk_reads(tmp_path) -> None:
+    archive = tmp_path / "parallel-paged.rfs2"
+    payload = _payload(24 * 4096, 173)
+    with RFS2Writer(
+        archive,
+        max_chunk_bytes=4096,
+        paged_index=True,
+        index_page_entries=1,
+        parallel_workers=4,
+        max_pending_chunks=4,
+    ) as writer:
+        writer.add_tensor(
+            "weights", payload, dtype="U8", shape=(len(payload),), codec="raw"
+        )
+        writer.finalize()
+
+    with RFS2Reader(
+        archive, parallel_workers=4, max_pending_chunks=4
+    ) as reader:
+        assert reader.read_tensor("weights") == payload
         assert reader.verify_all()["ok"] is True
