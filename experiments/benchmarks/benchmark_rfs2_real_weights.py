@@ -197,7 +197,6 @@ def run_zlib(models: list[dict[str, Any]], outdir: Path) -> dict[str, Any]:
             "read_seconds": round(read_s, 3),
             "write_mib_s": round(raw / MIB / write_s, 2),
             "read_mib_s": round(raw / MIB / read_s, 2),
-            "writer_workers": writer_workers, "reader_workers": reader_workers,
             "raw_to_file_ratio": round(raw / size, 4), "round_trip_verified": True}
 
 
@@ -253,6 +252,7 @@ def run_rfs2(models: list[dict[str, Any]], outdir: Path, codec: str, paged: bool
             "footer_sha256_seconds": round(footer_s, 3),
             "write_mib_s": round(raw / MIB / write_s, 2),
             "read_mib_s": round(raw / MIB / read_s, 2),
+            "writer_workers": writer_workers, "reader_workers": reader_workers,
             "raw_to_file_ratio": round(raw / size, 4), "round_trip_verified": True}
 
 
