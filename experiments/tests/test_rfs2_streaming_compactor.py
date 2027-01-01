@@ -291,7 +291,7 @@ def test_w16_5_decode_queue_respects_weighted_byte_budget(monkeypatch):
 
     assert len(consumed) == 4
     assert metrics["max_pending_decode_tasks"] <= 2
-    assert metrics["max_pending_decode_bytes"] <= 220
+    assert metrics["max_pending_encoded_bytes"] <= 220
     assert metrics["max_estimated_inflight_bytes"] <= 220
     assert metrics["oversized_decode_task_count"] == 0
 
