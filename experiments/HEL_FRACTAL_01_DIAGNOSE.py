@@ -277,16 +277,38 @@ def _composer_forward_hook(
 
         # Attribute the exact preactivation to shared operator parameters,
         # level-specific residual parameters, and the node-local residual.
-        terms = {
-            "shared_left": base_rule[0] * left_view,
-            "level_left": scale_residual[0] * left_view,
-            "shared_right": base_rule[1] * right_view,
-            "level_right": scale_residual[1] * right_view,
-            "shared_cross": base_rule[2] * cross_view,
-            "level_cross": scale_residual[2] * cross_view,
-            "shared_channel_bias": base_rule[3].expand_as(left_view),
-            "level_channel_bias": scale_residual[3].expand_as(left_view),
-        }
+        shared_left = base_rule[0] * left_view
+        shared_right = base_rule[1] * right_view
+        shared_cross = base_rule[2] * cross_view
+        if bool(getattr(module, "center_shared_signal", False)):
+            shared_signal = shared_left + shared_right + shared_cross
+            centering_correction = -shared_signal.mean(
+                dim=-1, keepdim=True
+            ).expand_as(left_view)
+            # This tenth term is part of the executable operator, not a learned
+            # parameter. Keeping it explicit makes the attribution sum exact.
+            terms = {
+                "shared_left": shared_left,
+                "shared_right": shared_right,
+                "shared_cross": shared_cross,
+                "shared_signal_centering_correction": centering_correction,
+                "level_left": scale_residual[0] * left_view,
+                "level_right": scale_residual[1] * right_view,
+                "level_cross": scale_residual[2] * cross_view,
+                "shared_channel_bias": base_rule[3].expand_as(left_view),
+                "level_channel_bias": scale_residual[3].expand_as(left_view),
+            }
+        else:
+            terms = {
+                "shared_left": shared_left,
+                "level_left": scale_residual[0] * left_view,
+                "shared_right": shared_right,
+                "level_right": scale_residual[1] * right_view,
+                "shared_cross": shared_cross,
+                "level_cross": scale_residual[2] * cross_view,
+                "shared_channel_bias": base_rule[3].expand_as(left_view),
+                "level_channel_bias": scale_residual[3].expand_as(left_view),
+            }
         if node_residual is None:
             terms["node_residual"] = torch.zeros_like(left_view)
         else:

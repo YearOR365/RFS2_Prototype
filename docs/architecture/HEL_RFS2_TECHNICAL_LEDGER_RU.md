@@ -7933,7 +7933,9 @@ Per-scale gradient report дополнен:
 
 ### 51.1. Мотивация и точная область изменения
 
-По результатам §50 основной рост положительного preactivation mean пришёлся на три content-dependent вклада shared `base_rule`: left, right и cross. Постоянный shared channel bias не рос с глубиной. Поэтому кандидат меняет только способ объединения этих трёх shared contributions.
+§50 описывает измерительный механизм, но не содержит нового пользовательского decomposition-отчёта для checkpoint из §49. Поэтому утверждать, что основной рост положительного preactivation mean уже отнесён именно к shared left/right/cross (а не к level terms или node residual), нельзя. Это было бы преждевременным причинным выводом.
+
+Кандидат `center_shared_signal_v1` — проверяемая гипотеза, мотивированная общим положительным drift и root collapse из §49: убрать channel-mean только из суммы трёх content-dependent shared terms и проверить, восстановится ли различимость контекстов. Выбор этих terms не считается подтверждённым attribution result до фактического отчёта §50.
 
 Для входов $L$ и $R$, после существующих channel rolls, вычисляется:
 
@@ -7992,7 +7994,11 @@ python -m experiments.HEL_FRACTAL_01_TRAIN `
   --resume <candidate-root>\initialization.rfs2
 ```
 
-Candidate использует исходные optimizer/training settings, но начинает собственный step schedule с нуля и пишет checkpoints только в свой output directory. Сравнение должно использовать фиксированные train/validation windows, per-scale CE, root cosine/dispersion, saturation, prediction diversity и generation probes. Нельзя использовать test для выбора шага, гиперпараметров или варианта; test gate остаётся отдельной одноразовой процедурой §§36–42.
+Candidate использует настройки optimizer и corpus из baseline, но начинает собственный step schedule с нуля и пишет checkpoints в отдельный output directory, заданный initializer config. Не передавать `--output-dir` override без одновременного изменения config: trainer сохраняет исходный config в checkpoint metadata, поэтому несовпадающий CLI override оставил бы ложный output path в provenance.
+
+Важно: прямой запуск `HEL_FRACTAL_01_TRAIN.py` — это candidate training, а не полный acceptance pipeline §36. Его best checkpoint выбирается по обычным sampled validation batches, а не по paired fixed-window gate. После обучения обязательны отдельные paired baseline/candidate measurements на одних и тех же детерминированных train/validation windows: per-scale CE, root cosine/dispersion, activation attribution/saturation и prediction diversity; generation probes также оцениваются отдельно. До такого сравнения нельзя считать candidate принятым или заменившим baseline. Не использовать test для выбора шага, гиперпараметров или варианта.
+
+`EVOLVE.py` реализует фиксированные paired validation/test gates, но его текущая mutation — width growth; он не переключает `center_shared_signal` относительно baseline. Поэтому его нельзя выдавать за уже готовый gate для этой архитектурной мутации. Test gate остаётся отдельной одноразовой процедурой §§36–42, однако RU test, полученный импортёром из исходного train split, не следует называть внешним независимым корпусом: до открытия нужна отдельная проверка, что его документы не использовались прежними моделями.
 
 ### 51.5. Regression coverage и ограничения
 
@@ -8015,6 +8021,18 @@ Candidate использует исходные optimizer/training settings, н�
 - Исправление test import и формул ledger: commit `66bc9fa9f313348634fc355fb74b5844a7f4f772be827f6d35a43a1e0f7e8c15`.
 - CPU Actions run `53100930358` на исправленном code commit: **completed/success**; `python -m compileall -q hel experiments` passed; `python -m pytest -q experiments/tests` — **44 passed in 1.30s**.
 - Последующие commits `49212e7279692f5279598d76d3349b6dbfe288ba83720d0cc1b2cf4ee512cd01` и текущая ledger-only запись меняют только документацию; исполняемый код остался тем же, что прошёл run `53100930358`.
-- Security scan run `53100930347` для исправленного code commit оставался `in_progress` при последней проверке; security acceptance пока не заявляется.
+- Security scan run `53100930347` для исправленного code commit позднее завершился **success**. Последующий scan latest main после docs-only записей: run `53101112690` — **completed/success**.
 
 CPU acceptance проверяет synthetic fixtures, exact copy/immutability, graph manifest, legacy arithmetic and one-step candidate resume/save. Он не означает, что GPU candidate обучен или что его train/validation качество лучше baseline.
+
+
+### 51.7. Результат аудита протокола и исправления диагностического hook
+
+При повторном чтении ledger и исходников после реализации найдены два расхождения, которые фиксируются явно:
+
+1. До получения нового user-run JSON по §50 нельзя говорить, что именно shared left/right/cross создают основной depth drift. Формулировка §51.1 скорректирована: centering — гипотеза из общих симптомов §49, не вывод из term attribution. Если candidate уже обучается, этот run остаётся exploratory candidate, а не причинным подтверждением.
+2. Первоначальный `_composer_forward_hook` в `HEL_FRACTAL_01_DIAGNOSE.py` реконструировал baseline preactivation и не учитывал `center_shared_signal=true`. На centered candidate он мог показывать неверные `preactivation_mean/RMS` и неполное term attribution, хотя CE, output saturation и root-state metrics оставались вычислены по реальному forward output. Hook теперь добавляет явный десятый term `shared_signal_centering_correction`; сумма десяти contributions реконструирует именно centered operator preactivation. Новая regression проверяет mean/RMS против фактической формулы кандидата.
+3. Candidate initializer теперь отказывается от symlink components для baseline/output/config paths и записывает фактически выбранный device в generated training config. Это согласует новый helper с path-safety принципами §37.2 и убирает двусмысленность между device initializer и subsequent trainer.
+4. Предыдущий пример PowerShell явно передавал `--output-dir <candidate-root>\checkpoints`, хотя initializer config указывал `<candidate-root>\initialization_run\checkpoints`. Этот override надо убрать: иначе физический путь сохранения и `training_config.output_dir` в checkpoint metadata расходятся. Использовать output directory из generated config.
+
+**Статус acceptance:** code-level candidate plumbing — CPU tested; actual candidate training/paired validation на пользовательском checkpoint — не подтверждены этим ledger. После обучения baseline и trained candidate нужно измерить одними seed/sample/batch settings на train и validation. Тестовый split не использовать для подбора. Текущий RU test derivation из source train не является доказательством независимости от всех прежних моделей.

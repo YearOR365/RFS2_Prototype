@@ -41,12 +41,24 @@ def initialize_center_shared_candidate(
     The original checkpoint's data provenance, optimizer settings and RNG tensors remain
     attached to the candidate initialization. No dataset split is opened by this tool.
     """
-    baseline_path = Path(baseline_checkpoint)
-    output_path = Path(output_checkpoint)
+    baseline_path = Path(baseline_checkpoint).expanduser()
+    output_path = Path(output_checkpoint).expanduser()
+
+    def reject_symlink_components(path: Path, label: str) -> None:
+        for component in (path, *path.parents):
+            if component.is_symlink():
+                raise ValueError(f"{label} path must not contain symlinks: {component}")
+
+    reject_symlink_components(baseline_path, "Baseline checkpoint")
+    reject_symlink_components(output_path, "Candidate output")
+    baseline_path = baseline_path.resolve(strict=True)
+    output_path = output_path.resolve()
     if not baseline_path.is_file():
         raise FileNotFoundError(f"Baseline checkpoint does not exist: {baseline_path}")
-    if baseline_path.resolve() == output_path.resolve():
+    if baseline_path == output_path:
         raise ValueError("Candidate output must not overwrite the baseline checkpoint")
+    if output_path.parent == baseline_path.parent:
+        raise ValueError("Candidate output must use a separate directory from the baseline")
     if output_path.exists():
         raise FileExistsError(f"Candidate checkpoint already exists: {output_path}")
 
@@ -105,16 +117,19 @@ def initialize_center_shared_candidate(
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     config_path = (
-        Path(config_output)
+        Path(config_output).expanduser()
         if config_output is not None
         else output_path.with_suffix(".config.json")
     )
-    if config_path.resolve() in (baseline_path.resolve(), output_path.resolve()):
+    reject_symlink_components(config_path, "Candidate config")
+    config_path = config_path.resolve()
+    if config_path in (baseline_path, output_path):
         raise ValueError("Candidate config path collides with a checkpoint path")
     if config_path.exists():
         raise FileExistsError(f"Candidate config already exists: {config_path}")
 
     candidate_training_config = dict(training_config)
+    candidate_training_config["device"] = str(target_device)
     candidate_run_dir = output_path.parent / f"{output_path.stem}_run"
     candidate_training_config["output_dir"] = str(
         candidate_run_dir / "checkpoints"

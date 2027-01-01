@@ -474,6 +474,38 @@ def model_parameter_digest_for_test(model: torch.nn.Module) -> str:
     return digest.hexdigest()
 
 
+
+
+def test_center_shared_candidate_initializer_rejects_symlink_baseline(tmp_path) -> None:
+    baseline_model = _small_model()
+    real_baseline = tmp_path / "baseline-real.rfs2"
+    save_checkpoint(
+        real_baseline,
+        baseline_model,
+        step=1,
+        best_validation_loss=2.5,
+        bytes_seen=64,
+        config={"training": {"device": "cpu"}},
+        dataset_metadata_sha256="a" * 64,
+        dataset_split_hashes={"ru": {"train": "b" * 64, "validation": "c" * 64}},
+        optimizer_config={},
+        device=torch.device("cpu"),
+    )
+    link = tmp_path / "baseline-link.rfs2"
+    try:
+        link.symlink_to(real_baseline)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlink creation is not supported in this environment")
+
+    with pytest.raises(ValueError, match="symlinks"):
+        initialize_center_shared_candidate(
+            link,
+            tmp_path / "candidate" / "initialization.rfs2",
+            device="cpu",
+        )
+
+
+
 def test_rfs2_checkpoint_roundtrip(tmp_path) -> None:
     model = _small_model()
     path = tmp_path / "fractal.rfs2"

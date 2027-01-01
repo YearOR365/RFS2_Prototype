@@ -127,6 +127,94 @@ def test_diagnostics_measure_scales_gradients_and_restore_ablations() -> None:
     }
 
 
+
+
+def test_centered_composer_attribution_includes_centering_correction() -> None:
+    from experiments.HEL_FRACTAL_01_DIAGNOSE import (
+        _composer_forward_hook,
+        _finish_composer_stats,
+    )
+    from hel.fractal_text import FractalComposer
+
+    torch.manual_seed(4041)
+    composer = FractalComposer(
+        width=16,
+        total_levels=1,
+        center_shared_signal=True,
+    )
+    left = torch.randn(3, 5, 16)
+    right = torch.randn(3, 5, 16)
+    node_residual = torch.randn(1, 5, 16) * 0.02
+    with torch.no_grad():
+        composer.base_rule.copy_(torch.randn_like(composer.base_rule) * 0.2)
+        composer.level_residual[0].copy_(
+            torch.randn_like(composer.level_residual[0]) * 0.03
+        )
+
+    accumulator: dict[int, dict] = {}
+    handle = composer.register_forward_hook(
+        _composer_forward_hook(accumulator, width=16),
+        with_kwargs=True,
+    )
+    try:
+        actual = composer(
+            left,
+            right,
+            level=0,
+            node_residual=node_residual,
+        )
+    finally:
+        handle.remove()
+
+    left_view = torch.roll(left, shifts=1, dims=-1)
+    right_view = torch.roll(right, shifts=3, dims=-1)
+    cross_view = torch.roll(left * right, shifts=5, dims=-1)
+    shared = (
+        composer.base_rule[0] * left_view
+        + composer.base_rule[1] * right_view
+        + composer.base_rule[2] * cross_view
+    )
+    level = composer.level_residual[0]
+    expected_preactivation = (
+        shared
+        - shared.mean(dim=-1, keepdim=True)
+        + level[0] * left_view
+        + level[1] * right_view
+        + level[2] * cross_view
+        + composer.base_rule[3]
+        + level[3]
+        + node_residual
+    )
+    assert torch.allclose(actual, torch.tanh(expected_preactivation), atol=1e-7, rtol=1e-7)
+
+    stats = _finish_composer_stats(accumulator)["0"]
+    contributions = stats["preactivation_contribution_by_term"]
+    assert set(contributions) == {
+        "shared_left",
+        "shared_right",
+        "shared_cross",
+        "shared_signal_centering_correction",
+        "level_left",
+        "level_right",
+        "level_cross",
+        "shared_channel_bias",
+        "level_channel_bias",
+        "node_residual",
+    }
+    assert math.isclose(
+        stats["preactivation_mean"],
+        float(expected_preactivation.mean()),
+        abs_tol=1e-6,
+    )
+    assert math.isclose(
+        stats["preactivation_rms"],
+        float(expected_preactivation.square().mean().sqrt()),
+        abs_tol=1e-6,
+    )
+    assert stats["contribution_means_sum_to_preactivation_mean"] is True
+
+
+
 def test_window_sampling_is_deterministic_without_replacement() -> None:
     stream = torch.arange(2048, dtype=torch.int64).remainder(256).to(torch.uint8)
     first = sample_fixed_windows(
