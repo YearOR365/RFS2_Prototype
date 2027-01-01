@@ -7810,3 +7810,81 @@ The suite is intended to complement the canonical Fractal Text tests and does no
 - Security scan run `53047693407` для исправленного commit был ещё `in_progress` на момент этой записи. Security acceptance не заявляется до его завершения.
 
 Эти CPU tests проверяют программную корректность read-only tooling и восстановление параметров на synthetic small models. Они не запускают пользовательский `best.rfs2`, не выполняют GTX1650 diagnostics и не подтверждают улучшение языковой генерации.
+
+## 49. Реальная диагностика RU-only Fractal Text checkpoint — train/validation collapse по длинным масштабам
+
+**Дата:** 2027-01-01.  
+**Checkpoint:** SHA-256 `e4fe8784474166e8f1c442a60a26a62ec132c252949e7d075e3e79266a204c46`, step 19,600, context=128, width=128, 23,425 trainable parameters.  
+**Dataset:** manifest SHA-256 `2ab69b37095a487fb3b5a32572cdb2fbf0ed24a7ae1418a8c9d9827eb171a993`; separate RU train/validation stream hashes совпали с checkpoint provenance.  
+**Источник:** пользовательские отчёты `HEL-FRACTAL-CHECKPOINT-DIAGNOSTIC-v1` для `train` и `validation`; по 256 deterministic windows на split, seed 20270101, CUDA FP32.  
+**Тип записи:** фактические sampled diagnostics уже обученного checkpoint; новых весов/обучения не выполнялось.
+
+### 49.1. Provenance и read-only guarantees
+
+- Оба отчёта относятся к одному checkpoint SHA, step и parameter digest.
+- `parameter_digest_before` и `parameter_digest_after` совпадают на каждом split; модельный state не менялся.
+- Ablation restoration проверен отдельным digest до/после; `restoration_verified=true`.
+- `holdout_accessed=false`; использованы только train и validation. Test split не открывался.
+- Train/validation stream SHA разные, manifest SHA совпадает; это две разные части одного импортированного корпуса.
+- Checkpoint сообщает best validation loss 2.60214579. Среднее восьми диагностических scale losses на 256 sampled validation windows — 2.61926; это близкая контрольная величина, но не полный повтор исходной validation процедуры.
+
+### 49.2. Per-scale prediction results
+
+| Scale | Train CE | Validation CE | Train top-1 | Validation top-1 | Unique predictions train/val |
+|---|---:|---:|---:|---:|---:|
+| span 1 | 2.3632 | 2.4048 | 22.31% | 22.23% | 15 / 19 |
+| span 2 | 2.2649 | 2.3358 | 32.41% | 32.25% | 5 / 6 |
+| span 4 | 2.4392 | 2.4768 | 33.97% | 33.35% | 3 / 5 |
+| span 8 | 2.5459 | 2.6062 | 33.08% | 32.59% | 3 / 3 |
+| span 16 | 2.7292 | 2.7904 | 30.22% | 29.39% | 1 / 1 |
+| span 32 | 2.6852 | 2.7379 | 30.96% | 29.88% | 2 / 2 |
+| span 64 | 2.8900 | 2.8745 | 29.49% | 31.25% | 1 / 1 |
+| span 128 | 3.1062 | 2.7276 | 24.61% | 33.98% | 1 / 1 |
+
+The constant most-frequent-target baseline is approximately 29–31% on the common scales. From span 16, the model's argmax collapses to one byte on both splits for spans 16, 64 and 128; span 32 has only two predicted bytes. At span 1 the model's top-1 accuracy is below the constant-frequency baseline; spans 2–8 exceed it only modestly.
+
+The train and validation pattern is similar: this sample does not show a large train-only advantage. This points to a general representation/prediction limitation in this checkpoint rather than clear evidence of ordinary train/validation overfitting. These are sampled windows, not a complete corpus-wide statistical test.
+
+### 49.3. Context representation and composer activation
+
+- Mean pairwise cosine between 256 root context representations is **0.99923 train / 0.99912 validation**; minimum observed cosine is 0.99280 / 0.99215. Mean per-channel standard deviation across sampled roots is 0.00686 / 0.00740.
+- The 256 recursively encoded byte prototypes have mean pairwise cosine **0.89993** and maximum 0.99850. Thus prototype similarity is also substantial, but root context states are much more tightly clustered in this sample.
+- Preactivation mean increases from about **0.164 at operator level 0** to **1.275 at level 9**; preactivation RMS increases from 0.704 to 1.819.
+- Output saturation fraction `abs(tanh(x)) >= 0.95` rises from 3.1% at level 0 to approximately **38–39% at levels 5–9**. The fraction with local tanh slope `1-y² <= 0.10` reaches about **42% at level 9**.
+- Channel utilization as measured by the diagnostic threshold remains approximately 98.4–100% across levels. High utilization must not be interpreted as proof that more width is the correct repair: all channels can be active while distinct input contexts map to nearly collinear root states.
+
+Together these measures are consistent with a growing positive preactivation/DC component through repeated composition, increasing tanh saturation and loss of context discrimination at upper levels. They are diagnostic correlations; this report did not isolate which operator term produces the drift or prove a unique causal mechanism.
+
+### 49.4. Residual and gradient evidence
+
+- Shared `base_rule` RMS is about 0.6859.
+- Operator level-residual RMS relative to base-rule RMS falls from 8.6–10.8% at levels 0–2 to about 0.32% at level 9.
+- Context-node residual RMS relative to base-rule RMS is only about 0.08–0.49% across its levels.
+- Root-scale gradient norms are not zero: for `span_128`, total parameter-gradient L2 is 16.58 train / 9.65 validation, compared with 1.80 / 1.64 at `span_1`. The largest components are on shared/early operator levels and bit atoms; deeper context residuals receive smaller but non-zero gradients.
+- Effective logit scale is 26.14, below the configured maximum 32; it is high, but the parameter is not at its clamp ceiling.
+
+This weakens a simple "no gradient reaches the root" explanation. It remains possible that gradient allocation, repeated shared composition, bias drift, output geometry and scale-loss weighting interact.
+
+### 49.5. Inference-only ablations
+
+On both train and validation sampled windows:
+- Zeroing all operator scale residuals causes a large CE increase across scales.
+- Zeroing bit-node residuals also causes a large CE increase and substantial loss of useful prediction quality.
+- Zeroing all residual groups is worse still.
+- Zeroing only context-node residuals has mixed, relatively small effects: some shorter-scale metrics improve slightly, while other scales regress; selected long-scale validation CE values improve, but deep-span ablation counts are only 64/32 targets for spans 64/128.
+
+Therefore scale residuals and bit-node residuals are materially useful in this checkpoint and must not be removed based on the observed collapse. The context-node ablation is inconclusive: four batches were used per variant, and the long-span sample counts are too small to accept or reject that parameter group. Ablation is an inference-time zeroing probe, not a trained candidate comparison.
+
+### 49.6. Working diagnosis and next controlled step
+
+**Working diagnosis:** the current checkpoint has severe upper-tree context representation collapse. The strongest direct evidence is the near-collinearity of root states and one-byte argmax behavior at spans 16/64/128 on both train and validation. Rising preactivation mean/RMS and substantial `tanh` low-slope fraction are consistent with a depth-accumulated positive offset/saturation mechanism. Prototype geometry may contribute, but the report does not separate it from context-state collapse.
+
+**Do not do next:**
+- do not increase width automatically based only on near-100% channel utilization;
+- do not remove shared scale residuals or bit-node residuals;
+- do not edit the existing `best.rfs2`;
+- do not use test metrics or reopen the holdout while iterating.
+
+**Next experiment:** before choosing an architecture mutation, extend diagnostics to attribute each composer's preactivation to left, right, cross, channel-bias and node-residual contributions, including signed mean/RMS and per-level gradient ratios. Then train a single isolated candidate against the unchanged baseline, keeping the exact dataset provenance and one-time test claim policy from §§36–42. Candidate validation must compare per-scale CE, root-state dispersion, saturation and generation quality, not only the scalar mean loss. Any accepted candidate remains a research checkpoint; no automatic serving promotion.
+
+No Fractal Text model code or checkpoint weights were changed by this analysis.
