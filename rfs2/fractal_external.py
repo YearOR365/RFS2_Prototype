@@ -791,6 +791,9 @@ def verify_native_fractal_index(
             # Hash slots are a rebuildable acceleration structure. The
             # append-only journal is authoritative, so rebuild the table first
             # and then update its manifest digest if recovery changed it.
+            before_size = file_path.stat().st_size
+            before_sha = _hash_file(file_path)
+            needs_recovery = before_size != item["size"] or before_sha != item["sha256"]
             index = NativeDiskIndex(file_path, create=False)
             try:
                 report = index.verify()
@@ -798,11 +801,12 @@ def verify_native_fractal_index(
                 index.close()
             recovered_size = file_path.stat().st_size
             recovered_sha = _hash_file(file_path)
+            if needs_recovery:
+                recovered_tables.append(item["name"])
             if recovered_size != item["size"] or recovered_sha != item["sha256"]:
                 item["size"] = recovered_size
                 item["sha256"] = recovered_sha
                 manifest_changed = True
-                recovered_tables.append(item["name"])
             index_reports.append(report)
         else:
             if file_path.stat().st_size != item["size"]:

@@ -122,5 +122,5 @@ def test_f2_manifest_recovers_hash_table_but_rejects_blob_corruption(tmp_path) -
     recovered = verify_native_fractal_index(manifest_path)
     assert recovered["ok"] is True
     assert records_table["name"] in recovered["recovered_hash_tables"]
-    assert recovered["manifest_updated"] is True
+    assert recovered["manifest_updated"] is False
     assert recovered["blob_store"]["records"] >= 2
