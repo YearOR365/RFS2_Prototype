@@ -152,8 +152,8 @@ def unpack_plane(payload: bytes, n: int) -> np.ndarray:
 
 def feature_sample(words: np.ndarray, ref: np.ndarray | None, bit: int,
                    desc: int, sample: np.ndarray) -> np.ndarray:
-    if desc < 4:
-        lag = LAGS[desc]
+    if desc >= 16:
+        lag = LAGS[desc - 16]
         return ((words[sample - lag] >> bit) & 1).astype(np.uint8)
     if desc == 4:
         return ((words[sample] >> (bit - 1)) & 1).astype(np.uint8)
@@ -168,8 +168,8 @@ def feature_sample(words: np.ndarray, ref: np.ndarray | None, bit: int,
 def feature_full(words: np.ndarray, ref: np.ndarray | None, bit: int,
                  desc: int) -> np.ndarray:
     n = len(words)
-    if desc < 4:
-        lag = LAGS[desc]
+    if desc >= 16:
+        lag = LAGS[desc - 16]
         out = np.zeros(n, dtype=np.uint8)
         out[lag:] = ((words[:-lag] >> bit) & 1).astype(np.uint8)
         return out
@@ -197,7 +197,7 @@ def candidate_descs(bit: int, with_ref: bool, n: int) -> tuple[list[int], list[i
             known.append(8)
     # Explore multiple spatial scales in the linearized tensor, not only
     # immediate neighbours. Candidate lags remain causal and exactly invertible.
-    lag_descs = [i for i, lag in enumerate(LAGS) if lag < max(2, n // 4)]
+    lag_descs = [16 + i for i, lag in enumerate(LAGS) if lag < max(2, n // 4)]
     return known, lag_descs
 
 
@@ -207,7 +207,7 @@ def learn_plane_model(words: np.ndarray, ref: np.ndarray | None,
     if n <= 32:
         return [], None
     known_descs, lag_descs = candidate_descs(bit, ref is not None, n)
-    first_sample = max((LAGS[i] for i in lag_descs), default=1) + 1
+    first_sample = max((LAGS[i - 16] for i in lag_descs), default=1) + 1
     if first_sample >= n:
         return [], None
     sample = np.linspace(first_sample, n - 1,
@@ -345,7 +345,7 @@ def decode_segment(encoded: bytes, ref_raw: bytes | None) -> bytes:
             pos += 1
             known.append((desc_byte & 0x7F, desc_byte >> 7))
         lag = None if lag_byte == 0xFF else (lag_byte & 0x7F, lag_byte >> 7)
-        if lag is not None and (lag[0] >= len(LAGS) or len(known) > 2):
+        if lag is not None and (lag[0] < 16 or lag[0] >= 16 + len(LAGS) or len(known) > 2):
             raise ValueError("invalid lag descriptor")
         payload = encoded[pos:pos + payload_len]
         pos += payload_len
@@ -372,7 +372,7 @@ def decode_segment(encoded: bytes, ref_raw: bytes | None) -> bytes:
             value ^= feat ^ inv
         if lag is not None:
             lag_code, inv = lag
-            lag_n = LAGS[lag_code]
+            lag_n = LAGS[lag_code - 16]
             value ^= inv
             plane = np.empty(n, dtype=np.uint8)
             for residue in range(lag_n):
