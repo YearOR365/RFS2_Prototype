@@ -79,6 +79,13 @@ def test_diagnostics_measure_scales_gradients_and_restore_ablations() -> None:
 
     operator_stats = report["composer_activation_by_operator_level"]
     assert set(operator_stats) == {str(level) for level in range(7)}
+    expected_terms = {
+        "shared_left", "level_left",
+        "shared_right", "level_right",
+        "shared_cross", "level_cross",
+        "shared_channel_bias", "level_channel_bias",
+        "node_residual",
+    }
     for stats in operator_stats.values():
         for key in (
             "preactivation_rms",
@@ -88,6 +95,22 @@ def test_diagnostics_measure_scales_gradients_and_restore_ablations() -> None:
             "channel_utilization_over_2pct_of_max_rms",
         ):
             assert math.isfinite(stats[key])
+        assert stats["contribution_means_sum_to_preactivation_mean"] is True
+        contribution_stats = stats["preactivation_contribution_by_term"]
+        assert set(contribution_stats) == expected_terms
+        assert math.isclose(
+            sum(item["signed_mean"] for item in contribution_stats.values()),
+            stats["preactivation_mean"],
+            abs_tol=1e-5,
+        )
+
+    span_root_gradients = ru["per_scale_gradient_l2"]["span_9"]
+    assert len(span_root_gradients["shared_base_rule_component_gradient_l2"]) == 4
+    level_component_gradients = span_root_gradients[
+        "operator_level_residual_component_gradient_l2"
+    ]
+    assert len(level_component_gradients) == model.config.total_levels
+    assert all(len(row) == 4 for row in level_component_gradients)
 
     residuals = report["residual_parameter_summary"]
     assert residuals["base_rule_rms"] > 0

@@ -268,23 +268,37 @@ def _composer_forward_hook(
         if node_residual is None and len(args) >= 4:
             node_residual = args[3]
 
-        rule = module.base_rule + module.level_residual[int(level)]
+        operator_level = int(level)
+        base_rule = module.base_rule.detach()
+        scale_residual = module.level_residual[operator_level].detach()
         left_view = torch.roll(left, shifts=1, dims=-1)
         right_view = torch.roll(right, shifts=3, dims=-1)
         cross_view = torch.roll(left * right, shifts=5, dims=-1)
-        preactivation = (
-            rule[0] * left_view
-            + rule[1] * right_view
-            + rule[2] * cross_view
-            + rule[3]
-        )
-        if node_residual is not None:
-            preactivation = preactivation + node_residual
 
+        # Attribute the exact preactivation to shared operator parameters,
+        # level-specific residual parameters, and the node-local residual.
+        terms = {
+            "shared_left": base_rule[0] * left_view,
+            "level_left": scale_residual[0] * left_view,
+            "shared_right": base_rule[1] * right_view,
+            "level_right": scale_residual[1] * right_view,
+            "shared_cross": base_rule[2] * cross_view,
+            "level_cross": scale_residual[2] * cross_view,
+            "shared_channel_bias": base_rule[3].expand_as(left_view),
+            "level_channel_bias": scale_residual[3].expand_as(left_view),
+        }
+        if node_residual is None:
+            terms["node_residual"] = torch.zeros_like(left_view)
+        else:
+            terms["node_residual"] = node_residual.expand_as(left_view)
+
+        preactivation = torch.zeros_like(left_view)
+        for contribution in terms.values():
+            preactivation = preactivation + contribution
         pre = preactivation.detach().float().reshape(-1, width)
         post = output.detach().float().reshape(-1, width)
         entry = accumulator.setdefault(
-            int(level),
+            operator_level,
             {
                 "calls": 0,
                 "values": 0,
@@ -295,8 +309,14 @@ def _composer_forward_hook(
                 "post_saturated": 0,
                 "low_tanh_slope": 0,
                 "channel_square_sum": torch.zeros(width, dtype=torch.float64),
+                "term_stats": {
+                    name: {"sum": 0.0, "square_sum": 0.0, "abs_sum": 0.0}
+                    for name in terms
+                },
             },
         )
+        if set(entry["term_stats"]) != set(terms):
+            raise RuntimeError("FractalComposer contribution terms changed within a level")
         entry["calls"] += 1
         entry["values"] += int(pre.numel())
         entry["pre_sum"] += float(pre.sum().cpu())
@@ -308,6 +328,12 @@ def _composer_forward_hook(
             ((1.0 - post.square()) <= 0.10).sum().cpu()
         )
         entry["channel_square_sum"] += post.square().sum(dim=0).cpu().double()
+        for name, contribution in terms.items():
+            values = contribution.detach().float().reshape(-1, width)
+            term_stats = entry["term_stats"][name]
+            term_stats["sum"] += float(values.sum().cpu())
+            term_stats["square_sum"] += float(values.square().sum().cpu())
+            term_stats["abs_sum"] += float(values.abs().sum().cpu())
 
     return hook
 
@@ -338,6 +364,18 @@ def _finish_composer_stats(
             "output_saturation_fraction_abs_ge_0_95": item["post_saturated"] / count,
             "tanh_slope_fraction_le_0_10": item["low_tanh_slope"] / count,
             "channel_utilization_over_2pct_of_max_rms": utilization,
+            "preactivation_contribution_by_term": {
+                name: {
+                    "signed_mean": stats["sum"] / count,
+                    "rms": math.sqrt(stats["square_sum"] / count),
+                    "mean_absolute": stats["abs_sum"] / count,
+                }
+                for name, stats in item["term_stats"].items()
+            },
+            "contribution_means_sum_to_preactivation_mean": abs(
+                sum(stats["sum"] / count for stats in item["term_stats"].values())
+                - pre_mean
+            ) <= 1e-5,
         }
     return result
 
@@ -386,8 +424,19 @@ def _gradient_summary(
                 if bit_atoms is not None else 0.0
             ),
             "shared_base_rule_gradient_l2": norm("composer.base_rule"),
+            "shared_base_rule_component_gradient_l2": (
+                [float(torch.linalg.vector_norm(base[i].detach()).cpu()) for i in range(base.shape[0])]
+                if base is not None else []
+            ),
             "operator_level_residual_gradient_l2": (
                 [float(torch.linalg.vector_norm(level[i].detach()).cpu()) for i in range(level.shape[0])]
+                if level is not None else []
+            ),
+            "operator_level_residual_component_gradient_l2": (
+                [
+                    [float(torch.linalg.vector_norm(level[i, component].detach()).cpu()) for component in range(level.shape[1])]
+                    for i in range(level.shape[0])
+                ]
                 if level is not None else []
             ),
             "bit_node_residual_gradient_l2": [
@@ -613,6 +662,7 @@ def _average_gradient_records(
         }
         for key in (
             "operator_level_residual_gradient_l2",
+            "shared_base_rule_component_gradient_l2",
             "bit_node_residual_gradient_l2",
             "context_node_residual_gradient_l2",
         ):
@@ -623,6 +673,28 @@ def _average_gradient_records(
                 sum(float(item[key][i]) for item in items) / len(items)
                 for i in range(next(iter(lengths)))
             ]
+        level_component_shapes = {
+            (len(item["operator_level_residual_component_gradient_l2"]),
+             len(item["operator_level_residual_component_gradient_l2"][0]))
+            for item in items
+            if item["operator_level_residual_component_gradient_l2"]
+        }
+        if len(level_component_shapes) > 1:
+            raise RuntimeError("Inconsistent level-residual component gradient shape")
+        if level_component_shapes:
+            levels, components = next(iter(level_component_shapes))
+            values["operator_level_residual_component_gradient_l2"] = [
+                [
+                    sum(
+                        float(item["operator_level_residual_component_gradient_l2"][i][j])
+                        for item in items
+                    ) / len(items)
+                    for j in range(components)
+                ]
+                for i in range(levels)
+            ]
+        else:
+            values["operator_level_residual_component_gradient_l2"] = []
         values["probe_batches"] = len(items)
         result[scale_name] = values
     return result
