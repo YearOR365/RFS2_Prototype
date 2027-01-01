@@ -516,6 +516,9 @@ def _apply_recursive_version_to_model(
     totals["target_parameter_bytes_retained_noop"] = 0
     totals["target_parameter_bytes_committed"] = 0
     max_decode_pending_tasks = 0
+    max_decode_pending_bytes = 0
+    max_estimated_inflight_bytes = 0
+    max_decode_pending_bytes_budget = 0
     keys = (
         "xor_leaf_apply_count", "full_leaf_apply_count", "ref_noop_count", "ref_payload_read_count",
         "split_visit_count", "delta_raw_bytes", "full_raw_bytes", "ref_raw_bytes",
@@ -526,6 +529,7 @@ def _apply_recursive_version_to_model(
         "host_stage_peak_bytes", "base_copy_seconds", "base_hash_seconds", "delta_payload_read_seconds",
         "delta_decode_wall_seconds", "replacement_payload_read_seconds", "replacement_decode_wall_seconds",
         "cpu_xor_seconds", "target_hash_seconds", "commit_seconds",
+        "decode_oversized_leaf_task_count",
     )
     with ThreadPoolExecutor(max_workers=int(decode_workers), thread_name_prefix="rfs-decode") as executor:
         for index, (name, parameter) in enumerate(params.items(), start=1):
@@ -535,6 +539,15 @@ def _apply_recursive_version_to_model(
             )
             tensor_reports.append(item)
             max_decode_pending_tasks = max(max_decode_pending_tasks, int(item.get("decode_max_pending_tasks", 0)))
+            max_decode_pending_bytes = max(max_decode_pending_bytes, int(item.get("decode_max_pending_bytes", 0)))
+            max_estimated_inflight_bytes = max(
+                max_estimated_inflight_bytes,
+                int(item.get("decode_max_estimated_inflight_bytes", 0)),
+            )
+            max_decode_pending_bytes_budget = max(
+                max_decode_pending_bytes_budget,
+                int(item.get("decode_pending_bytes_budget", 0)),
+            )
             if item.get("identical_tensor_noop"):
                 totals["identical_tensor_noop_count"] += 1
             for key in keys:
@@ -558,6 +571,9 @@ def _apply_recursive_version_to_model(
         "per_tensor_target_sha256_verified_before_commit": True,
         "decode_workers_configured": int(decode_workers),
         "decode_max_pending_tasks": max_decode_pending_tasks,
+        "decode_max_pending_bytes": max_decode_pending_bytes,
+        "decode_max_estimated_inflight_bytes": max_estimated_inflight_bytes,
+        "decode_pending_bytes_budget": max_decode_pending_bytes_budget,
         "target_base_dependency_nodes_read": int(totals["base_dependency_nodes_read"]),
         "base_graph_dependency_nodes_read": int(totals["base_dependency_nodes_read"]),
         "reader_stats_delta": _stats_delta(stats_before, stats_after),
@@ -859,6 +875,10 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "host_stage_peak_bytes": target_delta_apply["host_stage_peak_bytes"],
                 "delta_encoded_payload_bytes_read": target_delta_apply["delta_encoded_payload_bytes_read"],
                 "decode_max_pending_tasks": target_delta_apply["decode_max_pending_tasks"],
+                "decode_max_pending_bytes": target_delta_apply["decode_max_pending_bytes"],
+                "decode_max_estimated_inflight_bytes": target_delta_apply["decode_max_estimated_inflight_bytes"],
+                "decode_pending_bytes_budget": target_delta_apply["decode_pending_bytes_budget"],
+                "decode_oversized_leaf_task_count": target_delta_apply["decode_oversized_leaf_task_count"],
                 "base_graph_load_reader_stats_delta": base_graph_load["graph_reader_stats_delta"],
                 "resident_base_bytes_hashed": target_delta_apply["resident_base_bytes_hashed"],
                 "target_bytes_verified": target_delta_apply["target_bytes_verified"],
@@ -955,6 +975,10 @@ def _chat_summary(report: dict[str, Any]) -> dict[str, Any]:
         "cuda_commit_copy_count": switch.get("cuda_commit_copy_count"),
         "host_stage_peak_bytes": switch.get("host_stage_peak_bytes"),
         "decode_max_pending_tasks": switch.get("decode_max_pending_tasks"),
+        "decode_max_pending_bytes": switch.get("decode_max_pending_bytes"),
+        "decode_max_estimated_inflight_bytes": switch.get("decode_max_estimated_inflight_bytes"),
+        "decode_pending_bytes_budget": switch.get("decode_pending_bytes_budget"),
+        "decode_oversized_leaf_task_count": switch.get("decode_oversized_leaf_task_count"),
         "prefill_max_absolute_error": prefill.get("max_absolute_error"),
         "decode_max_absolute_error": decode.get("max_absolute_error"),
         "generated_token_ids_match": comparison.get("generated_token_ids_match"),
