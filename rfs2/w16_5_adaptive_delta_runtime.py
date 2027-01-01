@@ -761,9 +761,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "This reuses the already verified W15.12 mixed CPU/CUDA execution path; it is not a new inference algorithm.",
                 "All 24 transformer layers, final LayerNorm and root RoPE are on CUDA; input embedding and LM head remain on CPU.",
                 "One FP16 model instance and one persistent graph reader are reused.",
-                "Target XOR leaves are decoded in a bounded thread pool, assembled into one host-side delta buffer per tensor, XORed once on CPU, and committed once to the resident parameter.",
-                "One target parameter and one dense delta staging buffer are held in host RAM at a time; the target SHA-256 is checked before a single commit copy.",
-                "GPU resident Base parameters are copied to host once for Base SHA-256 and exact host-side XOR; verified Target bytes are copied back once for commit.",
+                "Target XOR leaves are decoded in a byte-budgeted thread pool and applied directly to disjoint regions in the Base host staging buffer.",
+                "One host copy of the active parameter doubles as the Target staging buffer; no second full-tensor Delta buffer is allocated. The complete Target SHA-256 is checked before a single commit copy.",
+                "GPU resident Base parameters are copied to host once for Base SHA-256 and exact host-side leaf XOR; verified Target bytes are copied back once for commit.",
                 "FULL and non-base REF leaves still need their own payload reads.",
                 "Leaf payloads are read by the parent Reader and decoded by a bounded ThreadPoolExecutor; these are local diagnostic measurements, not standardized benchmarks.",
             ],
@@ -927,7 +927,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "resident_base_bytes_hashed": target_delta_apply["resident_base_bytes_hashed"],
                 "target_bytes_verified": target_delta_apply["target_bytes_verified"],
                 "interpretation": (
-                    "The switch copies each resident Base tensor to host once, verifies Base SHA-256, decodes target leaves using a bounded thread pool, assembles one dense XOR buffer, applies XOR once on CPU, verifies Target SHA-256, then commits the target tensor in one copy."
+                    "The switch copies each resident Base tensor to one host staging buffer, verifies Base SHA-256, applies byte-budgeted decoded XOR leaves directly to their disjoint regions, applies FULL/REF replacements, verifies complete Target SHA-256, and commits the same staging buffer in one copy."
                 ),
             }
             del target_graph_output, target_reference_output
