@@ -334,7 +334,8 @@ def render(report: dict[str, Any]) -> str:
         f'- Bytes in identical whole tensors on one checkpoint side: {exact["identical_tensor_bytes_per_checkpoint"]/MIB:.2f} MiB.',
         "", "## Graph statistics", "",
         f'- RFS2 auto duplicate chunk references: {report["methods"]["rfs2_v20_auto"]["duplicate_chunk_references"]}.',
-        f'- RFSRF2: {json.dumps(report["methods"]["rfsrf2"]["graph_stats"], sort_keys=True)}',
+        f'- RFSRF2: {json.dumps(report["methods"]["rfsrf2"]["graph_stats"], sort_keys=True)}'
+            if "rfsrf2" in report["methods"] else f'- RFSRF2 omitted: {report.get("rfsrf2_omitted", "not run")}',
         "", "## Limits", "",
         "- The base and Instruct checkpoint are two fine-tuning stages from one 135M-parameter family. Both namespaces are stored in one RFS2 archive. RFSRF2 stores one graph snapshot with both namespaces ordered base-first; this tests cross-tensor references across checkpoints, not two independently selectable RFSRF2 versions.",
         "- zlib is run independently per tensor. Safetensors source file size includes original headers; tensor-byte ratios use logical tensor payload bytes.",
