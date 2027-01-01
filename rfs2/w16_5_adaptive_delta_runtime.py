@@ -394,6 +394,7 @@ def _apply_recursive_delta_to_parameter(
                 "host_to_device_bytes": 0, "device_to_host_bytes": byte_count if parameter.device.type == "cuda" else 0,
                 "cuda_commit_copy_count": 0, "cuda_xor_kernel_count": 0,
                 "decode_workers_configured": max(1, int(decode_workers)),
+                "decode_memory_budget_bytes": int(decode_memory_budget_bytes),
                 "decode_max_pending_tasks": 0,
             }
 
@@ -478,6 +479,7 @@ def _apply_recursive_delta_to_parameter(
             "replacement_unique_leaf_decodes": int(replacement_metrics["unique_leaf_count"]),
             "decode_cache_hits": int(delta_metrics["cache_hits"] + replacement_metrics["cache_hits"]),
             "decode_workers_configured": max(1, int(decode_workers)),
+            "decode_memory_budget_bytes": int(decode_memory_budget_bytes),
             "decode_max_pending_tasks": max(int(delta_metrics["max_pending_decode_tasks"]), int(replacement_metrics["max_pending_decode_tasks"])),
             "decode_max_pending_encoded_bytes": max(int(delta_metrics["max_pending_encoded_bytes"]), int(replacement_metrics["max_pending_encoded_bytes"])),
             "decode_max_estimated_inflight_bytes": max(int(delta_metrics["max_estimated_inflight_bytes"]), int(replacement_metrics["max_estimated_inflight_bytes"])),
