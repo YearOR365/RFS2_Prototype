@@ -50,3 +50,19 @@ def test_document_normalizer_rejects_non_utf8() -> None:
 def test_normalized_document_hashes_are_full_sha256_inventory() -> None:
     assert all(len(value) == 64 for value in EXPECTED_NORMALIZED_SHA256.values())
     assert len(set(EXPECTED_NORMALIZED_SHA256.values())) == 11
+
+from experiments.HEL_FRACTAL_01_TRAIN import compute_scheduled_learning_rate
+
+
+def test_learning_rate_schedule_is_stable_across_resumed_segments() -> None:
+    base = 0.02
+    step_6000 = compute_scheduled_learning_rate(base, 6000, 20000)
+    step_6001 = compute_scheduled_learning_rate(base, 6001, 20000)
+    assert step_6001 < step_6000
+    assert step_6000 > compute_scheduled_learning_rate(base, 6000, 6000)
+    try:
+        compute_scheduled_learning_rate(base, 6001, 6000)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("A step beyond the fixed schedule horizon must be rejected")

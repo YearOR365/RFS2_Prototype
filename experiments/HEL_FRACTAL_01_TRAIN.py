@@ -43,6 +43,29 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def compute_scheduled_learning_rate(
+    base_learning_rate: float,
+    completed_step: int,
+    schedule_total_steps: int,
+) -> float:
+    """Return a deterministic LR indexed by the global step and fixed schedule horizon."""
+    if not math.isfinite(base_learning_rate) or base_learning_rate <= 0:
+        raise ValueError("base_learning_rate must be finite and positive")
+    if type(completed_step) is not int or completed_step < 1:
+        raise ValueError("completed_step must be a positive integer")
+    if type(schedule_total_steps) is not int or schedule_total_steps < 1:
+        raise ValueError("schedule_total_steps must be a positive integer")
+    if completed_step > schedule_total_steps:
+        raise ValueError("completed_step exceeds schedule_total_steps")
+    progress = (completed_step - 1) / schedule_total_steps
+    warmup = min(1.0, completed_step / 100.0)
+    return (
+        base_learning_rate
+        * warmup
+        * (0.25 + 0.75 * math.sqrt(max(0.0, 1.0 - progress)))
+    )
+
+
 class FractalGraphFlow:
     """Cross-scale gradient flow for a shared rule and its level residuals.
 
@@ -469,6 +492,13 @@ def main() -> None:
     total_steps = int(args.steps or train_config.get("steps", 20000))
     if total_steps <= 0:
         raise ValueError("--steps must be positive")
+    schedule_total_steps = int(
+        train_config.get("schedule_total_steps", train_config.get("steps", 20000))
+    )
+    if schedule_total_steps <= 0 or total_steps > schedule_total_steps:
+        raise ValueError(
+            "schedule_total_steps must be positive and cover the requested final step"
+        )
 
     gpu_limit = int(train_config.get("gpu_data_limit_mb", 512)) * 1024 * 1024
     train_streams, dataset_sha, _ = load_byte_streams(
@@ -512,6 +542,15 @@ def main() -> None:
             raise ValueError(
                 "Resume checkpoint belongs to a different dataset manifest. "
                 "Refusing an implicit data change."
+            )
+        saved_training_config = checkpoint_training.get("training_config", {})
+        saved_schedule_total_steps = saved_training_config.get(
+            "schedule_total_steps", saved_training_config.get("steps")
+        )
+        if saved_schedule_total_steps != schedule_total_steps:
+            raise ValueError(
+                "Resume checkpoint learning-rate schedule horizon differs from config: "
+                f"{saved_schedule_total_steps} != {schedule_total_steps}"
             )
         model = resumed_model
         saved_candidate_metadata = checkpoint_metadata.get("candidate")
@@ -608,12 +647,10 @@ def main() -> None:
             raise FloatingPointError(f"Non-finite fractal loss at step {step + 1}")
         loss.backward()
 
-        progress = step / max(1, total_steps)
-        warmup = min(1.0, (step + 1) / 100.0)
-        learning_rate = (
-            float(train_config.get("learning_rate", 0.02))
-            * warmup
-            * (0.25 + 0.75 * math.sqrt(max(0.0, 1.0 - progress)))
+        learning_rate = compute_scheduled_learning_rate(
+            float(train_config.get("learning_rate", 0.02)),
+            step + 1,
+            schedule_total_steps,
         )
         grad_norm = flow.step(model, learning_rate)
         bytes_seen += batch_size * model.config.context_bytes

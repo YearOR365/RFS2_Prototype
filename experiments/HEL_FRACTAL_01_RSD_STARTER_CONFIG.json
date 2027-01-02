@@ -9,6 +9,7 @@
     "seed": 20270102,
     "batch_size": 16,
     "steps": 20000,
+    "schedule_total_steps": 20000,
     "learning_rate": 0.02,
     "base_rule_lr_scale": 0.5,
     "residual_lr_scale": 0.5,
