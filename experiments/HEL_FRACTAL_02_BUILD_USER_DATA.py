@@ -78,12 +78,21 @@ def build_dataset(
 ) -> dict[str, Any]:
     if not language or not language.isascii() or not language.isalpha() or language.lower() != language:
         raise ValueError("language must be a lowercase ASCII language code such as 'ru'")
-    if isinstance(min_context_bytes, bool) or min_context_bytes < 1:
+    if (
+        isinstance(min_context_bytes, bool)
+        or not isinstance(min_context_bytes, int)
+        or min_context_bytes < 1
+    ):
         raise ValueError("min_context_bytes must be a positive integer")
     if input_dir.is_symlink() or not input_dir.is_dir():
         raise FileNotFoundError(f"Input directory is missing or unsafe: {input_dir}")
-    if output_dir.exists() and output_dir.is_symlink():
-        raise ValueError(f"Output directory must not be a symlink: {output_dir}")
+    if output_dir.exists():
+        if output_dir.is_symlink():
+            raise ValueError(f"Output directory must not be a symlink: {output_dir}")
+        if not output_dir.is_dir() or any(output_dir.iterdir()):
+            raise FileExistsError(
+                f"Output directory must be new or empty: {output_dir}"
+            )
 
     input_root = input_dir.resolve(strict=True)
     output_root = output_dir.resolve()
