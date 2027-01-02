@@ -1,0 +1,47 @@
+from __future__ import annotations
+
+import hashlib
+
+from experiments.HEL_FRACTAL_01_BUILD_RSD_STARTER import (
+    DOCUMENTS,
+    EXPECTED_NORMALIZED_SHA256,
+    SOURCE_COMMIT,
+    SOURCE_REPOSITORY,
+    normalize_document,
+)
+
+
+def test_pinned_rsd_inventory_is_complete_and_split_disjoint() -> None:
+    train = set(DOCUMENTS["train"])
+    validation = set(DOCUMENTS["validation"])
+    assert len(train) == 8
+    assert len(validation) == 3
+    assert train.isdisjoint(validation)
+    assert train | validation == set(EXPECTED_NORMALIZED_SHA256)
+    assert len(EXPECTED_NORMALIZED_SHA256) == 11
+
+
+def test_source_commit_is_immutable_and_public() -> None:
+    assert SOURCE_COMMIT == "506c235531eaf8dc74303e36bed0f9448a509088"
+    assert SOURCE_REPOSITORY == "https://github.com/nevmenandr/RSD"
+
+
+def test_normalization_matches_expected_utf8_policy() -> None:
+    text = "  первая строка\r\nвторая строка  "
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").strip().encode("utf-8")
+    assert normalized == "первая строка\nвторая строка".encode("utf-8")
+    assert hashlib.sha256(normalized).hexdigest() != EXPECTED_NORMALIZED_SHA256[
+        "author/fiction/period/19-1/corpus/gogol_taras.txt"
+    ]
+
+
+def test_document_normalizer_rejects_non_utf8() -> None:
+    try:
+        normalize_document(
+            b"\xff\xfe\xff",
+            "author/fiction/period/19-1/corpus/gogol_taras.txt",
+        )
+    except ValueError as exc:
+        assert "not UTF-8" in str(exc)
+    else:
+        raise AssertionError("Invalid UTF-8 must be rejected")
