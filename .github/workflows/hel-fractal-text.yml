@@ -78,4 +78,14 @@ jobs:
       - run: python -m pip install numpy pytest
       - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
       - run: python -m compileall -q hel experiments
+      - run: python -m compileall -q rfs2/tprq.py experiments/hel_tprq_benchmark.py
       - run: python -m pytest -q experiments/tests
+      - name: Run deterministic TPRQ synthetic benchmark
+        run: PYTHONPATH=. python experiments/hel_tprq_benchmark.py --synthetic --max-relative-rmse 0.02 --report tprq-synthetic-report.json
+      - name: Upload TPRQ benchmark report
+        uses: actions/upload-artifact@v4
+        with:
+          name: hel-tprq-synthetic-report
+          path: tprq-synthetic-report.json
+          if-no-files-found: error
+          retention-days: 14
