@@ -46,7 +46,7 @@ jobs:
           python -m pytest -q experiments/tests
       - name: Retrieve previous small-corpus checkpoint for context audit
         env:
-          GH_TOKEN: \${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           python - <<'PY'
           import io
@@ -106,11 +106,11 @@ jobs:
             --rollin-warmup-steps 1200 \
             --on-policy-weight 0.20 \
             --seed 20270102 \
-            "\${ARGS[@]}"
+            "${ARGS[@]}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: hel-fractal-large-corpus-\${{ github.sha }}
+          name: hel-fractal-large-corpus-${{ github.sha }}
           path: experiments/hel_large_corpus_run/
           if-no-files-found: warn
           retention-days: 30
