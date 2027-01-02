@@ -1649,6 +1649,7 @@ def main() -> None:
         "rollin64", "rootfocus64", "wide256_rollin64", "uncentered128",
         "positioned128_rootfocus64", "bytebias128_rootfocus64",
         "positioned_bytebias128_rootfocus64", "utf8rootfocus64",
+        "bytebias_zero128_rootfocus64", "bytebias_prior128_rootfocus64",
     }
     if not variants or any(item not in allowed for item in variants):
         raise ValueError(f"variants must be a non-empty subset of {sorted(allowed)}")
@@ -1658,6 +1659,21 @@ def main() -> None:
         HELFractalConfig(context_bytes=128, width=128, center_shared_signal=True)
     )
     initial_state128 = {key: value.detach().clone() for key, value in initial128.state_dict().items()}
+    initial_bias_model = HELFractalModel(
+        HELFractalConfig(
+            context_bytes=128,
+            width=128,
+            center_shared_signal=True,
+            byte_logit_bias=True,
+        )
+    )
+    initial_state_bytebias = {
+        key: value.detach().clone()
+        for key, value in initial_bias_model.state_dict().items()
+    }
+    for key, value in initial_state128.items():
+        initial_state_bytebias[key] = value.detach().clone()
+    initial_state_bytebias["byte_logit_bias"].zero_()
     summaries: list[dict[str, Any]] = []
     variant_config: dict[str, dict[str, Any]] = {
         "tf128": {
@@ -1742,6 +1758,24 @@ def main() -> None:
             "on_policy_weight": 1.0, "rollin_steps": 64,
             "initial_state": None, "seed_offset": 7,
         },
+        "bytebias_zero128_rootfocus64": {
+            "context_bytes": 128, "width": 128, "center_shared_signal": True,
+            "positioned_bit_atoms": False,
+            "byte_logit_bias": True,
+            "teacher_weight": 0.25, "root_focus_weight": 1.0,
+            "on_policy_weight": 1.0, "rollin_steps": 64,
+            "initial_state": initial_state_bytebias, "seed_offset": 9,
+            "byte_logit_bias_init": "zeros",
+        },
+        "bytebias_prior128_rootfocus64": {
+            "context_bytes": 128, "width": 128, "center_shared_signal": True,
+            "positioned_bit_atoms": False,
+            "byte_logit_bias": True,
+            "teacher_weight": 0.25, "root_focus_weight": 1.0,
+            "on_policy_weight": 1.0, "rollin_steps": 64,
+            "initial_state": initial_state_bytebias, "seed_offset": 9,
+            "byte_logit_bias_init": "train_unigram_calibrated",
+        },
         "positioned_bytebias128_rootfocus64": {
             "context_bytes": 128, "width": 128, "center_shared_signal": True,
             "positioned_bit_atoms": True,
@@ -1794,6 +1828,7 @@ def main() -> None:
             positioned_bit_atoms=spec["positioned_bit_atoms"],
             byte_logit_bias=spec["byte_logit_bias"],
             utf8_constrained_rollin=spec.get("utf8_constrained_rollin", False),
+            byte_logit_bias_init=spec.get("byte_logit_bias_init", "zeros"),
             steps=args.steps,
             batch_size=args.batch_size,
             learning_rate=args.learning_rate,
