@@ -206,6 +206,9 @@ def main() -> None:
     initial = evaluate_paired(
         model, validation, sample_count=args.validation_samples,
         batch_size=args.batch_size, seed=args.seed + 500,
+        teacher_weight=teacher_weight,
+        root_focus_weight=root_focus_weight,
+        on_policy_weight=on_policy_weight,
     )
     best_score = initial["composite"]
     best_teacher = initial["teacher_forcing_ce"]
@@ -351,6 +354,9 @@ def main() -> None:
             current = evaluate_paired(
                 model, validation, sample_count=args.validation_samples,
                 batch_size=args.batch_size, seed=args.seed + 500,
+                teacher_weight=teacher_weight,
+                root_focus_weight=root_focus_weight,
+                on_policy_weight=on_policy_weight,
             )
             history.append({
                 "step": start_step + local_step,
@@ -482,6 +488,9 @@ def main() -> None:
         "final_validation": evaluate_paired(
             model, validation, sample_count=args.validation_samples,
             batch_size=args.batch_size, seed=args.seed + 500,
+            teacher_weight=teacher_weight,
+            root_focus_weight=root_focus_weight,
+            on_policy_weight=on_policy_weight,
         ),
         "best_checkpoint": {
             "path": str(best_path),
