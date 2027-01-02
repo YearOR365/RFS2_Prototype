@@ -138,8 +138,9 @@ def run_case(root: Path, model: dict, tensors: list[dict], source_hashes: dict,
     writer_params = inspect.signature(Writer).parameters
     reader_params = inspect.signature(Reader).parameters
 
-    chunk_bytes = BLOCK if mode.endswith("_1m") else 4 * MIB
-    kwargs = {"max_chunk_bytes": chunk_bytes, "deflate_level": 6}
+    chunk_bytes = BLOCK if "_1m" in mode else 4 * MIB
+    deflate_level = int(mode.rsplit("_level", 1)[1]) if "_level" in mode else 6
+    kwargs = {"max_chunk_bytes": chunk_bytes, "deflate_level": deflate_level}
     codec = "deflate"
     if mode.startswith(("qopt", "candidate")):
         workers = 1 if "serial" in mode else 4
@@ -238,6 +239,7 @@ def run_case(root: Path, model: dict, tensors: list[dict], source_hashes: dict,
         "all_tensors_exact": verified == len(tensors),
         "codec": codec,
         "chunk_bytes": chunk_bytes,
+        "deflate_level": deflate_level,
         "writer_workers": kwargs.get("parallel_workers", 1),
         "paged_index": kwargs.get("paged_index", False),
     }
@@ -281,6 +283,10 @@ def main():
         ("candidate_v20_deflate_parallel_4m", args.candidate_root),
         ("candidate_v20_auto_parallel_4m", args.candidate_root),
         ("candidate_v20_auto_parallel_1m", args.candidate_root),
+        ("candidate_v20_deflate_parallel_1m_level1", args.candidate_root),
+        ("candidate_v20_deflate_parallel_1m_level3", args.candidate_root),
+        ("candidate_v20_deflate_parallel_1m_level6", args.candidate_root),
+        ("candidate_v20_deflate_parallel_1m_level9", args.candidate_root),
     ]
     rng = random.Random(20270102)
     results = []
@@ -331,6 +337,8 @@ def main():
             "qopt_v20_parallel": "QOPT snapshot, RFS2 v2.0, four bounded encode/decode workers, DEFLATE level 6, 4 MiB chunks.",
             "qopt_v20_auto": "QOPT snapshot, RFS2 v2.0, four bounded workers and adaptive RAW/DEFLATE, 4 MiB chunks.",
             "qopt_v21_auto": "QOPT snapshot, RFS2 v2.1 paged index, four bounded encode/decode workers and adaptive RAW/DEFLATE, 4 MiB chunks.",
+            "candidate": "Mainline-based RFS2 v2.0 candidate, bounded parallel encode/decode, pread positional reads, global Reader admission limit, strict JSON metadata and adaptive RAW/DEFLATE.",
+            "deflate_level_sweep": "Candidate, four workers, 1 MiB chunks, DEFLATE levels 1, 3, 6 and 9; two repeats per real checkpoint.",
             "limitations": "Warm OS page cache after first pass; two trials; this is storage round-trip, not model inference or training.",
         },
         "summary": summary,
