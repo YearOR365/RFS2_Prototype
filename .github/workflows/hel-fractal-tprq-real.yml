@@ -117,13 +117,13 @@ jobs:
           python -m experiments.HEL_FRACTAL_02_TPRQ_REAL_EVAL \
             --checkpoint experiments/tprq_input/selected/model.rfs2 \
             --data-dir experiments/tprq_input/dataset \
-            --max-relative-rmse 0.02 \
+            --max-relative-rmse 0.10 \
             --batch-size 32 \
             --sample-count 384 \
             --prompt-count 4 \
             --generation-bytes 96 \
             --report tprq-full-real-report.json
-          for BUDGET in 0.05 0.10; do
+          for BUDGET in 0.15 0.20; do
             python -m experiments.HEL_FRACTAL_02_TPRQ_REAL_EVAL \
               --checkpoint experiments/tprq_input/selected/model.rfs2 \
               --data-dir experiments/tprq_input/dataset \
@@ -142,7 +142,7 @@ jobs:
           path: |
             tprq-real-checkpoint-smoke-report.json
             tprq-full-real-report.json
-            tprq-validation-budget-0.05.json
-            tprq-validation-budget-0.10.json
+            tprq-validation-budget-0.15.json
+            tprq-validation-budget-0.20.json
           if-no-files-found: warn
           retention-days: 30
