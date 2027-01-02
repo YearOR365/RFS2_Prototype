@@ -1066,7 +1066,7 @@ def train_variant(
     center_shared_signal: bool,
     positioned_bit_atoms: bool,
     byte_logit_bias: bool,
-    utf8_constrained_rollin: bool,
+    utf8_constrained_rollin: bool = False,
     steps: int,
     batch_size: int,
     learning_rate: float,
