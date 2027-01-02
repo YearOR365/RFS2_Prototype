@@ -22,6 +22,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   cpu-tests:
@@ -87,3 +88,51 @@ jobs:
           python -m compileall -q hel rfs2 experiments
       - name: Run full HEL and RFS2 regression suite
         run: python -m pytest -q experiments/tests
+      - name: Download pinned real main-architecture HEL checkpoint
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[real-checkpoint]')
+        uses: actions/download-artifact@v4
+        with:
+          name: hel-small-corpus-trainability-6047896880afc05e3379f0a1ec005baa41a06c0e1f491f91e457ccaf5d42e1f4
+          github-token: ${{ github.token }}
+          repository: YearOR365/RFS2_Prototype
+          run-id: 53275310208
+          path: experiments/tprq_real_input
+      - name: Convert the real main-architecture HEL checkpoint to TPRQ RFS2
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[real-checkpoint]')
+        run: |
+          SOURCE="experiments/tprq_real_input/checkpoints/best.rfs2"
+          OUTPUT="experiments/tprq_real_output/model-tprq.rfs2"
+          test -f "$SOURCE"
+          python -m experiments.HEL_FRACTAL_02_TPRQ_RFS2 \
+            --source "$SOURCE" \
+            --output "$OUTPUT" \
+            --max-relative-rmse 0.15 \
+            --report experiments/tprq_real_output/conversion-report.json
+          python - <<'PY'
+          from pathlib import Path
+          from hel.fractal_text import load_fractal_rfs2
+          from rfs2.reader import RFS2Reader
+
+          path = Path("experiments/tprq_real_output/model-tprq.rfs2")
+          with RFS2Reader(path) as reader:
+              reader.verify_all()
+          model, metadata, runtime = load_fractal_rfs2(path, device="cpu")
+          print({
+              "checkpoint": str(path),
+              "bytes": path.stat().st_size,
+              "parameters": model.parameter_count(),
+              "training_step": metadata.get("training_state", {}).get("step"),
+              "runtime_state_names": sorted(runtime),
+              "verify_all": "passed",
+              "loader": "passed",
+          })
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'push' && contains(github.event.head_commit.message, '[real-checkpoint]')
+        with:
+          name: hel-tprq-real-main-checkpoint-${{ github.sha }}
+          path: |
+            experiments/tprq_real_output/model-tprq.rfs2
+            experiments/tprq_real_output/conversion-report.json
+          if-no-files-found: warn
+          retention-days: 30
