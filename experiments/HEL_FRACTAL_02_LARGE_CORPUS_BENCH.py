@@ -625,6 +625,66 @@ def diagnose_checkpoint(
     return diagnostics
 
 
+@torch.no_grad()
+def representation_diagnostics(
+    model: HELFractalModel,
+    validation: torch.Tensor,
+    *,
+    sample_count: int,
+    seed: int,
+) -> dict[str, Any]:
+    windows = fixed_validation_windows(
+        validation,
+        context_bytes=model.config.context_bytes,
+        sample_count=sample_count,
+        seed=seed,
+        device=model.bit_atoms.device,
+    )
+    logits = model.next_byte_logits(windows[:, :-1]).float()
+    targets = windows[:, -1].long()
+    probabilities = torch.softmax(logits, dim=-1)
+    entropy = -(
+        probabilities * probabilities.clamp_min(1e-12).log()
+    ).sum(dim=-1)
+
+    prototypes = model.symbol_prototypes(model.bit_atoms.device).float()
+    normalized = F.normalize(prototypes, dim=-1)
+    cosine = normalized @ normalized.T
+    off_diagonal = cosine[
+        ~torch.eye(256, dtype=torch.bool, device=cosine.device)
+    ]
+    centered = prototypes - prototypes.mean(dim=0, keepdim=True)
+    singular_values = torch.linalg.svdvals(centered)
+    spectrum = singular_values.square()
+    spectrum = spectrum / spectrum.sum().clamp_min(1e-12)
+    effective_rank = torch.exp(
+        -(spectrum * spectrum.clamp_min(1e-12).log()).sum()
+    )
+    top1 = logits.argmax(dim=-1)
+    return {
+        "validation_windows": len(windows),
+        "root_cross_entropy": float(F.cross_entropy(logits, targets).item()),
+        "root_top1_accuracy": float((top1 == targets).float().mean().item()),
+        "mean_predictive_entropy_nats": float(entropy.mean().item()),
+        "mean_max_probability": float(probabilities.max(dim=-1).values.mean().item()),
+        "most_common_argmax_bytes": torch.bincount(
+            top1, minlength=256
+        ).topk(12).indices.tolist(),
+        "byte_prototype_geometry": {
+            "mean_pairwise_cosine_off_diagonal": float(off_diagonal.mean().item()),
+            "p99_pairwise_cosine_off_diagonal": float(
+                torch.quantile(off_diagonal, 0.99).item()
+            ),
+            "prototype_norm_mean": float(prototypes.norm(dim=-1).mean().item()),
+            "prototype_norm_std": float(prototypes.norm(dim=-1).std().item()),
+            "spectral_effective_rank": float(effective_rank.item()),
+            "largest_singular_value_fraction": float(
+                (spectrum.max()).item()
+            ),
+        },
+    }
+
+
 def train_variant(
     *,
     name: str,
@@ -902,6 +962,12 @@ def train_variant(
             "step": best_metadata.get("training_state", {}).get("step"),
             "rfs2_verify_all": "passed",
         },
+        "representation_diagnostics": representation_diagnostics(
+            best_model,
+            validation,
+            sample_count=256,
+            seed=seed + 8100,
+        ),
         "generation": generation,
         "generation_summary": {
             "greedy_mean_unique_codepoints": sum(x["unique_codepoints"] for x in greedy_rows) / max(1, len(greedy_rows)),
