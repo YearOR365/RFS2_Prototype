@@ -349,9 +349,16 @@ def deserialize_hel_tprq_payload(
     """
     if not isinstance(metadata, dict):
         raise ValueError("TPRQ parameter_codec metadata must be an object")
-    if metadata.get("format") != _FORMAT or metadata.get("version") != _VERSION:
+    if (
+        metadata.get("format") != _FORMAT
+        or isinstance(metadata.get("version"), bool)
+        or metadata.get("version") != _VERSION
+    ):
         raise ValueError("Unsupported TPRQ RFS2 bundle format/version")
-    if metadata.get("payload_bytes") != len(payload):
+    payload_bytes = metadata.get("payload_bytes")
+    if isinstance(payload_bytes, bool) or not isinstance(payload_bytes, int):
+        raise ValueError("TPRQ payload_bytes must be an integer")
+    if payload_bytes != len(payload):
         raise ValueError("TPRQ payload byte count differs from its descriptor")
     trees_meta = metadata.get("quantized_groups")
     if not isinstance(trees_meta, dict) or set(trees_meta) != set(expected_tree_shapes):
@@ -365,7 +372,22 @@ def deserialize_hel_tprq_payload(
         if not isinstance(tree_meta, dict):
             raise ValueError("TPRQ tree descriptor must be an object")
         shapes = tree_meta.get("original_shapes")
-        if shapes != [list(shape) for shape in expected_shapes]:
+        if (
+            not isinstance(shapes, list)
+            or len(shapes) != len(expected_shapes)
+            or any(
+                not isinstance(shape, list)
+                or len(shape) != 2
+                or any(
+                    isinstance(dimension, bool)
+                    or not isinstance(dimension, int)
+                    or dimension < 1
+                    for dimension in shape
+                )
+                for shape in shapes
+            )
+            or shapes != [list(shape) for shape in expected_shapes]
+        ):
             raise ValueError(f"TPRQ tree shape mismatch for {group}")
         max_error = tree_meta.get("max_relative_rmse")
         direct_bytes = tree_meta.get("direct_storage_bytes")
