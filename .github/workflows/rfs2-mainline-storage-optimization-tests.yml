@@ -62,7 +62,7 @@ jobs:
           main_sha = by_name.get("main")
           if candidate_sha != expected:
               raise SystemExit(f"Candidate branch moved: expected {expected}, found {candidate_sha}")
-          pinned_main = "d5098f503fa252e882ef86e824117b37fc998f170287accaf194301bca8e8dd8"
+          pinned_main = "d5098f503fa252e882ef86d824117b37fc998f170287accaf194301bca8e8dd8"
           if main_sha != pinned_main:
               raise SystemExit(f"Production main changed: expected {pinned_main}, found {main_sha}")
 
