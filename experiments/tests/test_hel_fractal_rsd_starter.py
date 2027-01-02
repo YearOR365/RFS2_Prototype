@@ -9,7 +9,7 @@ from experiments.HEL_FRACTAL_01_MODEL import (
     HELFractalModel,
     load_fractal_rfs2,
 )
-from experiments.HEL_FRACTAL_01_TRAIN import save_checkpoint
+from experiments.HEL_FRACTAL_01_TRAIN import capture_runtime_state, save_checkpoint
 from experiments.HEL_FRACTAL_01_BUILD_RSD_STARTER import (
     DOCUMENTS,
     EXPECTED_NORMALIZED_SHA256,
@@ -81,6 +81,12 @@ def test_named_rng_runtime_state_survives_rfs2_checkpoint_roundtrip(tmp_path) ->
     global_cpu = torch.get_rng_state().clone()
     named_window = torch.arange(97, dtype=torch.uint8)
     path = tmp_path / "named-rng.rfs2"
+    captured = capture_runtime_state(
+        {"state.rng.cpu.window": named_window},
+        torch.device("cpu"),
+    )
+    assert torch.equal(captured["state.rng.cpu.window"], named_window)
+    assert torch.equal(captured["state.rng.cpu"], torch.get_rng_state())
     save_checkpoint(
         path,
         model,
@@ -92,10 +98,7 @@ def test_named_rng_runtime_state_survives_rfs2_checkpoint_roundtrip(tmp_path) ->
         dataset_split_hashes={},
         optimizer_config={},
         device=torch.device("cpu"),
-        runtime_state={
-            "state.rng.cpu": global_cpu,
-            "state.rng.cpu.window": named_window,
-        },
+        runtime_state=captured,
     )
     restored, metadata, runtime = load_fractal_rfs2(path, device="cpu")
     assert restored.parameter_count() == model.parameter_count()

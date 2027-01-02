@@ -477,6 +477,44 @@ def restore_rng(runtime_state: dict[str, torch.Tensor], device: torch.device) ->
         torch.cuda.set_rng_state(cuda_state.cpu(), device=device)
 
 
+def capture_runtime_state(
+    existing: dict[str, torch.Tensor] | None,
+    device: torch.device,
+) -> dict[str, torch.Tensor]:
+    """Capture live global RNGs while retaining any named per-purpose RNG streams."""
+    captured: dict[str, torch.Tensor] = {}
+    if existing is not None:
+        for name, state in existing.items():
+            if name in ("state.rng.cpu", "state.rng.cuda.0"):
+                continue
+            if (
+                not isinstance(name, str)
+                or not name.startswith("state.rng.")
+                or not isinstance(state, torch.Tensor)
+                or state.dtype != torch.uint8
+                or state.ndim != 1
+            ):
+                raise ValueError(f"Invalid named RNG runtime-state tensor: {name}")
+            captured[name] = state.detach().cpu().contiguous().clone()
+    captured["state.rng.cpu"] = torch.get_rng_state().detach().cpu().clone()
+    if device.type == "cuda":
+        captured["state.rng.cuda.0"] = (
+            torch.cuda.get_rng_state(device).detach().cpu().clone()
+        )
+    elif existing is not None and "state.rng.cuda.0" in existing:
+        saved_cuda = existing["state.rng.cuda.0"]
+        if (
+            not isinstance(saved_cuda, torch.Tensor)
+            or saved_cuda.dtype != torch.uint8
+            or saved_cuda.ndim != 1
+        ):
+            raise ValueError("Invalid saved CUDA RNG runtime-state tensor")
+        # Retain saved CUDA RNG when resuming on CPU so a later CUDA resume can
+        # still restore it; CPU-only training never advances that stream.
+        captured["state.rng.cuda.0"] = saved_cuda.detach().cpu().contiguous().clone()
+    return captured
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Train the RFS2-native HEL recursive fractal model prototype."
@@ -555,6 +593,7 @@ def main() -> None:
     bytes_seen = 0
     validation_history: list[dict[str, int | float]] = []
     candidate_metadata: dict[str, Any] | None = None
+    runtime_state: dict[str, torch.Tensor] = {}
 
     if args.resume:
         resumed_model, checkpoint_metadata, runtime_state = load_fractal_rfs2(
@@ -733,6 +772,7 @@ def main() -> None:
                     device=device,
                     validation_history=validation_history,
                     candidate_metadata=candidate_metadata_for_step(step + 1),
+                    runtime_state=capture_runtime_state(runtime_state, device),
                 )
                 print("Saved best fractal RFS2 model.", flush=True)
 
@@ -750,6 +790,7 @@ def main() -> None:
                 device=device,
                 validation_history=validation_history,
                 candidate_metadata=candidate_metadata_for_step(step + 1),
+                runtime_state=capture_runtime_state(runtime_state, device),
             )
             print("Saved latest fractal RFS2 model.", flush=True)
 
