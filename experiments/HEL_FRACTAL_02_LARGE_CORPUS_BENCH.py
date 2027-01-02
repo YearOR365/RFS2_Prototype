@@ -1,0 +1,928 @@
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import random
+import shutil
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import torch
+import torch.nn.functional as F
+
+from experiments.HEL_FRACTAL_01_GENERATE import (
+    UTF8DecoderState,
+    constrain_next_byte_logits,
+)
+from experiments.HEL_FRACTAL_01_MODEL import (
+    HELFractalConfig,
+    HELFractalModel,
+    load_fractal_rfs2,
+)
+from experiments.HEL_FRACTAL_01_ON_POLICY import (
+    build_on_policy_context,
+    differentiable_next_byte_logits,
+    fixed_validation_windows,
+)
+from experiments.HEL_FRACTAL_01_TRAIN import (
+    FractalGraphFlow,
+    normalize_validation_history,
+    save_checkpoint,
+)
+from rfs2.reader import RFS2Reader
+
+RSD_COMMIT = "506c235531eaf8dc74303e36bed0f9448a509088"
+RSD_ROOT = f"https://raw.githubusercontent.com/nevmenandr/RSD/{RSD_COMMIT}/"
+RSD_README = "https://github.com/nevmenandr/RSD#readme"
+
+# Whole works/volumes are assigned to a single split. Validation and test never
+# contain a contiguous tail of a training document.
+CORPUS_FILES = [
+    {"split": "train", "path": "author/fiction/period/19-1/corpus/bestuzhev_fregat.txt", "bytes": 412651, "git_blob_sha1": "77a3ca3803cb6a61ef27fd793facb147b44fb6f1"},
+    {"split": "train", "path": "author/fiction/period/19-1/corpus/bulgarin_dimitriy_b1.txt", "bytes": 616322, "git_blob_sha1": "96054e4f1fc410b3de704284679c2bd640e41e65"},
+    {"split": "train", "path": "author/fiction/period/19-1/corpus/gogol_mertvye_b1.txt", "bytes": 427506, "git_blob_sha1": "64f8f8956b72fc56c0e997f6fe6297161a17d546"},
+    {"split": "train", "path": "author/fiction/period/19-1/corpus/lazhechnikov_ledyanoy_b1.txt", "bytes": 547615, "git_blob_sha1": "0597278f45141f9e094120caedc73c4d0b9b676f"},
+    {"split": "train", "path": "author/fiction/period/19-1/corpus/narezhnyy_zhilblaz_b1.txt", "bytes": 567196, "git_blob_sha1": "d2ae16b801fa1e6ec098d0089307b9f2671c73c8"},
+    {"split": "train", "path": "author/fiction/period/19-1/corpus/pogorelskiy_monastyrka.txt", "bytes": 692664, "git_blob_sha1": "7bd94fb6855c78be8f6fef9c009e3e6d1329999c"},
+    {"split": "train", "path": "author/fiction/period/19-1/corpus/pushkin_kapitanskaya.txt", "bytes": 381698, "git_blob_sha1": "d22d904948c07ec046748d3f2c39feb4294acbff"},
+    {"split": "train", "path": "author/fiction/period/19-1/corpus/zagoskin_roslavlev_b1.txt", "bytes": 584354, "git_blob_sha1": "8373ffcef36c7ce870eea1d6afecec619397cdc0"},
+    {"split": "validation", "path": "author/fiction/period/19-1/corpus/gogol_taras.txt", "bytes": 422033, "git_blob_sha1": "3feb4632e3960472c0116f75c4b604d928b972a0"},
+    {"split": "validation", "path": "author/fiction/period/19-1/corpus/lermontov_mary.txt", "bytes": 246813, "git_blob_sha1": "884bba4fd7ab755e065692ebb9162342fc16da00"},
+    {"split": "validation", "path": "author/fiction/period/19-1/corpus/saltykov_protivorechiya.txt", "bytes": 394735, "git_blob_sha1": "ae9d19ef5d23de4cc9e08d1967308b7214935ceb"},
+    {"split": "test", "path": "author/fiction/period/18/corpus/radischev_put1.txt", "bytes": 316749, "git_blob_sha1": "220fa1d00e15d36bf02406e9ceb6783eb08b0707"},
+    {"split": "test", "path": "author/fiction/period/18/corpus/krylov_kaib.txt", "bytes": 113146, "git_blob_sha1": "8b877f1d9afe62b4cc171346e6b4e8d9a2fc92f8"},
+]
+
+FLOW_CONFIG = {
+    "base_rule_lr_scale": 0.5,
+    "residual_lr_scale": 0.5,
+    "residual_l2": 0.0005,
+    "scale_coupling": 0.002,
+    "max_grad_norm": 1.5,
+}
+
+
+def sha256_bytes(value: bytes) -> str:
+    return hashlib.sha256(value).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def git_blob_sha1(payload: bytes) -> str:
+    return hashlib.sha1(f"blob {len(payload)}\0".encode("ascii") + payload).hexdigest()
+
+
+def download_corpus_file(spec: dict[str, Any], source_dir: Path) -> tuple[bytes, dict[str, Any]]:
+    relative = str(spec["path"])
+    target = source_dir / Path(relative).name
+    if target.is_symlink():
+        raise ValueError(f"Refusing symlink corpus target: {target}")
+    if target.is_file():
+        payload = target.read_bytes()
+    else:
+        request = urllib.request.Request(
+            RSD_ROOT + relative,
+            headers={"User-Agent": "HEL-Fractal-Large-Corpus-Experiment/1.0"},
+        )
+        with urllib.request.urlopen(request, timeout=90) as response:
+            payload = response.read(int(spec["bytes"]) + 1)
+        if len(payload) > int(spec["bytes"]):
+            raise ValueError(f"Unexpectedly large RSD file: {relative}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payload)
+
+    if len(payload) != int(spec["bytes"]):
+        raise ValueError(f"RSD file size mismatch for {relative}: {len(payload)}")
+    digest = git_blob_sha1(payload)
+    if digest != spec["git_blob_sha1"]:
+        raise ValueError(f"RSD Git blob SHA-1 mismatch for {relative}: {digest}")
+    text = payload.decode("utf-8", errors="strict")
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff")
+    encoded = normalized.encode("utf-8")
+    return encoded, {
+        "path": relative,
+        "raw_bytes": len(payload),
+        "raw_git_blob_sha1": digest,
+        "normalized_bytes": len(encoded),
+        "normalized_sha256": sha256_bytes(encoded),
+    }
+
+
+def prepare_dataset(data_dir: Path) -> tuple[dict[str, Any], str]:
+    data_dir.mkdir(parents=True, exist_ok=True)
+    source_dir = data_dir / "source"
+    source_dir.mkdir(parents=True, exist_ok=True)
+
+    assembled: dict[str, list[bytes]] = {"train": [], "validation": [], "test": []}
+    provenance: dict[str, list[dict[str, Any]]] = {"train": [], "validation": [], "test": []}
+    for spec in CORPUS_FILES:
+        payload, info = download_corpus_file(spec, source_dir)
+        assembled[spec["split"]].append(payload)
+        provenance[spec["split"]].append(info)
+
+    split_meta: dict[str, Any] = {}
+    for split, documents in assembled.items():
+        # Keep a visible separator between documents; no document crosses splits.
+        joined = b"\n\n".join(documents)
+        if len(joined) < 100_000:
+            raise RuntimeError(f"Unexpectedly small {split} split")
+        filename = f"{split}_ru.u8"
+        target = data_dir / filename
+        target.write_bytes(joined)
+        split_meta[split] = {
+            "file": filename,
+            "bytes": len(joined),
+            "sha256": sha256_bytes(joined),
+            "documents": provenance[split],
+        }
+
+    metadata = {
+        "format": "HEL-FRACTAL-BYTE-DATA-v3",
+        "source": {
+            "repository": "https://github.com/nevmenandr/RSD",
+            "commit": RSD_COMMIT,
+            "license_note": "The RSD README describes the corpus texts as public domain; see source README.",
+            "readme": RSD_README,
+            "split_policy": "whole_document_and_whole_work_holdout; no document appears in more than one split",
+        },
+        "languages": {
+            "ru": {
+                "train": {k: v for k, v in split_meta["train"].items() if k != "documents"},
+                "validation": {k: v for k, v in split_meta["validation"].items() if k != "documents"},
+                "test": {k: v for k, v in split_meta["test"].items() if k != "documents"},
+            }
+        },
+        "documents_by_split": provenance,
+    }
+    meta_path = data_dir / "metadata.json"
+    meta_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return metadata, sha256_file(meta_path)
+
+
+def load_split(data_dir: Path, metadata: dict[str, Any], split: str) -> torch.Tensor:
+    info = metadata["languages"]["ru"].get(split)
+    if not isinstance(info, dict):
+        raise ValueError(f"Dataset has no {split} split")
+    relative = Path(str(info["file"]))
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError("Unsafe dataset relative path")
+    root = data_dir.resolve(strict=True)
+    path = root / relative
+    if path.is_symlink() or not path.is_file() or root not in path.resolve(strict=True).parents:
+        raise FileNotFoundError(f"Unsafe or missing dataset split: {path}")
+    if path.stat().st_size != int(info["bytes"]) or sha256_file(path) != info["sha256"]:
+        raise ValueError(f"Dataset {split} SHA-256 or byte count mismatch")
+    return torch.from_file(str(path), shared=False, size=int(info["bytes"]), dtype=torch.uint8)
+
+
+def sample_windows(
+    stream: torch.Tensor,
+    batch_size: int,
+    context_bytes: int,
+    generator: torch.Generator,
+) -> torch.Tensor:
+    max_start = stream.numel() - context_bytes - 1
+    if max_start < 1:
+        raise ValueError("Training stream is shorter than context plus target")
+    starts = torch.randint(0, max_start + 1, (batch_size,), generator=generator)
+    offsets = torch.arange(context_bytes + 1)
+    return stream[starts[:, None] + offsets[None, :]]
+
+
+def prompt_contexts(stream: torch.Tensor, context_bytes: int, count: int, seed: int) -> list[bytes]:
+    data = bytes(stream.tolist())
+    # End at a newline so generation begins at a UTF-8 character boundary.
+    ends = [i for i in range(context_bytes, len(data)) if data[i - 1] == 0x0A]
+    if len(ends) < count:
+        raise RuntimeError("Not enough newline-terminated validation contexts")
+    rng = random.Random(seed)
+    selected = sorted(rng.sample(ends, count))
+    return [data[end - context_bytes:end] for end in selected]
+
+
+def append_rolling_context(context: bytes, next_byte: int, context_bytes: int) -> bytes:
+    if len(context) != context_bytes:
+        raise ValueError(f"Expected an exact {context_bytes}-byte context")
+    if type(next_byte) is not int or not 0 <= next_byte <= 255:
+        raise ValueError("next_byte must be an integer in the range 0..255")
+    return (context + bytes([next_byte]))[-context_bytes:]
+
+
+def generate_from_context(
+    model: HELFractalModel,
+    prompt_context: bytes,
+    *,
+    seed: int,
+    greedy: bool,
+    strict_utf8: bool,
+    byte_budget: int,
+    temperature: float = 0.8,
+    top_k: int = 24,
+) -> dict[str, Any]:
+    context_bytes = model.config.context_bytes
+    if len(prompt_context) != context_bytes:
+        raise ValueError(f"prompt must contain exactly {context_bytes} context bytes")
+    if byte_budget < 1 or not math.isfinite(temperature) or temperature <= 0:
+        raise ValueError("Invalid generation budget or temperature")
+    model.eval()
+    context = prompt_context
+    output = bytearray()
+    decoder = UTF8DecoderState() if strict_utf8 else None
+    generator = torch.Generator(device=model.bit_atoms.device).manual_seed(seed)
+    with torch.inference_mode():
+        for index in range(byte_budget):
+            context_tensor = torch.tensor(list(context), dtype=torch.uint8, device=model.bit_atoms.device).unsqueeze(0)
+            logits = model.next_byte_logits(context_tensor)[0].float()
+            if decoder is not None:
+                logits = constrain_next_byte_logits(logits, decoder, byte_budget - index)
+            if greedy:
+                value = int(torch.argmax(logits).item())
+            else:
+                logits = logits / temperature
+                if top_k and top_k < logits.numel():
+                    top_values = torch.topk(logits, top_k).values
+                    logits = logits.masked_fill(logits < top_values[-1], float("-inf"))
+                probabilities = torch.softmax(logits, dim=-1)
+                if not bool(torch.isfinite(probabilities).all()):
+                    raise FloatingPointError("Non-finite probability during generation")
+                value = int(torch.multinomial(probabilities, 1, generator=generator).item())
+            if decoder is not None:
+                decoder.consume(value)
+            output.append(value)
+            context = append_rolling_context(context, value, context_bytes)
+
+    if decoder is not None and not decoder.is_complete:
+        raise RuntimeError("Generation ended inside a UTF-8 code point")
+    if strict_utf8:
+        decoded = bytes(output).decode("utf-8", errors="strict")
+        replacements, valid = 0, True
+    else:
+        decoded = bytes(output).decode("utf-8", errors="replace")
+        replacements = decoded.count("\ufffd")
+        try:
+            bytes(output).decode("utf-8", errors="strict")
+            valid = True
+        except UnicodeDecodeError:
+            valid = False
+
+    max_run = run = 0
+    previous = None
+    for char in decoded:
+        run = run + 1 if char == previous else 1
+        previous = char
+        max_run = max(max_run, run)
+    return {
+        "mode": ("greedy" if greedy else "sampled") + ("_strict_utf8" if strict_utf8 else "_raw"),
+        "text": decoded,
+        "valid_utf8": valid,
+        "replacement_characters": replacements,
+        "generated_bytes": len(output),
+        "unique_bytes": len(set(output)),
+        "unique_codepoints": len(set(decoded)),
+        "max_repeated_codepoint_run": max_run,
+        "seed": seed,
+    }
+
+
+def generate_variable_context(
+    model: HELFractalModel,
+    short_context: bytes,
+    *,
+    seed: int,
+    byte_budget: int,
+) -> dict[str, Any]:
+    """Reproduce the old short-prompt/growing-context evaluation path."""
+    context = short_context
+    output = bytearray()
+    decoder = UTF8DecoderState()
+    generator = torch.Generator(device=model.bit_atoms.device).manual_seed(seed)
+    model.eval()
+    with torch.inference_mode():
+        for index in range(byte_budget):
+            tensor = torch.tensor(list(context), dtype=torch.uint8, device=model.bit_atoms.device).unsqueeze(0)
+            logits = constrain_next_byte_logits(
+                model.next_byte_logits(tensor)[0].float(), decoder, byte_budget - index
+            )
+            top_values = torch.topk(logits, min(24, logits.numel())).values
+            logits = logits.masked_fill(logits < top_values[-1], float("-inf"))
+            value = int(torch.multinomial(torch.softmax(logits / 0.8, -1), 1, generator=generator).item())
+            decoder.consume(value)
+            output.append(value)
+            context += bytes([value])
+    decoded = bytes(output).decode("utf-8", errors="strict")
+    return {
+        "mode": "sampled_strict_utf8_growing_context",
+        "text": decoded,
+        "valid_utf8": True,
+        "replacement_characters": 0,
+        "generated_bytes": len(output),
+        "unique_bytes": len(set(output)),
+        "unique_codepoints": len(set(decoded)),
+        "max_repeated_codepoint_run": max_repeated_run(decoded),
+        "seed": seed,
+    }
+
+
+def max_repeated_run(text: str) -> int:
+    best = run = 0
+    previous = None
+    for char in text:
+        run = run + 1 if char == previous else 1
+        previous = char
+        best = max(best, run)
+    return best
+
+
+def generation_probes(
+    model: HELFractalModel,
+    validation_stream: torch.Tensor,
+    *,
+    seed: int,
+    byte_budget: int,
+    count: int = 4,
+) -> list[dict[str, Any]]:
+    prompts = prompt_contexts(validation_stream, model.config.context_bytes, count, seed)
+    rows: list[dict[str, Any]] = []
+    for index, prompt in enumerate(prompts):
+        rows.append(generate_from_context(
+            model, prompt, seed=seed + index, greedy=True, strict_utf8=True,
+            byte_budget=byte_budget,
+        ))
+        rows.append(generate_from_context(
+            model, prompt, seed=seed + 100 + index, greedy=False, strict_utf8=True,
+            byte_budget=byte_budget,
+        ))
+        rows.append(generate_from_context(
+            model, prompt, seed=seed + 200 + index, greedy=False, strict_utf8=False,
+            byte_budget=byte_budget,
+        ))
+    return rows
+
+
+@torch.no_grad()
+def evaluate_paired(
+    model: HELFractalModel,
+    validation: torch.Tensor,
+    *,
+    sample_count: int,
+    batch_size: int,
+    seed: int,
+    eval_rollin_steps: int = 16,
+) -> dict[str, Any]:
+    windows = fixed_validation_windows(
+        validation,
+        context_bytes=model.config.context_bytes,
+        sample_count=sample_count,
+        seed=seed,
+        device=model.bit_atoms.device,
+    )
+    was_training = model.training
+    model.eval()
+    teacher_sum = on_policy_sum = 0.0
+    seen = 0
+    scales: dict[str, float] = {}
+    rng = torch.Generator(device=model.bit_atoms.device).manual_seed(seed + 31)
+    try:
+        for offset in range(0, len(windows), batch_size):
+            batch = windows[offset:offset + batch_size]
+            teacher, scale_losses = model.training_loss(batch)
+            rollin = min(eval_rollin_steps, model.config.context_bytes - 1)
+            context = build_on_policy_context(
+                model, batch, rollin_steps=rollin, temperature=1.0,
+                top_k=32, generator=rng,
+            )
+            on_policy_logits = differentiable_next_byte_logits(model, context)
+            on_policy = F.cross_entropy(on_policy_logits, batch[:, -1].long())
+            n = len(batch)
+            teacher_sum += float(teacher.cpu()) * n
+            on_policy_sum += float(on_policy.cpu()) * n
+            seen += n
+            for name, value in scale_losses.items():
+                scales[name] = scales.get(name, 0.0) + float(value.cpu()) * n
+    finally:
+        model.train(was_training)
+
+    teacher_mean = teacher_sum / seen
+    on_policy_mean = on_policy_sum / seen
+    return {
+        "teacher_forcing_ce": teacher_mean,
+        "on_policy_ce": on_policy_mean,
+        "composite": teacher_mean + 0.20 * on_policy_mean,
+        "per_scale_teacher_forcing_ce": {key: value / seen for key, value in scales.items()},
+        "windows": seen,
+        "seed": seed,
+        "eval_rollin_steps": min(eval_rollin_steps, model.config.context_bytes - 1),
+    }
+
+
+@torch.no_grad()
+def diagnose_checkpoint(
+    checkpoint: Path,
+    legacy_validation_path: Path,
+    out_dir: Path,
+    *,
+    seed: int,
+    byte_budget: int,
+) -> dict[str, Any]:
+    model, metadata, _ = load_fractal_rfs2(checkpoint, device="cpu")
+    model.eval()
+    val = torch.from_file(
+        str(legacy_validation_path), shared=False,
+        size=legacy_validation_path.stat().st_size, dtype=torch.uint8,
+    )
+    context_size = model.config.context_bytes
+    prompts = prompt_contexts(val, context_size, 4, seed)
+
+    # Prove the batch and incremental inference equations agree at trained length.
+    contexts = torch.tensor([list(x) for x in prompts], dtype=torch.uint8)
+    batch_logits = model.next_byte_logits(contexts)
+    stream_logits = []
+    for prompt in prompts:
+        state = model.new_stream_state()
+        state.extend(prompt)
+        stream_logits.append(model.next_byte_logits_from_state(state)[0])
+    stream_logits_tensor = torch.stack(stream_logits)
+    parity_error = float((batch_logits - stream_logits_tensor).abs().max().item())
+
+    windows = fixed_validation_windows(
+        val, context_bytes=context_size, sample_count=256, seed=seed + 1, device=torch.device("cpu")
+    )
+    root_logits = model.next_byte_logits(windows[:, :-1])
+    targets = windows[:, -1].long()
+    probabilities = torch.softmax(root_logits.float(), dim=-1)
+    entropy = -(probabilities * probabilities.clamp_min(1e-12).log()).sum(dim=-1)
+    top1 = root_logits.argmax(dim=-1)
+    prototypes = model.symbol_prototypes(torch.device("cpu"))
+    normalized = F.normalize(prototypes.float(), dim=-1)
+    cosine = normalized @ normalized.T
+    off_diagonal = cosine[~torch.eye(256, dtype=torch.bool)]
+    diagnostics = {
+        "checkpoint": str(checkpoint),
+        "training_step": metadata.get("training_state", {}).get("step"),
+        "model_config": model.config_dict(),
+        "parameter_count": model.parameter_count(),
+        "batch_vs_stream_max_abs_logit_error_at_trained_context": parity_error,
+        "root_validation": {
+            "windows": len(windows),
+            "cross_entropy": float(F.cross_entropy(root_logits, targets).item()),
+            "top1_accuracy": float((top1 == targets).float().mean().item()),
+            "mean_predictive_entropy_nats": float(entropy.mean().item()),
+            "mean_max_probability": float(probabilities.max(dim=-1).values.mean().item()),
+            "most_common_argmax_bytes": torch.bincount(top1, minlength=256).topk(12).indices.tolist(),
+        },
+        "byte_prototype_geometry": {
+            "mean_pairwise_cosine_off_diagonal": float(off_diagonal.mean().item()),
+            "p99_pairwise_cosine_off_diagonal": float(torch.quantile(off_diagonal, 0.99).item()),
+            "prototype_norm_mean": float(prototypes.norm(dim=-1).mean().item()),
+            "prototype_norm_std": float(prototypes.norm(dim=-1).std().item()),
+        },
+        "generation": [],
+    }
+
+    short_size = min(32, context_size - 1)
+    short_prompts = prompt_contexts(val, context_size, 4, seed + 2)
+    for index, full_prompt in enumerate(short_prompts):
+        short_prompt = full_prompt[-short_size:]
+        old_path = generate_variable_context(
+            model, short_prompt, seed=seed + 500 + index, byte_budget=byte_budget
+        )
+        rolling_path = generate_from_context(
+            model, full_prompt, seed=seed + 500 + index, greedy=False,
+            strict_utf8=True, byte_budget=byte_budget,
+        )
+        diagnostics["generation"].append({
+            "prompt_context_bytes": short_size,
+            "legacy_growing_context": old_path,
+            "fixed_rolling_context": rolling_path,
+        })
+
+    output = out_dir / "legacy_checkpoint_diagnostics.json"
+    output.write_text(json.dumps(diagnostics, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return diagnostics
+
+
+def train_variant(
+    *,
+    name: str,
+    context_bytes: int,
+    steps: int,
+    batch_size: int,
+    learning_rate: float,
+    on_policy_weight: float,
+    max_rollin_steps: int,
+    rollin_warmup_steps: int,
+    train: torch.Tensor,
+    validation: torch.Tensor,
+    data_dir: Path,
+    dataset_sha: str,
+    metadata: dict[str, Any],
+    output_dir: Path,
+    seed: int,
+    initial_state: dict[str, torch.Tensor] | None = None,
+    validation_samples: int = 384,
+    eval_interval: int = 1000,
+) -> dict[str, Any]:
+    config = HELFractalConfig(
+        context_bytes=context_bytes,
+        width=128,
+        center_shared_signal=True,
+    )
+    torch.manual_seed(seed)
+    model = HELFractalModel(config).cpu()
+    if initial_state is not None:
+        model.load_state_dict(initial_state, strict=True)
+    params = model.parameter_count()
+
+    window_rng = torch.Generator(device="cpu").manual_seed(seed + 100)
+    rollin_rng = torch.Generator(device="cpu").manual_seed(seed + 200)
+    flow = FractalGraphFlow(**FLOW_CONFIG)
+    variant_dir = output_dir / "candidates" / name
+    checkpoints_dir = variant_dir / "checkpoints"
+    checkpoints_dir.mkdir(parents=True, exist_ok=True)
+
+    train_info = metadata["languages"]["ru"]["train"]
+    validation_info = metadata["languages"]["ru"]["validation"]
+    split_hashes = {
+        "ru": {
+            "train": train_info["sha256"],
+            "validation": validation_info["sha256"],
+        }
+    }
+
+    training_config = {
+        "device": "cpu",
+        "seed": seed,
+        "steps": steps,
+        "context_bytes": context_bytes,
+        "batch_size": batch_size,
+        "learning_rate": learning_rate,
+        "method": "multi_scale_teacher_forcing" if on_policy_weight == 0 else "multi_scale_teacher_forcing_plus_generated_suffix_rollin",
+        "on_policy_weight": on_policy_weight,
+        "max_rollin_steps": max_rollin_steps,
+        "rollin_warmup_steps": rollin_warmup_steps,
+        "precision": "FP32",
+        "update_rule": "FractalGraphFlow",
+    }
+    validation_history: list[dict[str, int | float]] = []
+    initial_eval = evaluate_paired(
+        model, validation, sample_count=validation_samples, batch_size=batch_size,
+        seed=seed + 5000,
+    )
+    best_composite = initial_eval["composite"]
+    best_teacher = initial_eval["teacher_forcing_ce"]
+    best_step = 0
+    bytes_seen = 0
+    started = time.time()
+    model.train()
+
+    for local_step in range(1, steps + 1):
+        global_step = local_step
+        windows = sample_windows(train, batch_size, context_bytes, window_rng)
+        model.zero_grad(set_to_none=True)
+        teacher, _ = model.training_loss(windows)
+        if on_policy_weight > 0:
+            cap = max(1, math.ceil(max_rollin_steps * min(1.0, local_step / rollin_warmup_steps)))
+            rollin = int(torch.randint(1, cap + 1, (), generator=rollin_rng).item())
+            rolled = build_on_policy_context(
+                model, windows, rollin_steps=rollin, temperature=1.0,
+                top_k=32, generator=rollin_rng,
+            )
+            on_policy = F.cross_entropy(
+                differentiable_next_byte_logits(model, rolled),
+                windows[:, -1].long(),
+            )
+            objective = teacher + on_policy_weight * on_policy
+        else:
+            rollin = 0
+            on_policy = torch.zeros((), dtype=teacher.dtype)
+            objective = teacher
+
+        if not bool(torch.isfinite(objective)):
+            raise FloatingPointError(f"Non-finite training objective at {name}/{local_step}")
+        objective.backward()
+        progress = local_step / steps
+        lr = learning_rate * min(1.0, local_step / 100.0) * (
+            0.25 + 0.75 * math.sqrt(max(0.0, 1.0 - progress))
+        )
+        grad_norm = flow.step(model, lr)
+        if not math.isfinite(grad_norm):
+            raise FloatingPointError(f"Non-finite gradient norm at {name}/{local_step}")
+        bytes_seen += batch_size * context_bytes
+
+        if local_step == 1 or local_step % 250 == 0:
+            print(
+                f"{name} step={local_step}/{steps} teacher={float(teacher.detach()):.4f} "
+                f"on_policy={float(on_policy.detach()):.4f} rollin={rollin} "
+                f"grad={grad_norm:.4f} lr={lr:.6f} elapsed={time.time()-started:.1f}s",
+                flush=True,
+            )
+
+        if local_step % eval_interval == 0 or local_step == steps:
+            current = evaluate_paired(
+                model, validation, sample_count=validation_samples, batch_size=batch_size,
+                seed=seed + 5000,
+            )
+            validation_history.append({
+                "step": local_step,
+                "ru": current["teacher_forcing_ce"],
+                "mean": current["teacher_forcing_ce"],
+            })
+            print(
+                f"{name} validation step={local_step} tf={current['teacher_forcing_ce']:.5f} "
+                f"op={current['on_policy_ce']:.5f} composite={current['composite']:.5f}",
+                flush=True,
+            )
+            if current["composite"] < best_composite:
+                best_composite = current["composite"]
+                best_teacher = current["teacher_forcing_ce"]
+                best_step = local_step
+                candidate_meta = {
+                    "kind": "HEL Fractal 0.2 multi-work corpus candidate",
+                    "variant": name,
+                    "selection_metric": "fixed_validation_teacher_forcing_plus_0.20_on_policy_CE",
+                    "best_composite_validation_loss": best_composite,
+                    "best_composite_step": best_step,
+                    "source_repository": "nevmenandr/RSD",
+                    "source_commit": RSD_COMMIT,
+                    "test_split_accessed": False,
+                }
+                save_checkpoint(
+                    checkpoints_dir / "best.rfs2",
+                    model,
+                    step=local_step,
+                    best_validation_loss=best_teacher,
+                    bytes_seen=bytes_seen,
+                    config={"model": model.config_dict(), "training": training_config},
+                    dataset_metadata_sha256=dataset_sha,
+                    dataset_split_hashes=split_hashes,
+                    optimizer_config=FLOW_CONFIG,
+                    device=torch.device("cpu"),
+                    candidate_metadata=candidate_meta,
+                    validation_history=normalize_validation_history(
+                        validation_history, languages=("ru",)
+                    ),
+                    runtime_state={"state.rng.cpu": torch.get_rng_state()},
+                )
+
+    latest_meta = {
+        "kind": "HEL Fractal 0.2 multi-work corpus candidate",
+        "variant": name,
+        "selection_metric": "fixed_validation_teacher_forcing_plus_0.20_on_policy_CE",
+        "best_composite_validation_loss": best_composite,
+        "best_composite_step": best_step,
+        "source_repository": "nevmenandr/RSD",
+        "source_commit": RSD_COMMIT,
+        "test_split_accessed": False,
+    }
+    save_checkpoint(
+        checkpoints_dir / "latest.rfs2",
+        model,
+        step=steps,
+        best_validation_loss=best_teacher,
+        bytes_seen=bytes_seen,
+        config={"model": model.config_dict(), "training": training_config},
+        dataset_metadata_sha256=dataset_sha,
+        dataset_split_hashes=split_hashes,
+        optimizer_config=FLOW_CONFIG,
+        device=torch.device("cpu"),
+        candidate_metadata=latest_meta,
+        validation_history=normalize_validation_history(
+            validation_history, languages=("ru",)
+        ),
+        runtime_state={"state.rng.cpu": torch.get_rng_state()},
+    )
+
+    best_path = checkpoints_dir / "best.rfs2"
+    if not best_path.is_file():
+        raise RuntimeError(f"No best checkpoint was written for {name}")
+    best_model, best_metadata, _ = load_fractal_rfs2(best_path, device="cpu")
+    with RFS2Reader(best_path) as reader:
+        reader.verify_all()
+    for key, value in best_model.state_dict().items():
+        if not torch.isfinite(value).all():
+            raise FloatingPointError(f"Non-finite tensor in {name}: {key}")
+
+    generation = generation_probes(
+        best_model, validation, seed=seed + 7000,
+        byte_budget=192, count=4,
+    )
+    raw_rows = [row for row in generation if row["mode"].endswith("_raw")]
+    greedy_rows = [row for row in generation if row["mode"].startswith("greedy")]
+    summary = {
+        "variant": name,
+        "model_config": best_model.config_dict(),
+        "parameter_count": best_model.parameter_count(),
+        "best_step": best_step,
+        "steps_run": steps,
+        "initial_validation": initial_eval,
+        "final_validation": evaluate_paired(
+            best_model, validation, sample_count=validation_samples,
+            batch_size=batch_size, seed=seed + 5000,
+        ),
+        "best_checkpoint": {
+            "path": str(best_path),
+            "bytes": best_path.stat().st_size,
+            "sha256": sha256_file(best_path),
+            "step": best_metadata.get("training_state", {}).get("step"),
+            "rfs2_verify_all": "passed",
+        },
+        "generation": generation,
+        "generation_summary": {
+            "greedy_mean_unique_codepoints": sum(x["unique_codepoints"] for x in greedy_rows) / max(1, len(greedy_rows)),
+            "greedy_max_repeated_run": max((x["max_repeated_codepoint_run"] for x in greedy_rows), default=0),
+            "raw_valid_utf8_fraction": sum(bool(x["valid_utf8"]) for x in raw_rows) / max(1, len(raw_rows)),
+            "raw_replacement_characters_mean": sum(x["replacement_characters"] for x in raw_rows) / max(1, len(raw_rows)),
+        },
+        "elapsed_seconds": time.time() - started,
+    }
+    (variant_dir / "report.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return summary
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Diagnose and train small HEL Fractal 0.2 candidates on a multi-work public-domain Russian corpus.")
+    parser.add_argument("--output-dir", type=Path, default=Path("experiments/hel_large_corpus_run"))
+    parser.add_argument("--data-dir", type=Path)
+    parser.add_argument("--steps", type=int, default=4000)
+    parser.add_argument("--batch-size", type=int, default=8)
+    parser.add_argument("--learning-rate", type=float, default=0.004)
+    parser.add_argument("--eval-interval", type=int, default=1000)
+    parser.add_argument("--validation-samples", type=int, default=384)
+    parser.add_argument("--seed", type=int, default=20270102)
+    parser.add_argument("--max-rollin-steps", type=int, default=16)
+    parser.add_argument("--rollin-warmup-steps", type=int, default=1200)
+    parser.add_argument("--on-policy-weight", type=float, default=0.20)
+    parser.add_argument("--variants", type=str, default="tf128,mixed128,tf256")
+    parser.add_argument("--legacy-checkpoint", type=Path)
+    parser.add_argument("--legacy-validation", type=Path)
+    parser.add_argument("--download-only", action="store_true")
+    args = parser.parse_args()
+
+    if args.steps <= 0 or args.batch_size <= 0 or args.eval_interval <= 0:
+        raise ValueError("steps, batch-size and eval-interval must be positive")
+    if args.max_rollin_steps < 1 or args.rollin_warmup_steps < 1:
+        raise ValueError("roll-in steps and warm-up must be positive")
+    if args.learning_rate <= 0 or args.on_policy_weight < 0:
+        raise ValueError("Invalid learning rate or on-policy weight")
+
+    torch.set_num_threads(min(2, torch.get_num_threads()))
+    output_dir = args.output_dir.resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    data_dir = (args.data_dir or output_dir / "dataset").resolve()
+    metadata, dataset_sha = prepare_dataset(data_dir)
+    print(
+        "dataset bytes: "
+        + json.dumps({
+            split: metadata["languages"]["ru"][split]["bytes"]
+            for split in ("train", "validation", "test")
+        }),
+        flush=True,
+    )
+    if args.download_only:
+        print(f"Dataset ready at {data_dir}; metadata SHA-256={dataset_sha}")
+        return
+
+    train = load_split(data_dir, metadata, "train")
+    validation = load_split(data_dir, metadata, "validation")
+    train_info = metadata["languages"]["ru"]["train"]
+    validation_info = metadata["languages"]["ru"]["validation"]
+
+    legacy_diagnostics = None
+    if args.legacy_checkpoint and args.legacy_validation:
+        legacy_diagnostics = diagnose_checkpoint(
+            args.legacy_checkpoint, args.legacy_validation, output_dir,
+            seed=args.seed + 3000, byte_budget=192,
+        )
+
+    variants = [item.strip() for item in args.variants.split(",") if item.strip()]
+    allowed = {"tf128", "mixed128", "tf256"}
+    if not variants or any(item not in allowed for item in variants):
+        raise ValueError(f"variants must be a non-empty subset of {sorted(allowed)}")
+
+    initial128 = HELFractalModel(
+        HELFractalConfig(context_bytes=128, width=128, center_shared_signal=True)
+    )
+    initial_state128 = {key: value.detach().clone() for key, value in initial128.state_dict().items()}
+    summaries: list[dict[str, Any]] = []
+    for variant in variants:
+        if variant in ("tf128", "mixed128"):
+            context_bytes = 128
+            on_policy_weight = 0.0 if variant == "tf128" else args.on_policy_weight
+            rollin_steps = 0 if variant == "tf128" else args.max_rollin_steps
+            initial_state = initial_state128
+        else:
+            context_bytes = 256
+            on_policy_weight = 0.0
+            rollin_steps = 0
+            initial_state = None
+
+        summary = train_variant(
+            name=variant,
+            context_bytes=context_bytes,
+            steps=args.steps,
+            batch_size=args.batch_size,
+            learning_rate=args.learning_rate,
+            on_policy_weight=on_policy_weight,
+            max_rollin_steps=max(1, rollin_steps),
+            rollin_warmup_steps=args.rollin_warmup_steps,
+            train=train,
+            validation=validation,
+            data_dir=data_dir,
+            dataset_sha=dataset_sha,
+            metadata=metadata,
+            output_dir=output_dir,
+            seed=args.seed if variant != "tf256" else args.seed + 1,
+            initial_state=initial_state,
+            validation_samples=args.validation_samples,
+            eval_interval=args.eval_interval,
+        )
+        summaries.append(summary)
+
+    # Candidate selection uses validation only. The independent test split is not
+    # read until after a winner has been selected and its checkpoint copied.
+    healthy = [
+        item for item in summaries
+        if item["generation_summary"]["greedy_mean_unique_codepoints"] >= 6
+        and item["generation_summary"]["greedy_max_repeated_run"] <= 16
+        and item["generation_summary"]["raw_valid_utf8_fraction"] >= 0.50
+    ]
+    pool = healthy if healthy else summaries
+    selected = min(pool, key=lambda item: item["final_validation"]["composite"])
+    selected_model_path = Path(selected["best_checkpoint"]["path"])
+    selected_dir = output_dir / "selected"
+    selected_dir.mkdir(parents=True, exist_ok=True)
+    selected_path = selected_dir / "model.rfs2"
+    shutil.copy2(selected_model_path, selected_path)
+
+    test = load_split(data_dir, metadata, "test")
+    selected_model, selected_metadata, _ = load_fractal_rfs2(selected_path, device="cpu")
+    test_metrics = evaluate_paired(
+        selected_model, test, sample_count=384, batch_size=args.batch_size,
+        seed=args.seed + 9000,
+    )
+
+    report = {
+        "experiment": "HEL Fractal 0.2 multi-work public-domain corpus and autoregressive-context audit",
+        "dataset": {
+            "source": metadata["source"],
+            "manifest_sha256": dataset_sha,
+            "train_bytes": train_info["bytes"],
+            "validation_bytes": validation_info["bytes"],
+            "test_bytes": metadata["languages"]["ru"]["test"]["bytes"],
+            "train_documents": len(metadata["documents_by_split"]["train"]),
+            "validation_documents": len(metadata["documents_by_split"]["validation"]),
+            "test_documents": len(metadata["documents_by_split"]["test"]),
+            "split_policy": "whole works held out; no document shared across splits",
+            "test_split_used_for_selection": False,
+        },
+        "legacy_diagnostics": legacy_diagnostics,
+        "variants": summaries,
+        "selection": {
+            "selected_variant": selected["variant"],
+            "selected_by_validation_only": True,
+            "generation_health_filter_passed": bool(healthy),
+            "filter": {
+                "greedy_mean_unique_codepoints_min": 6,
+                "greedy_max_repeated_run_max": 16,
+                "raw_valid_utf8_fraction_min": 0.50,
+            },
+            "selected_checkpoint": {
+                "path": str(selected_path),
+                "bytes": selected_path.stat().st_size,
+                "sha256": sha256_file(selected_path),
+                "step": selected_metadata.get("training_state", {}).get("step"),
+                "rfs2_verify_all": "passed",
+            },
+        },
+        "independent_test_after_selection": {
+            "metrics": test_metrics,
+            "used_for_training": False,
+            "used_for_variant_selection": False,
+        },
+        "limitations": [
+            "The model remains a small 23k-40k parameter research architecture, not a general-purpose language model.",
+            "Validation and test are whole-document holdouts from the same public-domain repository; this is broader than a same-document tail but is not a representative modern Russian corpus.",
+            "UTF-8-constrained generation guarantees byte validity, not grammaticality or semantic coherence.",
+            "CPU benchmark throughput does not predict the user's GPU throughput.",
+        ],
+    }
+    (output_dir / "report.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
+
+
+if __name__ == "__main__":
+    main()
