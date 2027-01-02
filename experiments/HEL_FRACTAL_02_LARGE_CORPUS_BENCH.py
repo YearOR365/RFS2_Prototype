@@ -869,6 +869,8 @@ def train_variant(
     initial_state: dict[str, torch.Tensor] | None = None,
     initial_checkpoint_sha256: str | None = None,
     initial_checkpoint_candidate: dict[str, Any] | None = None,
+    initial_step: int = 0,
+    initial_bytes_seen: int = 0,
     validation_samples: int = 384,
     eval_interval: int = 1000,
 ) -> dict[str, Any]:
@@ -883,6 +885,8 @@ def train_variant(
     model = HELFractalModel(config).cpu()
     if initial_state is not None:
         model.load_state_dict(initial_state, strict=True)
+    if initial_step < 0 or initial_bytes_seen < 0:
+        raise ValueError("Initial training counters must be non-negative")
     params = model.parameter_count()
 
     window_rng = torch.Generator(device="cpu").manual_seed(seed + 100)
@@ -905,6 +909,9 @@ def train_variant(
         "device": "cpu",
         "seed": seed,
         "steps": steps,
+        "additional_steps": steps,
+        "initial_step": initial_step,
+        "initial_bytes_seen": initial_bytes_seen,
         "initial_checkpoint_sha256": initial_checkpoint_sha256,
         "initial_checkpoint_candidate": initial_checkpoint_candidate,
         "context_bytes": context_bytes,
@@ -933,16 +940,16 @@ def train_variant(
     )
     best_composite = initial_eval["composite"]
     best_teacher = initial_eval["teacher_forcing_ce"]
-    best_step = 0
-    bytes_seen = 0
+    best_step = initial_step
+    bytes_seen = initial_bytes_seen
     started = time.time()
     best_path = checkpoints_dir / "best.rfs2"
     save_checkpoint(
         best_path,
         model,
-        step=0,
+        step=initial_step,
         best_validation_loss=best_teacher,
-        bytes_seen=0,
+        bytes_seen=initial_bytes_seen,
         config={"model": model.config_dict(), "training": training_config},
         dataset_metadata_sha256=dataset_sha,
         dataset_split_hashes=split_hashes,
@@ -959,7 +966,11 @@ def train_variant(
             },
             "initial_checkpoint_sha256": initial_checkpoint_sha256,
             "initial_checkpoint_candidate": initial_checkpoint_candidate,
+            "initial_checkpoint_sha256": initial_checkpoint_sha256,
+            "initial_checkpoint_candidate": initial_checkpoint_candidate,
             "initial_validation_composite": best_composite,
+            "best_composite_validation_loss": best_composite,
+            "best_composite_step": initial_step,
             "test_split_accessed": False,
         },
         validation_history=[],
@@ -972,7 +983,7 @@ def train_variant(
     model.train()
 
     for local_step in range(1, steps + 1):
-        global_step = local_step
+        global_step = initial_step + local_step
         windows = sample_windows(train, batch_size, context_bytes, window_rng)
         model.zero_grad(set_to_none=True)
         teacher, _ = model.training_loss(windows)
@@ -1011,12 +1022,13 @@ def train_variant(
         )
         grad_norm = flow.step(model, lr)
         if not math.isfinite(grad_norm):
-            raise FloatingPointError(f"Non-finite gradient norm at {name}/{local_step}")
+            raise FloatingPointError(f"Non-finite gradient norm at {name}/{global_step}")
         bytes_seen += batch_size * context_bytes
 
         if local_step == 1 or local_step % 250 == 0:
             print(
-                f"{name} step={local_step}/{steps} teacher={float(teacher.detach()):.4f} "
+                f"{name} step={global_step}/{initial_step + steps} "
+                f"(additional {local_step}/{steps}) teacher={float(teacher.detach()):.4f} "
                 f"root={float(root_loss.detach()):.4f} "
                 f"on_policy={float(on_policy.detach()):.4f} rollin={rollin} "
                 f"grad={grad_norm:.4f} lr={lr:.6f} elapsed={time.time()-started:.1f}s",
@@ -1032,19 +1044,19 @@ def train_variant(
                 on_policy_weight=on_policy_weight,
             )
             validation_history.append({
-                "step": local_step,
+                "step": global_step,
                 "ru": current["teacher_forcing_ce"],
                 "mean": current["teacher_forcing_ce"],
             })
             print(
-                f"{name} validation step={local_step} tf={current['teacher_forcing_ce']:.5f} "
+                f"{name} validation step={global_step} tf={current['teacher_forcing_ce']:.5f} "
                 f"op={current['on_policy_ce']:.5f} composite={current['composite']:.5f}",
                 flush=True,
             )
             if current["composite"] < best_composite:
                 best_composite = current["composite"]
                 best_teacher = current["teacher_forcing_ce"]
-                best_step = local_step
+                best_step = global_step
                 candidate_meta = {
                     "kind": "HEL Fractal 0.2 multi-work corpus candidate",
                     "variant": name,
@@ -1065,7 +1077,7 @@ def train_variant(
                 save_checkpoint(
                     checkpoints_dir / "best.rfs2",
                     model,
-                    step=local_step,
+                    step=global_step,
                     best_validation_loss=best_teacher,
                     bytes_seen=bytes_seen,
                     config={"model": model.config_dict(), "training": training_config},
@@ -1104,7 +1116,7 @@ def train_variant(
     save_checkpoint(
         checkpoints_dir / "latest.rfs2",
         model,
-        step=steps,
+        step=initial_step + steps,
         best_validation_loss=best_teacher,
         bytes_seen=bytes_seen,
         config={"model": model.config_dict(), "training": training_config},
@@ -1143,8 +1155,12 @@ def train_variant(
         "variant": name,
         "model_config": best_model.config_dict(),
         "parameter_count": best_model.parameter_count(),
+        "start_step": initial_step,
+        "final_step": initial_step + steps,
         "best_step": best_step,
         "steps_run": steps,
+        "additional_steps": steps,
+        "initial_bytes_seen": initial_bytes_seen,
         "initial_checkpoint_sha256": initial_checkpoint_sha256,
         "initial_checkpoint_candidate": initial_checkpoint_candidate,
         "objective_weights": {
