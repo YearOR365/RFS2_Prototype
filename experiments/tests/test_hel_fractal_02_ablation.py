@@ -10,6 +10,7 @@ import torch
 from experiments.HEL_FRACTAL_02_LARGE_CORPUS_BENCH import (
     FLOW_CONFIG,
     build_utf8_on_policy_context,
+    context_prediction_information,
     empirical_unigram_byte_metrics,
     initialize_train_unigram_byte_bias,
     sample_utf8_windows,
@@ -517,3 +518,63 @@ def test_empirical_unigram_baseline_uses_train_counts_only() -> None:
     assert result["heldout_top1_accuracy"] == pytest.approx(1.0 / 3.0)
     assert result["heldout_cross_entropy"] == pytest.approx(expected)
     assert result["source"] == "train split empirical byte frequencies only"
+
+
+def test_zero_position_offsets_preserve_prior_byte_logits_exactly() -> None:
+    from hel.fractal_text import HELFractalConfig, HELFractalModel
+
+    torch.manual_seed(20270121)
+    baseline = HELFractalModel(
+        HELFractalConfig(
+            context_bytes=128,
+            width=32,
+            center_shared_signal=True,
+            byte_logit_bias=True,
+        )
+    )
+    positioned = HELFractalModel(
+        HELFractalConfig(
+            context_bytes=128,
+            width=32,
+            center_shared_signal=True,
+            positioned_bit_atoms=True,
+            byte_logit_bias=True,
+        )
+    )
+    positioned_state = positioned.state_dict()
+    for name, value in baseline.state_dict().items():
+        positioned_state[name] = value.detach().clone()
+    positioned_state["bit_position_offsets"].zero_()
+    positioned.load_state_dict(positioned_state, strict=True)
+
+    contexts = torch.randint(
+        0, 256, (19, 128), dtype=torch.uint8,
+        generator=torch.Generator().manual_seed(20270122),
+    )
+    baseline.eval()
+    positioned.eval()
+    with torch.inference_mode():
+        baseline_logits = baseline.next_byte_logits(contexts)
+        positioned_logits = positioned.next_byte_logits(contexts)
+        baseline_prototypes = baseline.symbol_prototypes(torch.device("cpu"))
+        positioned_prototypes = positioned.symbol_prototypes(torch.device("cpu"))
+
+    assert torch.equal(baseline_logits, positioned_logits)
+    assert torch.equal(baseline_prototypes, positioned_prototypes)
+
+
+def test_context_prediction_information_detects_static_and_contextual_heads() -> None:
+    static_logits = torch.zeros((12, 256), dtype=torch.float32)
+    static_information = context_prediction_information(static_logits)
+    assert static_information["context_byte_mutual_information_nats"] == pytest.approx(
+        0.0, abs=1e-7
+    )
+
+    contextual_logits = torch.full((12, 256), -8.0, dtype=torch.float32)
+    contextual_logits[:6, 97] = 8.0
+    contextual_logits[6:, 98] = 8.0
+    contextual_information = context_prediction_information(contextual_logits)
+    assert contextual_information["context_byte_mutual_information_nats"] > 0.5
+    assert contextual_information["marginal_byte_entropy_nats"] > (
+        contextual_information["mean_conditional_byte_entropy_nats"]
+    )
