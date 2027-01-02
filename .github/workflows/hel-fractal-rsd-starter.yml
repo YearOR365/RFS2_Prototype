@@ -120,10 +120,10 @@ jobs:
       - name: Train canonical centered HEL Fractal Text to step 6,000
         run: |
           set -o pipefail
-          python -m experiments.HEL_FRACTAL_01_TRAIN \\
-            --config run/config_cpu.json \\
-            --data-dir run/dataset \\
-            --steps 6000 \\
+          python -m experiments.HEL_FRACTAL_01_TRAIN \
+            --config run/config_cpu.json \
+            --data-dir run/dataset \
+            --steps 6000 \
             --output-dir run/checkpoints 2>&1 | tee run/train_stage1.log
 
       - name: Preserve the step-6,000 resume point
@@ -132,11 +132,11 @@ jobs:
       - name: Continue the same RFS2 checkpoint to step 20,000
         run: |
           set -o pipefail
-          python -m experiments.HEL_FRACTAL_01_TRAIN \\
-            --config run/config_cpu.json \\
-            --data-dir run/dataset \\
-            --resume run/checkpoints/latest.rfs2 \\
-            --steps 20000 \\
+          python -m experiments.HEL_FRACTAL_01_TRAIN \
+            --config run/config_cpu.json \
+            --data-dir run/dataset \
+            --resume run/checkpoints/latest.rfs2 \
+            --steps 20000 \
             --output-dir run/checkpoints 2>&1 | tee run/train_stage2.log
 
       - name: Read-only validation diagnostics (test is absent)
@@ -151,7 +151,7 @@ jobs:
             --seed 20270102 \
             --gradient-probes 2 \
             --output run/reports/best_validation_diagnostic.json
-          python experiments/HEL_FRACTAL_01_DIAGNOSE.py \
+          python -m experiments.HEL_FRACTAL_01_DIAGNOSE \
             --checkpoint run/checkpoints/latest.rfs2 \
             --data-dir run/dataset \
             --split validation \
@@ -172,11 +172,11 @@ jobs:
 
       - name: Resume smoke test from step 6,000 to step 6,001
         run: |
-          python -m experiments.HEL_FRACTAL_01_TRAIN \\
-            --config run/config_cpu.json \\
-            --data-dir run/dataset \\
-            --resume run/pre_continuation_latest.rfs2 \\
-            --steps 6001 \\
+          python -m experiments.HEL_FRACTAL_01_TRAIN \
+            --config run/config_cpu.json \
+            --data-dir run/dataset \
+            --resume run/pre_continuation_latest.rfs2 \
+            --steps 6001 \
             --output-dir run/resume_smoke/checkpoints
 
       - name: Verify release checkpoints and write machine-readable summary
@@ -267,9 +267,9 @@ jobs:
             HEL_FRACTAL_01_TRAIN.py \
             HEL_FRACTAL_01_GENERATE.py \
             HEL_FRACTAL_01_DIAGNOSE.py \
-            HEL_FRACTAL_01_BUILD_RSD_STARTER.py \\
-            HEL_FRACTAL_01_BUILD_DATA.py \\
-            HEL_FRACTAL_01_CREATE_CANDIDATE.py \\
+            HEL_FRACTAL_01_BUILD_RSD_STARTER.py \
+            HEL_FRACTAL_01_BUILD_DATA.py \
+            HEL_FRACTAL_01_CREATE_CANDIDATE.py \
             HEL_FRACTAL_01_EVOLVE.py; do
             cp "experiments/$file" release/hel_fractal_rsd_starter/experiments/
           done
@@ -296,9 +296,10 @@ jobs:
 
           ## Состав
           - checkpoints/best.rfs2 — лучший checkpoint по validation history.
-          - checkpoints/latest.rfs2 — checkpoint на шаге 6000.
+          - checkpoints/latest.rfs2 — checkpoint на шаге 20000; global LR horizon — 40000.
           - dataset/train_ru.u8, dataset/val_ru.u8, dataset/metadata.json — точные train/validation bytes и manifest для resume.
-          - hel/, experiments/, rfs2/ — необходимый runtime, trainer, generator, diagnostics и RFS2 reader/writer.
+          - hel/, experiments/, rfs2/ — runtime, trainer, generator, diagnostics, RFS2 reader/writer и инструменты candidate evolution.
+          - Semantic Memory v1 находится в hel/ как самостоятельная подсистема; она пока не подключена к Fractal decoder как reasoning runtime.
           - reports/ — validation diagnostics, generation probe и hashes.
 
           Модель: context=128 bytes, width=128, center_shared_signal=true, 23,425 параметров.
@@ -316,21 +317,20 @@ jobs:
 
               py -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"
 
-          Продолжить обучение с шага 6000 до 20000:
+          Продолжить обучение с шага 20000 до 40000 на CUDA, если она доступна:
 
-              py experiments/HEL_FRACTAL_01_TRAIN.py --config config.json --data-dir dataset --resume checkpoints/latest.rfs2 --steps 20000 --output-dir continued_run/checkpoints
+              py -m experiments.HEL_FRACTAL_01_TRAIN --config config.json --data-dir dataset --resume checkpoints/latest.rfs2 --steps 40000 --output-dir continued_run/checkpoints
 
-          Для более длинного запуска меняйте --steps на конечный глобальный номер шага.
-          Каждый запуск должен писать в новый --output-dir. Не меняйте train/validation файлы
-          или metadata.json, иначе checkpoint provenance не совпадёт.
+          Глобальный LR horizon закреплён в config.json на 40000 шагов. Не меняйте horizon
+          и dataset provenance при обычном resume. Каждый запуск пишет в отдельный output-dir.
 
           Генерация:
 
-              py experiments/HEL_FRACTAL_01_GENERATE.py --checkpoint checkpoints/best.rfs2 --prompt "В начале повести" --max-new-bytes 256 --greedy
+              py -m experiments.HEL_FRACTAL_01_GENERATE --checkpoint checkpoints/best.rfs2 --prompt "В начале повести" --max-new-bytes 256 --greedy
 
           Диагностика validation:
 
-              py experiments/HEL_FRACTAL_01_DIAGNOSE.py --checkpoint checkpoints/best.rfs2 --data-dir dataset --split validation --samples 512 --batch-size 8 --seed 20270102 --gradient-probes 2 --output next_validation_diagnostic.json
+              py -m experiments.HEL_FRACTAL_01_DIAGNOSE --checkpoint checkpoints/best.rfs2 --data-dir dataset --split validation --samples 512 --batch-size 8 --seed 20270102 --gradient-probes 2 --output next_validation_diagnostic.json
 
           ## Границы качества и данные
           Этот комплект прошёл CPU training, RFS2 integrity, validation diagnostics и одношаговый
