@@ -590,6 +590,7 @@ class EncodedHelState:
                     "relative_rmse_by_level": [
                         float(level.relative_rmse) for level in tree.levels
                     ],
+                    "aggregate_relative_rmse": float(tree.relative_rmse),
                     "modes": [level.mode for level in tree.levels],
                 }
                 for name, tree in self.trees.items()
