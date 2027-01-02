@@ -135,6 +135,33 @@ jobs:
             --variants bytebias128_rootfocus64 \
             --seed 20270104 \
             "${ARGS[@]}"
+      - name: Download pinned real HEL checkpoint for TPRQ audit
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[tprq-real]')
+        uses: actions/download-artifact@v4
+        with:
+          name: hel-fractal-large-corpus-1a87ee079cdf1b319fcb5b8447c03fe6871fcdab9282579da5b1015521d73cb8
+          github-token: ${{ github.token }}
+          repository: YearOR365/RFS2_Prototype
+          run-id: 53282502455
+          path: experiments/tprq_input
+      - name: Verify source checkpoint and run TPRQ real-weight smoke benchmark
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[tprq-real]')
+        run: |
+          CHECKPOINT="experiments/tprq_input/selected/model.rfs2"
+          test -f "$CHECKPOINT"
+          python - <<'PY'
+          from rfs2.reader import RFS2Reader
+          path = "experiments/tprq_input/selected/model.rfs2"
+          with RFS2Reader(path) as reader:
+              reader.verify_integrity()
+          print("Pinned RFS2 checkpoint integrity: passed")
+          PY
+          python -m experiments.hel_tprq_benchmark \
+            --checkpoint "$CHECKPOINT" \
+            --max-relative-rmse 0.02 \
+            --prompt "Проверка TPRQ на реальных весах HEL" \
+            --new-bytes 96 \
+            --report experiments/hel_large_corpus_run/tprq-real-checkpoint-report.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
