@@ -86,7 +86,45 @@ python -m experiments.HEL_FRACTAL_02_CONTINUE_TRAIN --checkpoint "experiments\he
 
 Для CUDA установите сборку PyTorch, соответствующую драйверу и CUDA runtime вашего компьютера (официальный selector: https://pytorch.org/get-started/locally/). На CPU можно указать --device cpu.
 
-Важно: continuation script в этой версии намеренно требует тот же dataset manifest. Для обучения на пользовательском корпусе сначала нужно подготовить и отдельно проверить его byte streams/manifest, а не отключать provenance-проверку.
+По умолчанию continuation script намеренно требует тот же dataset manifest и совпадающие SHA-256 train/validation — это режим точного воспроизведения.
+
+### Продолжение на собственном корпусе
+
+Подготовь структуру, где каждый документ целиком находится только в одном split:
+
+~~~text
+my_corpus/
+  train/
+    book_a.txt
+    book_b.txt
+  validation/
+    heldout_book.txt
+  test/
+    optional_test_book.txt
+~~~
+
+Сборщик проверяет UTF-8, отказывается от symlink-файлов/каталогов, запрещает одинаковый текст между train/validation/test, объединяет документы в tokenizer-free byte streams и строит manifest с SHA-256:
+
+~~~powershell
+python -m experiments.HEL_FRACTAL_02_BUILD_USER_DATA --input-dir "my_corpus" --output-dir "my_hel_dataset" --language ru --min-context-bytes 128
+~~~
+
+Для модели с context=256 укажи `--min-context-bytes 256`. Test folder необязателен; training script его не читает.
+
+Затем явно разреши смену корпуса:
+
+~~~powershell
+python -m experiments.HEL_FRACTAL_02_CONTINUE_TRAIN --checkpoint "experiments\hel_large_corpus_run\selected\model.rfs2" --data-dir "my_hel_dataset" --output-dir "my_hel_continued" --steps 5000 --batch-size 8 --learning-rate 0.001 --device cuda --allow-new-dataset
+~~~
+
+Без `--allow-new-dataset` другой manifest будет отклонён. С флагом скрипт:
+- заново оценивает стартовые веса на новом validation;
+- сбрасывает старую validation history, чтобы не смешивать метрики разных корпусов;
+- сохраняет стартовый best checkpoint уже с новым manifest и hashes;
+- пишет происхождение родительского checkpoint и признак смены корпуса в метаданные;
+- проверяет best/latest через RFS2Reader.verify_all() и повторно загружает best.
+
+Новый корпус должен содержать достаточно байтов для context выбранной модели. Для честной оценки оставляй test документы отдельно; test не используется для обучения или выбора best.
 
 ## Критерий готовности
 
