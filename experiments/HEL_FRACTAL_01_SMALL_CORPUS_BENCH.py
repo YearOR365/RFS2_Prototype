@@ -93,8 +93,8 @@ def prepare_data(payload: bytes, data_dir: Path) -> tuple[dict[str, Any], str]:
 
 def generate(model: HELFractalModel, prompt: str, *, seed: int, greedy: bool, strict: bool, byte_budget: int) -> dict[str, Any]:
     prompt_bytes = prompt.encode("utf-8")
-    if len(prompt_bytes) > model.config.context_bytes:
-        raise ValueError("Prompt exceeds model context size")
+    if len(prompt_bytes) + byte_budget > model.config.context_bytes:
+        raise ValueError("Prompt plus continuation must fit inside the fixed model context")
     model.eval()
     state = model.new_stream_state()
     state.extend(prompt_bytes)
@@ -242,10 +242,13 @@ def main() -> None:
     flow=FractalGraphFlow(**optim_cfg)
 
     val_text=val_path.read_text(encoding="utf-8")
+    prompt_limit = config.context_bytes - args.max_new_bytes
+    if prompt_limit < 24:
+        raise ValueError("max-new-bytes leaves too little room for a useful prompt")
     prompts=[]
     for paragraph in (p.strip() for p in val_text.split("\n\n") if p.strip()):
         candidate=paragraph
-        while candidate and len(candidate.encode("utf-8"))>128:
+        while candidate and len(candidate.encode("utf-8"))>prompt_limit:
             candidate=candidate[1:]
         if len(candidate.encode("utf-8"))>=24:
             prompts.append(candidate)
