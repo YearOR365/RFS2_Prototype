@@ -1102,7 +1102,8 @@ def initialize_train_unigram_byte_bias(
         base_logits = model.next_byte_logits(contexts).double()
         mean_logits = base_logits.mean(dim=0).cpu()
         centered_target = log_prior - log_prior.mean()
-        calibrated_bias = centered_target - mean_logits
+        centered_mean_logits = mean_logits - mean_logits.mean()
+        calibrated_bias = centered_target - centered_mean_logits
         calibrated_bias = calibrated_bias - calibrated_bias.mean()
         before_ce = float(F.cross_entropy(
             base_logits.float(), targets, reduction="mean"
@@ -1111,11 +1112,12 @@ def initialize_train_unigram_byte_bias(
         after_ce = float(F.cross_entropy(
             after_logits.float(), targets, reduction="mean"
         ).item())
+        calibrated_mean_logits = mean_logits + calibrated_bias
+        calibrated_mean_logits = (
+            calibrated_mean_logits - calibrated_mean_logits.mean()
+        )
         max_mean_logit_error = float(
-            (
-                (mean_logits + calibrated_bias)
-                - centered_target
-            ).abs().max().item()
+            (calibrated_mean_logits - centered_target).abs().max().item()
         )
         with torch.no_grad():
             model.byte_logit_bias.copy_(
