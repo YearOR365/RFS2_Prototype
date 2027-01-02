@@ -466,6 +466,8 @@ def test_utf8_constrained_rollin_trains_and_persists_its_objective(tmp_path: Pat
 
 
 def test_train_unigram_byte_bias_initialization_calibrates_mean_logits() -> None:
+    from hel.fractal_text import HELFractalConfig, HELFractalModel
+
     model = HELFractalModel(
         HELFractalConfig(
             context_bytes=8,
