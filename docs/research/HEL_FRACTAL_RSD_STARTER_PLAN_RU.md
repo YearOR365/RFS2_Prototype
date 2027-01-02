@@ -36,8 +36,9 @@ feature/hel-fractal-rsd-starter-2027-01-02.
 ## Эксперимент
 
 CPU workflow обучает centered HEL Fractal Text с seed 20270102, batch 16,
-FP32, FractalGraphFlow, целевым итоговым шагом 20,000; CI ограничивает
-начальную release-обучающую стадию 6,000 шагами. Далее выполняются:
+FP32 и FractalGraphFlow. Сначала фиксируется resume checkpoint на шаге 6,000,
+затем тот же checkpoint продолжается до шага 20,000 с единым schedule horizon
+40,000, чтобы пакет можно было продолжить до шага 40,000 без скачка LR. Далее выполняются:
 - проверка полного набора CPU tests;
 - read-only diagnostics на 512 validation windows;
 - strict UTF-8 generation probe;
@@ -47,3 +48,15 @@ FP32, FractalGraphFlow, целевым итоговым шагом 20,000; CI о
 Эти проверки не являются независимым test acceptance и не доказывают
 семантическую компетентность. GTX 1650/CUDA runtime отдельно не тестируется
 в данной среде.
+
+
+## Дополнительные средства дальнейшего развития
+
+В release-kit также включаются канонические `HEL_FRACTAL_01_CREATE_CANDIDATE.py`,
+`HEL_FRACTAL_01_EVOLVE.py` и `HEL_FRACTAL_01_BUILD_DATA.py`. Они сохраняют
+candidate-only lifecycle из §§36–42: immutable baseline, document-level
+train/validation/untouched-test, validation gate и однократный test claim.
+Использовать их нужно только на новом корпусе с новым source-corpus identity.
+Нельзя запускать официальный evolution gate на приложенной RSD starter data:
+её старый test split был потреблён в предыдущих экспериментах и намеренно
+исключён из комплекта.

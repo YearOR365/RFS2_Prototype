@@ -7,8 +7,8 @@ if errorlevel 1 goto failed
 py -m pip install -r requirements.txt
 if errorlevel 1 goto failed
 echo.
-echo Continue from step 6000 to step 20000.
-py experiments\HEL_FRACTAL_01_TRAIN.py --config config.json --data-dir dataset --resume checkpoints\latest.rfs2 --steps 20000 --output-dir continued_run\checkpoints
+echo Continue from step 20000 to step 40000.
+py -m experiments.HEL_FRACTAL_01_TRAIN --config config.json --data-dir dataset --resume checkpoints\latest.rfs2 --steps 40000 --output-dir continued_run\checkpoints
 if errorlevel 1 goto failed
 echo.
 echo Training completed. New checkpoints: continued_run\checkpoints
