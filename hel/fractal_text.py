@@ -10,6 +10,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from rfs2.reader import RFS2Reader
+from rfs2.tprq_archive import deserialize_hel_tprq_payload
 
 
 @dataclass(frozen=True)
@@ -776,14 +777,105 @@ def load_fractal_rfs2(
         if graph != model.fractal_graph_manifest():
             raise ValueError("Fractal graph manifest does not match the executable model schema")
 
+        model_state = model.state_dict()
+        parameter_codec = metadata.get("parameter_codec")
+        decoded_quantized: dict[str, Any] = {}
+        exact_parameter_names: set[str] | None = None
+
+        if parameter_codec is not None:
+            if not isinstance(parameter_codec, dict):
+                raise ValueError("HEL parameter_codec metadata must be an object")
+            if parameter_codec.get("format") != "TPRQ-0.1-RFS2-BUNDLE":
+                raise ValueError("Unsupported HEL parameter codec")
+            payload_tensor_name = parameter_codec.get("payload_tensor")
+            payload_bytes = parameter_codec.get("payload_bytes")
+            if (
+                not isinstance(payload_tensor_name, str)
+                or not payload_tensor_name
+                or payload_tensor_name.startswith(("param.", "state.rng."))
+                or isinstance(payload_bytes, bool)
+                or not isinstance(payload_bytes, int)
+                or payload_bytes < 0
+            ):
+                raise ValueError("Invalid HEL TPRQ payload tensor descriptor")
+            payload_descriptor = reader.tensors.get(payload_tensor_name)
+            if (
+                payload_descriptor is None
+                or payload_descriptor.get("dtype") != "U8"
+                or payload_descriptor.get("shape") != [payload_bytes]
+                or payload_descriptor.get("nbytes") != payload_bytes
+            ):
+                raise ValueError("HEL TPRQ payload tensor is missing or malformed")
+            payload = reader.read_tensor(payload_tensor_name)
+
+            quantized_groups = parameter_codec.get("quantized_groups")
+            if not isinstance(quantized_groups, dict) or not quantized_groups:
+                raise ValueError("HEL TPRQ metadata has no quantized parameter groups")
+            expected_tree_shapes: dict[str, tuple[tuple[int, ...], ...]] = {}
+            for group in quantized_groups:
+                if group not in ("context_node_residuals", "bit_node_residuals"):
+                    raise ValueError(f"Unsupported HEL TPRQ parameter group: {group}")
+                indexed: dict[int, tuple[int, ...]] = {}
+                prefix = group + "."
+                for name, tensor in model_state.items():
+                    if name.startswith(prefix):
+                        suffix = name[len(prefix):]
+                        if not suffix.isdigit():
+                            raise ValueError(f"Invalid HEL residual parameter name: {name}")
+                        indexed[int(suffix)] = tuple(tensor.shape)
+                if sorted(indexed) != list(range(len(indexed))) or not indexed:
+                    raise ValueError(f"HEL residual group {group} is missing or non-contiguous")
+                expected_tree_shapes[group] = tuple(
+                    indexed[index] for index in range(len(indexed))
+                )
+
+            decoded_quantized = deserialize_hel_tprq_payload(
+                parameter_codec,
+                payload,
+                expected_tree_shapes=expected_tree_shapes,
+            )
+            exact_names = parameter_codec.get("exact_parameter_names")
+            if (
+                not isinstance(exact_names, list)
+                or any(not isinstance(name, str) or not name for name in exact_names)
+                or len(exact_names) != len(set(exact_names))
+            ):
+                raise ValueError("HEL TPRQ exact_parameter_names must be unique strings")
+            exact_parameter_names = set(exact_names)
+            expected_exact_names = set(model_state) - set(decoded_quantized)
+            if exact_parameter_names != expected_exact_names:
+                raise ValueError("HEL TPRQ exact parameter list differs from the model schema")
+            archived_exact_names = {
+                name[len("param."):]
+                for name in reader.tensors
+                if name.startswith("param.")
+            }
+            if archived_exact_names != exact_parameter_names:
+                raise ValueError("RFS2 exact parameter tensor list differs from TPRQ metadata")
+            if set(decoded_quantized) & exact_parameter_names:
+                raise ValueError("HEL TPRQ exact and quantized parameters overlap")
+
         state: dict[str, torch.Tensor] = {}
-        for parameter_name, current in model.state_dict().items():
+        for parameter_name, current in model_state.items():
+            if parameter_name in decoded_quantized:
+                array = decoded_quantized[parameter_name]
+                if tuple(array.shape) != tuple(current.shape):
+                    raise ValueError(
+                        f"Decoded TPRQ parameter schema mismatch: {parameter_name}"
+                    )
+                state[parameter_name] = torch.from_numpy(array).to(
+                    dtype=current.dtype
+                ).clone()
+                continue
+
             tensor_name = f"param.{parameter_name}"
             descriptor = reader.tensors.get(tensor_name)
             if descriptor is None:
                 raise ValueError(f"Missing fractal parameter tensor: {tensor_name}")
             if descriptor.get("dtype") != "F32" or descriptor.get("shape") != list(current.shape):
                 raise ValueError(f"Fractal parameter schema mismatch: {tensor_name}")
+            if exact_parameter_names is not None and parameter_name not in exact_parameter_names:
+                raise ValueError(f"Unexpected exact parameter tensor: {tensor_name}")
             raw = reader.read_tensor(tensor_name)
             loaded = torch.frombuffer(bytearray(raw), dtype=torch.float32)
             state[parameter_name] = loaded.reshape(current.shape).clone()

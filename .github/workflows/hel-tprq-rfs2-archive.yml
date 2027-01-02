@@ -1,0 +1,213 @@
+name: HEL TPRQ RFS2 Archive CPU
+
+on:
+  push:
+    branches:
+      - "feat/hel-tprq-rfs2-archive-*"
+    paths:
+      - "hel/fractal_text.py"
+      - "rfs2/tprq_archive.py"
+      - "experiments/HEL_FRACTAL_02_TPRQ_RFS2.py"
+      - "experiments/tests/test_hel_tprq_archive.py"
+      - "docs/research/TPRQ_0_1_RFS2_ARCHIVE_HEL_RU.md"
+      - ".github/workflows/hel-tprq-rfs2-archive.yml"
+  pull_request:
+    paths:
+      - "hel/fractal_text.py"
+      - "rfs2/tprq_archive.py"
+      - "experiments/HEL_FRACTAL_02_TPRQ_RFS2.py"
+      - "experiments/tests/test_hel_tprq_archive.py"
+      - "docs/research/TPRQ_0_1_RFS2_ARCHIVE_HEL_RU.md"
+      - ".github/workflows/hel-tprq-rfs2-archive.yml"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  cpu-tests:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Download immutable commit snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import io
+          import os
+          import pathlib
+          import urllib.request
+          import zipfile
+
+          url = (
+              "https://api.github.com/repos/YearOR365/RFS2_Prototype/zipball/"
+              + os.environ["GITHUB_SHA"]
+          )
+          request = urllib.request.Request(
+              url,
+              headers={
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "HEL-TPRQ-RFS2-Archive-CI",
+              },
+          )
+          with urllib.request.urlopen(request, timeout=90) as response:
+              payload = response.read()
+
+          root = pathlib.Path.cwd().resolve()
+          with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+              for info in archive.infolist():
+                  if info.is_dir():
+                      continue
+                  name = info.filename.replace("\\", "/")
+                  parts = pathlib.PurePosixPath(name).parts
+                  if len(parts) < 2 or name.startswith("/") or ".." in parts:
+                      raise SystemExit("Unsafe source archive path")
+                  mode = info.external_attr >> 16
+                  if mode and (mode & 0o170000) == 0o120000:
+                      raise SystemExit("Symlink source archive entry rejected")
+                  target = root.joinpath(*parts[1:]).resolve()
+                  if root not in target.parents:
+                      raise SystemExit("Source archive path escapes workspace")
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_bytes(archive.read(info))
+          print("Immutable source snapshot downloaded and safely extracted.")
+          PY
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install CPU dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy pytest
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Compile TPRQ archive integration
+        run: |
+          python -m compileall -q hel rfs2 experiments
+      - name: Run full HEL and RFS2 regression suite
+        run: python -m pytest -q experiments/tests
+      - name: Download pinned real main-architecture HEL checkpoint
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[real-checkpoint]')
+        uses: actions/download-artifact@v4
+        with:
+          name: hel-small-corpus-trainability-6047896880afc05e3379f0a1ec005baa41a06c0e1f491f91e457ccaf5d42e1f4
+          github-token: ${{ github.token }}
+          repository: YearOR365/RFS2_Prototype
+          run-id: 53275310208
+          path: experiments/tprq_real_input
+      - name: Convert the real main-architecture HEL checkpoint to TPRQ RFS2
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[real-checkpoint]')
+        run: |
+          SOURCE="experiments/tprq_real_input/checkpoints/best.rfs2"
+          OUTPUT="experiments/tprq_real_output/model-tprq.rfs2"
+          test -f "$SOURCE"
+          python -m experiments.HEL_FRACTAL_02_TPRQ_RFS2 \
+            --source "$SOURCE" \
+            --output "$OUTPUT" \
+            --max-relative-rmse 0.15 \
+            --report experiments/tprq_real_output/conversion-report.json
+          python - <<'PY'
+          from pathlib import Path
+          from hel.fractal_text import load_fractal_rfs2
+          from rfs2.reader import RFS2Reader
+
+          path = Path("experiments/tprq_real_output/model-tprq.rfs2")
+          with RFS2Reader(path) as reader:
+              reader.verify_all()
+          model, metadata, runtime = load_fractal_rfs2(path, device="cpu")
+          print({
+              "checkpoint": str(path),
+              "bytes": path.stat().st_size,
+              "parameters": model.parameter_count(),
+              "training_step": metadata.get("training_state", {}).get("step"),
+              "runtime_state_names": sorted(runtime),
+              "verify_all": "passed",
+              "loader": "passed",
+          })
+          PY
+      - name: Resume standard F32 training from the TPRQ archive
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[real-checkpoint]')
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from rfs2.reader import RFS2Reader
+
+          checkpoint = Path("experiments/tprq_real_output/model-tprq.rfs2")
+          with RFS2Reader(checkpoint) as reader:
+              reader.verify_all()
+              metadata = reader.manifest["model"]
+          training_state = metadata["training_state"]
+          start_step = int(training_state["step"])
+          training = training_state["training_config"]
+          config = {
+              "model": metadata["model_config"],
+              "training": {
+                  "device": "cpu",
+                  "seed": int(training.get("seed", 2027)),
+                  "steps": start_step + 2,
+                  "batch_size": 2,
+                  "learning_rate": 0.0005,
+                  "base_rule_lr_scale": 0.5,
+                  "residual_lr_scale": 0.5,
+                  "residual_l2": 0.0005,
+                  "scale_coupling": 0.002,
+                  "max_grad_norm": 1.5,
+                  "eval_interval": 1,
+                  "eval_batches": 1,
+                  "save_interval": 1,
+                  "progress_interval": 1,
+              },
+          }
+          path = Path("experiments/tprq_real_output/resume-config.json")
+          path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+          print({
+              "start_step": start_step,
+              "final_step": start_step + 2,
+              "dataset_metadata_sha256": training_state["dataset_metadata_sha256"],
+              "model_config": metadata["model_config"],
+          })
+          PY
+          python -m experiments.HEL_FRACTAL_01_TRAIN \
+            --config experiments/tprq_real_output/resume-config.json \
+            --data-dir experiments/tprq_real_input/dataset \
+            --steps 1002 \
+            --resume experiments/tprq_real_output/model-tprq.rfs2 \
+            --output-dir experiments/tprq_real_output/resume
+          python - <<'PY'
+          from pathlib import Path
+          from hel.fractal_text import load_fractal_rfs2
+          from rfs2.reader import RFS2Reader
+
+          path = Path("experiments/tprq_real_output/resume/latest.rfs2")
+          if not path.is_file():
+              raise SystemExit(f"Missing resumed F32 checkpoint: {path}")
+          with RFS2Reader(path) as reader:
+              reader.verify_all()
+              metadata = reader.manifest["model"]
+              if metadata.get("parameter_codec") is not None:
+                  raise SystemExit("Standard trainer must expand TPRQ back to F32 tensors")
+          model, _, runtime = load_fractal_rfs2(path, device="cpu")
+          print({
+              "resumed_checkpoint": str(path),
+              "bytes": path.stat().st_size,
+              "parameters": model.parameter_count(),
+              "step": metadata["training_state"]["step"],
+              "runtime_state_names": sorted(runtime),
+              "rfs2_verify_all": "passed",
+              "legacy_f32_loader": "passed",
+          })
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'push' && contains(github.event.head_commit.message, '[real-checkpoint]')
+        with:
+          name: hel-tprq-real-main-checkpoint-${{ github.sha }}
+          path: |
+            experiments/tprq_real_output/model-tprq.rfs2
+            experiments/tprq_real_output/conversion-report.json
+            experiments/tprq_real_output/resume/latest.rfs2
+            experiments/tprq_real_output/resume-config.json
+          if-no-files-found: warn
+          retention-days: 30
