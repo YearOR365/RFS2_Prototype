@@ -311,6 +311,7 @@ def run(
     sample_count: int,
     prompt_count: int,
     generation_bytes: int,
+    validation_only: bool = False,
 ) -> dict[str, Any]:
     if not checkpoint.is_file() or checkpoint.is_symlink():
         raise FileNotFoundError(f"Missing or unsafe checkpoint: {checkpoint}")
@@ -372,14 +373,22 @@ def run(
                 f"TPRQ dataset {split_name} hash differs from checkpoint provenance"
             )
     validation = load_split(data_dir, manifest, "validation")
-    test = load_split(data_dir, manifest, "test")
+    test = (
+        None
+        if validation_only
+        else load_split(data_dir, manifest, "test")
+    )
     validation_metrics = _evaluate_pair(
         baseline, candidate, validation,
         sample_count=sample_count, seed=20275111, batch_size=batch_size,
     )
-    test_metrics = _evaluate_pair(
-        baseline, candidate, test,
-        sample_count=sample_count, seed=20279104, batch_size=batch_size,
+    test_metrics = (
+        None
+        if test is None
+        else _evaluate_pair(
+            baseline, candidate, test,
+            sample_count=sample_count, seed=20279104, batch_size=batch_size,
+        )
     )
     generation = _generation_comparison(
         baseline, candidate, validation,
@@ -388,14 +397,18 @@ def run(
     )
     report = encoded.report()
     report.update({
-        "experiment": "TPRQ-0.1 full real HEL checkpoint validation/test evaluation",
+        "experiment": (
+            "TPRQ-0.1 validation-only real HEL evaluation"
+            if validation_only
+            else "TPRQ-0.1 full real HEL checkpoint validation/test evaluation"
+        ),
         "checkpoint": str(checkpoint),
         "checkpoint_sha256": _sha256(checkpoint),
         "checkpoint_archive_bytes": checkpoint.stat().st_size,
         "checkpoint_model_config": metadata.get("model_config", {}),
         "dataset_manifest_sha256": manifest_sha,
         "checkpoint_dataset_provenance_match": True,
-        "dataset_test_split_accessed": True,
+        "dataset_test_split_accessed": not validation_only,
         "test_split_used_for_training_or_selection": False,
         "max_relative_rmse": max_relative_rmse,
         "original_parameter_bytes_recomputed": source_bytes,
@@ -426,6 +439,11 @@ def main() -> None:
     parser.add_argument("--prompt-count", type=int, default=4)
     parser.add_argument("--generation-bytes", type=int, default=96)
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument(
+        "--validation-only",
+        action="store_true",
+        help="Do not read the independent test split; use this for quantization-budget sweeps.",
+    )
     args = parser.parse_args()
     if args.batch_size < 1 or args.sample_count < 1 or args.prompt_count < 1:
         raise ValueError("batch-size, sample-count and prompt-count must be positive")
@@ -437,6 +455,7 @@ def main() -> None:
         sample_count=args.sample_count,
         prompt_count=args.prompt_count,
         generation_bytes=args.generation_bytes,
+        validation_only=args.validation_only,
     )
     rendered = json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True)
     args.report.parent.mkdir(parents=True, exist_ok=True)
