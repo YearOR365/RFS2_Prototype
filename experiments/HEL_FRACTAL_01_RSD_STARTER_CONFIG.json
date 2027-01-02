@@ -1,0 +1,26 @@
+{
+  "model": {
+    "context_bytes": 128,
+    "width": 128,
+    "center_shared_signal": true
+  },
+  "training": {
+    "device": "auto",
+    "seed": 20270102,
+    "batch_size": 16,
+    "steps": 20000,
+    "schedule_total_steps": 40000,
+    "learning_rate": 0.02,
+    "base_rule_lr_scale": 0.5,
+    "residual_lr_scale": 0.5,
+    "residual_l2": 0.0005,
+    "scale_coupling": 0.002,
+    "max_grad_norm": 1.5,
+    "eval_interval": 200,
+    "eval_batches": 8,
+    "save_interval": 200,
+    "progress_interval": 100,
+    "gpu_data_limit_mb": 512,
+    "output_dir": "hel_fractal_rsd_starter/checkpoints"
+  }
+}

@@ -592,6 +592,7 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
                     "seed": 19,
                     "batch_size": 1,
                     "steps": 1,
+                    "schedule_total_steps": 4,
                     "learning_rate": 0.001,
                     "eval_interval": 1,
                     "eval_batches": 1,

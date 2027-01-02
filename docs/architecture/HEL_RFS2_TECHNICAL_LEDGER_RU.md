@@ -8317,3 +8317,182 @@ Candidate generation is less degenerate than baseline under these probes, but st
 **Статус:** strict UTF-8 decoding utility CPU-verified. §53 findings о repetitive generation, semantic quality, root-state geometry и tanh saturation остаются открытыми. Этот inference fix не закрывает acceptance §§36–42 и не меняет решение сохранять baseline как canonical checkpoint.
 
 **Следующий контролируемый шаг:** повторить generation probes на тех же заранее зафиксированных validation prompts для baseline-best, candidate-best и candidate-latest, отдельно strict и raw-byte режимы; сравнить число уникальных UTF-8 code points/bytes, длины повторяющихся серий и долю replacement characters. Это диагностический validation-only эксперимент, а не повод открывать test или менять candidate acceptance policy.
+
+## 55. HEL Fractal Text — воспроизводимый RSD starter, 20k steps и проверка resume на локальной машине
+
+**Дата:** 2027-01-02.  
+**Code snapshot:** `f4cc3daae1e9a7c62e7393e73fed052351c5472224682e47e92222e893cbfe10`.  
+**CPU Actions:** run [53311588186](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53311588186) — completed/success, все 18 steps.  
+**Тип записи:** обученный RFS2 checkpoint канонической HEL Fractal Text 0.3; continuation/resume, read-only validation diagnostics, strict UTF-8 probe и portable starter.  
+**Статус:** готов к дальнейшему обучению; качество свободной генерации остаётся ниже acceptance уровня языковой модели/ассистента.
+
+### 55.1. Архитектурный контракт сохранён
+
+Используется канонический `HELFractalModel` из `hel/fractal_text.py`, без отдельной GRU/Transformer линии:
+- `context_bytes=128`, `width=128`, `center_shared_signal=true`;
+- 23,425 trainable parameters;
+- рекурсивный byte encoder из восьми ordered binary leaves;
+- общий ordered `FractalComposer`, прежние scale residuals и bit/context node-local residuals;
+- multi-scale byte-continuation objective по spans 1,2,4,8,16,32,64,128;
+- `FractalGraphFlow`, FP32; Adam/AdamW, BPE, attention и dense LM head не добавлялись;
+- checkpoint — обычный RFS2 2.0 с model/data provenance, training state и RNG.
+
+### 55.2. Данные и provenance
+
+Источник: `nevmenandr/RSD`, immutable commit `506c235531eaf8dc74303e36bed0f9448a509088`. Фиксированный whole-work RU corpus:
+- train: 8 works, 4,229,996 bytes, SHA-256 `dac110126dcaf56fc820919da1b1a36400f013218f296e1fca7c9d87c3f65db5`;
+- validation: 3 works, 1,063,569 bytes, SHA-256 `0e3fa3436d6e261ae68fb625e57fdc30afa8e3a0128da4fcf35423fc6aab9ff9`;
+- manifest SHA-256 `186de6fb788a1fff8c746b25b43f8d55e3cd7da2f613f996547232cdf52c65da`.
+
+Исторический RSD test, уже использованный в прежних exploratory runs, в starter dataset не включён. На этом этапе нет независимого test результата и не заявляется untouched-test acceptance. Для следующего candidate gate подготовлен отдельный whole-work holdout extension из трёх новых произведений; его lifecycle описывается отдельно после завершения evolution run.
+
+### 55.3. Обучение и learning-rate schedule
+
+- Seed `20270102`, batch=16, base LR=0.02, FractalGraphFlow, FP32.
+- Один и тот же model state обучался до step 6,000, сохранялся в RFS2, затем продолжался из этого RFS2 до **step 20,000**.
+- `schedule_total_steps=40000` зафиксирован в checkpoint config: LR horizon не пересчитывается от локального `--steps` каждого сегмента.
+- `best.rfs2`: step 18,000; SHA-256 `53f0cd203d22562c6cf0ac5aa0a34eb4b3139d38766de792b367895ddbc5b82a`, 112,947 bytes.
+- `latest.rfs2`: step 20,000; SHA-256 `075ab536e1d69e85579010c5345466210a483c3e0d389d805ff8f1f480312b1d`, 113,030 bytes.
+- Отдельный smoke-checkpoint после продолжения с step 6,000 до 6,001 прошёл RFS2 verification; SHA-256 `eaeafc617949c61c51f508ae49daf51f75f6349c2bc613bceb5f04a9f6ec03f7`.
+- После скачивания release package локальный resume из `latest.rfs2` до **step 20,001** успешно завершился на CPU; checkpoint повторно прошёл `RFS2Reader.verify_all()`, сохранил 23,425 parameters, CPU RNG и schedule horizon 40,000.
+
+### 55.4. Fixed-window validation diagnostics
+
+Read-only diagnostic использовал 512 unique validation windows, seed=20270102, batch=8; test stream не был создан и не читался.
+
+| Scale | Latest CE (nats) | Top-1 | Frequency baseline | Unique argmax bytes |
+|---:|---:|---:|---:|---:|
+| 1 | 2.1426 | 36.12% | 30.65% | 15 |
+| 2 | 2.0249 | 39.26% | 30.73% | 9 |
+| 4 | 2.0095 | 36.39% | 30.36% | 9 |
+| 8 | 2.0971 | 37.43% | 30.32% | 7 |
+| 16 | 2.0931 | 38.40% | 30.05% | 6 |
+| 32 | 2.3151 | 31.15% | 28.66% | 5 |
+| 64 | 2.2638 | 32.71% | 30.08% | 4 |
+| 128 | 2.4362 | 32.03% | 29.30% | 4 |
+
+Arithmetic mean of the eight scale losses (macro multi-scale CE; **not** conventional next-byte CE) is **2.17276 nats** for latest and **2.21266** for best. A separate read-only sample of 512 validation windows, seed=20270103, produced latest macro CE **2.16420**; per-scale top-1 remained above the corresponding frequency baseline on all eight spans. These are two sampled validation probes, not an independent test or semantic benchmark.
+
+Root representation for latest: mean pairwise cosine **0.98232**, mean pairwise L2 **1.77108**, mean channel std **0.04233**. This is materially more dispersed than the collapsed checkpoint in §49 (cosine approximately 0.9991), but it is still highly correlated; the report must not call root states fully decorrelated.
+
+### 55.5. Remaining collapse and generation quality
+
+Centering suppresses the depth-accumulated positive preactivation mean: level-9 mean is approximately **0.0233**, compared with approximately 1.275 in the earlier uncentered diagnostic (§49). However level-9 preactivation RMS remains **1.6069**, tanh saturation `abs(output)>=0.95` is **26.60%**, and low-slope fraction is approximately 27%. Thus the positive DC drift is reduced, but amplitude/saturation and root-state correlation remain open.
+
+Strict UTF-8 generation and sampling both produce valid UTF-8 by decoder constraint. Free output is still repetitive and linguistically poor (frequent loops through a few Cyrillic bytes/characters). The model is therefore a **trainable Fractal research starter**, not a fluent language model, assistant, semantic reasoner or accepted canonical replacement.
+
+### 55.6. Release artifacts and continuation
+
+The portable archive `hel_fractal_rsd_starter_20000steps_final.zip` contains:
+- `best.rfs2`, `latest.rfs2`, pinned train/validation byte streams and metadata;
+- HEL model, trainer, generator, diagnostics and RFS2 runtime;
+- candidate-only evolution, dataset builder, Windows launcher, README, reports and SHA256SUMS.
+
+Windows continuation example from the included README/config:
+```powershell
+py -m experiments.HEL_FRACTAL_01_TRAIN --config config.json --data-dir dataset --resume checkpoints/latest.rfs2 --steps 40000 --output-dir continued_run/checkpoints
+```
+The fixed LR horizon is 40,000; the run writes to a new output directory. CUDA/GTX 1650 execution was not available in the build environment and remains a target-machine check.
+
+**Decision:** accept this artifact as the current reproducible HEL Fractal training starter, not as the final language-quality baseline. Keep the existing canonical policy and use the fresh whole-work holdout plus candidate-only `HEL_FRACTAL_01_EVOLVE.py` for the next width/topology experiment. Do not tune against the previously consumed RSD test or change the baseline checkpoint in place.
+
+
+## 56. HEL Fractal Text — контролируемый рост ширины 128→160 и one-time whole-work gate
+
+**Дата:** 2027-01-02.  
+**Code snapshot:** `7d68198eb6367eec3bdab0dbf0258a14273c8d965ef68e8092179d718e342291`.  
+**Evolution Actions:** [run 53318983650](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53318983650) — completed/success, все train/evaluation/release steps прошли.  
+**PR:** [#13 — Continue canonical HEL Fractal Text with reproducible RSD starter and guarded width evolution](https://github.com/YearOR365/RFS2_Prototype/pull/13).  
+**Тип изменения:** candidate-only capacity growth внутри канонического HEL Fractal Text; baseline не изменялся.
+
+### 56.1. Архитектурный контракт
+
+Candidate вырос из исходного checkpoint width128, step20,000 до width160, step26,000:
+- `context_bytes=128`, `width=160`, `center_shared_signal=true`;
+- 29,281 trainable parameters вместо 23,425 у baseline;
+- сохраняются восемь ordered binary byte leaves, общий recursive `FractalComposer`, scale residuals, bit/context node residuals и multi-scale continuation;
+- optimizer остаётся `FractalGraphFlow`; Transformer, attention, BPE, GRU, dense LM head и AdamW не добавлялись;
+- 6,000 candidate-only steps, seed `20270103`, batch16, LR `0.002`, FP32;
+- global `schedule_total_steps=40000`, continuation LR `0.00166`;
+- checkpoint остаётся обычным RFS2 с training/evolution lineage и CPU RNG.
+
+Width128 baseline был загружен из RFS2, перепривязан к расширенному manifest и проверен bit-exact: parameter digest до и после rebind совпал. Исходный checkpoint SHA-256: `075ab536e1d69e85579010c5345466210a483c3e0d389d805ff8f1f480312b1d`.
+
+### 56.2. Candidate evolution: отрицательный и положительный прогоны
+
+Первый эксперимент width128→160 (2,000 шагов, LR0.005) не прошёл validation gate: macro multi-scale CE кандидата `2.1001621` против `2.0968069` baseline на одинаковых фиксированных окнах. Test не открывался; checkpoint остался в quarantine.
+
+Увеличение candidate-only обучения до 6,000 шагов с меньшим LR0.002 дало другой результат. В run 53318983650 paired validation gate прошёл:
+- baseline macro multi-scale CE: `2.1242104657`;
+- width160 candidate: `2.1192297824`;
+- относительное улучшение: приблизительно **0.2345%** при обязательном минимуме 0.2%;
+- maximum allowed per-language regression: 1%; для RU regression не зарегистрирован.
+
+Значения являются средними `training_loss` по фиксированным validation batches (32 batches × 16 windows; seed `20270103 + 50000`). Это macro multi-scale objective по восьми spans, **не conventional next-byte cross entropy**.
+
+### 56.3. Независимый one-time whole-work test
+
+Для нового candidate gate создан fresh test extension из трёх полных RSD произведений:
+- `bestuzhev_mulla.txt`;
+- `lermontov_vadim.txt`;
+- `pushkin_dubrovsky.txt`.
+
+Исходные train и validation streams остались byte-identical к §55. Rebind проверял test stream только на целостность; test не использовался при обучении или validation. После прохождения validation EVOLVE открыл holdout ровно один раз и зафиксировал claim по fingerprint полного source corpus:
+`6c5e9e75890ef985725e400966e14c04fb2d1fdd42e519b529fb8fef7628d1ca`.
+
+Test gate:
+- baseline macro multi-scale CE: `2.0575736724`;
+- candidate macro multi-scale CE: `2.0610908680`;
+- candidate хуже примерно на **0.171%**, что остаётся внутри заранее принятого допустимого предела 1%;
+- test decision: **passed**.
+
+Таким образом candidate прошёл установленную policy: минимум 0.2% улучшения на paired validation и не более 1% регрессии на независимом one-time test. Test не подтверждает улучшение на самом test; он лишь не обнаружил регрессию выше допустимого лимита. Его байты не включены в release.
+
+Claim registry сохранён в репозитории и в portable archive:
+`.hel_fractal_test_claims/6c5e9e75890ef985725e400966e14c04fb2d1fdd42e519b529fb8fef7628d1ca.json`.
+Этот source corpus запрещено использовать для новых candidate test comparisons, независимо от split seed или baseline checkpoint.
+
+### 56.4. Candidate checkpoint и integrity
+
+- Accepted candidate: `candidate_width160_step26000.rfs2`, SHA-256 `86894800aee7fc00ac8e23271ac2598174d62c83d53c6fe10aeece0e3fa3e45c`, 137,362 bytes.
+- Baseline rollback: `baseline_width128_step20000.rfs2`, SHA-256 `075ab536e1d69e85579010c5345466210a483c3e0d389d805ff8f1f480312b1d`, 113,030 bytes.
+- `RFS2Reader.verify_all()` прошёл для обоих checkpoint.
+- CI resume smoke из candidate до global step **26,001** прошёл; local CPU resume smoke из portable package до step26,001 также прошёл.
+- После resume сохранены width160, 29,281 parameters, evolution/candidate metadata, `state.rng.cpu` и global LR horizon 40,000.
+- Все 53 файла portable package прошли SHA-256 verification; `dataset/test_ru.u8` намеренно отсутствует, claim registry присутствует.
+
+### 56.5. Generation и границы acceptance
+
+Strict UTF-8 generation probe остаётся неудовлетворительным: candidate продолжает повторять несколько кириллических символов/байтов (`Ѐ`, `о` и подобные серии). Strict decoder обеспечивает корректность кодировки, но не грамматику, семантику или разнообразие языка.
+
+**Решение:** width160 candidate **принят по формальным validation + one-time test gates для manual promotion**, но это не означает, что он стал fluent language model, assistant или завершённым HEL Cognitive Core. Сохранить width128 baseline как отдельную rollback-точку; не менять canonical pointer автоматически. Следующая работа должна измерять diversity/long-span root discrimination и улучшать free generation, не переоткрывая использованный test corpus. CUDA/GTX 1650 runtime в этой сессии не тестировался.
+
+### 56.6. Release и continuation
+
+Portable archive: `hel_fractal_rsd_evolved_width160_step26000.zip`. Он включает:
+- accepted width160 RFS2 checkpoint и unchanged width128 baseline checkpoint;
+- model/trainer/generator/diagnostics/evolution tools;
+- train/validation bytes и expanded metadata, но не test bytes;
+- immutable one-time test claim registry;
+- `evolution.json`, paired validation/test gate results, rebind report, diagnostics и generation probe;
+- `config_candidate_continue.json` и SHA256SUMS.
+
+Windows continuation из global step26,000 до40,000:
+
+```powershell
+py -m experiments.HEL_FRACTAL_01_TRAIN --config config_candidate_continue.json --data-dir dataset --resume checkpoints/candidate_width160_step26000.rfs2 --steps 40000 --output-dir continued_candidate/checkpoints
+```
+
+**Статус:** это текущий accepted-by-gates HEL Fractal Text research checkpoint для следующего этапа развития. Он технически продолжим и проверен на CPU; качество свободной генерации остаётся ниже уровня языковой модели/ассистента. Не заявлять полную исходную HEL Cognitive Core цель достигнутой.
+
+
+### 56.7. Standalone Windows package и local resume verification
+
+Дополнительно сформирован пользовательский архив HEL_Fractal_RSD_Width160_Step26000_Starter.zip (portable folder содержит 71 file entry). SHA-256 архива: 1d870045f11246140d03395d381c4a81a3df998d122325ad85355702f230382e.
+
+В standalone package добавлены:
+- CONTINUE_HEL_FRACTAL_WIDTH160_WINDOWS.bat — продолжение candidate от global step26,000 до40,000;
+- VERIFY_HEL_FRACTAL_ENV_WINDOWS.bat — проверка PyTorch/CUDA/GPU;
+- reports/local_resume_smoke_26001.json — результат локальной проверки checkpoint.
+
+На локальном CPU (PyTorch 2.10.0+cpu) повторно выполнены RFS2 integrity checks обоих checkpoint и фактический resume candidate до step26,001. После resume: width160, 29,281 parameters, schedule_total_steps=40000, state.rng.cpu, evolution и candidate metadata сохранены. Test bytes отсутствуют; одноразовый claim registry включён. CUDA не тестировалась.

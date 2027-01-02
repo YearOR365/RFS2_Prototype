@@ -43,6 +43,29 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def compute_scheduled_learning_rate(
+    base_learning_rate: float,
+    completed_step: int,
+    schedule_total_steps: int,
+) -> float:
+    """Return a deterministic LR indexed by the global step and fixed schedule horizon."""
+    if not math.isfinite(base_learning_rate) or base_learning_rate <= 0:
+        raise ValueError("base_learning_rate must be finite and positive")
+    if type(completed_step) is not int or completed_step < 1:
+        raise ValueError("completed_step must be a positive integer")
+    if type(schedule_total_steps) is not int or schedule_total_steps < 1:
+        raise ValueError("schedule_total_steps must be a positive integer")
+    if completed_step > schedule_total_steps:
+        raise ValueError("completed_step exceeds schedule_total_steps")
+    progress = (completed_step - 1) / schedule_total_steps
+    warmup = min(1.0, completed_step / 100.0)
+    return (
+        base_learning_rate
+        * warmup
+        * (0.25 + 0.75 * math.sqrt(max(0.0, 1.0 - progress)))
+    )
+
+
 class FractalGraphFlow:
     """Cross-scale gradient flow for a shared rule and its level residuals.
 
@@ -417,6 +440,31 @@ def save_checkpoint(
                 dtype="U8",
                 purpose="resume_cuda_random_state",
             )
+
+        # Preserve named per-purpose generators (window sampling, roll-in,
+        # curriculum sampling, etc.). Keeping only global CPU/CUDA RNG state
+        # silently breaks an exact resume when a runtime provides named streams.
+        if runtime_state is not None:
+            for name, state_tensor in sorted(runtime_state.items()):
+                if name in ("state.rng.cpu", "state.rng.cuda.0"):
+                    continue
+                if (
+                    not isinstance(name, str)
+                    or not name.startswith("state.rng.")
+                    or not isinstance(state_tensor, torch.Tensor)
+                    or state_tensor.dtype != torch.uint8
+                    or state_tensor.ndim != 1
+                ):
+                    raise ValueError(
+                        f"Invalid named RNG runtime-state tensor: {name}"
+                    )
+                add_tensor(
+                    writer,
+                    name,
+                    state_tensor.detach().cpu().contiguous(),
+                    dtype="U8",
+                    purpose="resume_named_random_generator_state",
+                )
         writer.finalize()
 
 
@@ -427,6 +475,44 @@ def restore_rng(runtime_state: dict[str, torch.Tensor], device: torch.device) ->
     cuda_state = runtime_state.get("state.rng.cuda.0")
     if device.type == "cuda" and cuda_state is not None:
         torch.cuda.set_rng_state(cuda_state.cpu(), device=device)
+
+
+def capture_runtime_state(
+    existing: dict[str, torch.Tensor] | None,
+    device: torch.device,
+) -> dict[str, torch.Tensor]:
+    """Capture live global RNGs while retaining any named per-purpose RNG streams."""
+    captured: dict[str, torch.Tensor] = {}
+    if existing is not None:
+        for name, state in existing.items():
+            if name in ("state.rng.cpu", "state.rng.cuda.0"):
+                continue
+            if (
+                not isinstance(name, str)
+                or not name.startswith("state.rng.")
+                or not isinstance(state, torch.Tensor)
+                or state.dtype != torch.uint8
+                or state.ndim != 1
+            ):
+                raise ValueError(f"Invalid named RNG runtime-state tensor: {name}")
+            captured[name] = state.detach().cpu().contiguous().clone()
+    captured["state.rng.cpu"] = torch.get_rng_state().detach().cpu().clone()
+    if device.type == "cuda":
+        captured["state.rng.cuda.0"] = (
+            torch.cuda.get_rng_state(device).detach().cpu().clone()
+        )
+    elif existing is not None and "state.rng.cuda.0" in existing:
+        saved_cuda = existing["state.rng.cuda.0"]
+        if (
+            not isinstance(saved_cuda, torch.Tensor)
+            or saved_cuda.dtype != torch.uint8
+            or saved_cuda.ndim != 1
+        ):
+            raise ValueError("Invalid saved CUDA RNG runtime-state tensor")
+        # Retain saved CUDA RNG when resuming on CPU so a later CUDA resume can
+        # still restore it; CPU-only training never advances that stream.
+        captured["state.rng.cuda.0"] = saved_cuda.detach().cpu().contiguous().clone()
+    return captured
 
 
 def main() -> None:
@@ -469,6 +555,13 @@ def main() -> None:
     total_steps = int(args.steps or train_config.get("steps", 20000))
     if total_steps <= 0:
         raise ValueError("--steps must be positive")
+    schedule_total_steps = int(
+        train_config.get("schedule_total_steps", train_config.get("steps", 20000))
+    )
+    if schedule_total_steps <= 0 or total_steps > schedule_total_steps:
+        raise ValueError(
+            "schedule_total_steps must be positive and cover the requested final step"
+        )
 
     gpu_limit = int(train_config.get("gpu_data_limit_mb", 512)) * 1024 * 1024
     train_streams, dataset_sha, _ = load_byte_streams(
@@ -486,13 +579,17 @@ def main() -> None:
     languages = dataset_languages(source_metadata)
     if tuple(train_streams) != languages or tuple(val_streams) != languages:
         raise ValueError("Training and validation language streams do not match dataset metadata")
-    split_hashes = {
-        language: {
-            "train": source_metadata["languages"][language]["train"]["sha256"],
-            "validation": source_metadata["languages"][language]["validation"]["sha256"],
+    split_hashes: dict[str, dict[str, str]] = {}
+    for language in languages:
+        language_splits = source_metadata["languages"][language]
+        hashes = {
+            "train": language_splits["train"]["sha256"],
+            "validation": language_splits["validation"]["sha256"],
         }
-        for language in languages
-    }
+        # Record a new test inventory in provenance without opening its bytes.
+        if isinstance(language_splits.get("test"), dict):
+            hashes["test"] = language_splits["test"]["sha256"]
+        split_hashes[language] = hashes
 
     model = HELFractalModel(model_config).to(device)
     start_step = 0
@@ -500,6 +597,8 @@ def main() -> None:
     bytes_seen = 0
     validation_history: list[dict[str, int | float]] = []
     candidate_metadata: dict[str, Any] | None = None
+    evolution_metadata: dict[str, Any] | None = None
+    runtime_state: dict[str, torch.Tensor] = {}
 
     if args.resume:
         resumed_model, checkpoint_metadata, runtime_state = load_fractal_rfs2(
@@ -513,12 +612,31 @@ def main() -> None:
                 "Resume checkpoint belongs to a different dataset manifest. "
                 "Refusing an implicit data change."
             )
+        saved_training_config = checkpoint_training.get("training_config", {})
+        saved_schedule_total_steps = saved_training_config.get(
+            "schedule_total_steps", saved_training_config.get("steps")
+        )
+        if saved_schedule_total_steps != schedule_total_steps:
+            raise ValueError(
+                "Resume checkpoint learning-rate schedule horizon differs from config: "
+                f"{saved_schedule_total_steps} != {schedule_total_steps}"
+            )
         model = resumed_model
         saved_candidate_metadata = checkpoint_metadata.get("candidate")
         if saved_candidate_metadata is not None:
             if not isinstance(saved_candidate_metadata, dict):
                 raise ValueError("Resume checkpoint candidate metadata must be an object")
             candidate_metadata = dict(saved_candidate_metadata)
+        saved_evolution_metadata = checkpoint_metadata.get("evolution")
+        if saved_evolution_metadata is not None:
+            if not isinstance(saved_evolution_metadata, dict):
+                raise ValueError("Resume checkpoint evolution metadata must be an object")
+            evolution_metadata = dict(saved_evolution_metadata)
+        saved_split_hashes = checkpoint_training.get("dataset_split_hashes", {})
+        if saved_split_hashes != split_hashes:
+            raise ValueError(
+                "Resume checkpoint train/validation/test split hashes differ from the dataset manifest"
+            )
         start_step = int(checkpoint_training.get("step", 0))
         best_validation_loss = float(
             checkpoint_training.get("best_validation_loss", float("inf"))
@@ -608,12 +726,10 @@ def main() -> None:
             raise FloatingPointError(f"Non-finite fractal loss at step {step + 1}")
         loss.backward()
 
-        progress = step / max(1, total_steps)
-        warmup = min(1.0, (step + 1) / 100.0)
-        learning_rate = (
-            float(train_config.get("learning_rate", 0.02))
-            * warmup
-            * (0.25 + 0.75 * math.sqrt(max(0.0, 1.0 - progress)))
+        learning_rate = compute_scheduled_learning_rate(
+            float(train_config.get("learning_rate", 0.02)),
+            step + 1,
+            schedule_total_steps,
         )
         grad_norm = flow.step(model, learning_rate)
         bytes_seen += batch_size * model.config.context_bytes
@@ -671,6 +787,8 @@ def main() -> None:
                     device=device,
                     validation_history=validation_history,
                     candidate_metadata=candidate_metadata_for_step(step + 1),
+                    evolution_metadata=evolution_metadata,
+                    runtime_state=capture_runtime_state(runtime_state, device),
                 )
                 print("Saved best fractal RFS2 model.", flush=True)
 
@@ -688,6 +806,8 @@ def main() -> None:
                 device=device,
                 validation_history=validation_history,
                 candidate_metadata=candidate_metadata_for_step(step + 1),
+                evolution_metadata=evolution_metadata,
+                runtime_state=capture_runtime_state(runtime_state, device),
             )
             print("Saved latest fractal RFS2 model.", flush=True)
 

@@ -1,0 +1,400 @@
+name: HEL Fractal RSD starter (CPU train and release)
+
+on:
+  push:
+    branches:
+      - feature/hel-fractal-rsd-starter-2027-01-02
+    paths:
+      - "experiments/HEL_FRACTAL_01_BUILD_RSD_STARTER.py"
+      - "experiments/HEL_FRACTAL_01_RSD_STARTER_CONFIG.json"
+      - "experiments/HEL_FRACTAL_01_TRAIN.py"
+      - "experiments/HEL_FRACTAL_01_DIAGNOSE.py"
+      - "experiments/HEL_FRACTAL_01_GENERATE.py"
+      - "experiments/HEL_FRACTAL_01_BUILD_DATA.py"
+      - "experiments/HEL_FRACTAL_01_CREATE_CANDIDATE.py"
+      - "experiments/HEL_FRACTAL_01_EVOLVE.py"
+      - "experiments/tests/**"
+      - "hel/**"
+      - "rfs2/**"
+      - ".github/workflows/hel-fractal-rsd-starter.yml"
+      - "RUN_HEL_FRACTAL_RSD_STARTER_WINDOWS.bat"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hel-fractal-rsd-starter
+  cancel-in-progress: false
+
+jobs:
+  train-and-package:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    env:
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
+      PYTHONHASHSEED: "20270102"
+      PYTHONPATH: "."
+    steps:
+      - name: Download exact repository source snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import io
+          import os
+          import pathlib
+          import urllib.request
+          import zipfile
+
+          url = (
+              "https://api.github.com/repos/YearOR365/RFS2_Prototype/zipball/"
+              + os.environ["GITHUB_SHA"]
+          )
+          request = urllib.request.Request(
+              url,
+              headers={
+                  "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "HEL-Fractal-RSD-Starter",
+              },
+          )
+          with urllib.request.urlopen(request, timeout=90) as response:
+              payload = response.read()
+
+          root = pathlib.Path.cwd().resolve()
+          with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+              for info in archive.infolist():
+                  if info.is_dir():
+                      continue
+                  name = info.filename.replace("\\", "/")
+                  parts = pathlib.PurePosixPath(name).parts
+                  if len(parts) < 2 or name.startswith("/") or ".." in parts:
+                      raise SystemExit("Unsafe path in GitHub source archive.")
+                  mode = info.external_attr >> 16
+                  if mode and (mode & 0o170000) == 0o120000:
+                      raise SystemExit("Symlink entry rejected in source archive.")
+                  target = root.joinpath(*parts[1:]).resolve()
+                  if root not in target.parents:
+                      raise SystemExit("Archive entry escapes workspace.")
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_bytes(archive.read(info))
+          print("Exact repository snapshot downloaded and safely expanded.")
+          PY
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CPU dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy pytest
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Compile and run the complete CPU regression suite
+        run: |
+          python -m compileall -q hel experiments rfs2
+          python -m pytest -q experiments/tests
+
+      - name: Build pinned RU train/validation streams
+        run: |
+          python experiments/HEL_FRACTAL_01_BUILD_RSD_STARTER.py --out-dir run/dataset
+
+      - name: Create CPU training config without changing release config
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          source = Path("experiments/HEL_FRACTAL_01_RSD_STARTER_CONFIG.json")
+          config = json.loads(source.read_text(encoding="utf-8"))
+          config["training"]["device"] = "cpu"
+          config["training"]["output_dir"] = "run/checkpoints"
+          Path("run/config_cpu.json").write_text(
+              json.dumps(config, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Train canonical centered HEL Fractal Text to step 6,000
+        run: |
+          set -o pipefail
+          python -m experiments.HEL_FRACTAL_01_TRAIN \
+            --config run/config_cpu.json \
+            --data-dir run/dataset \
+            --steps 6000 \
+            --output-dir run/checkpoints 2>&1 | tee run/train_stage1.log
+
+      - name: Preserve the step-6,000 resume point
+        run: cp run/checkpoints/latest.rfs2 run/pre_continuation_latest.rfs2
+
+      - name: Continue the same RFS2 checkpoint to step 20,000
+        run: |
+          set -o pipefail
+          python -m experiments.HEL_FRACTAL_01_TRAIN \
+            --config run/config_cpu.json \
+            --data-dir run/dataset \
+            --resume run/checkpoints/latest.rfs2 \
+            --steps 20000 \
+            --output-dir run/checkpoints 2>&1 | tee run/train_stage2.log
+
+      - name: Read-only validation diagnostics (test is absent)
+        run: |
+          mkdir -p run/reports
+          python -m experiments.HEL_FRACTAL_01_DIAGNOSE \
+            --checkpoint run/checkpoints/best.rfs2 \
+            --data-dir run/dataset \
+            --split validation \
+            --samples 512 \
+            --batch-size 8 \
+            --seed 20270102 \
+            --gradient-probes 2 \
+            --output run/reports/best_validation_diagnostic.json
+          python -m experiments.HEL_FRACTAL_01_DIAGNOSE \
+            --checkpoint run/checkpoints/latest.rfs2 \
+            --data-dir run/dataset \
+            --split validation \
+            --samples 512 \
+            --batch-size 8 \
+            --seed 20270102 \
+            --gradient-probes 2 \
+            --output run/reports/latest_validation_diagnostic.json
+
+      - name: Strict UTF-8 generation probe
+        run: |
+          python -m experiments.HEL_FRACTAL_01_GENERATE \
+            --checkpoint run/checkpoints/best.rfs2 \
+            --prompt "В начале повести, в небольшом русском городе" \
+            --max-new-bytes 192 \
+            --greedy > run/reports/greedy_generation.txt
+          cat run/reports/greedy_generation.txt
+
+      - name: Resume smoke test from step 6,000 to step 6,001
+        run: |
+          python -m experiments.HEL_FRACTAL_01_TRAIN \
+            --config run/config_cpu.json \
+            --data-dir run/dataset \
+            --resume run/pre_continuation_latest.rfs2 \
+            --steps 6001 \
+            --output-dir run/resume_smoke/checkpoints
+
+      - name: Verify release checkpoints and write machine-readable summary
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          import torch
+
+          from experiments.HEL_FRACTAL_01_MODEL import load_fractal_rfs2
+          from rfs2.reader import RFS2Reader
+
+          root = Path("run")
+          for name in ("best.rfs2", "latest.rfs2"):
+              path = root / "checkpoints" / name
+              with RFS2Reader(path) as reader:
+                  reader.verify_all()
+              model, metadata, runtime = load_fractal_rfs2(path, device="cpu")
+              flat = torch.cat([
+                  value.detach().reshape(-1).cpu()
+                  for value in model.state_dict().values()
+              ])
+              if not torch.isfinite(flat).all():
+                  raise SystemExit(f"Non-finite model tensor in {name}")
+              if model.config.context_bytes != 128 or model.config.width != 128:
+                  raise SystemExit(f"Unexpected HEL config in {name}")
+              if model.config.center_shared_signal is not True:
+                  raise SystemExit(f"Centered HEL config missing in {name}")
+              expected_step = 20000 if name == "latest.rfs2" else metadata["training_state"]["step"]
+              if int(metadata["training_state"]["step"]) != int(expected_step):
+                  raise SystemExit(f"Unexpected checkpoint step in {name}")
+              if int(metadata["training_state"]["training_config"].get("schedule_total_steps", 0)) != 40000:
+                  raise SystemExit(f"Global LR schedule horizon missing in {name}")
+              if "state.rng.cpu" not in runtime:
+                  raise SystemExit(f"CPU RNG state missing in {name}")
+              print(name, "step=", metadata["training_state"]["step"],
+                    "parameters=", model.parameter_count())
+
+          smoke_path = root / "resume_smoke" / "checkpoints" / "latest.rfs2"
+          with RFS2Reader(smoke_path) as reader:
+              reader.verify_all()
+          _, smoke_metadata, smoke_runtime = load_fractal_rfs2(smoke_path, device="cpu")
+          smoke_step = int(smoke_metadata["training_state"]["step"])
+          if smoke_step != 6001:
+              raise SystemExit(f"Resume smoke checkpoint is at step {smoke_step}, not 6001")
+          if "state.rng.cpu" not in smoke_runtime:
+              raise SystemExit("Resume smoke checkpoint is missing CPU RNG state")
+          if int(smoke_metadata["training_state"]["training_config"].get("schedule_total_steps", 0)) != 40000:
+              raise SystemExit("Resume smoke checkpoint lost the 40,000-step LR horizon")
+
+          report = {
+              "format": "HEL-FRACTAL-RSD-STARTER-RELEASE-v1",
+              "test_stream_created_or_read": False,
+              "training_steps": 20000,
+            "schedule_total_steps": 40000,
+              "model_config": {
+                  "context_bytes": 128,
+                  "width": 128,
+                  "center_shared_signal": True
+              },
+              "parameter_count": 23425,
+              "resume_smoke_final_step": smoke_step,
+              "checkpoints": {}
+          }
+          for filename in (
+              "checkpoints/best.rfs2",
+              "checkpoints/latest.rfs2",
+              "resume_smoke/checkpoints/latest.rfs2",
+              "reports/best_validation_diagnostic.json",
+              "reports/latest_validation_diagnostic.json",
+              "reports/greedy_generation.txt",
+              "dataset/metadata.json",
+              "dataset/train_ru.u8",
+              "dataset/val_ru.u8",
+          ):
+              path = root / filename
+              report["checkpoints"][filename] = {
+                  "bytes": path.stat().st_size,
+                  "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+              }
+          diagnostic = json.loads(
+              (root / "reports/best_validation_diagnostic.json").read_text(
+                  encoding="utf-8"
+              )
+          )
+          report["validation"] = diagnostic["diagnostics"]
+          (root / "reports/release_report.json").write_text(
+              json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Assemble portable starter kit
+        run: |
+          mkdir -p release/hel_fractal_rsd_starter
+          cp -a hel release/hel_fractal_rsd_starter/
+          mkdir -p release/hel_fractal_rsd_starter/experiments
+          for file in \
+            HEL_FRACTAL_01_MODEL.py \
+            HEL_FRACTAL_01_TRAIN.py \
+            HEL_FRACTAL_01_GENERATE.py \
+            HEL_FRACTAL_01_DIAGNOSE.py \
+            HEL_FRACTAL_01_BUILD_RSD_STARTER.py \
+            HEL_FRACTAL_01_BUILD_DATA.py \
+            HEL_FRACTAL_01_CREATE_CANDIDATE.py \
+            HEL_FRACTAL_01_EVOLVE.py; do
+            cp "experiments/$file" release/hel_fractal_rsd_starter/experiments/
+          done
+          cp -a rfs2 release/hel_fractal_rsd_starter/
+          mkdir -p release/hel_fractal_rsd_starter/dataset
+          cp run/dataset/metadata.json run/dataset/train_ru.u8 run/dataset/val_ru.u8 \
+            release/hel_fractal_rsd_starter/dataset/
+          mkdir -p release/hel_fractal_rsd_starter/checkpoints
+          cp run/checkpoints/best.rfs2 run/checkpoints/latest.rfs2 \
+            release/hel_fractal_rsd_starter/checkpoints/
+          mkdir -p release/hel_fractal_rsd_starter/reports
+          cp run/reports/* release/hel_fractal_rsd_starter/reports/
+          cp experiments/HEL_FRACTAL_01_RSD_STARTER_CONFIG.json \
+            release/hel_fractal_rsd_starter/config.json
+          cat > release/hel_fractal_rsd_starter/requirements.txt <<'REQ'
+          numpy>=1.26
+          torch>=2.4
+          REQ
+          cat > release/hel_fractal_rsd_starter/README_RU.md <<'README'
+          # HEL Fractal Text — RSD starter
+
+          Это RFS2 checkpoint канонической рекурсивной HEL Fractal Text из hel/fractal_text.py.
+          Это не GRU и не Transformer.
+
+          ## Состав
+          - checkpoints/best.rfs2 — лучший checkpoint по validation history.
+          - checkpoints/latest.rfs2 — checkpoint на шаге 20000; global LR horizon — 40000.
+          - dataset/train_ru.u8, dataset/val_ru.u8, dataset/metadata.json — точные train/validation bytes и manifest для resume.
+          - hel/, experiments/, rfs2/ — runtime, trainer, generator, diagnostics, RFS2 reader/writer и инструменты candidate evolution.
+          - Semantic Memory v1 находится в hel/ как самостоятельная подсистема; она пока не подключена к Fractal decoder как reasoning runtime.
+          - reports/ — validation diagnostics, generation probe и hashes.
+
+          Модель: context=128 bytes, width=128, center_shared_signal=true, 23,425 параметров.
+          Обучение: FP32, multi-scale byte continuation, FractalGraphFlow. Нет AdamW, attention,
+          Transformer, BPE, dense LM head или отдельной обучаемой таблицы 256 byte embeddings.
+
+          ## Windows / CUDA
+          Установите PyTorch сборки, совместимой с вашей версией драйвера NVIDIA/CUDA,
+          затем зависимости:
+
+              py -m pip install -r requirements.txt
+
+          В config.json уже стоит device: auto: если установленный PyTorch видит CUDA,
+          trainer выберет её; иначе будет CPU. На этом release-run CUDA не проверялась.
+          Проверьте CUDA:
+
+              py -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"
+
+          Продолжить обучение с шага 20000 до 40000 на CUDA, если она доступна:
+
+              py -m experiments.HEL_FRACTAL_01_TRAIN --config config.json --data-dir dataset --resume checkpoints/latest.rfs2 --steps 40000 --output-dir continued_run/checkpoints
+
+          Глобальный LR horizon закреплён в config.json на 40000 шагов. Не меняйте horizon
+          и dataset provenance при обычном resume. Каждый запуск пишет в отдельный output-dir.
+
+          Для структурной эволюции используйте только новый документно-раздельный корпус.
+          Не используйте приложенный RSD starter dataset для EVOLVE: в нём нет untouched-test.
+          Подготовьте новый raw/ru, raw/en, raw/zh с документами (новый source inventory),
+          затем соберите HEL-FRACTAL-BYTE-DATA-v2:
+
+              py -m experiments.HEL_FRACTAL_01_BUILD_DATA --raw-dir raw --out-dir fresh_dataset --val-fraction 0.1 --test-fraction 0.1 --seed 20270102
+
+          Далее смотрите полные параметры и safety gates:
+
+              py -m experiments.HEL_FRACTAL_01_EVOLVE --help
+
+          CREATE_CANDIDATE/EVOLVE сохраняют baseline неизменным, работают candidate-only
+          и применяют validation gate и однократное использование untouched-test. Не удаляйте
+          claim registry и не используйте один source corpus для повторных поколений.
+
+          Генерация:
+
+              py -m experiments.HEL_FRACTAL_01_GENERATE --checkpoint checkpoints/best.rfs2 --prompt "В начале повести" --max-new-bytes 256 --greedy
+
+          Диагностика validation:
+
+              py -m experiments.HEL_FRACTAL_01_DIAGNOSE --checkpoint checkpoints/best.rfs2 --data-dir dataset --split validation --samples 512 --batch-size 8 --seed 20270102 --gradient-probes 2 --output next_validation_diagnostic.json
+
+          ## Границы качества и данные
+          Этот комплект прошёл CPU training, RFS2 integrity, validation diagnostics и одношаговый
+          resume smoke. Он не прошёл независимый untouched-test gate и не является семантически
+          готовым помощником: свободную генерацию нужно продолжать улучшать на вашем железе.
+
+          RSD источник закреплён на commit 506c235531eaf8dc74303e36bed0f9448a509088.
+          Содержимое тестового split не включено. Предыдущий RSD holdout уже использовался в
+          исследовательских запусках и сознательно не переоткрывается. В этом пакете есть только
+          train и validation. Для последующего официального candidate acceptance нужен новый
+          документно-раздельный корпус с новым независимым holdout.
+          README
+
+          cp RUN_HEL_FRACTAL_RSD_STARTER_WINDOWS.bat release/hel_fractal_rsd_starter/
+          find release/hel_fractal_rsd_starter -type d -name __pycache__ -prune -exec rm -rf {} +
+          find release/hel_fractal_rsd_starter -type d -name .pytest_cache -prune -exec rm -rf {} +
+          python - <<'PY'
+          import hashlib
+          from pathlib import Path
+
+          root = Path("release/hel_fractal_rsd_starter")
+          rows = []
+          for path in sorted(item for item in root.rglob("*") if item.is_file()):
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              rows.append(f"{digest}  {path.relative_to(root).as_posix()}")
+          (root / "SHA256SUMS.txt").write_text("\n".join(rows) + "\n", encoding="utf-8")
+          PY
+          cd release && zip -qr hel_fractal_rsd_starter_20000steps.zip hel_fractal_rsd_starter
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hel-fractal-rsd-starter-20000steps
+          path: release/hel_fractal_rsd_starter_20000steps.zip
+          if-no-files-found: error
+          retention-days: 30

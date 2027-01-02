@@ -1,0 +1,710 @@
+name: HEL Fractal RSD fresh-holdout evolution
+
+on:
+  push:
+    branches:
+      - feature/hel-fractal-rsd-starter-2027-01-02
+    paths:
+      - "experiments/HEL_FRACTAL_01_BUILD_RSD_HOLDOUT.py"
+      - "experiments/HEL_FRACTAL_01_REBIND_UNSEEN_HOLDOUT.py"
+      - "experiments/HEL_FRACTAL_01_EVOLVE.py"
+      - ".github/workflows/hel-fractal-rsd-evolution.yml"
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: hel-fractal-rsd-evolution
+  cancel-in-progress: false
+
+jobs:
+  evolve-candidate:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    env:
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
+      PYTHONHASHSEED: "20270102"
+      PYTHONPATH: "."
+    steps:
+      - name: Download exact repository source snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import io, os, pathlib, urllib.request, zipfile
+          url = (
+              "https://api.github.com/repos/"
+              + os.environ["GITHUB_REPOSITORY"]
+              + "/zipball/" + os.environ["GITHUB_SHA"]
+          )
+          request = urllib.request.Request(url, headers={
+              "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "HEL-Fractal-RSD-Evolution",
+          })
+          with urllib.request.urlopen(request, timeout=90) as response:
+              payload = response.read()
+          root = pathlib.Path.cwd().resolve()
+          with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+              for info in archive.infolist():
+                  if info.is_dir():
+                      continue
+                  name = info.filename.replace("\\", "/")
+                  parts = pathlib.PurePosixPath(name).parts
+                  if len(parts) < 2 or name.startswith("/") or ".." in parts:
+                      raise SystemExit("Unsafe source archive path.")
+                  mode = info.external_attr >> 16
+                  if mode and (mode & 0o170000) == 0o120000:
+                      raise SystemExit("Symlink source entry rejected.")
+                  target = root.joinpath(*parts[1:]).resolve()
+                  if root not in target.parents:
+                      raise SystemExit("Source archive path escapes workspace.")
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_bytes(archive.read(info))
+          print("Exact repository source snapshot downloaded.")
+          PY
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CPU dependencies and run regression tests
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy pytest
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m compileall -q hel experiments rfs2
+          python -m pytest -q experiments/tests
+
+      - name: Download latest successful HEL 20k starter artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import io, json, os, pathlib, time, urllib.error, urllib.request, zipfile
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GH_TOKEN"]
+          api = f"https://api.github.com/repos/{repo}"
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "HEL-Fractal-RSD-Evolution",
+          }
+
+          def get_json(url):
+              request = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(request, timeout=90) as response:
+                  return json.loads(response.read().decode("utf-8"))
+
+          # Select the newest HEL trainer run first, then wait for that exact run.
+          # Never fall back to an older successful checkpoint if the latest run fails.
+          selected = None
+          deadline = time.time() + 1800
+          while time.time() < deadline:
+              runs = get_json(
+                  f"{api}/actions/runs?branch=feature%2Fhel-fractal-rsd-starter-2027-01-02&per_page=50"
+              )["workflow_runs"]
+              matches = [
+                  x for x in runs
+                  if x.get("name") == "HEL Fractal RSD starter (CPU train and release)"
+              ]
+              if not matches:
+                  time.sleep(20)
+                  continue
+              latest = max(
+                  matches,
+                  key=lambda x: (x.get("run_number", 0), x.get("created_at", "")),
+              )
+              if latest.get("status") != "completed":
+                  time.sleep(20)
+                  continue
+              if latest.get("conclusion") != "success":
+                  raise SystemExit(
+                      "The latest HEL 20k training run did not succeed: "
+                      f"run_id={latest.get('id')} conclusion={latest.get('conclusion')}"
+                  )
+              selected = latest
+              break
+
+          if selected is None:
+              raise SystemExit("The latest HEL 20k training run did not finish within 30 minutes.")
+
+          artifacts = get_json(
+              f"{api}/actions/runs/{selected['id']}/artifacts?per_page=100"
+          )["artifacts"]
+          artifact = next((
+              x for x in artifacts
+              if x.get("name") == "hel-fractal-rsd-starter-20000steps"
+              and not x.get("expired")
+          ), None)
+          if artifact is None:
+              raise SystemExit("Latest successful HEL run has no unexpired 20k starter artifact.")
+
+          # GitHub's authenticated artifact endpoint responds with a signed redirect.
+          # Do not forward the bearer token to Azure blob storage on the cross-host hop.
+          class StopAtRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, response_headers, newurl):
+                  return None
+
+          artifact_url = f"{api}/actions/artifacts/{artifact['id']}/zip"
+          authenticated_request = urllib.request.Request(artifact_url, headers=headers)
+          opener = urllib.request.build_opener(StopAtRedirect)
+          try:
+              with opener.open(authenticated_request, timeout=90) as response:
+                  payload = response.read()
+          except urllib.error.HTTPError as exc:
+              if exc.code not in (301, 302, 303, 307, 308):
+                  raise
+              signed_url = exc.headers.get("Location")
+              if not signed_url:
+                  raise SystemExit("GitHub artifact redirect has no Location header.")
+              # The signed URL is sufficient; intentionally omit Authorization.
+              signed_request = urllib.request.Request(
+                  signed_url,
+                  headers={"User-Agent": "HEL-Fractal-RSD-Evolution"},
+              )
+              with urllib.request.urlopen(signed_request, timeout=180) as response:
+                  payload = response.read()
+
+          def safe_extract(data, destination):
+              root = destination.resolve()
+              with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                  for info in archive.infolist():
+                      if info.is_dir():
+                          continue
+                      name = info.filename.replace("\\", "/")
+                      parts = pathlib.PurePosixPath(name).parts
+                      if name.startswith("/") or ".." in parts:
+                          raise SystemExit("Unsafe artifact path.")
+                      mode = info.external_attr >> 16
+                      if mode and (mode & 0o170000) == 0o120000:
+                          raise SystemExit("Symlink artifact entry rejected.")
+                      target = root.joinpath(*parts).resolve()
+                      if root not in target.parents:
+                          raise SystemExit("Artifact path escapes workspace.")
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      target.write_bytes(archive.read(info))
+
+          safe_extract(payload, pathlib.Path("run/base_outer"))
+          nested = list(pathlib.Path("run/base_outer").rglob("hel_fractal_rsd_starter_20000steps.zip"))
+          if len(nested) != 1:
+              raise SystemExit("Could not locate one inner HEL starter ZIP.")
+          safe_extract(nested[0].read_bytes(), pathlib.Path("run/base_release"))
+          release_root = pathlib.Path("run/base_release/hel_fractal_rsd_starter")
+          if not (release_root / "checkpoints/latest.rfs2").is_file():
+              raise SystemExit("Starter archive lacks latest.rfs2.")
+          print(json.dumps({
+              "source_run_id": selected["id"],
+              "source_head_sha": selected["head_sha"],
+              "artifact_id": artifact["id"],
+              "release_root": str(release_root),
+          }, indent=2))
+          PY
+
+      - name: Build fresh whole-work holdout extension
+        run: |
+          python -m experiments.HEL_FRACTAL_01_BUILD_RSD_HOLDOUT \
+            --base-dataset run/base_release/hel_fractal_rsd_starter/dataset \
+            --out-dir run/evolution_dataset
+
+      - name: Restore one-time test claims from prior runs and repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import base64
+          import io
+          import json
+          import os
+          import pathlib
+          import urllib.error
+          import urllib.request
+          import zipfile
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GH_TOKEN"]
+          current_run = os.environ["GITHUB_RUN_ID"]
+          api = f"https://api.github.com/repos/{repo}"
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "HEL-Fractal-RSD-Evolution",
+          }
+
+          def get_json(url):
+              request = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(request, timeout=90) as response:
+                  return json.loads(response.read().decode("utf-8"))
+
+          claim_dir = pathlib.Path("run/evolution_dataset/.hel_fractal_test_claims")
+          claim_dir.mkdir(parents=True, exist_ok=True)
+
+          # Claims committed by earlier workflow runs are restored first.
+          repository_claims = pathlib.Path(".hel_fractal_test_claims")
+          if repository_claims.is_dir():
+              for source in sorted(repository_claims.glob("*.json")):
+                  target = claim_dir / source.name
+                  payload = source.read_bytes()
+                  if target.exists() and target.read_bytes() != payload:
+                      raise SystemExit(f"Conflicting persistent test claim: {source.name}")
+                  target.write_bytes(payload)
+
+          # The first rollout may have created a claim before persistent
+          # repository storage was added. Recover it from the previous release report.
+          runs = get_json(
+              f"{api}/actions/runs?branch=feature%2Fhel-fractal-rsd-starter-2027-01-02&per_page=100"
+          )["workflow_runs"]
+          previous = [
+              item for item in runs
+              if item.get("name") == "HEL Fractal RSD fresh-holdout evolution"
+              and item.get("status") == "completed"
+              and item.get("conclusion") == "success"
+              and str(item.get("id")) != current_run
+          ]
+          if previous:
+              latest = max(
+                  previous,
+                  key=lambda item: (item.get("run_number", 0), item.get("created_at", "")),
+              )
+              artifacts = get_json(
+                  f"{api}/actions/runs/{latest['id']}/artifacts?per_page=100"
+              )["artifacts"]
+              artifact = next((
+                  item for item in artifacts
+                  if item.get("name") == "hel-fractal-rsd-evolved-width160"
+                  and not item.get("expired")
+              ), None)
+              if artifact is not None:
+                  class StopAtRedirect(urllib.request.HTTPRedirectHandler):
+                      def redirect_request(self, req, fp, code, msg, response_headers, newurl):
+                          return None
+
+                  request = urllib.request.Request(
+                      f"{api}/actions/artifacts/{artifact['id']}/zip",
+                      headers=headers,
+                  )
+                  opener = urllib.request.build_opener(StopAtRedirect)
+                  try:
+                      with opener.open(request, timeout=90) as response:
+                          outer_payload = response.read()
+                  except urllib.error.HTTPError as exc:
+                      if exc.code not in (301, 302, 303, 307, 308):
+                          raise
+                      signed_url = exc.headers.get("Location")
+                      if not signed_url:
+                          raise SystemExit("Previous artifact redirect has no Location.")
+                      with urllib.request.urlopen(
+                          urllib.request.Request(
+                              signed_url,
+                              headers={"User-Agent": "HEL-Fractal-RSD-Evolution"},
+                          ),
+                          timeout=180,
+                      ) as response:
+                          outer_payload = response.read()
+
+                  with zipfile.ZipFile(io.BytesIO(outer_payload)) as outer:
+                      names = [
+                          name for name in outer.namelist()
+                          if "hel_fractal_rsd_evolved_width160_step" in pathlib.PurePosixPath(name).name and name.endswith(".zip")
+                      ]
+                      if len(names) != 1:
+                          raise SystemExit("Previous evolution artifact ZIP is missing or ambiguous.")
+                      inner_payload = outer.read(names[0])
+
+                  with zipfile.ZipFile(io.BytesIO(inner_payload)) as inner:
+                      report_name = "hel_fractal_rsd_evolved/reports/evolution_release_report.json"
+                      if report_name in inner.namelist():
+                          report = json.loads(inner.read(report_name).decode("utf-8"))
+                          for entry in report.get("test_claim_registry_entries", []):
+                              corpus = entry.get("dataset_corpus_sha256")
+                              if (
+                                  not isinstance(corpus, str)
+                                  or len(corpus) != 64
+                                  or any(ch not in "0123456789abcdef" for ch in corpus)
+                              ):
+                                  raise SystemExit("Previous release contains an invalid test claim.")
+                              target = claim_dir / f"{corpus}.json"
+                              payload = (
+                                  json.dumps(entry, ensure_ascii=False, indent=2) + "\n"
+                              ).encode("utf-8")
+                              if target.exists() and target.read_bytes() != payload:
+                                  raise SystemExit(f"Conflicting prior test claim for {corpus}.")
+                              target.write_bytes(payload)
+
+          print(json.dumps({
+              "restored_claim_files": sorted(item.name for item in claim_dir.glob("*.json")),
+              "claim_count": len(list(claim_dir.glob("*.json"))),
+          }, ensure_ascii=False, indent=2))
+          PY
+
+      - name: Rebind latest checkpoint without changing model weights
+        run: |
+          python -m experiments.HEL_FRACTAL_01_REBIND_UNSEEN_HOLDOUT \
+            --baseline-checkpoint run/base_release/hel_fractal_rsd_starter/checkpoints/latest.rfs2 \
+            --base-dataset run/base_release/hel_fractal_rsd_starter/dataset \
+            --expanded-dataset run/evolution_dataset \
+            --output run/evolution_dataset/baseline_rebound.rfs2 \
+            --device cpu > run/rebind_report.json
+          cat run/rebind_report.json
+
+      - name: Grow isolated candidate from width 128 to 160
+        run: |
+          python -m experiments.HEL_FRACTAL_01_EVOLVE \
+            --baseline-checkpoint run/evolution_dataset/baseline_rebound.rfs2 \
+            --data-dir run/evolution_dataset \
+            --output-dir run/evolution_candidate_long \
+            --width 160 \
+            --steps 6000 \
+            --batch-size 16 \
+            --learning-rate 0.002 \
+            --continuation-total-steps 40000 \
+            --continuation-learning-rate 0.00166 \
+            --eval-batches 32 \
+            --min-validation-improvement 0.002 \
+            --max-language-regression 0.01 \
+            --max-model-state-mib 512 \
+            --seed 20270103 \
+            --device cpu
+          cat run/evolution_candidate_long/evolution.json
+
+      - name: Persist new one-time test claims to the repository
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import base64
+          import json
+          import os
+          import pathlib
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GH_TOKEN"]
+          branch = "feature/hel-fractal-rsd-starter-2027-01-02"
+          api = f"https://api.github.com/repos/{repo}"
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "HEL-Fractal-RSD-Evolution",
+          }
+          claim_dir = pathlib.Path("run/evolution_dataset/.hel_fractal_test_claims")
+          if not claim_dir.is_dir():
+              print("No test claim directory was created.")
+              raise SystemExit(0)
+
+          for claim_path in sorted(claim_dir.glob("*.json")):
+              name = claim_path.name
+              if len(name) != 69 or not name.endswith(".json") or any(
+                  ch not in "0123456789abcdef" for ch in name[:-5]
+              ):
+                  raise SystemExit(f"Invalid test claim filename: {name}")
+              payload = claim_path.read_bytes()
+              claim = json.loads(payload.decode("utf-8"))
+              if claim.get("dataset_corpus_sha256") != name[:-5]:
+                  raise SystemExit(f"Test claim filename/content mismatch: {name}")
+
+              path = ".hel_fractal_test_claims/" + name
+              encoded_path = urllib.parse.quote(path, safe="/")
+              url = f"{api}/contents/{encoded_path}?ref={branch}"
+              try:
+                  request = urllib.request.Request(url, headers=headers)
+                  with urllib.request.urlopen(request, timeout=60) as response:
+                      existing = json.loads(response.read().decode("utf-8"))
+                  existing_bytes = base64.b64decode(existing["content"])
+                  if existing_bytes != payload:
+                      raise SystemExit(f"Persistent test claim conflicts with branch: {name}")
+                  print("Claim already persisted:", name)
+                  continue
+              except urllib.error.HTTPError as exc:
+                  if exc.code != 404:
+                      raise
+
+              body = {
+                  "message": f"Persist one-time HEL Fractal test claim {name[:-5]}",
+                  "content": base64.b64encode(payload).decode("ascii"),
+                  "branch": branch,
+              }
+              request = urllib.request.Request(
+                  f"{api}/contents/{encoded_path}",
+                  data=json.dumps(body).encode("utf-8"),
+                  headers={**headers, "Content-Type": "application/json"},
+                  method="PUT",
+              )
+              with urllib.request.urlopen(request, timeout=60) as response:
+                  result = json.loads(response.read().decode("utf-8"))
+              print("Persisted test claim:", result.get("content", {}).get("path", name))
+          PY
+
+      - name: Select candidate and write continuation config
+        run: |
+          python - <<'PY'
+          import json, shutil
+          from pathlib import Path
+          from experiments.HEL_FRACTAL_01_MODEL import load_fractal_rfs2
+          output = Path("run/evolution_candidate_long")
+          report = json.loads((output / "evolution.json").read_text(encoding="utf-8"))
+          source = output / report["checkpoint"]
+          if not source.is_file():
+              raise SystemExit("Evolution checkpoint is missing.")
+          selected = Path("run/selected_candidate.rfs2")
+          shutil.copyfile(source, selected)
+          model, metadata, runtime = load_fractal_rfs2(selected, device="cpu")
+          state = metadata["training_state"]
+          config = {"model": model.config_dict(), "training": dict(state["training_config"])}
+          config["training"].update({
+              "device": "auto",
+              "output_dir": "continued_candidate/checkpoints",
+              "batch_size": 16,
+              "eval_interval": 200,
+              "eval_batches": 8,
+              "save_interval": 200,
+              "progress_interval": 100,
+              "gpu_data_limit_mb": 512,
+              "base_rule_lr_scale": 0.5,
+              "residual_lr_scale": 0.5,
+              "residual_l2": 0.0005,
+              "scale_coupling": 0.002,
+              "max_grad_norm": 1.5
+          })
+          Path("run/config_candidate_continue.json").write_text(
+              json.dumps(config, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          print(json.dumps({
+              "step": state["step"],
+              "width": model.config.width,
+              "parameters": model.parameter_count(),
+              "schedule_total_steps": config["training"]["schedule_total_steps"],
+              "continuation_learning_rate": config["training"]["learning_rate"],
+              "runtime_state_names": sorted(runtime),
+              "evolution_accepted": bool(report["accepted"]),
+          }, ensure_ascii=False, indent=2))
+          PY
+
+      - name: Candidate validation diagnostics
+        run: |
+          python -m experiments.HEL_FRACTAL_01_DIAGNOSE \
+            --checkpoint run/selected_candidate.rfs2 \
+            --data-dir run/evolution_dataset \
+            --split validation \
+            --samples 512 \
+            --batch-size 8 \
+            --seed 20270103 \
+            --gradient-probes 2 \
+            --output run/candidate_validation_diagnostic.json
+
+      - name: Strict UTF-8 generation probe
+        run: |
+          python -m experiments.HEL_FRACTAL_01_GENERATE \
+            --checkpoint run/selected_candidate.rfs2 \
+            --prompt "В начале повести, в небольшом русском городе" \
+            --max-new-bytes 256 \
+            --greedy > run/candidate_generation.txt
+          cat run/candidate_generation.txt
+
+      - name: Resume smoke test at next global step 26,001
+        run: |
+          python -m experiments.HEL_FRACTAL_01_TRAIN \
+            --config run/config_candidate_continue.json \
+            --data-dir run/evolution_dataset \
+            --resume run/selected_candidate.rfs2 \
+            --steps 26001 \
+            --output-dir run/resume_smoke/checkpoints
+
+      - name: Verify candidate lineage and generate release report
+        run: |
+          python - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          import torch
+          from experiments.HEL_FRACTAL_01_MODEL import load_fractal_rfs2
+          from rfs2.reader import RFS2Reader
+          root = Path("run")
+          candidate = root / "selected_candidate.rfs2"
+          with RFS2Reader(candidate) as reader:
+              reader.verify_all()
+          model, meta, runtime = load_fractal_rfs2(candidate, device="cpu")
+          state = meta["training_state"]
+          flat = torch.cat([x.detach().reshape(-1).cpu() for x in model.state_dict().values()])
+          if not torch.isfinite(flat).all():
+              raise SystemExit("Candidate contains non-finite parameters.")
+          if state["step"] != 26000 or model.config.width != 160:
+              raise SystemExit("Candidate step/width mismatch.")
+          if state["training_config"].get("schedule_total_steps") != 40000:
+              raise SystemExit("Candidate continuation horizon is not 40,000.")
+          if "evolution" not in meta or "candidate" not in meta:
+              raise SystemExit("Candidate lineage metadata is missing.")
+          if "state.rng.cpu" not in runtime:
+              raise SystemExit("Candidate RNG tensor is missing.")
+
+          smoke, smoke_meta, smoke_runtime = load_fractal_rfs2(
+              root / "resume_smoke/checkpoints/latest.rfs2", device="cpu"
+          )
+          if smoke_meta["training_state"]["step"] != 26001 or smoke.config.width != 160:
+              raise SystemExit("Resume smoke failed.")
+          if "evolution" not in smoke_meta or "state.rng.cpu" not in smoke_runtime:
+              raise SystemExit("Resume lost evolution metadata or RNG state.")
+
+          evolution = json.loads((root / "evolution_candidate_long/evolution.json").read_text(encoding="utf-8"))
+          summary = {
+              "format": "HEL-FRACTAL-RSD-EVOLUTION-STARTER-v1",
+              "evolution_accepted": bool(evolution["accepted"]),
+              "evolution_reasons": evolution["reasons"],
+              "test_decision": evolution["test_decision"],
+              "test_claim": evolution["test_claim"],
+              "baseline_width": 128,
+              "candidate_width": 160,
+              "candidate_parameters": model.parameter_count(),
+              "candidate_step": state["step"],
+              "resume_smoke_step": smoke_meta["training_state"]["step"],
+              "schedule_total_steps": state["training_config"]["schedule_total_steps"],
+              "continuation_learning_rate": state["training_config"]["learning_rate"],
+              "test_bytes_in_release": False,
+              "checkpoints": {}
+          }
+          for filename in (
+              "selected_candidate.rfs2",
+              "candidate_validation_diagnostic.json",
+              "candidate_generation.txt",
+              "evolution_candidate_long/evolution.json",
+              "rebind_report.json",
+              "config_candidate_continue.json",
+              "evolution_dataset/metadata.json",
+              "evolution_dataset/train_ru.u8",
+              "evolution_dataset/val_ru.u8",
+          ):
+              p = root / filename
+              summary["checkpoints"][filename] = {
+                  "bytes": p.stat().st_size,
+                  "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+              }
+          claim_paths = list((root / "evolution_dataset/.hel_fractal_test_claims").glob("*.json"))
+          summary["test_claim_registry_entries"] = [
+              json.loads(p.read_text(encoding="utf-8")) for p in claim_paths
+          ]
+          (root / "evolution_release_report.json").write_text(
+              json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Assemble portable width-160 evolution starter
+        run: |
+          mkdir -p release/hel_fractal_rsd_evolved/experiments
+          cp -a hel release/hel_fractal_rsd_evolved/
+          cp -a rfs2 release/hel_fractal_rsd_evolved/
+          for file in \
+            HEL_FRACTAL_01_MODEL.py \
+            HEL_FRACTAL_01_TRAIN.py \
+            HEL_FRACTAL_01_GENERATE.py \
+            HEL_FRACTAL_01_DIAGNOSE.py \
+            HEL_FRACTAL_01_BUILD_DATA.py \
+            HEL_FRACTAL_01_BUILD_RSD_STARTER.py \
+            HEL_FRACTAL_01_BUILD_RSD_HOLDOUT.py \
+            HEL_FRACTAL_01_REBIND_UNSEEN_HOLDOUT.py \
+            HEL_FRACTAL_01_CREATE_CANDIDATE.py \
+            HEL_FRACTAL_01_EVOLVE.py; do
+            cp "experiments/$file" release/hel_fractal_rsd_evolved/experiments/
+          done
+          mkdir -p release/hel_fractal_rsd_evolved/checkpoints
+          cp run/selected_candidate.rfs2 \
+            release/hel_fractal_rsd_evolved/checkpoints/candidate_width160_step26000.rfs2
+          cp run/base_release/hel_fractal_rsd_starter/checkpoints/latest.rfs2 \
+            release/hel_fractal_rsd_evolved/checkpoints/baseline_width128_step20000.rfs2
+          mkdir -p release/hel_fractal_rsd_evolved/dataset
+          cp run/evolution_dataset/metadata.json \
+             run/evolution_dataset/train_ru.u8 run/evolution_dataset/val_ru.u8 \
+             release/hel_fractal_rsd_evolved/dataset/
+          if [ -d run/evolution_dataset/.hel_fractal_test_claims ]; then
+            cp -a run/evolution_dataset/.hel_fractal_test_claims \
+              release/hel_fractal_rsd_evolved/dataset/
+          fi
+          mkdir -p release/hel_fractal_rsd_evolved/reports
+          cp run/evolution_candidate_long/evolution.json \
+             run/candidate_validation_diagnostic.json \
+             run/candidate_generation.txt \
+             run/rebind_report.json \
+             run/evolution_release_report.json \
+             release/hel_fractal_rsd_evolved/reports/
+          cp run/config_candidate_continue.json \
+             release/hel_fractal_rsd_evolved/config_candidate_continue.json
+          cat > release/hel_fractal_rsd_evolved/requirements.txt <<'REQ'
+          numpy>=1.26
+          torch>=2.4
+          REQ
+          cat > release/hel_fractal_rsd_evolved/README_RU.md <<'README'
+          # HEL Fractal Text — evolved width-160 candidate
+
+          Included models:
+          - candidate_width160_step26000.rfs2 — candidate-only growth 128 -> 160;
+          - baseline_width128_step20000.rfs2 — unchanged baseline for comparison/rollback.
+
+          The architecture remains HEL Fractal Text: eight binary byte leaves, recursive shared
+          binary composition, scale and node residuals, multi-scale continuation, FractalGraphFlow,
+          and RFS2 checkpointing. This is not a GRU or Transformer replacement.
+
+          Read reports/evolution_release_report.json first. The field evolution_accepted is the
+          candidate gate result. If false, treat width-160 as quarantined research state and retain
+          the baseline as the preferred starting point.
+
+          ## Continue on Windows / CUDA
+
+          Install a PyTorch build compatible with your NVIDIA driver, then:
+
+              py -m pip install -r requirements.txt
+
+          Check CUDA:
+
+              py -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"
+
+          Continue from global step 26,000 to step 40,000:
+
+              py -m experiments.HEL_FRACTAL_01_TRAIN --config config_candidate_continue.json --data-dir dataset --resume checkpoints/candidate_width160_step26000.rfs2 --steps 40000 --output-dir continued_candidate/checkpoints
+
+          The config fixes width and the global LR horizon. Do not change the dataset manifest or
+          split hashes during an ordinary resume.
+
+          ## Data and test hygiene
+
+          dataset/ contains train and validation bytes plus the expanded source manifest. The
+          fresh test bytes are intentionally not included. The test stream is read only for
+          integrity checks by the rebind step; no model evaluation is performed during rebind.
+          The one-time test claim is recorded in reports/evolution.json and in the release report.
+          When created, the immutable claim registry is also copied to
+          dataset/.hel_fractal_test_claims and must be preserved with this dataset. Do not copy
+          only train/validation while discarding that registry. The source inventory must not be
+          used for another candidate test; build a genuinely new document-level corpus and holdout.
+          README
+
+          find release/hel_fractal_rsd_evolved -type d -name __pycache__ -prune -exec rm -rf {} +
+          find release/hel_fractal_rsd_evolved -type d -name .pytest_cache -prune -exec rm -rf {} +
+          python - <<'PY'
+          import hashlib
+          from pathlib import Path
+          root = Path("release/hel_fractal_rsd_evolved")
+          rows = []
+          for p in sorted(x for x in root.rglob("*") if x.is_file()):
+              rows.append(
+                  f"{hashlib.sha256(p.read_bytes()).hexdigest()}  "
+                  f"{p.relative_to(root).as_posix()}"
+              )
+          (root / "SHA256SUMS.txt").write_text("\n".join(rows) + "\n", encoding="utf-8")
+          PY
+          cd release && zip -qr hel_fractal_rsd_evolved_width160_step26000.zip hel_fractal_rsd_evolved
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hel-fractal-rsd-evolved-width160
+          path: release/hel_fractal_rsd_evolved_width160_step26000.zip
+          if-no-files-found: error
+          retention-days: 30
