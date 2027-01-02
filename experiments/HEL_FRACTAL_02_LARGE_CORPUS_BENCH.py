@@ -602,6 +602,13 @@ def diagnose_checkpoint(
             model, full_prompt, seed=sample_seed, greedy=False,
             strict_utf8=False, byte_budget=byte_budget,
         )
+        decode_sweep: list[dict[str, Any]] = []
+        for temperature, top_k in ((0.4, 4), (0.5, 8), (0.65, 16), (0.8, 24), (1.0, 64)):
+            decode_sweep.append(generate_from_context(
+                model, full_prompt, seed=seed + 800 + index,
+                greedy=False, strict_utf8=True, byte_budget=byte_budget,
+                temperature=temperature, top_k=top_k,
+            ))
         diagnostics["generation"].append({
             "prompt_context_bytes": short_size,
             "legacy_growing_context": old_path,
@@ -610,6 +617,7 @@ def diagnose_checkpoint(
             "fixed_greedy_strict_utf8": rolling_greedy,
             "legacy_sampled_raw": old_raw,
             "fixed_sampled_raw": rolling_raw,
+            "fixed_rolling_decode_sweep": decode_sweep,
         })
 
     output = out_dir / "legacy_checkpoint_diagnostics.json"
