@@ -723,36 +723,51 @@ class HELFractalStreamState:
         if self.topology_version != self.model._topology_version:
             raise RuntimeError("Stream state is stale after a model width mutation")
 
-        occupied = [index for index, value in enumerate(self.levels) if value is not None]
-        level = min(occupied)
+        # Binary-carry levels are complete chunks ordered from left to right
+        # when traversed from the highest occupied level down. Build the final
+        # balanced tree from the rightmost (smallest) chunk toward the left.
+        # A partial right chunk must first be padded only up to the level of the
+        # next stored left chunk; padding it to the final root before joining
+        # that carry changes the tree topology for ragged context lengths.
+        occupied = [
+            index for index, value in enumerate(self.levels) if value is not None
+        ]
+        if not occupied:
+            raise RuntimeError("Fractal stream carry state is corrupt")
+
+        level = occupied[0]
         node = self.levels[level]
         if node is None:
             raise RuntimeError("Fractal stream carry state is corrupt")
 
-        target_level = (self.length - 1).bit_length()
-        while level < target_level:
-            node_index = (self.length - 1) // (2 ** (level + 1))
-            node = self.model._compose_context_pair(
-                node,
-                torch.zeros_like(node),
-                scale=level,
-                node_index=node_index,
-            )
-            level += 1
-
-            if level < len(self.levels) and self.levels[level] is not None:
+        for left_level in occupied[1:]:
+            while level < left_level:
                 node_index = (self.length - 1) // (2 ** (level + 1))
-                left = self.levels[level]
-                if left is None:
-                    raise RuntimeError("Fractal stream carry state changed unexpectedly")
                 node = self.model._compose_context_pair(
-                    left,
                     node,
+                    torch.zeros_like(node),
                     scale=level,
                     node_index=node_index,
                 )
                 level += 1
 
+            if level != left_level:
+                raise RuntimeError("Fractal stream carry levels are inconsistent")
+            left = self.levels[left_level]
+            if left is None:
+                raise RuntimeError("Stream carry state changed unexpectedly")
+            node_index = (self.length - 1) // (2 ** (level + 1))
+            node = self.model._compose_context_pair(
+                left,
+                node,
+                scale=level,
+                node_index=node_index,
+            )
+            level += 1
+
+        target_level = (self.length - 1).bit_length()
+        if level != target_level:
+            raise RuntimeError("Fractal stream root has an unexpected level")
         return node
 
 
