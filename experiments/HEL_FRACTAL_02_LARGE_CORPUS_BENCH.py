@@ -495,11 +495,14 @@ def evaluate_paired(
         + root_focus_weight * root_mean
         + on_policy_weight * on_policy_mean
     )
+    comparable_composite = teacher_mean + 0.20 * on_policy_mean
     return {
         "teacher_forcing_ce": teacher_mean,
         "root_focus_ce": root_mean,
         "on_policy_ce": on_policy_mean,
         "composite": composite,
+        "comparable_composite": comparable_composite,
+        "comparable_metric": "teacher_forcing_ce_plus_0.20_on_policy_ce",
         "selection_weights": {
             "teacher_weight": teacher_weight,
             "root_focus_weight": root_focus_weight,
@@ -1302,7 +1305,10 @@ def main() -> None:
         and item["generation_summary"]["raw_valid_utf8_fraction"] >= 0.50
     ]
     pool = healthy if healthy else summaries
-    selected = min(pool, key=lambda item: item["final_validation"]["composite"])
+    selected = min(
+        pool,
+        key=lambda item: item["final_validation"]["comparable_composite"],
+    )
     selected_model_path = Path(selected["best_checkpoint"]["path"])
     selected_dir = output_dir / "selected"
     selected_dir.mkdir(parents=True, exist_ok=True)
@@ -1339,6 +1345,8 @@ def main() -> None:
         "selection": {
             "selected_variant": selected["variant"],
             "selected_by_validation_only": True,
+            "ranking_metric": "teacher_forcing_ce_plus_0.20_on_policy_ce",
+            "selected_comparable_validation_score": selected["final_validation"]["comparable_composite"],
             "generation_health_filter_passed": bool(healthy),
             "filter": {
                 "greedy_mean_unique_codepoints_min": 6,
