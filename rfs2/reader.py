@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import threading
 import zlib
@@ -13,7 +12,9 @@ from typing import Any, Iterator
 from .codecs import get_codec
 from .parallel import ordered_parallel_map, resolve_max_pending, resolve_parallel_workers
 from .format import (
+    DEFAULT_MAX_CHUNK_RAW_BYTES,
     DTYPE_SIZES,
+    strict_json_loads,
     FOOTER_MAGIC,
     FOOTER_SIZE,
     FOOTER_STRUCT,
@@ -32,7 +33,7 @@ class RFS2Reader:
         self,
         path: str | os.PathLike[str],
         *,
-        max_chunk_raw_bytes: int = 64 * 1024 * 1024,
+        max_chunk_raw_bytes: int = DEFAULT_MAX_CHUNK_RAW_BYTES,
         parallel_workers: int = 1,
         max_pending_chunks: int | None = None,
     ) -> None:
@@ -46,9 +47,13 @@ class RFS2Reader:
         self._io_lock = threading.RLock()
         self._closed = False
         self._executor: ThreadPoolExecutor | None = None
+        self._submission_gate: threading.BoundedSemaphore | None = None
         if self.parallel_workers > 1:
             self._executor = ThreadPoolExecutor(
                 max_workers=self.parallel_workers, thread_name_prefix="rfs2-reader"
+            )
+            self._submission_gate = threading.BoundedSemaphore(
+                self.max_pending_chunks
             )
         try:
             self._load_metadata()
@@ -115,11 +120,8 @@ class RFS2Reader:
         index_raw = self._file.read(h["index_size"])
         if len(manifest_raw) != h["manifest_size"] or len(index_raw) != h["index_size"]:
             raise ValueError("Truncated metadata section")
-        try:
-            self.manifest = json.loads(manifest_raw.decode("utf-8"))
-            index_obj = json.loads(index_raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValueError(f"Invalid JSON metadata: {exc}") from exc
+        self.manifest = strict_json_loads(manifest_raw, section="manifest")
+        index_obj = strict_json_loads(index_raw, section="chunk index")
 
         if not isinstance(self.manifest, dict) or self.manifest.get("format") != "RFS2":
             raise ValueError("Manifest format marker is missing or invalid")
@@ -270,6 +272,7 @@ class RFS2Reader:
             self.read_chunk,
             chunk_ids,
             max_pending=self.max_pending_chunks,
+            admission_gate=self._submission_gate,
         )
 
     def read_tensor(self, name: str) -> bytes:
