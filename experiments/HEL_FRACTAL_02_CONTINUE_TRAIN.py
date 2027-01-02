@@ -143,7 +143,11 @@ def main() -> None:
     start_step = int(training_state.get("step", 0))
     bytes_seen = int(training_state.get("bytes_seen", 0))
     history = training_state.get("validation_history", [])
-    history = normalize_validation_history(history, languages=("ru",))
+    history = (
+        []
+        if dataset_changed
+        else normalize_validation_history(history, languages=("ru",))
+    )
     initial = evaluate_paired(
         model, validation, sample_count=args.validation_samples,
         batch_size=args.batch_size, seed=args.seed + 500,
@@ -156,7 +160,8 @@ def main() -> None:
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     best_path = checkpoint_dir / "best.rfs2"
     latest_path = checkpoint_dir / "latest.rfs2"
-    shutil.copy2(args.checkpoint, best_path)
+    if not dataset_changed:
+        shutil.copy2(args.checkpoint, best_path)
 
     training_config = {
         "device": str(device),
@@ -181,6 +186,44 @@ def main() -> None:
             "validation": ru["validation"]["sha256"],
         }
     }
+    if dataset_changed:
+        initial_candidate = dict(candidate_parent)
+        initial_candidate.update({
+            "kind": "HEL Fractal 0.2 continued candidate",
+            "continued_from_sha256": training_config["parent_checkpoint_sha256"],
+            "parent_dataset_metadata_sha256": expected_dataset_sha,
+            "continued_on_new_dataset": True,
+            "best_composite_validation_loss": best_score,
+            "best_composite_step": start_step,
+            "test_split_accessed": False,
+        })
+        save_checkpoint(
+            best_path,
+            model,
+            step=start_step,
+            best_validation_loss=best_teacher,
+            bytes_seen=bytes_seen,
+            config={"model": model.config_dict(), "training": training_config},
+            dataset_metadata_sha256=dataset_sha,
+            dataset_split_hashes=split_hashes,
+            optimizer_config=flow_config,
+            device=device,
+            candidate_metadata=initial_candidate,
+            validation_history=[],
+            runtime_state={
+                "state.rng.cpu": torch.get_rng_state(),
+                "state.rng.cpu.window": window_rng.get_state(),
+                **(
+                    {"state.rng.cuda.rollin": rollin_rng.get_state()}
+                    if device.type == "cuda"
+                    else {"state.rng.cpu.rollin": rollin_rng.get_state()}
+                ),
+                **(
+                    {"state.rng.cuda.0": torch.cuda.get_rng_state(device)}
+                    if device.type == "cuda" else {}
+                ),
+            },
+        )
     started = time.time()
     model.train()
     for local_step in range(1, args.steps + 1):
@@ -295,6 +338,8 @@ def main() -> None:
     latest_candidate.update({
         "kind": "HEL Fractal 0.2 continued multi-work corpus candidate",
         "continued_from_sha256": training_config["parent_checkpoint_sha256"],
+        "parent_dataset_metadata_sha256": expected_dataset_sha,
+        "continued_on_new_dataset": dataset_changed,
         "best_composite_validation_loss": best_score,
         "best_composite_step": best_step,
         "test_split_accessed": False,
