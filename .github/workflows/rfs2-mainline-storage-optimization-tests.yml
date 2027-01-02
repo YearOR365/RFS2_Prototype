@@ -8,6 +8,7 @@ on:
       - "rfs2/**"
       - "experiments/tests/test_rfs2_parallel.py"
       - "experiments/tests/test_rfs2_hardening.py"
+      - "experiments/tests/test_rfs2_compatibility.py"
       - ".github/workflows/rfs2-mainline-storage-optimization-tests.yml"
   workflow_dispatch:
 
@@ -41,6 +42,14 @@ jobs:
           test -n "$ROOT"
           echo "SOURCE_ROOT=$ROOT" >> "$GITHUB_ENV"
           printf 'Source SHA: %s\n' "$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/main-snapshot"
+          curl --fail --location --retry 5 --retry-all-errors \
+            "https://codeload.github.com/YearOR365/RFS2_Prototype/tar.gz/d5098f503fa252e882ef86e824117b37fc998f170287accaf194301bca8e8dd8" \
+            --output "$RUNNER_TEMP/main-snapshot.tar.gz"
+          tar -xzf "$RUNNER_TEMP/main-snapshot.tar.gz" -C "$RUNNER_TEMP/main-snapshot"
+          MAIN_ROOT="$(find "$RUNNER_TEMP/main-snapshot" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          test -n "$MAIN_ROOT"
+          echo "MAIN_ROOT=$MAIN_ROOT" >> "$GITHUB_ENV"
 
       - name: Install test dependencies
         run: python -m pip install --upgrade pip pytest
@@ -52,9 +61,10 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          PYTHONPATH="$SOURCE_ROOT" python -m pytest -q \
+          PYTHONPATH="$SOURCE_ROOT" RFS2_MAIN_ROOT="$MAIN_ROOT" python -m pytest -q \
             "$SOURCE_ROOT/experiments/tests/test_rfs2_parallel.py" \
-            "$SOURCE_ROOT/experiments/tests/test_rfs2_hardening.py"
+            "$SOURCE_ROOT/experiments/tests/test_rfs2_hardening.py" \
+            "$SOURCE_ROOT/experiments/tests/test_rfs2_compatibility.py"
 
       - name: Upload test summary
         if: always()
