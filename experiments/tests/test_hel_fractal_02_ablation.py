@@ -204,3 +204,150 @@ def test_joint_positioned_bytebias_parent_conversion_and_provenance(tmp_path: Pa
             expected_context_bytes=8,
             expected_width=8,
         )
+
+
+def test_joint_fine_tune_preserves_parent_step_and_bytes_seen(tmp_path: Path) -> None:
+    from experiments.HEL_FRACTAL_01_MODEL import (
+        HELFractalConfig,
+        HELFractalModel,
+        load_fractal_rfs2,
+    )
+    from experiments.HEL_FRACTAL_01_TRAIN import save_checkpoint
+    from experiments.HEL_FRACTAL_02_LARGE_CORPUS_BENCH import (
+        load_positioned_parent_state,
+    )
+    from rfs2.reader import RFS2Reader
+
+    torch.manual_seed(941)
+    train_bytes = bytes((index * 37 + 11) % 256 for index in range(4096))
+    validation_bytes = bytes(
+        10 if index % 20 == 19 else (index * 53 + 7) % 256
+        for index in range(2048)
+    )
+    train = torch.tensor(list(train_bytes), dtype=torch.uint8)
+    validation = torch.tensor(list(validation_bytes), dtype=torch.uint8)
+
+    dataset_sha = "joint-test-manifest"
+    train_sha = _sha(train_bytes)
+    validation_sha = _sha(validation_bytes)
+    metadata = {
+        "languages": {
+            "ru": {
+                "train": {"sha256": train_sha},
+                "validation": {"sha256": validation_sha},
+            }
+        }
+    }
+
+    parent_model = HELFractalModel(
+        HELFractalConfig(
+            context_bytes=8,
+            width=8,
+            center_shared_signal=True,
+            positioned_bit_atoms=True,
+            byte_logit_bias=False,
+        )
+    )
+    parent_path = tmp_path / "positioned-parent.rfs2"
+    parent_step = 2000
+    parent_bytes_seen = 2_048_000
+    save_checkpoint(
+        parent_path,
+        parent_model,
+        step=parent_step,
+        best_validation_loss=1.0,
+        bytes_seen=parent_bytes_seen,
+        config={
+            "model": parent_model.config_dict(),
+            "training": {
+                "teacher_weight": 0.25,
+                "root_focus_weight": 1.0,
+                "on_policy_weight": 1.0,
+                "max_rollin_steps": 64,
+                "rollin_warmup_steps": 1000,
+            },
+        },
+        dataset_metadata_sha256=dataset_sha,
+        dataset_split_hashes={
+            "ru": {"train": train_sha, "validation": validation_sha}
+        },
+        optimizer_config=FLOW_CONFIG,
+        device=torch.device("cpu"),
+        candidate_metadata={
+            "kind": "HEL Fractal 0.2 multi-work corpus candidate",
+            "variant": "positioned128_rootfocus64",
+        },
+    )
+
+    initial_state, initial_sha, initial_candidate, initial_step, initial_bytes = (
+        load_positioned_parent_state(
+            parent_path,
+            expected_dataset_sha256=dataset_sha,
+            expected_train_sha256=train_sha,
+            expected_validation_sha256=validation_sha,
+            expected_context_bytes=8,
+            expected_width=8,
+        )
+    )
+    assert initial_sha == _sha(parent_path.read_bytes())
+    assert initial_step == parent_step
+    assert initial_bytes == parent_bytes_seen
+
+    result = train_variant(
+        name="positioned_bytebias_joint_test",
+        context_bytes=8,
+        width=8,
+        center_shared_signal=True,
+        positioned_bit_atoms=True,
+        byte_logit_bias=True,
+        steps=2,
+        batch_size=2,
+        learning_rate=0.0005,
+        teacher_weight=0.25,
+        root_focus_weight=1.0,
+        on_policy_weight=1.0,
+        max_rollin_steps=2,
+        rollin_warmup_steps=2,
+        train=train,
+        validation=validation,
+        data_dir=tmp_path / "dataset",
+        dataset_sha=dataset_sha,
+        metadata=metadata,
+        output_dir=tmp_path / "joint-run",
+        seed=942,
+        initial_state=initial_state,
+        initial_checkpoint_sha256=initial_sha,
+        initial_checkpoint_candidate=initial_candidate,
+        initial_step=initial_step,
+        initial_bytes_seen=initial_bytes,
+        validation_samples=8,
+        eval_interval=1,
+    )
+
+    assert result["model_config"]["positioned_bit_atoms"] is True
+    assert result["model_config"]["byte_logit_bias"] is True
+    assert result["start_step"] == parent_step
+    assert result["final_step"] == parent_step + 2
+    assert result["steps_run"] == 2
+    assert result["initial_bytes_seen"] == parent_bytes_seen
+    assert result["initial_checkpoint_sha256"] == initial_sha
+
+    best_path = (
+        tmp_path / "joint-run" / "candidates"
+        / "positioned_bytebias_joint_test" / "checkpoints" / "best.rfs2"
+    )
+    latest_path = (
+        tmp_path / "joint-run" / "candidates"
+        / "positioned_bytebias_joint_test" / "checkpoints" / "latest.rfs2"
+    )
+    with RFS2Reader(latest_path) as reader:
+        reader.verify_all()
+    latest_model, latest_metadata, _ = load_fractal_rfs2(latest_path, device="cpu")
+    assert latest_model.config.positioned_bit_atoms is True
+    assert latest_model.config.byte_logit_bias is True
+    assert latest_metadata["training_state"]["step"] == parent_step + 2
+    assert latest_metadata["training_state"]["bytes_seen"] == (
+        parent_bytes_seen + 2 * 2 * 8
+    )
+    assert latest_metadata["candidate"]["initial_checkpoint_sha256"] == initial_sha
+    assert best_path.is_file()
