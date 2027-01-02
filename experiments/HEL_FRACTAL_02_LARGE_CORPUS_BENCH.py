@@ -803,7 +803,7 @@ def main() -> None:
     if args.legacy_checkpoint and args.legacy_validation:
         legacy_diagnostics = diagnose_checkpoint(
             args.legacy_checkpoint, args.legacy_validation, output_dir,
-            seed=args.seed + 3000, byte_budget=192,
+            seed=args.seed + 3000, byte_budget=96,
         )
 
     variants = [item.strip() for item in args.variants.split(",") if item.strip()]
