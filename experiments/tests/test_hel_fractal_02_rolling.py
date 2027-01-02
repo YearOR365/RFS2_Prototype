@@ -241,3 +241,64 @@ def test_positioned_bit_atom_offsets_receive_finite_gradients() -> None:
     assert model.bit_position_offsets.grad is not None
     assert torch.isfinite(model.bit_position_offsets.grad).all()
     assert model.bit_position_offsets.grad.abs().sum().item() > 0
+
+
+def test_byte_logit_bias_is_trainable_and_roundtrips_through_rfs2(tmp_path) -> None:
+    from experiments.HEL_FRACTAL_01_MODEL import load_fractal_rfs2
+    from experiments.HEL_FRACTAL_01_TRAIN import save_checkpoint
+    from rfs2.reader import RFS2Reader
+
+    torch.manual_seed(41)
+    model = HELFractalModel(
+        HELFractalConfig(
+            context_bytes=8,
+            width=8,
+            center_shared_signal=True,
+            byte_logit_bias=True,
+        )
+    )
+    assert model.byte_logit_bias is not None
+    assert model.byte_logit_bias.shape == (256,)
+
+    windows = torch.randint(0, 256, (4, 9), dtype=torch.uint8)
+    loss, _ = model.training_loss(windows)
+    loss.backward()
+    assert model.byte_logit_bias.grad is not None
+    assert torch.isfinite(model.byte_logit_bias.grad).all()
+    assert model.byte_logit_bias.grad.abs().sum().item() > 0
+
+    expected_width_count = model.parameter_count_for_width(16)
+    model.next_byte_logits(torch.randint(0, 256, (1, 9), dtype=torch.uint8))
+    assert model.config.byte_logit_bias is True
+    model.grow_width(16)
+    assert model.config.byte_logit_bias is True
+    assert model.parameter_count() == expected_width_count
+    expected_bias = model.byte_logit_bias.detach().clone()
+
+    path = tmp_path / "byte-logit-bias.rfs2"
+    save_checkpoint(
+        path,
+        model,
+        step=3,
+        best_validation_loss=1.0,
+        bytes_seen=64,
+        config={"model": model.config_dict(), "training": {"seed": 41}},
+        dataset_metadata_sha256="manifest-sha",
+        dataset_split_hashes={
+            "ru": {"train": "train-sha", "validation": "validation-sha"}
+        },
+        optimizer_config={
+            "base_rule_lr_scale": 0.5,
+            "residual_lr_scale": 0.5,
+            "residual_l2": 0.0005,
+            "scale_coupling": 0.002,
+            "max_grad_norm": 1.5,
+        },
+        device=torch.device("cpu"),
+    )
+    with RFS2Reader(path) as reader:
+        reader.verify_all()
+    restored, _, _ = load_fractal_rfs2(path, device="cpu")
+    assert restored.config.byte_logit_bias is True
+    assert restored.byte_logit_bias is not None
+    assert torch.equal(restored.byte_logit_bias, expected_bias)
