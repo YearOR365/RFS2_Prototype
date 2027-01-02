@@ -256,13 +256,21 @@ def _tree_level_details(encoded: Any, source_state: dict[str, torch.Tensor]) -> 
             diff = original.astype(np.float64) - restored.astype(np.float64)
             denom = float(np.sqrt(np.mean(original.astype(np.float64) ** 2)))
             rel = float(np.sqrt(np.mean(diff ** 2)) / max(denom, 1e-30))
-            descriptor = tree.root if index == len(tree.original_shapes) - 1 else tree.levels[index]
-            if descriptor.mode == "direct":
-                plane = descriptor if index == len(tree.original_shapes) - 1 else descriptor.direct
+            is_root = index == len(tree.original_shapes) - 1
+            descriptor = tree.root if is_root else tree.levels[index]
+            if is_root:
+                plane = tree.root
+                mode = "root"
+                escapes = plane.outlier_count
+                plane_modes = {"bits": plane.bits}
+            elif descriptor.mode == "direct":
+                plane = descriptor.direct
+                mode = descriptor.mode
                 bits = plane.bits
                 escapes = plane.outlier_count
                 plane_modes = {"direct_bits": bits}
             else:
+                mode = descriptor.mode
                 plane_modes = {
                     "mean_error_bits": descriptor.mean_error.bits,
                     "diff_error_bits": descriptor.diff_error.bits,
@@ -279,7 +287,7 @@ def _tree_level_details(encoded: Any, source_state: dict[str, torch.Tensor]) -> 
                 "level": index,
                 "shape": list(original.shape),
                 "relative_rmse": rel,
-                "mode": "root" if index == len(tree.original_shapes) - 1 else descriptor.mode,
+                "mode": mode,
                 "total_escape_values": escapes,
                 **plane_modes,
             })
@@ -349,6 +357,20 @@ def run(
 
     manifest_path = data_dir / "metadata.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest_sha = _sha256(manifest_path)
+    training_state = metadata.get("training_state", {})
+    if training_state.get("dataset_metadata_sha256") != manifest_sha:
+        raise ValueError("TPRQ dataset manifest differs from the checkpoint provenance")
+    checkpoint_split_hashes = training_state.get("dataset_split_hashes", {}).get("ru", {})
+    manifest_splits = manifest.get("languages", {}).get("ru", {})
+    for split_name in ("train", "validation"):
+        split_info = manifest_splits.get(split_name)
+        if not isinstance(split_info, dict):
+            raise ValueError(f"Dataset is missing ru/{split_name} metadata")
+        if checkpoint_split_hashes.get(split_name) != split_info.get("sha256"):
+            raise ValueError(
+                f"TPRQ dataset {split_name} hash differs from checkpoint provenance"
+            )
     validation = load_split(data_dir, manifest, "validation")
     test = load_split(data_dir, manifest, "test")
     validation_metrics = _evaluate_pair(
@@ -371,7 +393,8 @@ def run(
         "checkpoint_sha256": _sha256(checkpoint),
         "checkpoint_archive_bytes": checkpoint.stat().st_size,
         "checkpoint_model_config": metadata.get("model_config", {}),
-        "dataset_manifest_sha256": _sha256(manifest_path),
+        "dataset_manifest_sha256": manifest_sha,
+        "checkpoint_dataset_provenance_match": True,
         "dataset_test_split_accessed": True,
         "test_split_used_for_training_or_selection": False,
         "max_relative_rmse": max_relative_rmse,
