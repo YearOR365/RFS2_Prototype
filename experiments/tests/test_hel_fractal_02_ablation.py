@@ -39,6 +39,7 @@ def test_root_focused_rollin_variant_trains_and_writes_rfs2(tmp_path: Path) -> N
         context_bytes=8,
         width=8,
         center_shared_signal=True,
+        positioned_bit_atoms=False,
         steps=2,
         batch_size=2,
         learning_rate=0.0005,
@@ -63,7 +64,7 @@ def test_root_focused_rollin_variant_trains_and_writes_rfs2(tmp_path: Path) -> N
     assert result["model_config"]["context_bytes"] == 8
     assert result["final_validation"]["windows"] == 8
     assert result["best_checkpoint"]["rfs2_verify_all"] == "passed"
-    assert result["representation_diagnostics"]["root_cross_entropy"] > 0
+    assert result["output_diagnostics"]["root_validation_logits"]["cross_entropy"] > 0
     assert result["generation"]
     assert (tmp_path / "run" / "candidates" / "rootfocus64_test" / "checkpoints" / "best.rfs2").is_file()
     assert (tmp_path / "run" / "candidates" / "rootfocus64_test" / "checkpoints" / "latest.rfs2").is_file()
