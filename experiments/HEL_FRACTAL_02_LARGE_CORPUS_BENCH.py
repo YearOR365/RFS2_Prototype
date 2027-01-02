@@ -139,7 +139,11 @@ def load_positioned_parent_state(
         raise ValueError("Parent checkpoint is not the expected positioned root-focused candidate")
     with RFS2Reader(checkpoint) as reader:
         reader.verify_all()
-    return state, sha256_file(checkpoint), candidate
+    parent_step = int(training_state.get("step", 0))
+    parent_bytes_seen = int(training_state.get("bytes_seen", 0))
+    if parent_step < 0 or parent_bytes_seen < 0:
+        raise ValueError("Positioned parent has invalid training counters")
+    return state, sha256_file(checkpoint), candidate, parent_step, parent_bytes_seen
 
 
 def git_blob_sha1(payload: bytes) -> str:
