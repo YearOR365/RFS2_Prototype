@@ -1,0 +1,9 @@
+{
+  "format": "HEL-FRACTAL-TEST-CLAIM-v1",
+  "baseline_checkpoint_sha256": "7ffa817572d9b7a445a9383118c0210fd2f20364cb1f28f2bfab3a8abc1d0918",
+  "dataset_metadata_sha256": "b50fc0e5b4cb14929fb11a8f210d6adb65462bed429f34e26758264dca2ad586",
+  "dataset_corpus_sha256": "6c5e9e75890ef985725e400966e14c04fb2d1fdd42e519b529fb8fef7628d1ca",
+  "candidate_width": 160,
+  "claimed_unix_time": 1798904673,
+  "policy": "one independent test opening per language-tagged source corpus across all split seeds and baseline checkpoints"
+}
