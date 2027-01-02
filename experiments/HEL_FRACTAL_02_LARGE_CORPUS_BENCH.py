@@ -1206,6 +1206,7 @@ def main() -> None:
     )
     parser.add_argument("--legacy-checkpoint", type=Path)
     parser.add_argument("--legacy-validation", type=Path)
+    parser.add_argument("--positioned-init-checkpoint", type=Path)
     parser.add_argument("--diagnostic-only", action="store_true")
     parser.add_argument("--download-only", action="store_true")
     args = parser.parse_args()
@@ -1266,6 +1267,7 @@ def main() -> None:
         "tf128", "mixed128", "tf256",
         "rollin64", "rootfocus64", "wide256_rollin64", "uncentered128",
         "positioned128_rootfocus64", "bytebias128_rootfocus64",
+        "positioned_bytebias128_rootfocus64",
     }
     if not variants or any(item not in allowed for item in variants):
         raise ValueError(f"variants must be a non-empty subset of {sorted(allowed)}")
@@ -1344,13 +1346,41 @@ def main() -> None:
         "bytebias128_rootfocus64": {
             "context_bytes": 128, "width": 128, "center_shared_signal": True,
             "positioned_bit_atoms": False,
-            "byte_logit_bias": False,
             "byte_logit_bias": True,
             "teacher_weight": 0.25, "root_focus_weight": 1.0,
             "on_policy_weight": 1.0, "rollin_steps": 64,
             "initial_state": None, "seed_offset": 7,
         },
+        "positioned_bytebias128_rootfocus64": {
+            "context_bytes": 128, "width": 128, "center_shared_signal": True,
+            "positioned_bit_atoms": True,
+            "byte_logit_bias": True,
+            "teacher_weight": 0.25, "root_focus_weight": 1.0,
+            "on_policy_weight": 1.0, "rollin_steps": 64,
+            "initial_state": None,
+            "initial_checkpoint_sha256": None,
+            "initial_checkpoint_candidate": None,
+            "seed_offset": 8,
+        },
     }
+    if "positioned_bytebias128_rootfocus64" in variants:
+        if args.positioned_init_checkpoint is None:
+            raise ValueError(
+                "positioned_bytebias128_rootfocus64 requires --positioned-init-checkpoint"
+            )
+        parent_state, parent_sha256, parent_candidate = load_positioned_parent_state(
+            args.positioned_init_checkpoint,
+            expected_dataset_sha256=dataset_sha,
+            expected_train_sha256=train_info["sha256"],
+            expected_validation_sha256=validation_info["sha256"],
+            expected_context_bytes=128,
+            expected_width=128,
+        )
+        combined_spec = variant_config["positioned_bytebias128_rootfocus64"]
+        combined_spec["initial_state"] = parent_state
+        combined_spec["initial_checkpoint_sha256"] = parent_sha256
+        combined_spec["initial_checkpoint_candidate"] = parent_candidate
+
     for variant in variants:
         spec = variant_config[variant]
         summary = train_variant(
@@ -1376,6 +1406,8 @@ def main() -> None:
             output_dir=output_dir,
             seed=args.seed + spec["seed_offset"],
             initial_state=spec["initial_state"],
+            initial_checkpoint_sha256=spec.get("initial_checkpoint_sha256"),
+            initial_checkpoint_candidate=spec.get("initial_checkpoint_candidate"),
             validation_samples=args.validation_samples,
             eval_interval=args.eval_interval,
         )
