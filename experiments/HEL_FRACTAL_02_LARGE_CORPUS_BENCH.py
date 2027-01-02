@@ -300,49 +300,84 @@ def generate_variable_context(
     *,
     seed: int,
     byte_budget: int,
+    greedy: bool = False,
+    strict_utf8: bool = True,
+    temperature: float = 0.8,
+    top_k: int = 24,
 ) -> dict[str, Any]:
     """Reproduce the legacy short-prompt/growing-context stream-state path."""
     context_bytes = model.config.context_bytes
     if not 1 <= len(short_context) < context_bytes:
         raise ValueError("legacy diagnostic requires a non-empty short context")
+    if not math.isfinite(temperature) or temperature <= 0:
+        raise ValueError("temperature must be finite and positive")
+    if isinstance(top_k, bool) or not isinstance(top_k, int) or not 0 <= top_k <= 256:
+        raise ValueError("top_k must be an integer in [0, 256]")
+
     output = bytearray()
-    decoder = UTF8DecoderState()
+    decoder = UTF8DecoderState() if strict_utf8 else None
     generator = torch.Generator(device=model.bit_atoms.device).manual_seed(seed)
     model.eval()
     state = model.new_stream_state()
     state.extend(short_context)
     with torch.inference_mode():
         for index in range(byte_budget):
-            logits = constrain_next_byte_logits(
-                model.next_byte_logits_from_state(state)[0].float(),
-                decoder,
-                byte_budget - index,
-            )
-            top_values = torch.topk(logits, min(24, logits.numel())).values
-            logits = logits.masked_fill(logits < top_values[-1], float("-inf"))
-            value = int(
-                torch.multinomial(
-                    torch.softmax(logits / 0.8, -1), 1, generator=generator
-                ).item()
-            )
-            decoder.consume(value)
+            logits = model.next_byte_logits_from_state(state)[0].float()
+            if decoder is not None:
+                logits = constrain_next_byte_logits(
+                    logits, decoder, byte_budget - index
+                )
+            if greedy:
+                value = int(torch.argmax(logits).item())
+            else:
+                logits = logits / temperature
+                if top_k and top_k < logits.numel():
+                    top_values = torch.topk(logits, top_k).values
+                    logits = logits.masked_fill(
+                        logits < top_values[-1], float("-inf")
+                    )
+                probabilities = torch.softmax(logits, dim=-1)
+                if not bool(torch.isfinite(probabilities).all()):
+                    raise FloatingPointError("Non-finite probability during legacy generation")
+                value = int(
+                    torch.multinomial(probabilities, 1, generator=generator).item()
+                )
+            if decoder is not None:
+                decoder.consume(value)
             output.append(value)
             state.append(value)
             if state.length > context_bytes:
                 raise RuntimeError(
                     "Legacy growing-context diagnostic exceeded trained context capacity"
                 )
-    decoded = bytes(output).decode("utf-8", errors="strict")
+
+    raw = bytes(output)
+    if decoder is not None:
+        if not decoder.is_complete:
+            raise RuntimeError("Legacy generation ended inside a UTF-8 code point")
+        decoded = raw.decode("utf-8", errors="strict")
+        valid_utf8, replacements = True, 0
+    else:
+        decoded = raw.decode("utf-8", errors="replace")
+        replacements = decoded.count("\\ufffd")
+        try:
+            raw.decode("utf-8", errors="strict")
+            valid_utf8 = True
+        except UnicodeDecodeError:
+            valid_utf8 = False
     return {
-        "mode": "sampled_strict_utf8_growing_context_stream",
+        "mode": "legacy_" + ("greedy" if greedy else "sampled")
+            + ("_strict_utf8" if strict_utf8 else "_raw"),
         "text": decoded,
-        "valid_utf8": True,
-        "replacement_characters": 0,
+        "valid_utf8": valid_utf8,
+        "replacement_characters": replacements,
         "generated_bytes": len(output),
         "unique_bytes": len(set(output)),
         "unique_codepoints": len(set(decoded)),
         "max_repeated_codepoint_run": max_repeated_run(decoded),
         "seed": seed,
+        "temperature": temperature,
+        "top_k": top_k,
     }
 
 
@@ -530,17 +565,39 @@ def diagnose_checkpoint(
     short_prompts = prompt_contexts(val, context_size, 4, seed + 2)
     for index, full_prompt in enumerate(short_prompts):
         short_prompt = full_prompt[-short_size:]
+        sample_seed = seed + 500 + index
         old_path = generate_variable_context(
-            model, short_prompt, seed=seed + 500 + index, byte_budget=byte_budget
+            model, short_prompt, seed=sample_seed, byte_budget=byte_budget,
+            greedy=False, strict_utf8=True,
         )
         rolling_path = generate_from_context(
-            model, full_prompt, seed=seed + 500 + index, greedy=False,
+            model, full_prompt, seed=sample_seed, greedy=False,
             strict_utf8=True, byte_budget=byte_budget,
+        )
+        old_greedy = generate_variable_context(
+            model, short_prompt, seed=sample_seed, byte_budget=byte_budget,
+            greedy=True, strict_utf8=True,
+        )
+        rolling_greedy = generate_from_context(
+            model, full_prompt, seed=sample_seed, greedy=True,
+            strict_utf8=True, byte_budget=byte_budget,
+        )
+        old_raw = generate_variable_context(
+            model, short_prompt, seed=sample_seed, byte_budget=byte_budget,
+            greedy=False, strict_utf8=False,
+        )
+        rolling_raw = generate_from_context(
+            model, full_prompt, seed=sample_seed, greedy=False,
+            strict_utf8=False, byte_budget=byte_budget,
         )
         diagnostics["generation"].append({
             "prompt_context_bytes": short_size,
             "legacy_growing_context": old_path,
             "fixed_rolling_context": rolling_path,
+            "legacy_greedy_strict_utf8": old_greedy,
+            "fixed_greedy_strict_utf8": rolling_greedy,
+            "legacy_sampled_raw": old_raw,
+            "fixed_sampled_raw": rolling_raw,
         })
 
     output = out_dir / "legacy_checkpoint_diagnostics.json"
