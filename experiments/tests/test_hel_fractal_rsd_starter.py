@@ -45,3 +45,8 @@ def test_document_normalizer_rejects_non_utf8() -> None:
         assert "not UTF-8" in str(exc)
     else:
         raise AssertionError("Invalid UTF-8 must be rejected")
+
+
+def test_normalized_document_hashes_are_full_sha256_inventory() -> None:
+    assert all(len(value) == 64 for value in EXPECTED_NORMALIZED_SHA256.values())
+    assert len(set(EXPECTED_NORMALIZED_SHA256.values())) == 11
