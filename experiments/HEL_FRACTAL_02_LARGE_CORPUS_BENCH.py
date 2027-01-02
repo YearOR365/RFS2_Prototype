@@ -958,7 +958,12 @@ def train_variant(
                 candidate_meta = {
                     "kind": "HEL Fractal 0.2 multi-work corpus candidate",
                     "variant": name,
-                    "selection_metric": "fixed_validation_teacher_forcing_plus_0.20_on_policy_CE",
+                    "selection_metric": "weighted_teacher_rootfocus_onpolicy_validation_objective",
+                    "selection_weights": {
+                        "teacher_weight": teacher_weight,
+                        "root_focus_weight": root_focus_weight,
+                        "on_policy_weight": on_policy_weight,
+                    },
                     "best_composite_validation_loss": best_composite,
                     "best_composite_step": best_step,
                     "source_repository": "nevmenandr/RSD",
@@ -990,7 +995,12 @@ def train_variant(
     latest_meta = {
         "kind": "HEL Fractal 0.2 multi-work corpus candidate",
         "variant": name,
-        "selection_metric": "fixed_validation_teacher_forcing_plus_0.20_on_policy_CE",
+        "selection_metric": "weighted_teacher_rootfocus_onpolicy_validation_objective",
+        "selection_weights": {
+            "teacher_weight": teacher_weight,
+            "root_focus_weight": root_focus_weight,
+            "on_policy_weight": on_policy_weight,
+        },
         "best_composite_validation_loss": best_composite,
         "best_composite_step": best_step,
         "source_repository": "nevmenandr/RSD",
