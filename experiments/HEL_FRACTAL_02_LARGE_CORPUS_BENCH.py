@@ -629,9 +629,13 @@ def train_variant(
     *,
     name: str,
     context_bytes: int,
+    width: int,
+    center_shared_signal: bool,
     steps: int,
     batch_size: int,
     learning_rate: float,
+    teacher_weight: float,
+    root_focus_weight: float,
     on_policy_weight: float,
     max_rollin_steps: int,
     rollin_warmup_steps: int,
@@ -648,8 +652,8 @@ def train_variant(
 ) -> dict[str, Any]:
     config = HELFractalConfig(
         context_bytes=context_bytes,
-        width=128,
-        center_shared_signal=True,
+        width=width,
+        center_shared_signal=center_shared_signal,
     )
     torch.manual_seed(seed)
     model = HELFractalModel(config).cpu()
@@ -678,9 +682,13 @@ def train_variant(
         "seed": seed,
         "steps": steps,
         "context_bytes": context_bytes,
+        "width": width,
+        "center_shared_signal": center_shared_signal,
         "batch_size": batch_size,
         "learning_rate": learning_rate,
-        "method": "multi_scale_teacher_forcing" if on_policy_weight == 0 else "multi_scale_teacher_forcing_plus_generated_suffix_rollin",
+        "method": "multi_scale_teacher_forcing_plus_root_and_generated_suffix_losses",
+        "teacher_weight": teacher_weight,
+        "root_focus_weight": root_focus_weight,
         "on_policy_weight": on_policy_weight,
         "max_rollin_steps": max_rollin_steps,
         "rollin_warmup_steps": rollin_warmup_steps,
@@ -730,6 +738,11 @@ def train_variant(
         windows = sample_windows(train, batch_size, context_bytes, window_rng)
         model.zero_grad(set_to_none=True)
         teacher, _ = model.training_loss(windows)
+        root_loss = torch.zeros((), dtype=teacher.dtype)
+        if root_focus_weight > 0:
+            root_logits = differentiable_next_byte_logits(model, windows[:, :-1])
+            root_loss = F.cross_entropy(root_logits, windows[:, -1].long())
+
         if on_policy_weight > 0:
             cap = max(1, math.ceil(max_rollin_steps * min(1.0, local_step / rollin_warmup_steps)))
             rollin = int(torch.randint(1, cap + 1, (), generator=rollin_rng).item())
@@ -741,11 +754,15 @@ def train_variant(
                 differentiable_next_byte_logits(model, rolled),
                 windows[:, -1].long(),
             )
-            objective = teacher + on_policy_weight * on_policy
         else:
             rollin = 0
             on_policy = torch.zeros((), dtype=teacher.dtype)
-            objective = teacher
+
+        objective = (
+            teacher_weight * teacher
+            + root_focus_weight * root_loss
+            + on_policy_weight * on_policy
+        )
 
         if not bool(torch.isfinite(objective)):
             raise FloatingPointError(f"Non-finite training objective at {name}/{local_step}")
@@ -762,6 +779,7 @@ def train_variant(
         if local_step == 1 or local_step % 250 == 0:
             print(
                 f"{name} step={local_step}/{steps} teacher={float(teacher.detach()):.4f} "
+                f"root={float(root_loss.detach()):.4f} "
                 f"on_policy={float(on_policy.detach()):.4f} rollin={rollin} "
                 f"grad={grad_norm:.4f} lr={lr:.6f} elapsed={time.time()-started:.1f}s",
                 flush=True,
@@ -912,7 +930,11 @@ def main() -> None:
     parser.add_argument("--max-rollin-steps", type=int, default=16)
     parser.add_argument("--rollin-warmup-steps", type=int, default=1200)
     parser.add_argument("--on-policy-weight", type=float, default=0.20)
-    parser.add_argument("--variants", type=str, default="tf128,mixed128,tf256")
+    parser.add_argument(
+        "--variants",
+        type=str,
+        default="tf128,mixed128,tf256",
+    )
     parser.add_argument("--legacy-checkpoint", type=Path)
     parser.add_argument("--legacy-validation", type=Path)
     parser.add_argument("--diagnostic-only", action="store_true")
@@ -971,7 +993,10 @@ def main() -> None:
         )
 
     variants = [item.strip() for item in args.variants.split(",") if item.strip()]
-    allowed = {"tf128", "mixed128", "tf256"}
+    allowed = {
+        "tf128", "mixed128", "tf256",
+        "rollin64", "rootfocus64", "wide256_rollin64", "uncentered128",
+    }
     if not variants or any(item not in allowed for item in variants):
         raise ValueError(f"variants must be a non-empty subset of {sorted(allowed)}")
 
@@ -981,26 +1006,65 @@ def main() -> None:
     )
     initial_state128 = {key: value.detach().clone() for key, value in initial128.state_dict().items()}
     summaries: list[dict[str, Any]] = []
+    variant_config: dict[str, dict[str, Any]] = {
+        "tf128": {
+            "context_bytes": 128, "width": 128, "center_shared_signal": True,
+            "teacher_weight": 1.0, "root_focus_weight": 0.0,
+            "on_policy_weight": 0.0, "rollin_steps": 1,
+            "initial_state": initial_state128, "seed_offset": 0,
+        },
+        "mixed128": {
+            "context_bytes": 128, "width": 128, "center_shared_signal": True,
+            "teacher_weight": 1.0, "root_focus_weight": 0.0,
+            "on_policy_weight": args.on_policy_weight,
+            "rollin_steps": args.max_rollin_steps,
+            "initial_state": initial_state128, "seed_offset": 0,
+        },
+        "tf256": {
+            "context_bytes": 256, "width": 128, "center_shared_signal": True,
+            "teacher_weight": 1.0, "root_focus_weight": 0.0,
+            "on_policy_weight": 0.0, "rollin_steps": 1,
+            "initial_state": None, "seed_offset": 1,
+        },
+        "rollin64": {
+            "context_bytes": 128, "width": 128, "center_shared_signal": True,
+            "teacher_weight": 1.0, "root_focus_weight": 0.0,
+            "on_policy_weight": 1.0, "rollin_steps": 64,
+            "initial_state": initial_state128, "seed_offset": 2,
+        },
+        "rootfocus64": {
+            "context_bytes": 128, "width": 128, "center_shared_signal": True,
+            "teacher_weight": 0.25, "root_focus_weight": 1.0,
+            "on_policy_weight": 1.0, "rollin_steps": 64,
+            "initial_state": initial_state128, "seed_offset": 3,
+        },
+        "wide256_rollin64": {
+            "context_bytes": 128, "width": 256, "center_shared_signal": True,
+            "teacher_weight": 1.0, "root_focus_weight": 0.0,
+            "on_policy_weight": 1.0, "rollin_steps": 64,
+            "initial_state": None, "seed_offset": 4,
+        },
+        "uncentered128": {
+            "context_bytes": 128, "width": 128, "center_shared_signal": False,
+            "teacher_weight": 1.0, "root_focus_weight": 0.0,
+            "on_policy_weight": 0.0, "rollin_steps": 1,
+            "initial_state": None, "seed_offset": 5,
+        },
+    }
     for variant in variants:
-        if variant in ("tf128", "mixed128"):
-            context_bytes = 128
-            on_policy_weight = 0.0 if variant == "tf128" else args.on_policy_weight
-            rollin_steps = 0 if variant == "tf128" else args.max_rollin_steps
-            initial_state = initial_state128
-        else:
-            context_bytes = 256
-            on_policy_weight = 0.0
-            rollin_steps = 0
-            initial_state = None
-
+        spec = variant_config[variant]
         summary = train_variant(
             name=variant,
-            context_bytes=context_bytes,
+            context_bytes=spec["context_bytes"],
+            width=spec["width"],
+            center_shared_signal=spec["center_shared_signal"],
             steps=args.steps,
             batch_size=args.batch_size,
             learning_rate=args.learning_rate,
-            on_policy_weight=on_policy_weight,
-            max_rollin_steps=max(1, rollin_steps),
+            teacher_weight=spec["teacher_weight"],
+            root_focus_weight=spec["root_focus_weight"],
+            on_policy_weight=spec["on_policy_weight"],
+            max_rollin_steps=spec["rollin_steps"],
             rollin_warmup_steps=args.rollin_warmup_steps,
             train=train,
             validation=validation,
@@ -1008,8 +1072,8 @@ def main() -> None:
             dataset_sha=dataset_sha,
             metadata=metadata,
             output_dir=output_dir,
-            seed=args.seed if variant != "tf256" else args.seed + 1,
-            initial_state=initial_state,
+            seed=args.seed + spec["seed_offset"],
+            initial_state=spec["initial_state"],
             validation_samples=args.validation_samples,
             eval_interval=args.eval_interval,
         )
