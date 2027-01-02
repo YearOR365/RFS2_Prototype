@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+import pytest
 import torch
 
 from experiments.HEL_FRACTAL_02_LARGE_CORPUS_BENCH import (
