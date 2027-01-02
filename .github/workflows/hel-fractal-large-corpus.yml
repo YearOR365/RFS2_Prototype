@@ -17,6 +17,7 @@ on:
       - "hel/**"
       - "rfs2/**"
       - ".github/workflows/hel-fractal-large-corpus.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -89,6 +90,7 @@ jobs:
           python -m compileall -q hel experiments
           python -m pytest -q experiments/tests
       - name: Retrieve previous small-corpus checkpoint for context audit
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[train-large-corpus]')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -133,6 +135,7 @@ jobs:
               print(f"Legacy artifact unavailable; continuing without it: {exc}")
           PY
       - name: Train, diagnose, and evaluate candidates
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[train-large-corpus]')
         run: |
           ARGS=()
           LEGACY_CHECKPOINT="$(find experiments/hel_large_corpus_run/legacy -name latest.rfs2 -type f | head -n 1)"
