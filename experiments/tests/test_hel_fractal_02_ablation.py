@@ -10,6 +10,7 @@ import torch
 from experiments.HEL_FRACTAL_02_LARGE_CORPUS_BENCH import (
     FLOW_CONFIG,
     build_utf8_on_policy_context,
+    empirical_unigram_byte_metrics,
     initialize_train_unigram_byte_bias,
     sample_utf8_windows,
     train_variant,
@@ -498,3 +499,19 @@ def test_train_unigram_byte_bias_initialization_calibrates_mean_logits() -> None
     assert result["max_mean_logit_calibration_error"] < 1e-10
     assert math.isfinite(result["calibration_root_ce_before"])
     assert math.isfinite(result["calibration_root_ce_after"])
+
+
+def test_empirical_unigram_baseline_uses_train_counts_only() -> None:
+    train = torch.tensor([97, 97, 97, 98], dtype=torch.uint8)
+    heldout = torch.tensor([97, 98, 98], dtype=torch.uint8)
+    result = empirical_unigram_byte_metrics(train, heldout, smoothing=1.0)
+
+    expected = -(
+        (1.0 / 3.0) * math.log(4.0 / 260.0)
+        + (2.0 / 3.0) * math.log(2.0 / 260.0)
+    )
+    assert result["most_common_train_byte"] == 97
+    assert result["most_common_train_byte_frequency"] == 0.75
+    assert result["heldout_top1_accuracy"] == pytest.approx(1.0 / 3.0)
+    assert result["heldout_cross_entropy"] == pytest.approx(expected)
+    assert result["source"] == "train split empirical byte frequencies only"
