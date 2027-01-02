@@ -30,18 +30,26 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - name: Check out candidate source
+      - name: Check out candidate branch by ref
         uses: actions/checkout@v4
         with:
+          ref: research/rfs2-mainline-storage-optimization-2027-01-02
           path: candidate
           fetch-depth: 1
 
-      - name: Check out production main for compatibility tests
+      - name: Check out production main by ref
         uses: actions/checkout@v4
         with:
-          ref: d5098f503fa252e882ef86e824117b37fc998f170287accaf194301bca8e8dd8
+          ref: main
           path: main-snapshot
           fetch-depth: 1
+
+      - name: Confirm exact source snapshots
+        env:
+          EXPECTED_CANDIDATE_SHA: ${{ github.sha }}
+        run: |
+          python -c "import os, subprocess; actual = subprocess.check_output(['git', '-C', 'candidate', 'rev-parse', 'HEAD'], text=True).strip(); expected = os.environ['EXPECTED_CANDIDATE_SHA']; print('candidate=' + actual); assert actual == expected, (actual, expected)"
+          python -c "import subprocess; actual = subprocess.check_output(['git', '-C', 'main-snapshot', 'rev-parse', 'HEAD'], text=True).strip(); expected = 'd5098f503fa252e882ef86e824117b37fc998f170287accaf194301bca8e8dd8'; print('main=' + actual); assert actual == expected, (actual, expected)"
 
       - name: Set up Python
         uses: actions/setup-python@v5
