@@ -866,6 +866,7 @@ def load_fractal_rfs2(
             if (
                 not isinstance(payload_tensor_name, str)
                 or not payload_tensor_name
+                or payload_tensor_name.startswith("param.")
                 or isinstance(payload_bytes, bool)
                 or not isinstance(payload_bytes, int)
                 or payload_bytes < 0
@@ -918,6 +919,13 @@ def load_fractal_rfs2(
             expected_exact_names = set(model_state) - set(decoded_quantized)
             if exact_parameter_names != expected_exact_names:
                 raise ValueError("HEL TPRQ exact parameter list differs from the model schema")
+            archived_exact_names = {
+                name[len("param."):]
+                for name in reader.tensors
+                if name.startswith("param.")
+            }
+            if archived_exact_names != exact_parameter_names:
+                raise ValueError("RFS2 exact parameter tensor list differs from TPRQ metadata")
             if set(decoded_quantized) & exact_parameter_names:
                 raise ValueError("HEL TPRQ exact and quantized parameters overlap")
 
