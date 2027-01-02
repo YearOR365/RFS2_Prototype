@@ -417,6 +417,30 @@ def save_checkpoint(
                 dtype="U8",
                 purpose="resume_cuda_random_state",
             )
+
+        # Preserve named per-purpose generators (window sampling, roll-in,
+        # curriculum sampling, etc.). Keeping only the global CPU/CUDA RNG
+        # silently breaks an exact training resume even though model weights
+        # and the main RNG tensor load successfully.
+        if runtime_state is not None:
+            for name, state_tensor in sorted(runtime_state.items()):
+                if name in ("state.rng.cpu", "state.rng.cuda.0"):
+                    continue
+                if (
+                    not isinstance(name, str)
+                    or not name.startswith("state.rng.")
+                    or not isinstance(state_tensor, torch.Tensor)
+                    or state_tensor.dtype != torch.uint8
+                    or state_tensor.ndim != 1
+                ):
+                    raise ValueError(f"Invalid named RNG runtime-state tensor: {name}")
+                add_tensor(
+                    writer,
+                    name,
+                    state_tensor.detach().cpu().contiguous(),
+                    dtype="U8",
+                    purpose="resume_named_random_generator_state",
+                )
         writer.finalize()
 
 
