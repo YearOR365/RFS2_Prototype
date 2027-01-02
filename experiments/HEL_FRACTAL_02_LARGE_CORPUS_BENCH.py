@@ -655,6 +655,7 @@ def evaluate_paired(
     teacher_weight: float = 1.0,
     root_focus_weight: float = 0.0,
     on_policy_weight: float = 0.20,
+    utf8_constrained_rollin: bool = False,
 ) -> dict[str, Any]:
     if any(
         not math.isfinite(value) or value < 0
@@ -664,68 +665,144 @@ def evaluate_paired(
     if teacher_weight + root_focus_weight + on_policy_weight <= 0:
         raise ValueError("At least one evaluation objective weight must be positive")
 
-    windows = fixed_validation_windows(
+    context_bytes = model.config.context_bytes
+    rollin = min(eval_rollin_steps, context_bytes - 1)
+    if utf8_constrained_rollin and rollin < 3:
+        raise ValueError("UTF-8 constrained evaluation requires a context of at least four bytes")
+
+    # Common windows keep cross-variant ranking comparable. UTF-8 objective
+    # windows are a separate boundary-aligned set used only by the constrained
+    # roll-in candidate's own selection objective.
+    common_windows = fixed_validation_windows(
         validation,
-        context_bytes=model.config.context_bytes,
+        context_bytes=context_bytes,
         sample_count=sample_count,
         seed=seed,
         device=model.bit_atoms.device,
     )
+    if utf8_constrained_rollin:
+        objective_windows = fixed_validation_utf8_windows(
+            validation,
+            context_bytes=context_bytes,
+            sample_count=sample_count,
+            seed=seed + 11,
+            device=model.bit_atoms.device,
+        )
+        if len(objective_windows) < len(common_windows):
+            raise ValueError("Not enough UTF-8 boundary-aligned validation windows")
+    else:
+        objective_windows = common_windows
+
     was_training = model.training
     model.eval()
-    teacher_sum = root_sum = on_policy_sum = 0.0
-    seen = 0
+    common_teacher_sum = common_root_sum = common_on_policy_sum = 0.0
+    objective_teacher_sum = objective_root_sum = objective_on_policy_sum = 0.0
+    seen_common = seen_objective = 0
     scales: dict[str, float] = {}
-    rng = torch.Generator(device=model.bit_atoms.device).manual_seed(seed + 31)
+    common_rng = torch.Generator(device=model.bit_atoms.device).manual_seed(seed + 31)
+    objective_rng = (
+        torch.Generator(device=model.bit_atoms.device).manual_seed(seed + 32)
+        if utf8_constrained_rollin else common_rng
+    )
     try:
-        for offset in range(0, len(windows), batch_size):
-            batch = windows[offset:offset + batch_size]
-            teacher, scale_losses = model.training_loss(batch)
-            root_logits = model.next_byte_logits(batch[:, :-1])
-            root_loss = F.cross_entropy(root_logits, batch[:, -1].long())
-
-            rollin = min(eval_rollin_steps, model.config.context_bytes - 1)
-            context = build_on_policy_context(
-                model, batch, rollin_steps=rollin, temperature=1.0,
-                top_k=32, generator=rng,
+        for offset in range(0, len(common_windows), batch_size):
+            common_batch = common_windows[offset:offset + batch_size]
+            common_teacher, _ = model.training_loss(common_batch)
+            common_root_logits = model.next_byte_logits(common_batch[:, :-1])
+            common_root = F.cross_entropy(
+                common_root_logits, common_batch[:, -1].long()
             )
-            on_policy_logits = differentiable_next_byte_logits(model, context)
-            on_policy = F.cross_entropy(on_policy_logits, batch[:, -1].long())
-            n = len(batch)
-            teacher_sum += float(teacher.cpu()) * n
-            root_sum += float(root_loss.cpu()) * n
-            on_policy_sum += float(on_policy.cpu()) * n
-            seen += n
+            common_context = build_on_policy_context(
+                model,
+                common_batch,
+                rollin_steps=rollin,
+                temperature=1.0,
+                top_k=32,
+                generator=common_rng,
+            )
+            common_logits = differentiable_next_byte_logits(model, common_context)
+            common_on_policy = F.cross_entropy(
+                common_logits, common_batch[:, -1].long()
+            )
+
+            if utf8_constrained_rollin:
+                objective_batch = objective_windows[offset:offset + batch_size]
+                objective_teacher, scale_losses = model.training_loss(objective_batch)
+                objective_root_logits = model.next_byte_logits(objective_batch[:, :-1])
+                objective_root = F.cross_entropy(
+                    objective_root_logits, objective_batch[:, -1].long()
+                )
+                objective_context = build_utf8_on_policy_context(
+                    model,
+                    objective_batch,
+                    rollin_steps=rollin,
+                    temperature=1.0,
+                    top_k=32,
+                    generator=objective_rng,
+                )
+                objective_logits = differentiable_next_byte_logits(
+                    model, objective_context
+                )
+                objective_on_policy = F.cross_entropy(
+                    objective_logits, objective_batch[:, -1].long()
+                )
+            else:
+                objective_batch = common_batch
+                objective_teacher = common_teacher
+                objective_root = common_root
+                objective_on_policy = common_on_policy
+                _, scale_losses = model.training_loss(objective_batch)
+
+            n_common = len(common_batch)
+            n_objective = len(objective_batch)
+            common_teacher_sum += float(common_teacher.cpu()) * n_common
+            common_root_sum += float(common_root.cpu()) * n_common
+            common_on_policy_sum += float(common_on_policy.cpu()) * n_common
+            objective_teacher_sum += float(objective_teacher.cpu()) * n_objective
+            objective_root_sum += float(objective_root.cpu()) * n_objective
+            objective_on_policy_sum += float(objective_on_policy.cpu()) * n_objective
+            seen_common += n_common
+            seen_objective += n_objective
             for name, value in scale_losses.items():
-                scales[name] = scales.get(name, 0.0) + float(value.cpu()) * n
+                scales[name] = scales.get(name, 0.0) + float(value.cpu()) * n_objective
     finally:
         model.train(was_training)
 
-    teacher_mean = teacher_sum / seen
-    root_mean = root_sum / seen
-    on_policy_mean = on_policy_sum / seen
+    common_teacher_mean = common_teacher_sum / seen_common
+    common_root_mean = common_root_sum / seen_common
+    common_on_policy_mean = common_on_policy_sum / seen_common
+    teacher_mean = objective_teacher_sum / seen_objective
+    root_mean = objective_root_sum / seen_objective
+    on_policy_mean = objective_on_policy_sum / seen_objective
     composite = (
         teacher_weight * teacher_mean
         + root_focus_weight * root_mean
         + on_policy_weight * on_policy_mean
     )
-    comparable_composite = teacher_mean + 0.20 * on_policy_mean
+    comparable_composite = common_teacher_mean + 0.20 * common_on_policy_mean
     return {
         "teacher_forcing_ce": teacher_mean,
         "root_focus_ce": root_mean,
         "on_policy_ce": on_policy_mean,
+        "unconstrained_on_policy_ce": common_on_policy_mean,
+        "common_teacher_forcing_ce": common_teacher_mean,
+        "common_root_focus_ce": common_root_mean,
         "composite": composite,
         "comparable_composite": comparable_composite,
-        "comparable_metric": "teacher_forcing_ce_plus_0.20_on_policy_ce",
+        "comparable_metric": "common_teacher_forcing_ce_plus_0.20_common_unconstrained_on_policy_ce",
         "selection_weights": {
             "teacher_weight": teacher_weight,
             "root_focus_weight": root_focus_weight,
             "on_policy_weight": on_policy_weight,
         },
-        "per_scale_teacher_forcing_ce": {key: value / seen for key, value in scales.items()},
-        "windows": seen,
+        "utf8_constrained_rollin": utf8_constrained_rollin,
+        "per_scale_teacher_forcing_ce": {
+            key: value / seen_objective for key, value in scales.items()
+        },
+        "windows": seen_objective,
+        "common_windows": seen_common,
         "seed": seed,
-        "eval_rollin_steps": min(eval_rollin_steps, model.config.context_bytes - 1),
+        "eval_rollin_steps": rollin,
     }
 
 
