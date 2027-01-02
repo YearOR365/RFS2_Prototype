@@ -210,7 +210,7 @@ def main() -> None:
     history = (
         []
         if dataset_changed
-        else normalize_validation_history(history, languages=("ru",))
+        else normalize_validation_history(history, languages=(args.language,))
     )
     initial = evaluate_paired(
         model, validation, sample_count=args.validation_samples,
@@ -370,7 +370,7 @@ def main() -> None:
             )
             history.append({
                 "step": start_step + local_step,
-                "ru": current["teacher_forcing_ce"],
+                args.language: current["teacher_forcing_ce"],
                 "mean": current["teacher_forcing_ce"],
             })
             if current["composite"] < best_score:
@@ -400,7 +400,7 @@ def main() -> None:
                     optimizer_config=flow_config,
                     device=device,
                     candidate_metadata=candidate_metadata,
-                    validation_history=normalize_validation_history(history, languages=("ru",)),
+                    validation_history=normalize_validation_history(history, languages=(args.language,)),
                     runtime_state={
                         "state.rng.cpu": torch.get_rng_state(),
                         "state.rng.cpu.window": window_rng.get_state(),
@@ -446,7 +446,7 @@ def main() -> None:
         optimizer_config=flow_config,
         device=device,
         candidate_metadata=latest_candidate,
-        validation_history=normalize_validation_history(history, languages=("ru",)),
+        validation_history=normalize_validation_history(history, languages=(args.language,)),
         runtime_state={
             "state.rng.cpu": torch.get_rng_state(),
             "state.rng.cpu.window": window_rng.get_state(),
