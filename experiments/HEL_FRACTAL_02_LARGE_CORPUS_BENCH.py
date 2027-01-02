@@ -454,6 +454,29 @@ def diagnose_checkpoint(
     stream_logits_tensor = torch.stack(stream_logits)
     parity_error = float((batch_logits - stream_logits_tensor).abs().max().item())
 
+    ragged_parity: list[dict[str, Any]] = []
+    parity_prompt = prompts[0]
+    for ragged_length in (3, 5, 7, 15, 17, 31, 33, 63, 65, 95, 127):
+        ragged_context = parity_prompt[-ragged_length:]
+        ragged_tensor = torch.tensor(
+            [list(ragged_context)], dtype=torch.uint8
+        )
+        ragged_state = model.new_stream_state()
+        ragged_state.extend(ragged_context)
+        ragged_batch_logits = model.next_byte_logits(ragged_tensor)
+        ragged_stream_logits = model.next_byte_logits_from_state(ragged_state)
+        ragged_error = float(
+            (ragged_batch_logits - ragged_stream_logits).abs().max().item()
+        )
+        ragged_parity.append({
+            "context_bytes": ragged_length,
+            "max_abs_logit_error": ragged_error,
+            "matches": bool(torch.allclose(
+                ragged_batch_logits, ragged_stream_logits,
+                atol=1e-6, rtol=1e-6,
+            )),
+        })
+
     windows = fixed_validation_windows(
         val, context_bytes=context_size, sample_count=256, seed=seed + 1, device=torch.device("cpu")
     )
@@ -472,6 +495,7 @@ def diagnose_checkpoint(
         "model_config": model.config_dict(),
         "parameter_count": model.parameter_count(),
         "batch_vs_stream_max_abs_logit_error_at_trained_context": parity_error,
+        "batch_vs_stream_ragged_context_parity": ragged_parity,
         "root_validation": {
             "windows": len(windows),
             "cross_entropy": float(F.cross_entropy(root_logits, targets).item()),
