@@ -1185,7 +1185,6 @@ def main() -> None:
             "on_policy_weight": 0.0, "rollin_steps": 1,
             "initial_state": None, "seed_offset": 5,
         },
-    }
         "positioned128_rootfocus64": {
             "context_bytes": 128, "width": 128, "center_shared_signal": True,
             "positioned_bit_atoms": True,
@@ -1193,6 +1192,7 @@ def main() -> None:
             "on_policy_weight": 1.0, "rollin_steps": 64,
             "initial_state": None, "seed_offset": 6,
         },
+    }
     for variant in variants:
         spec = variant_config[variant]
         summary = train_variant(
