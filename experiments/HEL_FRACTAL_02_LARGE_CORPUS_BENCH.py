@@ -685,6 +685,58 @@ def representation_diagnostics(
     }
 
 
+@torch.no_grad()
+def output_geometry_diagnostics(
+    model: HELFractalModel,
+    validation: torch.Tensor,
+    *,
+    sample_count: int,
+    seed: int,
+) -> dict[str, Any]:
+    model.eval()
+    prototypes = model.symbol_prototypes(model.bit_atoms.device).float()
+    normalized = F.normalize(prototypes, dim=-1)
+    similarities = normalized @ normalized.T
+    mask = ~torch.eye(256, dtype=torch.bool, device=similarities.device)
+    pairwise = similarities[mask]
+
+    windows = fixed_validation_windows(
+        validation,
+        context_bytes=model.config.context_bytes,
+        sample_count=sample_count,
+        seed=seed,
+        device=model.bit_atoms.device,
+    )
+    logits = model.next_byte_logits(windows[:, :-1]).float()
+    targets = windows[:, -1].long()
+    probabilities = torch.softmax(logits, dim=-1)
+    entropy = -(probabilities * probabilities.clamp_min(1e-12).log()).sum(dim=-1)
+    predicted = logits.argmax(dim=-1)
+    top_bytes = torch.bincount(predicted, minlength=256).topk(16)
+    return {
+        "prototype_geometry": {
+            "mean_pairwise_cosine_off_diagonal": float(pairwise.mean().item()),
+            "p95_pairwise_cosine_off_diagonal": float(torch.quantile(pairwise, 0.95).item()),
+            "p99_pairwise_cosine_off_diagonal": float(torch.quantile(pairwise, 0.99).item()),
+            "prototype_norm_mean": float(prototypes.norm(dim=-1).mean().item()),
+            "prototype_norm_std": float(prototypes.norm(dim=-1).std().item()),
+            "prototype_channel_std_mean": float(prototypes.std(dim=-1).mean().item()),
+        },
+        "root_validation_logits": {
+            "windows": len(windows),
+            "cross_entropy": float(F.cross_entropy(logits, targets).item()),
+            "top1_accuracy": float((predicted == targets).float().mean().item()),
+            "mean_predictive_entropy_nats": float(entropy.mean().item()),
+            "mean_max_probability": float(probabilities.max(dim=-1).values.mean().item()),
+            "mean_logit_std": float(logits.std(dim=-1).mean().item()),
+            "most_common_argmax_bytes": [
+                {"byte": int(byte), "count": int(count)}
+                for count, byte in zip(top_bytes.values.tolist(), top_bytes.indices.tolist())
+            ],
+        },
+    }
+
+
 def train_variant(
     *,
     name: str,
@@ -951,6 +1003,12 @@ def train_variant(
         "best_step": best_step,
         "steps_run": steps,
         "initial_validation": initial_eval,
+        "output_diagnostics": output_geometry_diagnostics(
+            best_model,
+            validation,
+            sample_count=validation_samples,
+            seed=seed + 8100,
+        ),
         "final_validation": evaluate_paired(
             best_model, validation, sample_count=validation_samples,
             batch_size=batch_size, seed=seed + 5000,
