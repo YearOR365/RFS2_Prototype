@@ -490,7 +490,7 @@ def main() -> None:
                     output_dir / "best.rfs2",
                     model,
                     step=absolute_step,
-                    best_validation_loss=best_teacher_forcing,
+                    best_validation_loss=last_validation["teacher_forcing_mean"],
                     bytes_seen=bytes_seen,
                     config=checkpoint_config,
                     dataset_metadata_sha256=train_manifest_sha,

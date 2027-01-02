@@ -5,6 +5,7 @@ import torch
 import torch.nn.functional as F
 
 from experiments.HEL_FRACTAL_01_MODEL import HELFractalConfig, HELFractalModel
+from experiments.HEL_FRACTAL_01_TRAIN import FractalGraphFlow
 from experiments.HEL_FRACTAL_01_ON_POLICY import build_on_policy_context, differentiable_next_byte_logits
 
 
@@ -89,3 +90,34 @@ def test_rollin_rejects_invalid_parameters(kwargs: dict, error: type[Exception])
     windows = torch.randint(0, 256, (2, 9), dtype=torch.uint8)
     with pytest.raises(error):
         build_on_policy_context(model, windows, **kwargs)
+
+
+def test_mixed_objective_performs_a_finite_fractal_graph_update() -> None:
+    model = tiny_model()
+    windows = torch.randint(0, 256, (4, 9), dtype=torch.uint8)
+    initial_atoms = model.bit_atoms.detach().clone()
+
+    model.zero_grad(set_to_none=True)
+    teacher_loss, _ = model.training_loss(windows)
+    mixed_context = build_on_policy_context(model, windows, rollin_steps=2, top_k=16)
+    on_policy_logits = differentiable_next_byte_logits(model, mixed_context)
+    on_policy_loss = F.cross_entropy(on_policy_logits, windows[:, -1].long())
+    combined_loss = teacher_loss + 0.25 * on_policy_loss
+    assert torch.isfinite(combined_loss)
+    combined_loss.backward()
+
+    flow = FractalGraphFlow(
+        base_rule_lr_scale=0.5,
+        residual_lr_scale=0.5,
+        residual_l2=0.0005,
+        scale_coupling=0.002,
+        max_grad_norm=1.5,
+    )
+    grad_norm = flow.step(model, learning_rate=0.001)
+
+    assert torch.isfinite(torch.tensor(grad_norm))
+    assert not torch.equal(initial_atoms, model.bit_atoms.detach())
+    assert all(
+        parameter.grad is None or torch.isfinite(parameter.grad).all()
+        for parameter in model.parameters()
+    )
