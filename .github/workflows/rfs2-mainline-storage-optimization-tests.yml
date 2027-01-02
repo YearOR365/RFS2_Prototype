@@ -30,31 +30,67 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - name: Check out candidate branch by ref
-        uses: actions/checkout@v4
-        with:
-          ref: research/rfs2-mainline-storage-optimization-2027-01-02
-          path: candidate
-          fetch-depth: 1
-
-      - name: Check out production main by ref
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          path: main-snapshot
-          fetch-depth: 1
-
-      - name: Confirm exact source snapshots
-        env:
-          EXPECTED_CANDIDATE_SHA: ${{ github.sha }}
-        run: |
-          python -c "import os, subprocess; actual = subprocess.check_output(['git', '-C', 'candidate', 'rev-parse', 'HEAD'], text=True).strip(); expected = os.environ['EXPECTED_CANDIDATE_SHA']; print('candidate=' + actual); assert actual == expected, (actual, expected)"
-          python -c "import subprocess; actual = subprocess.check_output(['git', '-C', 'main-snapshot', 'rev-parse', 'HEAD'], text=True).strip(); expected = 'd5098f503fa252e882ef86e824117b37fc998f170287accaf194301bca8e8dd8'; print('main=' + actual); assert actual == expected, (actual, expected)"
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
+      - name: Download and verify immutable source snapshots
+        env:
+          EXPECTED_CANDIDATE_SHA: ${{ github.sha }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import shutil
+          import tarfile
+          import tempfile
+          import urllib.request
+          from pathlib import Path
+          from urllib.parse import quote
+
+          repo = "YearOR365/RFS2_Prototype"
+          candidate_branch = "research/rfs2-mainline-storage-optimization-2027-01-02"
+          expected = os.environ["EXPECTED_CANDIDATE_SHA"]
+          api = f"https://api.github.com/repos/{repo}/branches?per_page=100"
+          request = urllib.request.Request(api, headers={"Accept": "application/vnd.github+json", "User-Agent": "RFS2-CI"})
+          with urllib.request.urlopen(request, timeout=30) as response:
+              branches = json.load(response)
+
+          by_name = {item["name"]: item["commit"]["sha"] for item in branches}
+          candidate_sha = by_name.get(candidate_branch)
+          main_sha = by_name.get("main")
+          if candidate_sha != expected:
+              raise SystemExit(f"Candidate branch moved: expected {expected}, found {candidate_sha}")
+          pinned_main = "d5098f503fa252e882ef86e824117b37fc998f170287accaf194301bca8e8dd8"
+          if main_sha != pinned_main:
+              raise SystemExit(f"Production main changed: expected {pinned_main}, found {main_sha}")
+
+          def snapshot(branch, destination):
+              url = f"https://codeload.github.com/{repo}/tar.gz/refs/heads/{quote(branch, safe='/')}"
+              request = urllib.request.Request(url, headers={"User-Agent": "RFS2-CI"})
+              destination = Path(destination)
+              staging = destination.with_name(destination.name + "-extract")
+              staging.mkdir(parents=True, exist_ok=True)
+              archive_path = staging / "source.tar.gz"
+              with urllib.request.urlopen(request, timeout=120) as response, archive_path.open("wb") as target:
+                  shutil.copyfileobj(response, target)
+              with tarfile.open(archive_path, "r:gz") as archive:
+                  archive.extractall(staging)
+              roots = [item for item in staging.iterdir() if item.is_dir()]
+              if len(roots) != 1:
+                  raise RuntimeError(f"Unexpected source archive layout for {branch}: {roots}")
+              if destination.exists():
+                  shutil.rmtree(destination)
+              roots[0].rename(destination)
+              shutil.rmtree(staging, ignore_errors=True)
+              print(f"{branch}: {destination}")
+
+          snapshot(candidate_branch, "candidate")
+          snapshot("main", "main-snapshot")
+          print(f"candidate_sha={candidate_sha}")
+          print(f"main_sha={main_sha}")
+          PY
 
       - name: Install test dependencies
         run: python -m pip install --upgrade pip pytest
