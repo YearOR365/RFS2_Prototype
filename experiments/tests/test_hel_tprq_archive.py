@@ -94,6 +94,7 @@ def test_tprq_archive_conversion_roundtrips_hel_model_and_rng(tmp_path: Path) ->
     source = tmp_path / "source-f32.rfs2"
     output = tmp_path / "quantized-tprq.rfs2"
     original_model = _make_source_checkpoint(source)
+    _, _, source_runtime = load_fractal_rfs2(source, device="cpu")
 
     report = convert_f32_checkpoint_to_tprq(
         source,
@@ -127,7 +128,10 @@ def test_tprq_archive_conversion_roundtrips_hel_model_and_rng(tmp_path: Path) ->
     assert restored.config_dict() == original_model.config_dict()
     assert restored_metadata["training_state"]["step"] == 100
     assert set(restored_runtime) == {"state.rng.cpu"}
-    assert torch.equal(restored_runtime["state.rng.cpu"], torch.get_rng_state()) is False
+    assert torch.equal(
+        source_runtime["state.rng.cpu"],
+        restored_runtime["state.rng.cpu"],
+    )
     assert restored.config.context_bytes == 128
     assert torch.equal(
         original_model.state_dict()["bit_atoms"],
