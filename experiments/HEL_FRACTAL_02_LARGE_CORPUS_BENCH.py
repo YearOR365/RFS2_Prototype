@@ -911,6 +911,7 @@ def train_variant(
         "steps": steps,
         "additional_steps": steps,
         "initial_step": initial_step,
+        "final_step": initial_step + steps,
         "initial_bytes_seen": initial_bytes_seen,
         "initial_checkpoint_sha256": initial_checkpoint_sha256,
         "initial_checkpoint_candidate": initial_checkpoint_candidate,
@@ -966,8 +967,6 @@ def train_variant(
             },
             "initial_checkpoint_sha256": initial_checkpoint_sha256,
             "initial_checkpoint_candidate": initial_checkpoint_candidate,
-            "initial_checkpoint_sha256": initial_checkpoint_sha256,
-            "initial_checkpoint_candidate": initial_checkpoint_candidate,
             "initial_validation_composite": best_composite,
             "best_composite_validation_loss": best_composite,
             "best_composite_step": initial_step,
@@ -1014,7 +1013,7 @@ def train_variant(
         )
 
         if not bool(torch.isfinite(objective)):
-            raise FloatingPointError(f"Non-finite training objective at {name}/{local_step}")
+            raise FloatingPointError(f"Non-finite training objective at {name}/{global_step}")
         objective.backward()
         progress = local_step / steps
         lr = learning_rate * min(1.0, local_step / 100.0) * (
