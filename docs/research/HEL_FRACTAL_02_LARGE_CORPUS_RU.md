@@ -40,7 +40,7 @@ Workflow обучает три кандидата с фиксированным 
 2. mixed128 — тот же контекст/инициализация, teacher forcing + generated-suffix roll-in до 16 байт.
 3. tf256 — teacher forcing, контекст 256, независимая инициализация.
 
-Все используют FP32 и FractalGraphFlow; Adam/AdamW не используются. По умолчанию: batch 8, 4,000 шагов, LR 0.004. Все варианты оцениваются на тех же фиксированных validation windows. Winner выбирается только по validation; дополнительно публикуются greedy/sample/raw generation diagnostics. Встроенный health filter не позволяет считать CE-only победу генерационно здоровой.
+Все используют FP32 и FractalGraphFlow; Adam/AdamW не используются. По умолчанию: batch 8, 4,000 шагов, LR 0.004. Все варианты оцениваются на тех же фиксированных validation windows. Winner выбирается только по validation; дополнительно публикуются greedy/sample/raw generation diagnostics, включая sweep temperature/top-k (0.4/4, 0.5/8, 0.65/16, 0.8/24, 1.0/64) для strict UTF-8 sampling. Встроенный health filter не позволяет считать CE-only победу генерационно здоровой.
 
 После выбора candidate измеряется независимый test split. Test metrics не участвуют в выборе winner.
 
