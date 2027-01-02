@@ -141,8 +141,8 @@ jobs:
             --max-rollin-steps 64 \
             --rollin-warmup-steps 1000 \
             --on-policy-weight 0.20 \
-            --variants bytebias_zero128_rootfocus64,bytebias_prior128_rootfocus64 \
-            --seed 20270120 \
+            --variants bytebias_prior128_rootfocus64,positioned_bytebias_prior128_rootfocus64 \
+            --seed 20270121 \
             "${ARGS[@]}"
       - name: Download pinned real HEL checkpoint for TPRQ audit
         if: github.event_name == 'push' && contains(github.event.head_commit.message, '[tprq-real]')
