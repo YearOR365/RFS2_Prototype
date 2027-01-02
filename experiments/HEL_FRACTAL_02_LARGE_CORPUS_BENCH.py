@@ -1066,6 +1066,7 @@ def train_variant(
     center_shared_signal: bool,
     positioned_bit_atoms: bool,
     byte_logit_bias: bool,
+    utf8_constrained_rollin: bool,
     steps: int,
     batch_size: int,
     learning_rate: float,
@@ -1102,6 +1103,8 @@ def train_variant(
         model.load_state_dict(initial_state, strict=True)
     if initial_step < 0 or initial_bytes_seen < 0:
         raise ValueError("Initial training counters must be non-negative")
+    if utf8_constrained_rollin and max_rollin_steps < 3:
+        raise ValueError("UTF-8 constrained roll-in requires at least three bytes")
     params = model.parameter_count()
 
     window_rng = torch.Generator(device="cpu").manual_seed(seed + 100)
@@ -1135,6 +1138,7 @@ def train_variant(
         "center_shared_signal": center_shared_signal,
         "positioned_bit_atoms": positioned_bit_atoms,
         "byte_logit_bias": byte_logit_bias,
+        "utf8_constrained_rollin": utf8_constrained_rollin,
         "batch_size": batch_size,
         "learning_rate": learning_rate,
         "method": "multi_scale_teacher_forcing_plus_root_and_generated_suffix_losses",
@@ -1153,6 +1157,7 @@ def train_variant(
         teacher_weight=teacher_weight,
         root_focus_weight=root_focus_weight,
         on_policy_weight=on_policy_weight,
+        utf8_constrained_rollin=utf8_constrained_rollin,
     )
     best_composite = initial_eval["composite"]
     best_teacher = initial_eval["teacher_forcing_ce"]
@@ -1194,11 +1199,22 @@ def train_variant(
             "state.rng.cpu.rollin": rollin_rng.get_state(),
         },
     )
+    train_valid_starts = (
+        valid_utf8_window_starts(train, context_bytes)
+        if utf8_constrained_rollin else None
+    )
     model.train()
 
     for local_step in range(1, steps + 1):
         global_step = initial_step + local_step
-        windows = sample_windows(train, batch_size, context_bytes, window_rng)
+        windows = (
+            sample_utf8_windows(
+                train, batch_size, context_bytes, window_rng,
+                valid_starts=train_valid_starts,
+            )
+            if utf8_constrained_rollin
+            else sample_windows(train, batch_size, context_bytes, window_rng)
+        )
         model.zero_grad(set_to_none=True)
         teacher, _ = model.training_loss(windows)
         root_loss = torch.zeros((), dtype=teacher.dtype)
@@ -1208,11 +1224,23 @@ def train_variant(
 
         if on_policy_weight > 0:
             cap = max(1, math.ceil(max_rollin_steps * min(1.0, local_step / rollin_warmup_steps)))
-            rollin = int(torch.randint(1, cap + 1, (), generator=rollin_rng).item())
-            rolled = build_on_policy_context(
-                model, windows, rollin_steps=rollin, temperature=1.0,
-                top_k=32, generator=rollin_rng,
-            )
+            if utf8_constrained_rollin:
+                cap = max(3, cap)
+                rollin = int(torch.randint(3, cap + 1, (), generator=rollin_rng).item())
+                rolled = build_utf8_on_policy_context(
+                    model,
+                    windows,
+                    rollin_steps=rollin,
+                    temperature=1.0,
+                    top_k=32,
+                    generator=rollin_rng,
+                )
+            else:
+                rollin = int(torch.randint(1, cap + 1, (), generator=rollin_rng).item())
+                rolled = build_on_policy_context(
+                    model, windows, rollin_steps=rollin, temperature=1.0,
+                    top_k=32, generator=rollin_rng,
+                )
             on_policy = F.cross_entropy(
                 differentiable_next_byte_logits(model, rolled),
                 windows[:, -1].long(),
@@ -1256,6 +1284,7 @@ def train_variant(
                 teacher_weight=teacher_weight,
                 root_focus_weight=root_focus_weight,
                 on_policy_weight=on_policy_weight,
+                utf8_constrained_rollin=utf8_constrained_rollin,
             )
             validation_history.append({
                 "step": global_step,
@@ -1377,6 +1406,7 @@ def train_variant(
         "initial_bytes_seen": initial_bytes_seen,
         "initial_checkpoint_sha256": initial_checkpoint_sha256,
         "initial_checkpoint_candidate": initial_checkpoint_candidate,
+        "utf8_constrained_rollin": utf8_constrained_rollin,
         "objective_weights": {
             "teacher_weight": teacher_weight,
             "root_focus_weight": root_focus_weight,
@@ -1395,6 +1425,7 @@ def train_variant(
             teacher_weight=teacher_weight,
             root_focus_weight=root_focus_weight,
             on_policy_weight=on_policy_weight,
+            utf8_constrained_rollin=utf8_constrained_rollin,
         ),
         "best_checkpoint": {
             "path": str(best_path),
