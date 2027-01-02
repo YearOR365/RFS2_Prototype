@@ -2,6 +2,14 @@ from __future__ import annotations
 
 import hashlib
 
+import torch
+
+from experiments.HEL_FRACTAL_01_MODEL import (
+    HELFractalConfig,
+    HELFractalModel,
+    load_fractal_rfs2,
+)
+from experiments.HEL_FRACTAL_01_TRAIN import save_checkpoint
 from experiments.HEL_FRACTAL_01_BUILD_RSD_STARTER import (
     DOCUMENTS,
     EXPECTED_NORMALIZED_SHA256,
@@ -66,3 +74,57 @@ def test_learning_rate_schedule_is_stable_across_resumed_segments() -> None:
         pass
     else:
         raise AssertionError("A step beyond the fixed schedule horizon must be rejected")
+
+
+def test_named_rng_runtime_state_survives_rfs2_checkpoint_roundtrip(tmp_path) -> None:
+    model = HELFractalModel(HELFractalConfig(context_bytes=8, width=16))
+    global_cpu = torch.get_rng_state().clone()
+    named_window = torch.arange(97, dtype=torch.uint8)
+    path = tmp_path / "named-rng.rfs2"
+    save_checkpoint(
+        path,
+        model,
+        step=1,
+        best_validation_loss=1.0,
+        bytes_seen=0,
+        config={"training": {"steps": 1, "schedule_total_steps": 1}},
+        dataset_metadata_sha256="0" * 64,
+        dataset_split_hashes={},
+        optimizer_config={},
+        device=torch.device("cpu"),
+        runtime_state={
+            "state.rng.cpu": global_cpu,
+            "state.rng.cpu.window": named_window,
+        },
+    )
+    restored, metadata, runtime = load_fractal_rfs2(path, device="cpu")
+    assert restored.parameter_count() == model.parameter_count()
+    assert metadata["training_state"]["step"] == 1
+    assert torch.equal(runtime["state.rng.cpu"], global_cpu)
+    assert torch.equal(runtime["state.rng.cpu.window"], named_window)
+
+
+def test_invalid_named_rng_runtime_state_is_rejected(tmp_path) -> None:
+    model = HELFractalModel(HELFractalConfig(context_bytes=8, width=16))
+    path = tmp_path / "invalid-named-rng.rfs2"
+    try:
+        save_checkpoint(
+            path,
+            model,
+            step=1,
+            best_validation_loss=1.0,
+            bytes_seen=0,
+            config={"training": {"steps": 1, "schedule_total_steps": 1}},
+            dataset_metadata_sha256="0" * 64,
+            dataset_split_hashes={},
+            optimizer_config={},
+            device=torch.device("cpu"),
+            runtime_state={
+                "state.rng.cpu": torch.get_rng_state(),
+                "state.rng.cpu.window": torch.ones(3, dtype=torch.float32),
+            },
+        )
+    except ValueError as exc:
+        assert "Invalid named RNG runtime-state tensor" in str(exc)
+    else:
+        raise AssertionError("Invalid named RNG tensors must not be silently dropped")
