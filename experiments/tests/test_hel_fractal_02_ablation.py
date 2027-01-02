@@ -70,6 +70,7 @@ def test_root_focused_rollin_variant_trains_and_writes_rfs2(tmp_path: Path) -> N
         "root_focus_weight": 1.0,
         "on_policy_weight": 1.0,
     }
+    assert result["utf8_constrained_rollin"] is False
     final_metrics = result["final_validation"]
     expected_composite = (
         0.25 * final_metrics["teacher_forcing_ce"]
@@ -84,7 +85,7 @@ def test_root_focused_rollin_variant_trains_and_writes_rfs2(tmp_path: Path) -> N
     )
     assert abs(final_metrics["comparable_composite"] - expected_comparable) < 1e-6
     assert final_metrics["comparable_metric"] == (
-        "teacher_forcing_ce_plus_0.20_on_policy_ce"
+        "common_teacher_forcing_plus_0.20_on_policy_ce"
     )
     assert result["best_checkpoint"]["rfs2_verify_all"] == "passed"
     assert result["output_diagnostics"]["root_validation_logits"]["cross_entropy"] > 0
