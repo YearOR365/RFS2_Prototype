@@ -301,27 +301,40 @@ def generate_variable_context(
     seed: int,
     byte_budget: int,
 ) -> dict[str, Any]:
-    """Reproduce the old short-prompt/growing-context evaluation path."""
-    context = short_context
+    """Reproduce the legacy short-prompt/growing-context stream-state path."""
+    context_bytes = model.config.context_bytes
+    if not 1 <= len(short_context) < context_bytes:
+        raise ValueError("legacy diagnostic requires a non-empty short context")
     output = bytearray()
     decoder = UTF8DecoderState()
     generator = torch.Generator(device=model.bit_atoms.device).manual_seed(seed)
     model.eval()
+    state = model.new_stream_state()
+    state.extend(short_context)
     with torch.inference_mode():
         for index in range(byte_budget):
-            tensor = torch.tensor(list(context), dtype=torch.uint8, device=model.bit_atoms.device).unsqueeze(0)
             logits = constrain_next_byte_logits(
-                model.next_byte_logits(tensor)[0].float(), decoder, byte_budget - index
+                model.next_byte_logits_from_state(state)[0].float(),
+                decoder,
+                byte_budget - index,
             )
             top_values = torch.topk(logits, min(24, logits.numel())).values
             logits = logits.masked_fill(logits < top_values[-1], float("-inf"))
-            value = int(torch.multinomial(torch.softmax(logits / 0.8, -1), 1, generator=generator).item())
+            value = int(
+                torch.multinomial(
+                    torch.softmax(logits / 0.8, -1), 1, generator=generator
+                ).item()
+            )
             decoder.consume(value)
             output.append(value)
-            context += bytes([value])
+            state.append(value)
+            if state.length > context_bytes:
+                raise RuntimeError(
+                    "Legacy growing-context diagnostic exceeded trained context capacity"
+                )
     decoded = bytes(output).decode("utf-8", errors="strict")
     return {
-        "mode": "sampled_strict_utf8_growing_context",
+        "mode": "sampled_strict_utf8_growing_context_stream",
         "text": decoded,
         "valid_utf8": True,
         "replacement_characters": 0,
