@@ -9,6 +9,7 @@ import torch
 from experiments.HEL_FRACTAL_02_LARGE_CORPUS_BENCH import (
     FLOW_CONFIG,
     build_utf8_on_policy_context,
+    initialize_train_unigram_byte_bias,
     sample_utf8_windows,
     train_variant,
     valid_utf8_window_starts,
@@ -460,3 +461,39 @@ def test_utf8_constrained_rollin_trains_and_persists_its_objective(tmp_path: Pat
     assert restored.config.context_bytes == 8
     persisted_training = checkpoint_metadata["training_state"]["training_config"]
     assert persisted_training["utf8_constrained_rollin"] is True
+
+
+def test_train_unigram_byte_bias_initialization_calibrates_mean_logits() -> None:
+    model = HELFractalModel(
+        HELFractalConfig(
+            context_bytes=8,
+            width=8,
+            center_shared_signal=True,
+            byte_logit_bias=True,
+        )
+    )
+    train = torch.tensor(
+        list((b"aaaaaaaaaaaaaaaaaaaaaaaa" + b"bbbbbbbbbbbb" + b" cccccc") * 16),
+        dtype=torch.uint8,
+    )
+    assert model.byte_logit_bias is not None
+    with torch.no_grad():
+        model.byte_logit_bias.zero_()
+
+    result = initialize_train_unigram_byte_bias(
+        model,
+        train,
+        seed=177,
+        calibration_windows=64,
+        smoothing=1.0,
+    )
+
+    assert result["mode"] == "train_unigram_log_prior_calibrated_to_mean_model_logits"
+    assert result["calibration_windows"] == 64
+    assert result["train_bytes"] == train.numel()
+    assert result["train_unigram_entropy_nats"] > 0.0
+    assert torch.isfinite(model.byte_logit_bias).all()
+    assert float(model.byte_logit_bias.abs().max()) > 0.0
+    assert result["max_mean_logit_calibration_error"] < 1e-10
+    assert math.isfinite(result["calibration_root_ce_before"])
+    assert math.isfinite(result["calibration_root_ce_after"])
