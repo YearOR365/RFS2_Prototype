@@ -311,7 +311,7 @@ jobs:
                   with zipfile.ZipFile(io.BytesIO(outer_payload)) as outer:
                       names = [
                           name for name in outer.namelist()
-                          if name.endswith("hel_fractal_rsd_evolved_width160_step22000.zip")
+                          if name.endswith("hel_fractal_rsd_evolved_width160_step26000.zip")
                       ]
                       if len(names) != 1:
                           raise SystemExit("Previous evolution artifact ZIP is missing or ambiguous.")
@@ -358,20 +358,20 @@ jobs:
           python -m experiments.HEL_FRACTAL_01_EVOLVE \
             --baseline-checkpoint run/evolution_dataset/baseline_rebound.rfs2 \
             --data-dir run/evolution_dataset \
-            --output-dir run/evolution_candidate \
+            --output-dir run/evolution_candidate_long \
             --width 160 \
-            --steps 2000 \
+            --steps 6000 \
             --batch-size 16 \
-            --learning-rate 0.005 \
+            --learning-rate 0.002 \
             --continuation-total-steps 40000 \
             --continuation-learning-rate 0.00166 \
             --eval-batches 32 \
             --min-validation-improvement 0.002 \
             --max-language-regression 0.01 \
             --max-model-state-mib 512 \
-            --seed 20270102 \
+            --seed 20270103 \
             --device cpu
-          cat run/evolution_candidate/evolution.json
+          cat run/evolution_candidate_long/evolution.json
 
       - name: Persist new one-time test claims to the repository
         if: always()
@@ -451,7 +451,7 @@ jobs:
           import json, shutil
           from pathlib import Path
           from experiments.HEL_FRACTAL_01_MODEL import load_fractal_rfs2
-          output = Path("run/evolution_candidate")
+          output = Path("run/evolution_candidate_long")
           report = json.loads((output / "evolution.json").read_text(encoding="utf-8"))
           source = output / report["checkpoint"]
           if not source.is_file():
@@ -499,7 +499,7 @@ jobs:
             --split validation \
             --samples 512 \
             --batch-size 8 \
-            --seed 20270102 \
+            --seed 20270103 \
             --gradient-probes 2 \
             --output run/candidate_validation_diagnostic.json
 
@@ -512,13 +512,13 @@ jobs:
             --greedy > run/candidate_generation.txt
           cat run/candidate_generation.txt
 
-      - name: Resume smoke test at next global step 22,001
+      - name: Resume smoke test at next global step 26,001
         run: |
           python -m experiments.HEL_FRACTAL_01_TRAIN \
             --config run/config_candidate_continue.json \
             --data-dir run/evolution_dataset \
             --resume run/selected_candidate.rfs2 \
-            --steps 22001 \
+            --steps 26001 \
             --output-dir run/resume_smoke/checkpoints
 
       - name: Verify candidate lineage and generate release report
@@ -538,7 +538,7 @@ jobs:
           flat = torch.cat([x.detach().reshape(-1).cpu() for x in model.state_dict().values()])
           if not torch.isfinite(flat).all():
               raise SystemExit("Candidate contains non-finite parameters.")
-          if state["step"] != 22000 or model.config.width != 160:
+          if state["step"] != 26000 or model.config.width != 160:
               raise SystemExit("Candidate step/width mismatch.")
           if state["training_config"].get("schedule_total_steps") != 40000:
               raise SystemExit("Candidate continuation horizon is not 40,000.")
@@ -618,7 +618,7 @@ jobs:
           done
           mkdir -p release/hel_fractal_rsd_evolved/checkpoints
           cp run/selected_candidate.rfs2 \
-            release/hel_fractal_rsd_evolved/checkpoints/candidate_width160_step22000.rfs2
+            release/hel_fractal_rsd_evolved/checkpoints/candidate_width160_step26000.rfs2
           cp run/base_release/hel_fractal_rsd_starter/checkpoints/latest.rfs2 \
             release/hel_fractal_rsd_evolved/checkpoints/baseline_width128_step20000.rfs2
           mkdir -p release/hel_fractal_rsd_evolved/dataset
@@ -630,7 +630,7 @@ jobs:
               release/hel_fractal_rsd_evolved/dataset/
           fi
           mkdir -p release/hel_fractal_rsd_evolved/reports
-          cp run/evolution_candidate/evolution.json \
+          cp run/evolution_candidate_long/evolution.json \
              run/candidate_validation_diagnostic.json \
              run/candidate_generation.txt \
              run/rebind_report.json \
@@ -646,7 +646,7 @@ jobs:
           # HEL Fractal Text — evolved width-160 candidate
 
           Included models:
-          - candidate_width160_step22000.rfs2 — candidate-only growth 128 -> 160;
+          - candidate_width160_step26000.rfs2 — candidate-only growth 128 -> 160;
           - baseline_width128_step20000.rfs2 — unchanged baseline for comparison/rollback.
 
           The architecture remains HEL Fractal Text: eight binary byte leaves, recursive shared
@@ -667,9 +667,9 @@ jobs:
 
               py -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"
 
-          Continue from global step 22,000 to step 40,000:
+          Continue from global step 26,000 to step 40,000:
 
-              py -m experiments.HEL_FRACTAL_01_TRAIN --config config_candidate_continue.json --data-dir dataset --resume checkpoints/candidate_width160_step22000.rfs2 --steps 40000 --output-dir continued_candidate/checkpoints
+              py -m experiments.HEL_FRACTAL_01_TRAIN --config config_candidate_continue.json --data-dir dataset --resume checkpoints/candidate_width160_step26000.rfs2 --steps 40000 --output-dir continued_candidate/checkpoints
 
           The config fixes width and the global LR horizon. Do not change the dataset manifest or
           split hashes during an ordinary resume.
@@ -700,11 +700,11 @@ jobs:
               )
           (root / "SHA256SUMS.txt").write_text("\n".join(rows) + "\n", encoding="utf-8")
           PY
-          cd release && zip -qr hel_fractal_rsd_evolved_width160_step22000.zip hel_fractal_rsd_evolved
+          cd release && zip -qr hel_fractal_rsd_evolved_width160_step26000.zip hel_fractal_rsd_evolved
 
       - uses: actions/upload-artifact@v4
         with:
           name: hel-fractal-rsd-evolved-width160
-          path: release/hel_fractal_rsd_evolved_width160_step22000.zip
+          path: release/hel_fractal_rsd_evolved_width160_step26000.zip
           if-no-files-found: error
           retention-days: 30
