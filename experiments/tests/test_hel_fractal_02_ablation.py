@@ -149,7 +149,13 @@ def test_joint_positioned_bytebias_parent_conversion_and_provenance(tmp_path: Pa
     with RFS2Reader(parent_path) as reader:
         reader.verify_all()
 
-    parent_state, parent_sha, parent_candidate = load_positioned_parent_state(
+    (
+        parent_state,
+        parent_sha,
+        parent_candidate,
+        parent_step,
+        parent_bytes_seen,
+    ) = load_positioned_parent_state(
         parent_path,
         expected_dataset_sha256="manifest-sha",
         expected_train_sha256="train-sha",
@@ -159,6 +165,8 @@ def test_joint_positioned_bytebias_parent_conversion_and_provenance(tmp_path: Pa
     )
     assert parent_sha == _sha(parent_path.read_bytes())
     assert parent_candidate["variant"] == "positioned128_rootfocus64"
+    assert parent_step == 2000
+    assert parent_bytes_seen == 4096
     assert parent_state["byte_logit_bias"].shape == (256,)
     assert torch.equal(
         parent_state["byte_logit_bias"],
