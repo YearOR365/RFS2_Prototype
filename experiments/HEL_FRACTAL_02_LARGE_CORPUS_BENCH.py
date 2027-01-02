@@ -291,6 +291,8 @@ def generate_from_context(
         "unique_codepoints": len(set(decoded)),
         "max_repeated_codepoint_run": max_run,
         "seed": seed,
+        "temperature": temperature,
+        "top_k": top_k,
     }
 
 
@@ -399,21 +401,31 @@ def generation_probes(
     byte_budget: int,
     count: int = 4,
 ) -> list[dict[str, Any]]:
-    prompts = prompt_contexts(validation_stream, model.config.context_bytes, count, seed)
+    prompts = prompt_contexts(
+        validation_stream, model.config.context_bytes, count, seed
+    )
     rows: list[dict[str, Any]] = []
     for index, prompt in enumerate(prompts):
-        rows.append(generate_from_context(
-            model, prompt, seed=seed + index, greedy=True, strict_utf8=True,
-            byte_budget=byte_budget,
+        prompt_rows: list[dict[str, Any]] = []
+        prompt_rows.append(generate_from_context(
+            model, prompt, seed=seed + index, greedy=True,
+            strict_utf8=True, byte_budget=byte_budget,
         ))
-        rows.append(generate_from_context(
-            model, prompt, seed=seed + 100 + index, greedy=False, strict_utf8=True,
-            byte_budget=byte_budget,
-        ))
-        rows.append(generate_from_context(
-            model, prompt, seed=seed + 200 + index, greedy=False, strict_utf8=False,
-            byte_budget=byte_budget,
-        ))
+        for temperature, top_k in ((0.5, 8), (0.8, 24), (1.0, 64)):
+            prompt_rows.append(generate_from_context(
+                model, prompt, seed=seed + 100 + index,
+                greedy=False, strict_utf8=True, byte_budget=byte_budget,
+                temperature=temperature, top_k=top_k,
+            ))
+        for temperature, top_k in ((0.5, 8), (0.8, 24)):
+            prompt_rows.append(generate_from_context(
+                model, prompt, seed=seed + 200 + index,
+                greedy=False, strict_utf8=False, byte_budget=byte_budget,
+                temperature=temperature, top_k=top_k,
+            ))
+        for row in prompt_rows:
+            row["prompt_index"] = index
+        rows.extend(prompt_rows)
     return rows
 
 
