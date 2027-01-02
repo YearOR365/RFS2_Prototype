@@ -1,0 +1,85 @@
+name: HEL TPRQ RFS2 Archive Tests
+
+on:
+  push:
+    branches:
+      - "feature/tprq-hel-rfs2-archive-*"
+    paths:
+      - "hel/fractal_text.py"
+      - "rfs2/tprq.py"
+      - "rfs2/tprq_archive.py"
+      - "experiments/HEL_FRACTAL_02_TPRQ_RFS2.py"
+      - "experiments/HEL_FRACTAL_01_TRAIN.py"
+      - "experiments/tests/test_hel_tprq.py"
+      - "experiments/tests/test_hel_tprq_archive.py"
+      - ".github/workflows/hel-tprq-rfs2.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  archive-roundtrip:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Download immutable commit snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import io
+          import os
+          import pathlib
+          import urllib.request
+          import zipfile
+
+          url = (
+              "https://api.github.com/repos/YearOR365/RFS2_Prototype/zipball/"
+              + os.environ["GITHUB_SHA"]
+          )
+          request = urllib.request.Request(
+              url,
+              headers={
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "HEL-TPRQ-RFS2-Archive-Tests",
+              },
+          )
+          with urllib.request.urlopen(request, timeout=90) as response:
+              payload = response.read()
+
+          root = pathlib.Path.cwd().resolve()
+          with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+              for info in archive.infolist():
+                  if info.is_dir():
+                      continue
+                  name = info.filename.replace("\\", "/")
+                  parts = pathlib.PurePosixPath(name).parts
+                  if len(parts) < 2 or name.startswith("/") or ".." in parts:
+                      raise SystemExit("Unsafe source archive path")
+                  mode = info.external_attr >> 16
+                  if mode and (mode & 0o170000) == 0o120000:
+                      raise SystemExit("Symlink source archive entry rejected")
+                  target = root.joinpath(*parts[1:]).resolve()
+                  if root not in target.parents:
+                      raise SystemExit("Source archive path escapes workspace")
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_bytes(archive.read(info))
+          print("Immutable source snapshot downloaded and safely extracted.")
+          PY
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install CPU dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy pytest
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Compile RFS2 TPRQ and HEL loader
+        run: |
+          python -m compileall -q hel rfs2/tprq.py rfs2/tprq_archive.py experiments/HEL_FRACTAL_02_TPRQ_RFS2.py
+      - name: Run codec and archive round-trip tests
+        run: |
+          python -m pytest -q experiments/tests/test_hel_tprq.py experiments/tests/test_hel_tprq_archive.py

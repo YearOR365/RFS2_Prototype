@@ -138,3 +138,24 @@ def test_hel_state_dict_only_quantizes_residual_trees_and_decodes_all_parameters
         assert encoded.trees[name].storage_bytes <= encoded.trees[name].direct_storage_bytes
     assert encoded.estimated_payload_bytes < encoded.original_bytes
     assert encoded.compression_ratio > 1.0
+
+
+def test_tree_relative_rmse_matches_global_reconstructed_signal_error():
+    levels = _make_hierarchical_levels(width=64, leaf_rows=32, seed=101)
+    encoded = encode_tree_predictive(levels, max_relative_rmse=0.05)
+    decoded = encoded.decode()
+
+    total_squared_error = sum(
+        float(np.sum(
+            (original.astype(np.float64) - restored.astype(np.float64)) ** 2
+        ))
+        for original, restored in zip(levels, decoded)
+    )
+    total_squared_signal = sum(
+        float(np.sum(original.astype(np.float64) ** 2))
+        for original in levels
+    )
+    expected = np.sqrt(total_squared_error / total_squared_signal)
+
+    assert np.isclose(encoded.relative_rmse, expected, rtol=1e-12, atol=1e-15)
+    assert encoded.relative_rmse <= 0.050001
