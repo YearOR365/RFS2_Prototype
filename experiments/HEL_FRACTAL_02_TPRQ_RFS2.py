@@ -98,7 +98,7 @@ def convert_f32_checkpoint_to_tprq(
             value = np.asarray(array)
             if value.dtype.kind != "f" or value.dtype.itemsize != 4:
                 raise ValueError(f"Exact parameter {name} is not F32")
-            contiguous = np.ascontiguousarray(value, dtype="<f4")
+            contiguous = np.array(value, dtype="<f4", copy=True, order="C")
             writer.add_tensor(
                 f"param.{name}",
                 contiguous.tobytes(order="C"),
