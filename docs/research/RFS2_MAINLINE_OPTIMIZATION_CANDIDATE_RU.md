@@ -2,61 +2,65 @@
 
 ## Статус
 
-Это изолированная исследовательская ветка от main. Production `main` не изменён. Кандидат сохраняет формат архива RFS2 2.0: header, manifest, chunk payload, index и footer остаются прежними. Новые функции включаются только явными аргументами Writer/Reader.
+Изолированная ветка от исходного `main`; production `main` не изменён. Кандидат сохраняет on-disk формат **RFS2 2.0**. Header, manifest schema, chunk payload, index и footer не меняются. Переключение на параллельный режим выполняется явно, поэтому старые вызовы сохраняют прежнее поведение.
 
-## Что добавлено
+Draft PR: https://github.com/YearOR365/RFS2_Prototype/pull/6
 
-- `parallel_workers` и `max_pending_chunks` у Writer/Reader. Значение по умолчанию — один worker, чтобы не менять существующее поведение и бюджет памяти.
-- Writer выполняет независимую компрессию и SHA/CRC подготовки чанков в ограниченном пуле. Финальная запись и назначение offset/chunk ID происходят последовательно в исходном порядке.
-- Ошибка во время tensor stream откатывает добавленные чанки и spool, ожидает уже запущенные чистые worker-задачи и позволяет продолжать работу.
-- `codec="auto"`: DEFLATE level 6 используется только тогда, когда сжатие экономит не менее max(16 bytes, 1%); иначе сохраняются исходные байты в RAW. Это защита от раздувания и лишней декомпрессии, а не алгоритм более сильного сжатия, чем DEFLATE.
-- Reader использует positional `os.pread` при наличии платформенной поддержки, иначе сериализованный seek/read fallback, и параллельно декодирует независимые чанки с выдачей в исходном порядке.
-- Исправлен синтаксический дефект `source_checkpoint_start` в `rfs2/fractal_discovery.py` (закрывающая скобка списка была `)` вместо `]`).
+## Что интегрировано
 
-## Использование
+1. **Bounded parallel Writer.** Независимые чанки сжимаются и хэшируются в thread pool. Готовые чанки фиксируются в spool строго в исходном порядке; chunk IDs, offsets, deduplication и итоговые archive bytes остаются детерминированными. Ошибка потока откатывает изменения только текущего тензора.
+2. **Bounded parallel Reader.** Независимые чанки читаются позиционно через `os.pread` и декодируются параллельно, но выдаются в прежнем порядке. На платформах без `pread` используется сериализованный seek/read fallback.
+3. **Global decode admission.** Общий `BoundedSemaphore` ограничивает число queued/running decoder tasks для всего экземпляра Reader, включая несколько одновременных `read_tensor()`, а не только одну итерацию.
+4. **Adaptive RAW fallback.** Дополнительный `codec="auto"` сохраняет DEFLATE, если тот экономит не менее max(16 bytes, 1%); иначе используется RAW. Стандартное значение codec не меняется. Это не новый компрессор и не способ превзойти DEFLATE на сжимаемых данных.
+5. **Strict metadata JSON.** Reader отвергает duplicate object keys и не-standard `NaN/Infinity` constants в manifest/index.
+6. **Writer/Reader chunk-limit symmetry.** Writer не позволяет создать chunk больше стандартного лимита Reader (64 MiB), чтобы не производить архивы, которые стандартный Reader не сможет открыть.
+7. Исправлена независимая однобайтовая syntax typo в `rfs2/fractal_discovery.py`, мешавшая полному `compileall`.
 
-```python
-with RFS2Writer(
-    "model.rfs2",
-    max_chunk_bytes=4 * 1024 * 1024,
-    deflate_level=6,
-    parallel_workers=4,
-    max_pending_chunks=8,
-) as writer:
-    writer.add_tensor_stream(
-        "layer.weight",
-        raw_blocks,
-        dtype="F32",
-        shape=[rows, columns],
-        codec="deflate",  # или "auto" для RAW fallback
-    )
-    writer.finalize()
+## Параметры и обратная совместимость
 
-with RFS2Reader(
-    "model.rfs2",
-    parallel_workers=4,
-    max_pending_chunks=8,
-) as reader:
-    for block in reader.iter_tensor_chunks("layer.weight"):
-        consume(block)
-```
+- `parallel_workers=1` — default Writer и Reader; без явного opt-in сохраняется последовательный режим.
+- `max_pending_chunks=None` — default ограничивает очередь двумя задачами на worker.
+- `max_chunk_bytes=4 MiB` — текущий default; тестировались также 1 MiB.
+- `deflate_level=6` — default; уровни 1/3/6/9 запускаются отдельным real-weight sweep.
+- `codec="deflate"` остаётся стандартом; `codec="auto"` доступен как opt-in.
+- Формат остаётся v2.0. Никаких TKR1, QOPT v2.1 paged-index или DP/SA preprocessing не переносилось.
 
-## Подтверждённое на текущем этапе
+## Регрессия и compatibility
 
-GitHub Actions на этой ветке успешно выполнил:
-- `python -m compileall -q rfs2` для полного пакета;
-- 4 регрессионных теста: точное совпадение serial/parallel archive bytes, точное восстановление данных, RAW/DEFLATE selection, rollback после невалидного tensor stream и валидация параметров.
+Последний storage CI: Actions run [53261124125](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53261124125) — полный `python -m compileall -q rfs2`, **10 passed**. Включено:
+- byte-identical archive для serial и parallel DEFLATE;
+- точный read/restore, SHA и CRC;
+- RAW/DEFLATE selection;
+- rollback после невалидного tensor stream;
+- global Reader admission при конкурентных tensor reads;
+- duplicate-key/NaN/Infinity rejection;
+- Writer chunk-size cap;
+- двусторонняя совместимость old-main Writer/Reader ↔ candidate Writer/Reader.
 
-## Что ещё не доказано
+## Реальные веса
 
-- Ускорение на больших реальных чекпойнтах; требуется сопоставимый benchmark против main и QOPT на тех же файлах и runner.
-- Улучшение максимального compression ratio. `auto` не превосходит DEFLATE — он выбирает RAW, если DEFLATE почти не помогает.
-- Выигрыш для HEL train/inference: текущий код меняет прежде всего I/O и checkpoint save/load, а не вычислительную стоимость модели.
-- Оптимальность worker count, pending queue и chunk size для CPU, NVMe и HDD.
-- Влияние потоков на пиковую память и cold-cache чтение на целевых машинах HEL.
+Используются неизменённые официальные Safetensors files, pinned по полному SHA-256:
+- BERT Base Uncased: `68d45e234eb4a928074dfd868cead0219ab85354cc53d20e772753c6bb9169d3`, 206 tensors.
+- GPT-2: `248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707`, 160 tensors.
+
+Предыдущая сопоставимая серия (run [53207120643](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53207120643), два повтора, 40 RFS2 round-trips) показала для первого mainline-parallel candidate:
+- BERT 4 MiB: write 9.29 s против 14.25 s у main (примерно 35% меньше времени); restore 1.19 s против 2.05 s (примерно 42% меньше); archive 407,974,992 против 407,974,994 bytes.
+- GPT-2 4 MiB: write 9.27 s против 16.09 s (примерно 42% меньше); restore 1.27 s против 2.36 s (примерно 46% меньше); archive 462,795,143 против 462,795,132 bytes.
+- В 1 MiB candidate режиме BERT: write 7.30 s, restore 0.756 s; GPT-2: write 7.45 s, restore 0.814 s. Archive вырос примерно на 0.016% против 4 MiB, поэтому размер чанка остаётся настройкой, не изменённым default.
+
+Это доказательство относится к предыдущей итерации параллельного кандидата; финальная hardened revision (strict JSON, global admission, chunk-limit symmetry) повторно измеряется:
+- [RFS2/QOPT/TKR hardened candidate audit — run 53260838696](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53260838696).
+- [DEFLATE level 1/3/6/9 sweep — run 53260977995](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53260977995).
+
+При публикации финальных отчётов median results hardened revision должны заменить/дополнить предварительные цифры выше.
+
+### Ограничения методики
+
+- Перед restore timer выполняется container integrity scan; restore происходит после чтения архива, поэтому это warm page-cache measurement, а не cold-disk/first-load benchmark.
+- Два повтора дают первичное сравнение, не полное статистическое исследование.
+- Проверяется storage pipeline (Safetensors → RFS2 → exact tensor restore), а не torch model loading, training step throughput или generation latency.
+- Никаких заявлений о фактическом ускорении HEL training/inference до интеграции в HEL loader/trainer и их отдельных end-to-end измерений.
 
 ## Рекомендация
 
-Не менять defaults и не переносить код в main только по факту прохождения тестов. Сначала получить несколько повторов на одинаковых реальных весах. Отдельно сравнить serial/parallel при одинаковом codec/chunk size и отдельно RAW fallback. Paged index RFS2 2.1 из QOPT следует рассматривать как следующую изолированную опцию для больших индексов, а не смешивать с v2.0 без миграционной и compatibility-проверки.
-
-TKR1 в этот кандидат не включён: он остаётся отдельным экспериментальным форматом и не заменяет RFS2.
+Если подтверждённые hardened benchmarks сохраняют выигрыш, переносить в main только эти механизмы в рамках RFS2 2.0. Не менять defaults до профилирования на целевых машинах HEL. Не переносить TKR1, QOPT v2.1 index или DP/SA как production dependencies. Следующим измерением после merge candidate должен стать end-to-end HEL checkpoint save/load/resume на целевой платформе, с отдельными cold-cache и warm-cache показателями.
