@@ -10,6 +10,7 @@ on:
       - "experiments/tests/test_rfs2_hardening.py"
       - "experiments/tests/test_rfs2_compatibility.py"
       - "experiments/tests/test_rfs2_codec_io.py"
+      - "experiments/rfs2_codec_io_benchmark.py"
       - ".github/workflows/rfs2-mainline-storage-optimization-tests.yml"
   workflow_dispatch:
 
@@ -60,6 +61,20 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/candidate
           RFS2_MAIN_ROOT: ${{ github.workspace }}/main-snapshot
         run: python -m pytest -q experiments/tests/test_rfs2_parallel.py experiments/tests/test_rfs2_hardening.py experiments/tests/test_rfs2_compatibility.py experiments/tests/test_rfs2_codec_io.py
+
+      - name: Run isolated codec and storage I/O benchmark (Linux)
+        if: runner.os == 'Linux'
+        working-directory: candidate
+        run: python experiments/rfs2_codec_io_benchmark.py --size-mib 8 --output rfs2-codec-io-benchmark.json
+
+      - name: Upload codec and I/O benchmark
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rfs2-codec-io-benchmark-${{ github.run_id }}
+          path: candidate/rfs2-codec-io-benchmark.json
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Write test summary
         if: always()
