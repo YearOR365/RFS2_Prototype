@@ -18,6 +18,7 @@ class HELFractalConfig:
     width: int = 128
     center_shared_signal: bool = False
     positioned_bit_atoms: bool = False
+    byte_logit_bias: bool = False
 
     @property
     def bit_levels(self) -> int:
@@ -40,6 +41,8 @@ class HELFractalConfig:
             raise ValueError("center_shared_signal must be a boolean")
         if type(self.positioned_bit_atoms) is not bool:
             raise ValueError("positioned_bit_atoms must be a boolean")
+        if type(self.byte_logit_bias) is not bool:
+            raise ValueError("byte_logit_bias must be a boolean")
 
 
 class FractalComposer(nn.Module):
@@ -139,6 +142,9 @@ class HELFractalModel(nn.Module):
             self.bit_position_offsets = nn.Parameter(
                 torch.randn(8, 2, config.width) * 0.04
             )
+        self.byte_logit_bias: nn.Parameter | None = None
+        if config.byte_logit_bias:
+            self.byte_logit_bias = nn.Parameter(torch.zeros(256))
         self.composer = FractalComposer(
             config.width,
             config.total_levels,
@@ -193,7 +199,7 @@ class HELFractalModel(nn.Module):
         for name, parameter in self.named_parameters():
             if not parameter.requires_grad:
                 continue
-            if parameter.ndim == 0:
+            if parameter.ndim == 0 or name == "byte_logit_bias":
                 fixed_parameters += parameter.numel()
             elif parameter.shape[-1] == self.config.width:
                 parameters_per_channel += parameter.numel() // self.config.width
@@ -228,6 +234,7 @@ class HELFractalModel(nn.Module):
             width=old_config.width,
             center_shared_signal=old_config.center_shared_signal,
             positioned_bit_atoms=old_config.positioned_bit_atoms,
+            byte_logit_bias=old_config.byte_logit_bias,
         )
         old_levels = self.composer.level_residual
         if new_config.context_levels > old_config.context_levels:
@@ -338,6 +345,7 @@ class HELFractalModel(nn.Module):
             width=new_width,
             center_shared_signal=self.config.center_shared_signal,
             positioned_bit_atoms=self.config.positioned_bit_atoms,
+            byte_logit_bias=self.config.byte_logit_bias,
         )
         self._topology_version += 1
 
@@ -404,7 +412,10 @@ class HELFractalModel(nn.Module):
         )
         scores = torch.matmul(query, prototypes.transpose(0, 1))
         scale = torch.exp(self.logit_scale.clamp(math.log(0.5), math.log(32.0)))
-        return scores * (scale / math.sqrt(self.config.width))
+        scores = scores * (scale / math.sqrt(self.config.width))
+        if self.byte_logit_bias is not None:
+            scores = scores + self.byte_logit_bias
+        return scores
 
     def training_loss(
         self, windows: torch.Tensor
@@ -560,6 +571,14 @@ class HELFractalModel(nn.Module):
                 "tensor": "param.bit_position_offsets",
                 "shape": list(self.bit_position_offsets.shape),
                 "semantics": "learnable_bit_position_specific_binary_atom_offsets",
+            })
+        if self.byte_logit_bias is not None:
+            nodes.append({
+                "id": "symbol.byte_logit_bias",
+                "op": "RESIDUAL",
+                "tensor": "param.byte_logit_bias",
+                "shape": list(self.byte_logit_bias.shape),
+                "semantics": "learned_global_byte_class_logit_prior",
             })
 
         for level in range(self.config.total_levels):
