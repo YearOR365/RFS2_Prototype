@@ -544,6 +544,7 @@ class EncodedHelState:
     exact_parameters: Mapping[str, np.ndarray]
     trees: Mapping[str, TPRQTree]
     original_bytes: int
+    exact_fallback_groups: Mapping[str, str]
 
     @property
     def estimated_payload_bytes(self) -> int:
@@ -570,7 +571,8 @@ class EncodedHelState:
         return {
             "codec": "TPRQ-0.1",
             "method": "parent-conditioned sibling common/contrast residual coding",
-            "lossless": False,
+            "lossless": not bool(self.trees),
+            "exact_fallback_groups": dict(self.exact_fallback_groups),
             "original_parameter_bytes": self.original_bytes,
             "estimated_payload_bytes": self.estimated_payload_bytes,
             "compression_ratio": self.compression_ratio,
@@ -613,6 +615,11 @@ def encode_hel_state_dict(
         "bit_node_residuals": {},
     }
     exact: dict[str, np.ndarray] = {}
+    original_tree_arrays: dict[str, dict[int, np.ndarray]] = {
+        "context_node_residuals": {},
+        "bit_node_residuals": {},
+    }
+    exact_fallback_groups: dict[str, str] = {}
     original_bytes = 0
 
     for name, value in state_dict.items():
@@ -626,6 +633,7 @@ def encode_hel_state_dict(
             if index in groups[group]:
                 raise ValueError(f"Duplicate HEL residual index: {name}")
             groups[group][index] = _as_matrix(array)
+            original_tree_arrays[group][index] = np.array(array, copy=True)
         else:
             exact[name] = np.array(array, copy=True)
 
@@ -636,14 +644,30 @@ def encode_hel_state_dict(
         indices = sorted(indexed)
         if indices != list(range(len(indices))):
             raise ValueError(f"HEL residual group {group} has non-contiguous indices")
-        trees[group] = encode_tree_predictive(
+        candidate = encode_tree_predictive(
             [indexed[index] for index in indices],
             max_relative_rmse=max_relative_rmse,
             outlier_percentile=outlier_percentile,
         )
+        raw_group_bytes = sum(
+            int(original_tree_arrays[group][index].nbytes) for index in indices
+        )
+        if candidate.storage_bytes < raw_group_bytes:
+            trees[group] = candidate
+        else:
+            # Small trees may cost more once predictors, per-channel scales and
+            # descriptors are counted. Preserve the source F32 tensors exactly.
+            for index in indices:
+                exact[f"{group}.{index}"] = np.array(
+                    original_tree_arrays[group][index], copy=True
+                )
+            exact_fallback_groups[group] = (
+                "tprq_payload_not_smaller_than_source_f32"
+            )
 
     return EncodedHelState(
         exact_parameters=exact,
         trees=trees,
         original_bytes=original_bytes,
+        exact_fallback_groups=exact_fallback_groups,
     )

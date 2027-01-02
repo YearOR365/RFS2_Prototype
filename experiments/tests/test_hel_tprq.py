@@ -125,10 +125,13 @@ def test_hel_state_dict_only_quantizes_residual_trees_and_decodes_all_parameters
     decoded = encoded.decode()
 
     assert set(decoded) == set(state)
-    assert set(encoded.trees) == {"context_node_residuals", "bit_node_residuals"}
+    assert set(encoded.trees) == {"context_node_residuals"}
+    assert encoded.exact_fallback_groups == {
+        "bit_node_residuals": "tprq_payload_not_smaller_than_source_f32"
+    }
     for name, original in state.items():
         assert decoded[name].shape == original.shape
-        if not (name.startswith("context_node_residuals.") or name.startswith("bit_node_residuals.")):
+        if not name.startswith("context_node_residuals."):
             np.testing.assert_array_equal(decoded[name], original)
 
     for name in encoded.trees:

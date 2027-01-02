@@ -109,3 +109,8 @@ python experiments/hel_tprq_benchmark.py --synthetic --max-relative-rmse 0.02 --
 \`estimated_payload_bytes\` включает коды, scales, escape side tables, predictor arrays и небольшую allowance на descriptors; он исключает общий \`.rfs2\` header, manifest, index, chunk table и codec framing. Поэтому это оценка payload, а не размер готового архива.
 
 TPRQ 0.1 — проверяемая экспериментальная гипотеза. Название и реализация не являются утверждением о мировой научной новизне; для такого утверждения отдельно требуется prior-art review.
+
+
+## 7. Exact fallback для небольших групп
+
+После TPRQ encode адаптер сравнивает полный payload группы с исходными F32 tensor bytes. Если predictive/direct representation с учётом predictor coefficients, scales, escape tables и descriptor allowance не меньше исходных F32 данных, группа сохраняется побитово без потерь. Поэтому служебные расходы не могут увеличить итоговый размер группы; такая группа отмечается в `exact_fallback_groups`.

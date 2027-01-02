@@ -125,6 +125,7 @@ def run_synthetic(max_relative_rmse: float) -> dict[str, Any]:
         "state_compression_ratio": encoded.compression_ratio,
         "non_residual_parameters_bit_exact": exact_ok,
         "groups": tree_rows,
+        "exact_fallback_groups": encoded.exact_fallback_groups,
         "unstructured_control": {
             "modes": [level.mode for level in random_control.levels],
             "storage_bytes": random_control.storage_bytes,
