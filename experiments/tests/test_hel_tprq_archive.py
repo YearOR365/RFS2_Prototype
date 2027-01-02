@@ -122,6 +122,7 @@ def test_tprq_archive_conversion_roundtrips_hel_model_and_rng(tmp_path: Path) ->
         metadata = reader.manifest["model"]
         assert metadata["parameter_codec"]["format"] == "TPRQ-0.1-RFS2-BUNDLE"
         assert reader.tensors["codec.tprq.payload"]["dtype"] == "U8"
+        assert reader.tensors["param.logit_scale"]["shape"] == []
 
     restored, restored_metadata, restored_runtime = load_fractal_rfs2(
         output, device="cpu"
