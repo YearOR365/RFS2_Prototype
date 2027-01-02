@@ -81,7 +81,7 @@ jobs:
       - run: python -m compileall -q rfs2/tprq.py experiments/hel_tprq_benchmark.py
       - run: python -m pytest -q experiments/tests
       - name: Run deterministic TPRQ synthetic benchmark
-        run: python experiments/hel_tprq_benchmark.py --synthetic --max-relative-rmse 0.02 --report tprq-synthetic-report.json
+        run: PYTHONPATH=. python experiments/hel_tprq_benchmark.py --synthetic --max-relative-rmse 0.02 --report tprq-synthetic-report.json
       - name: Upload TPRQ benchmark report
         uses: actions/upload-artifact@v4
         with:
