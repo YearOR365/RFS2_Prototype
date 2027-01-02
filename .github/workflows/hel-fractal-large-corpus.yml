@@ -132,8 +132,8 @@ jobs:
             --max-rollin-steps 64 \
             --rollin-warmup-steps 1000 \
             --on-policy-weight 0.20 \
-            --variants positioned128_rootfocus64 \
-            --seed 20270103 \
+            --variants bytebias128_rootfocus64 \
+            --seed 20270104 \
             "${ARGS[@]}"
       - uses: actions/upload-artifact@v4
         if: always()
