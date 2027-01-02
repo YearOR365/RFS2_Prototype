@@ -90,3 +90,116 @@ def test_root_focused_rollin_variant_trains_and_writes_rfs2(tmp_path: Path) -> N
     assert result["generation"]
     assert (tmp_path / "run" / "candidates" / "rootfocus64_test" / "checkpoints" / "best.rfs2").is_file()
     assert (tmp_path / "run" / "candidates" / "rootfocus64_test" / "checkpoints" / "latest.rfs2").is_file()
+
+
+def test_joint_positioned_bytebias_parent_conversion_and_provenance(tmp_path: Path) -> None:
+    from experiments.HEL_FRACTAL_01_MODEL import (
+        HELFractalConfig,
+        HELFractalModel,
+        load_fractal_rfs2,
+    )
+    from experiments.HEL_FRACTAL_01_TRAIN import save_checkpoint
+    from experiments.HEL_FRACTAL_02_LARGE_CORPUS_BENCH import (
+        load_positioned_parent_state,
+    )
+    from rfs2.reader import RFS2Reader
+
+    torch.manual_seed(931)
+    parent_model = HELFractalModel(
+        HELFractalConfig(
+            context_bytes=8,
+            width=8,
+            center_shared_signal=True,
+            positioned_bit_atoms=True,
+            byte_logit_bias=False,
+        )
+    )
+    parent_path = tmp_path / "positioned-parent.rfs2"
+    save_checkpoint(
+        parent_path,
+        parent_model,
+        step=2000,
+        best_validation_loss=1.0,
+        bytes_seen=4096,
+        config={
+            "model": parent_model.config_dict(),
+            "training": {
+                "teacher_weight": 0.25,
+                "root_focus_weight": 1.0,
+                "on_policy_weight": 1.0,
+                "max_rollin_steps": 64,
+                "rollin_warmup_steps": 1000,
+            },
+        },
+        dataset_metadata_sha256="manifest-sha",
+        dataset_split_hashes={
+            "ru": {
+                "train": "train-sha",
+                "validation": "validation-sha",
+            }
+        },
+        optimizer_config=FLOW_CONFIG,
+        device=torch.device("cpu"),
+        candidate_metadata={
+            "kind": "HEL Fractal 0.2 multi-work corpus candidate",
+            "variant": "positioned128_rootfocus64",
+        },
+    )
+    with RFS2Reader(parent_path) as reader:
+        reader.verify_all()
+
+    parent_state, parent_sha, parent_candidate = load_positioned_parent_state(
+        parent_path,
+        expected_dataset_sha256="manifest-sha",
+        expected_train_sha256="train-sha",
+        expected_validation_sha256="validation-sha",
+        expected_context_bytes=8,
+        expected_width=8,
+    )
+    assert parent_sha == _sha(parent_path.read_bytes())
+    assert parent_candidate["variant"] == "positioned128_rootfocus64"
+    assert parent_state["byte_logit_bias"].shape == (256,)
+    assert torch.equal(
+        parent_state["byte_logit_bias"],
+        torch.zeros(256, dtype=torch.float32),
+    )
+    assert "bit_position_offsets" in parent_state
+
+    combined_model = HELFractalModel(
+        HELFractalConfig(
+            context_bytes=8,
+            width=8,
+            center_shared_signal=True,
+            positioned_bit_atoms=True,
+            byte_logit_bias=True,
+        )
+    )
+    combined_model.load_state_dict(parent_state, strict=True)
+    assert combined_model.config.byte_logit_bias is True
+    assert torch.equal(
+        combined_model.bit_position_offsets,
+        parent_model.bit_position_offsets,
+    )
+    assert torch.equal(
+        combined_model.byte_logit_bias,
+        torch.zeros(256, dtype=torch.float32),
+    )
+
+    with pytest.raises(ValueError, match="different dataset manifest"):
+        load_positioned_parent_state(
+            parent_path,
+            expected_dataset_sha256="wrong-manifest",
+            expected_train_sha256="train-sha",
+            expected_validation_sha256="validation-sha",
+            expected_context_bytes=8,
+            expected_width=8,
+        )
+    with pytest.raises(ValueError, match="validation split hash"):
+        load_positioned_parent_state(
+            parent_path,
+            expected_dataset_sha256="manifest-sha",
+            expected_train_sha256="train-sha",
+            expected_validation_sha256="wrong-validation",
+            expected_context_bytes=8,
+            expected_width=8,
+        )
