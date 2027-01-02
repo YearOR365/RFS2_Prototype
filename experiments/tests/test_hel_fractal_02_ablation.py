@@ -8,7 +8,10 @@ import torch
 
 from experiments.HEL_FRACTAL_02_LARGE_CORPUS_BENCH import (
     FLOW_CONFIG,
+    build_utf8_on_policy_context,
+    sample_utf8_windows,
     train_variant,
+    valid_utf8_window_starts,
 )
 
 
@@ -360,3 +363,96 @@ def test_joint_fine_tune_preserves_parent_step_and_bytes_seen(tmp_path: Path) ->
     )
     assert latest_metadata["candidate"]["initial_checkpoint_sha256"] == initial_sha
     assert best_path.is_file()
+
+
+def test_utf8_constrained_rollin_trains_and_persists_its_objective(tmp_path: Path) -> None:
+    from experiments.HEL_FRACTAL_01_MODEL import load_fractal_rfs2
+    from rfs2.reader import RFS2Reader
+
+    train_text = ("Это обучающий русский текст. Проверяем границы UTF-8.\n" * 160)
+    validation_text = ("Проверочная выборка содержит другие строки текста.\n" * 120)
+    train_bytes = train_text.encode("utf-8")
+    validation_bytes = validation_text.encode("utf-8")
+    train = torch.tensor(list(train_bytes), dtype=torch.uint8)
+    validation = torch.tensor(list(validation_bytes), dtype=torch.uint8)
+
+    starts = valid_utf8_window_starts(train, context_bytes=8)
+    assert starts.numel() > 8
+    for start in starts[:32].tolist():
+        first = int(train[start])
+        target = int(train[start + 8])
+        assert first < 0x80 or 0xC2 <= first <= 0xF4
+        assert target < 0x80 or 0xC2 <= target <= 0xF4
+
+    windows = sample_utf8_windows(
+        train, batch_size=4, context_bytes=8,
+        generator=torch.Generator().manual_seed(151),
+        valid_starts=starts,
+    )
+    model = HELFractalModel(
+        HELFractalConfig(context_bytes=8, width=8, center_shared_signal=True)
+    )
+    rolled = build_utf8_on_policy_context(
+        model,
+        windows,
+        rollin_steps=4,
+        temperature=1.0,
+        top_k=32,
+        generator=torch.Generator().manual_seed(152),
+    )
+    assert rolled.shape == (4, 8)
+    for row in rolled.tolist():
+        bytes(row).decode("utf-8", errors="strict")
+
+    metadata = {
+        "languages": {
+            "ru": {
+                "train": {"sha256": _sha(train_bytes)},
+                "validation": {"sha256": _sha(validation_bytes)},
+            }
+        }
+    }
+    result = train_variant(
+        name="utf8rootfocus64_test",
+        context_bytes=8,
+        width=8,
+        center_shared_signal=True,
+        positioned_bit_atoms=False,
+        byte_logit_bias=False,
+        utf8_constrained_rollin=True,
+        steps=2,
+        batch_size=2,
+        learning_rate=0.0005,
+        teacher_weight=0.25,
+        root_focus_weight=1.0,
+        on_policy_weight=1.0,
+        max_rollin_steps=4,
+        rollin_warmup_steps=2,
+        train=train,
+        validation=validation,
+        data_dir=tmp_path / "dataset",
+        dataset_sha="utf8-test-manifest-sha",
+        metadata=metadata,
+        output_dir=tmp_path / "utf8-run",
+        seed=153,
+        initial_state=None,
+        validation_samples=8,
+        eval_interval=1,
+    )
+
+    assert result["utf8_constrained_rollin"] is True
+    assert result["final_validation"]["utf8_constrained_rollin"] is True
+    assert result["final_validation"]["common_windows"] == 8
+    assert result["final_validation"]["windows"] == 8
+    best_path = (
+        tmp_path / "utf8-run" / "candidates"
+        / "utf8rootfocus64_test" / "checkpoints" / "best.rfs2"
+    )
+    with RFS2Reader(best_path) as reader:
+        reader.verify_all()
+    restored, checkpoint_metadata, _ = load_fractal_rfs2(
+        best_path, device="cpu"
+    )
+    assert restored.config.context_bytes == 8
+    persisted_training = checkpoint_metadata["training_state"]["training_config"]
+    assert persisted_training["utf8_constrained_rollin"] is True
