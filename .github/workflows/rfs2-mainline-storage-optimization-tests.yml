@@ -59,18 +59,12 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}/candidate
           RFS2_MAIN_ROOT: ${{ github.workspace }}/main-snapshot
-        run: |
-          python -m pytest -q `
-            experiments/tests/test_rfs2_parallel.py `
-            experiments/tests/test_rfs2_hardening.py `
-            experiments/tests/test_rfs2_compatibility.py `
-            experiments/tests/test_rfs2_codec_io.py
+        run: python -m pytest -q experiments/tests/test_rfs2_parallel.py experiments/tests/test_rfs2_hardening.py experiments/tests/test_rfs2_compatibility.py experiments/tests/test_rfs2_codec_io.py
 
       - name: Write test summary
         if: always()
         env:
           RUN_SHA: ${{ github.sha }}
           RUN_OS: ${{ matrix.os }}
-          SUMMARY_FILE: ${{ github.step_summary }}
         run: |
-          python -c "from pathlib import Path; import os; Path(os.environ['SUMMARY_FILE']).write_text('## RFS2 storage regression\\n- Commit: ' + os.environ['RUN_SHA'] + '\\n- OS: ' + os.environ['RUN_OS'] + '\\n- Compileall and codec/I/O/parallel/compatibility tests: see job steps.\\n', encoding='utf-8')"
+          python -c "from pathlib import Path; import os; Path(os.environ['GITHUB_STEP_SUMMARY']).write_text('## RFS2 storage regression\\n- Commit: ' + os.environ['RUN_SHA'] + '\\n- OS: ' + os.environ['RUN_OS'] + '\\n- Compileall and codec/I/O/parallel/compatibility tests: see job steps.\\n', encoding='utf-8')"
