@@ -115,7 +115,7 @@ jobs:
             --legacy-validation "$VALIDATION" \
             --seed 20270102
       - name: Download verified positioned parent checkpoint
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[train-large-corpus]'))
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[positioned-parent]')
         uses: actions/download-artifact@v4
         with:
           name: hel-fractal-large-corpus-7b86c0988e24bc519d99d55999fda4e37b576692212b5111d21722f07910eb2a
@@ -132,22 +132,16 @@ jobs:
           if [ -n "$LEGACY_CHECKPOINT" ] && [ -n "$LEGACY_VALIDATION" ]; then
             ARGS+=(--legacy-checkpoint "$LEGACY_CHECKPOINT" --legacy-validation "$LEGACY_VALIDATION")
           fi
-          POSITIONED_PARENT="$(find experiments/hel_large_corpus_run/positioned_parent -path '*/candidates/positioned128_rootfocus64/checkpoints/best.rfs2' -type f | head -n 1)"
-          if [ -z "$POSITIONED_PARENT" ]; then
-            echo "Verified positioned parent checkpoint was not found."
-            exit 1
-          fi
           python -m experiments.HEL_FRACTAL_02_LARGE_CORPUS_BENCH \
-            --steps 2500 \
+            --steps 2000 \
             --batch-size 8 \
-            --learning-rate 0.001 \
+            --learning-rate 0.004 \
             --eval-interval 500 \
             --validation-samples 384 \
             --max-rollin-steps 64 \
             --rollin-warmup-steps 1000 \
             --on-policy-weight 0.20 \
-            --variants positioned_bytebias128_rootfocus64 \
-            --positioned-init-checkpoint "$POSITIONED_PARENT" \
+            --variants rootfocus64,utf8rootfocus64 \
             --seed 20270106 \
             "${ARGS[@]}"
       - name: Download pinned real HEL checkpoint for TPRQ audit
