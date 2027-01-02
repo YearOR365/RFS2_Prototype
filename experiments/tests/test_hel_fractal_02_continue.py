@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import torch
+import pytest
 
 from experiments.HEL_FRACTAL_01_MODEL import (
     HELFractalConfig,
@@ -158,3 +159,183 @@ def test_continue_trainer_runs_and_writes_verified_rfs2(tmp_path: Path, monkeypa
         ).all()
         assert "state.rng.cpu.window" in runtime
         assert "state.rng.cpu.rollin" in runtime
+
+
+def test_continue_can_explicitly_switch_to_new_verified_dataset(tmp_path: Path, monkeypatch) -> None:
+    torch.manual_seed(909)
+    original_dir = tmp_path / "original"
+    original_dir.mkdir()
+    original_train = bytes((index * 17 + 3) % 256 for index in range(4096))
+    original_val = bytes((index * 29 + 5) % 256 for index in range(1024))
+
+    def write_dataset(root: Path, train_bytes: bytes, val_bytes: bytes) -> str:
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "train_ru.u8").write_bytes(train_bytes)
+        (root / "validation_ru.u8").write_bytes(val_bytes)
+        manifest = {
+            "format": "HEL-FRACTAL-BYTE-DATA-v3",
+            "languages": {
+                "ru": {
+                    "train": {
+                        "file": "train_ru.u8",
+                        "bytes": len(train_bytes),
+                        "sha256": _sha(train_bytes),
+                    },
+                    "validation": {
+                        "file": "validation_ru.u8",
+                        "bytes": len(val_bytes),
+                        "sha256": _sha(val_bytes),
+                    },
+                }
+            },
+        }
+        path = root / "metadata.json"
+        path.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    original_manifest_sha = write_dataset(
+        original_dir, original_train, original_val
+    )
+    model = HELFractalModel(
+        HELFractalConfig(context_bytes=8, width=8, center_shared_signal=True)
+    )
+    parent = tmp_path / "parent.rfs2"
+    save_checkpoint(
+        parent,
+        model,
+        step=12,
+        best_validation_loss=1.0,
+        bytes_seen=4096,
+        config={"model": model.config_dict(), "training": {"seed": 909}},
+        dataset_metadata_sha256=original_manifest_sha,
+        dataset_split_hashes={
+            "ru": {
+                "train": _sha(original_train),
+                "validation": _sha(original_val),
+            }
+        },
+        optimizer_config=FLOW_CONFIG,
+        device=torch.device("cpu"),
+        candidate_metadata={"kind": "unit-test-parent"},
+        validation_history=[],
+    )
+
+    new_dir = tmp_path / "new-corpus"
+    new_train = bytes((index * 31 + 19) % 256 for index in range(4096))
+    new_val = bytes((index * 43 + 23) % 256 for index in range(1024))
+    new_manifest_sha = write_dataset(new_dir, new_train, new_val)
+    assert new_manifest_sha != original_manifest_sha
+
+    common_argv = [
+        "HEL_FRACTAL_02_CONTINUE_TRAIN",
+        "--checkpoint", str(parent),
+        "--data-dir", str(new_dir),
+        "--steps", "2",
+        "--batch-size", "2",
+        "--learning-rate", "0.0005",
+        "--on-policy-weight", "0.1",
+        "--max-rollin-steps", "2",
+        "--rollin-warmup-steps", "1",
+        "--eval-interval", "1",
+        "--validation-samples", "8",
+        "--seed", "910",
+        "--device", "cpu",
+    ]
+
+    strict_output = tmp_path / "strict-output"
+    monkeypatch.setattr(
+        sys, "argv",
+        common_argv + ["--output-dir", str(strict_output)],
+    )
+    with pytest.raises(ValueError, match="manifest SHA-256 differs"):
+        continue_main()
+
+    new_output = tmp_path / "new-output"
+    monkeypatch.setattr(
+        sys, "argv",
+        common_argv + [
+            "--output-dir", str(new_output),
+            "--allow-new-dataset",
+        ],
+    )
+    continue_main()
+
+    report = json.loads(
+        (new_output / "resume_report.json").read_text(encoding="utf-8")
+    )
+    assert report["continued_on_new_dataset"] is True
+    assert report["parent_dataset_metadata_sha256"] == original_manifest_sha
+    assert report["dataset_metadata_sha256"] == new_manifest_sha
+    assert report["test_split_read"] is False
+
+    best_path = new_output / "checkpoints" / "best.rfs2"
+    latest_path = new_output / "checkpoints" / "latest.rfs2"
+    for checkpoint in (best_path, latest_path):
+        with RFS2Reader(checkpoint) as reader:
+            reader.verify_all()
+        restored, metadata, _ = load_fractal_rfs2(checkpoint, device="cpu")
+        assert restored.config.context_bytes == 8
+        assert metadata["training_state"]["dataset_metadata_sha256"] == new_manifest_sha
+        assert metadata["candidate"]["continued_on_new_dataset"] is True
+
+
+def test_user_corpus_builder_creates_whole_document_byte_splits(tmp_path: Path) -> None:
+    from experiments.HEL_FRACTAL_02_BUILD_USER_DATA import build_dataset
+
+    source = tmp_path / "source"
+    for split, label in (
+        ("train", "training"),
+        ("validation", "validation"),
+        ("test", "test"),
+    ):
+        directory = source / split
+        directory.mkdir(parents=True)
+        (directory / f"{label}.txt").write_text(
+            (f"{label} public domain text.\n" * 80),
+            encoding="utf-8",
+        )
+
+    output = tmp_path / "prepared"
+    report = build_dataset(
+        source, output, language="ru", min_context_bytes=128
+    )
+    metadata = json.loads(
+        (output / "metadata.json").read_text(encoding="utf-8")
+    )
+    assert metadata["format"] == "HEL-FRACTAL-BYTE-DATA-v3"
+    assert report["metadata_sha256"] == _sha(
+        (output / "metadata.json").read_bytes()
+    )
+    for split in ("train", "validation", "test"):
+        info = metadata["languages"]["ru"][split]
+        payload = (output / info["file"]).read_bytes()
+        assert len(payload) == info["bytes"] > 128
+        assert _sha(payload) == info["sha256"]
+        assert len(metadata["documents_by_split"][split]) == 1
+        assert metadata["documents_by_split"][split][0]["source_copy"].startswith(
+            f"source/{split}/"
+        )
+
+
+def test_user_corpus_builder_rejects_exact_document_leakage(tmp_path: Path) -> None:
+    from experiments.HEL_FRACTAL_02_BUILD_USER_DATA import build_dataset
+
+    source = tmp_path / "source"
+    train_dir = source / "train"
+    validation_dir = source / "validation"
+    train_dir.mkdir(parents=True)
+    validation_dir.mkdir(parents=True)
+    shared_text = "identical source work.\n" * 80
+    (train_dir / "work.txt").write_text(shared_text, encoding="utf-8")
+    (validation_dir / "work.txt").write_text(shared_text, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="leaks across train and validation"):
+        build_dataset(
+            source,
+            tmp_path / "prepared",
+            language="ru",
+            min_context_bytes=128,
+        )
