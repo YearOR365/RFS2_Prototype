@@ -1394,24 +1394,6 @@ def main() -> None:
             raise ValueError(
                 "positioned_bytebias128_rootfocus64 requires --positioned-init-checkpoint"
             )
-        parent_state, parent_sha256, parent_candidate = load_positioned_parent_state(
-            args.positioned_init_checkpoint,
-            expected_dataset_sha256=dataset_sha,
-            expected_train_sha256=train_info["sha256"],
-            expected_validation_sha256=validation_info["sha256"],
-            expected_context_bytes=128,
-            expected_width=128,
-        )
-        combined_spec = variant_config["positioned_bytebias128_rootfocus64"]
-        combined_spec["initial_state"] = parent_state
-        combined_spec["initial_checkpoint_sha256"] = parent_sha256
-        combined_spec["initial_checkpoint_candidate"] = parent_candidate
-
-    if "positioned_bytebias128_rootfocus64" in variants:
-        if args.positioned_init_checkpoint is None:
-            raise ValueError(
-                "positioned_bytebias128_rootfocus64 requires --positioned-init-checkpoint"
-            )
         (
             parent_state,
             parent_sha256,
