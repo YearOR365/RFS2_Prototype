@@ -169,8 +169,16 @@ def prepare_dataset(data_dir: Path) -> tuple[dict[str, Any], str]:
     return metadata, sha256_file(meta_path)
 
 
-def load_split(data_dir: Path, metadata: dict[str, Any], split: str) -> torch.Tensor:
-    info = metadata["languages"]["ru"].get(split)
+def load_split(
+    data_dir: Path,
+    metadata: dict[str, Any],
+    split: str,
+    language: str = "ru",
+) -> torch.Tensor:
+    language_splits = metadata.get("languages", {}).get(language)
+    if not isinstance(language_splits, dict):
+        raise ValueError(f"Dataset has no language entry: {language}")
+    info = language_splits.get(split)
     if not isinstance(info, dict):
         raise ValueError(f"Dataset has no {split} split")
     relative = Path(str(info["file"]))
