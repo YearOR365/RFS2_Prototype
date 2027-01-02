@@ -1567,6 +1567,45 @@ def train_variant(
     return summary
 
 
+def empirical_unigram_byte_metrics(
+    train: torch.Tensor,
+    target: torch.Tensor,
+    *,
+    smoothing: float = 1.0,
+) -> dict[str, Any]:
+    """Evaluate the train-only 256-way unigram baseline on a held-out byte stream."""
+    if train.dtype != torch.uint8 or target.dtype != torch.uint8:
+        raise ValueError("Unigram byte baseline expects uint8 streams")
+    if train.ndim != 1 or target.ndim != 1 or train.numel() == 0 or target.numel() == 0:
+        raise ValueError("Unigram byte streams must be non-empty one-dimensional tensors")
+    if not math.isfinite(smoothing) or smoothing <= 0:
+        raise ValueError("smoothing must be finite and positive")
+    counts = torch.bincount(train.long(), minlength=256).double()
+    probabilities = (counts + smoothing) / (
+        counts.sum() + smoothing * 256.0
+    )
+    target_counts = torch.bincount(target.long(), minlength=256).double()
+    ce = float(
+        -(target_counts / target_counts.sum() * probabilities.log()).sum().item()
+    )
+    predicted_byte = int(torch.argmax(counts).item())
+    accuracy = float((target == predicted_byte).double().mean().item())
+    entropy = float(-(probabilities * probabilities.log()).sum().item())
+    return {
+        "source": "train split empirical byte frequencies only",
+        "smoothing": float(smoothing),
+        "train_bytes": int(train.numel()),
+        "target_bytes": int(target.numel()),
+        "train_unigram_entropy_nats": entropy,
+        "heldout_cross_entropy": ce,
+        "heldout_top1_accuracy": accuracy,
+        "most_common_train_byte": predicted_byte,
+        "most_common_train_byte_frequency": float(
+            (counts[predicted_byte] / counts.sum()).item()
+        ),
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Diagnose incremental stream parity and train HEL Fractal 0.2 candidates on a multi-work public-domain Russian corpus.")
     parser.add_argument("--output-dir", type=Path, default=Path("experiments/hel_large_corpus_run"))
@@ -1633,6 +1672,7 @@ def main() -> None:
 
     train = load_split(data_dir, metadata, "train")
     validation = load_split(data_dir, metadata, "validation")
+    unigram_validation = empirical_unigram_byte_metrics(train, validation)
     train_info = metadata["languages"]["ru"]["train"]
     validation_info = metadata["languages"]["ru"]["validation"]
 
@@ -1874,6 +1914,7 @@ def main() -> None:
     shutil.copy2(selected_model_path, selected_path)
 
     test = load_split(data_dir, metadata, "test")
+    unigram_test = empirical_unigram_byte_metrics(train, test)
     selected_model, selected_metadata, _ = load_fractal_rfs2(selected_path, device="cpu")
     selected_weights = selected["objective_weights"]
     test_metrics = evaluate_paired(
@@ -1899,6 +1940,11 @@ def main() -> None:
             "test_split_used_for_selection": False,
         },
         "legacy_diagnostics": legacy_diagnostics,
+        "empirical_unigram_baseline": {
+            "validation": unigram_validation,
+            "test_after_selection": unigram_test,
+            "test_used_for_training_or_selection": False,
+        },
         "variants": summaries,
         "selection": {
             "selected_variant": selected["variant"],
