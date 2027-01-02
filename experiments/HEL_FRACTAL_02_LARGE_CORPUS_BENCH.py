@@ -583,6 +583,32 @@ def train_variant(
     best_step = 0
     bytes_seen = 0
     started = time.time()
+    best_path = checkpoints_dir / "best.rfs2"
+    save_checkpoint(
+        best_path,
+        model,
+        step=0,
+        best_validation_loss=best_teacher,
+        bytes_seen=0,
+        config={"model": model.config_dict(), "training": training_config},
+        dataset_metadata_sha256=dataset_sha,
+        dataset_split_hashes=split_hashes,
+        optimizer_config=FLOW_CONFIG,
+        device=torch.device("cpu"),
+        candidate_metadata={
+            "kind": "HEL Fractal 0.2 multi-work corpus candidate",
+            "variant": name,
+            "selection_metric": "fixed_validation_teacher_forcing_plus_0.20_on_policy_CE",
+            "initial_validation_composite": best_composite,
+            "test_split_accessed": False,
+        },
+        validation_history=[],
+        runtime_state={
+            "state.rng.cpu": torch.get_rng_state(),
+            "state.rng.cpu.window": window_rng.get_state(),
+            "state.rng.cpu.rollin": rollin_rng.get_state(),
+        },
+    )
     model.train()
 
     for local_step in range(1, steps + 1):
@@ -671,7 +697,11 @@ def train_variant(
                     validation_history=normalize_validation_history(
                         validation_history, languages=("ru",)
                     ),
-                    runtime_state={"state.rng.cpu": torch.get_rng_state()},
+                    runtime_state={
+                        "state.rng.cpu": torch.get_rng_state(),
+                        "state.rng.cpu.window": window_rng.get_state(),
+                        "state.rng.cpu.rollin": rollin_rng.get_state(),
+                    },
                 )
 
     latest_meta = {
@@ -699,7 +729,11 @@ def train_variant(
         validation_history=normalize_validation_history(
             validation_history, languages=("ru",)
         ),
-        runtime_state={"state.rng.cpu": torch.get_rng_state()},
+        runtime_state={
+            "state.rng.cpu": torch.get_rng_state(),
+            "state.rng.cpu.window": window_rng.get_state(),
+            "state.rng.cpu.rollin": rollin_rng.get_state(),
+        },
     )
 
     best_path = checkpoints_dir / "best.rfs2"
@@ -811,6 +845,7 @@ def main() -> None:
     if not variants or any(item not in allowed for item in variants):
         raise ValueError(f"variants must be a non-empty subset of {sorted(allowed)}")
 
+    torch.manual_seed(args.seed)
     initial128 = HELFractalModel(
         HELFractalConfig(context_bytes=128, width=128, center_shared_signal=True)
     )
