@@ -1058,6 +1058,97 @@ def output_geometry_diagnostics(
     }
 
 
+@torch.no_grad()
+def initialize_train_unigram_byte_bias(
+    model: HELFractalModel,
+    train: torch.Tensor,
+    *,
+    seed: int,
+    calibration_windows: int = 1024,
+    smoothing: float = 1.0,
+) -> dict[str, Any]:
+    """Initialize the existing 256-way byte bias from train-only unigram priors.
+
+    The mean pre-bias model logit is subtracted first, so the average calibrated
+    logit over deterministic train contexts equals the centered log unigram prior.
+    This changes only model.byte_logit_bias; it adds no new architecture.
+    """
+    if model.byte_logit_bias is None:
+        raise ValueError("Train-unigram initialization requires byte_logit_bias=True")
+    if train.dtype != torch.uint8 or train.ndim != 1:
+        raise ValueError("Training byte stream must be a one-dimensional uint8 tensor")
+    if isinstance(calibration_windows, bool) or not isinstance(calibration_windows, int) or calibration_windows < 1:
+        raise ValueError("calibration_windows must be a positive integer")
+    if not math.isfinite(smoothing) or smoothing <= 0:
+        raise ValueError("smoothing must be finite and positive")
+
+    counts = torch.bincount(train.to(dtype=torch.long), minlength=256).double()
+    probabilities = (counts + smoothing) / (
+        counts.sum() + smoothing * 256.0
+    )
+    log_prior = probabilities.log()
+    generator = torch.Generator(device="cpu").manual_seed(seed)
+    windows = sample_windows(
+        train,
+        min(calibration_windows, max(1, train.numel() - model.config.context_bytes)),
+        model.config.context_bytes,
+        generator,
+    )
+    contexts = windows[:, :-1].to(device=model.bit_atoms.device, dtype=torch.uint8)
+    targets = windows[:, -1].to(device=model.bit_atoms.device, dtype=torch.long)
+    was_training = model.training
+    model.eval()
+    try:
+        base_logits = model.next_byte_logits(contexts).double()
+        mean_logits = base_logits.mean(dim=0).cpu()
+        centered_target = log_prior - log_prior.mean()
+        calibrated_bias = centered_target - mean_logits
+        calibrated_bias = calibrated_bias - calibrated_bias.mean()
+        before_ce = float(F.cross_entropy(
+            base_logits.float(), targets, reduction="mean"
+        ).item())
+        after_logits = base_logits + calibrated_bias.to(base_logits.device).unsqueeze(0)
+        after_ce = float(F.cross_entropy(
+            after_logits.float(), targets, reduction="mean"
+        ).item())
+        max_mean_logit_error = float(
+            (
+                (mean_logits + calibrated_bias)
+                - centered_target
+            ).abs().max().item()
+        )
+        with torch.no_grad():
+            model.byte_logit_bias.copy_(
+                calibrated_bias.to(
+                    device=model.byte_logit_bias.device,
+                    dtype=model.byte_logit_bias.dtype,
+                )
+            )
+    finally:
+        model.train(was_training)
+
+    entropy = float(
+        -(probabilities * probabilities.log()).sum().item()
+    )
+    return {
+        "mode": "train_unigram_log_prior_calibrated_to_mean_model_logits",
+        "seed": seed,
+        "calibration_windows": int(len(windows)),
+        "smoothing": float(smoothing),
+        "train_bytes": int(train.numel()),
+        "train_unigram_entropy_nats": entropy,
+        "calibration_root_ce_before": before_ce,
+        "calibration_root_ce_after": after_ce,
+        "max_mean_logit_calibration_error": max_mean_logit_error,
+        "train_byte_counts_sha256": hashlib.sha256(
+            counts.cpu().numpy().astype("<f8", copy=False).tobytes()
+        ).hexdigest(),
+        "bias_sha256": hashlib.sha256(
+            model.byte_logit_bias.detach().cpu().contiguous().numpy().astype("<f4", copy=False).tobytes()
+        ).hexdigest(),
+    }
+
+
 def train_variant(
     *,
     name: str,
@@ -1067,6 +1158,7 @@ def train_variant(
     positioned_bit_atoms: bool,
     byte_logit_bias: bool,
     utf8_constrained_rollin: bool = False,
+    byte_logit_bias_init: str = "zeros",
     steps: int,
     batch_size: int,
     learning_rate: float,
@@ -1101,6 +1193,20 @@ def train_variant(
     model = HELFractalModel(config).cpu()
     if initial_state is not None:
         model.load_state_dict(initial_state, strict=True)
+    if byte_logit_bias_init not in ("zeros", "train_unigram_calibrated"):
+        raise ValueError("Unknown byte_logit_bias_init mode")
+    byte_logit_bias_init_report: dict[str, Any] | None = None
+    if byte_logit_bias_init == "train_unigram_calibrated":
+        byte_logit_bias_init_report = initialize_train_unigram_byte_bias(
+            model,
+            train,
+            seed=seed + 600,
+            calibration_windows=1024,
+            smoothing=1.0,
+        )
+    elif model.byte_logit_bias is not None:
+        with torch.no_grad():
+            model.byte_logit_bias.zero_()
     if initial_step < 0 or initial_bytes_seen < 0:
         raise ValueError("Initial training counters must be non-negative")
     if utf8_constrained_rollin and max_rollin_steps < 3:
@@ -1138,6 +1244,8 @@ def train_variant(
         "center_shared_signal": center_shared_signal,
         "positioned_bit_atoms": positioned_bit_atoms,
         "byte_logit_bias": byte_logit_bias,
+        "byte_logit_bias_init": byte_logit_bias_init,
+        "byte_logit_bias_init_report": byte_logit_bias_init_report,
         "utf8_constrained_rollin": utf8_constrained_rollin,
         "batch_size": batch_size,
         "learning_rate": learning_rate,
@@ -1188,6 +1296,8 @@ def train_variant(
             "initial_checkpoint_sha256": initial_checkpoint_sha256,
             "initial_checkpoint_candidate": initial_checkpoint_candidate,
             "initial_validation_composite": best_composite,
+            "byte_logit_bias_init": byte_logit_bias_init,
+            "byte_logit_bias_init_report": byte_logit_bias_init_report,
             "best_composite_validation_loss": best_composite,
             "best_composite_step": initial_step,
             "test_split_accessed": False,
@@ -1407,6 +1517,8 @@ def train_variant(
         "initial_checkpoint_sha256": initial_checkpoint_sha256,
         "initial_checkpoint_candidate": initial_checkpoint_candidate,
         "utf8_constrained_rollin": utf8_constrained_rollin,
+        "byte_logit_bias_init": byte_logit_bias_init,
+        "byte_logit_bias_init_report": byte_logit_bias_init_report,
         "objective_weights": {
             "teacher_weight": teacher_weight,
             "root_focus_weight": root_focus_weight,
