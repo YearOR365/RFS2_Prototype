@@ -1141,6 +1141,7 @@ def main() -> None:
         "tf128": {
             "context_bytes": 128, "width": 128, "center_shared_signal": True,
             "positioned_bit_atoms": False,
+            "byte_logit_bias": False,
             "teacher_weight": 1.0, "root_focus_weight": 0.0,
             "on_policy_weight": 0.0, "rollin_steps": 1,
             "initial_state": initial_state128, "seed_offset": 0,
@@ -1148,6 +1149,7 @@ def main() -> None:
         "mixed128": {
             "context_bytes": 128, "width": 128, "center_shared_signal": True,
             "positioned_bit_atoms": False,
+            "byte_logit_bias": False,
             "teacher_weight": 1.0, "root_focus_weight": 0.0,
             "on_policy_weight": args.on_policy_weight,
             "rollin_steps": args.max_rollin_steps,
@@ -1156,6 +1158,7 @@ def main() -> None:
         "tf256": {
             "context_bytes": 256, "width": 128, "center_shared_signal": True,
             "positioned_bit_atoms": False,
+            "byte_logit_bias": False,
             "teacher_weight": 1.0, "root_focus_weight": 0.0,
             "on_policy_weight": 0.0, "rollin_steps": 1,
             "initial_state": None, "seed_offset": 1,
@@ -1163,6 +1166,7 @@ def main() -> None:
         "rollin64": {
             "context_bytes": 128, "width": 128, "center_shared_signal": True,
             "positioned_bit_atoms": False,
+            "byte_logit_bias": False,
             "teacher_weight": 1.0, "root_focus_weight": 0.0,
             "on_policy_weight": 1.0, "rollin_steps": 64,
             "initial_state": initial_state128, "seed_offset": 2,
@@ -1170,6 +1174,7 @@ def main() -> None:
         "rootfocus64": {
             "context_bytes": 128, "width": 128, "center_shared_signal": True,
             "positioned_bit_atoms": False,
+            "byte_logit_bias": False,
             "teacher_weight": 0.25, "root_focus_weight": 1.0,
             "on_policy_weight": 1.0, "rollin_steps": 64,
             "initial_state": initial_state128, "seed_offset": 3,
@@ -1177,6 +1182,7 @@ def main() -> None:
         "wide256_rollin64": {
             "context_bytes": 128, "width": 256, "center_shared_signal": True,
             "positioned_bit_atoms": False,
+            "byte_logit_bias": False,
             "teacher_weight": 1.0, "root_focus_weight": 0.0,
             "on_policy_weight": 1.0, "rollin_steps": 64,
             "initial_state": None, "seed_offset": 4,
@@ -1184,6 +1190,7 @@ def main() -> None:
         "uncentered128": {
             "context_bytes": 128, "width": 128, "center_shared_signal": False,
             "positioned_bit_atoms": False,
+            "byte_logit_bias": False,
             "teacher_weight": 1.0, "root_focus_weight": 0.0,
             "on_policy_weight": 0.0, "rollin_steps": 1,
             "initial_state": None, "seed_offset": 5,
@@ -1198,6 +1205,7 @@ def main() -> None:
         "bytebias128_rootfocus64": {
             "context_bytes": 128, "width": 128, "center_shared_signal": True,
             "positioned_bit_atoms": False,
+            "byte_logit_bias": False,
             "byte_logit_bias": True,
             "teacher_weight": 0.25, "root_focus_weight": 1.0,
             "on_policy_weight": 1.0, "rollin_steps": 64,
