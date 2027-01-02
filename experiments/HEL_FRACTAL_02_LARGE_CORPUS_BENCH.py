@@ -946,6 +946,33 @@ def diagnose_checkpoint(
     return diagnostics
 
 
+def context_prediction_information(logits: torch.Tensor) -> dict[str, float]:
+    """Quantify whether byte predictions vary with context, beyond a static marginal."""
+    if logits.ndim != 2 or logits.shape[1] != 256 or logits.shape[0] < 1:
+        raise ValueError("Expected [number_of_contexts, 256] byte logits")
+    log_probabilities = torch.log_softmax(logits.float(), dim=-1)
+    probabilities = log_probabilities.exp()
+    conditional_entropy = -(
+        probabilities * log_probabilities
+    ).sum(dim=-1)
+    marginal = probabilities.mean(dim=0)
+    log_marginal = marginal.clamp_min(1e-12).log()
+    marginal_entropy = -(marginal * log_marginal).sum()
+    contextual_kl = (
+        probabilities * (log_probabilities - log_marginal.unsqueeze(0))
+    ).sum(dim=-1)
+    mutual_information = contextual_kl.mean().clamp_min(0.0)
+    return {
+        "marginal_byte_entropy_nats": float(marginal_entropy.item()),
+        "mean_conditional_byte_entropy_nats": float(
+            conditional_entropy.mean().item()
+        ),
+        "context_byte_mutual_information_nats": float(
+            mutual_information.item()
+        ),
+    }
+
+
 @torch.no_grad()
 def representation_diagnostics(
     model: HELFractalModel,
@@ -967,6 +994,7 @@ def representation_diagnostics(
     entropy = -(
         probabilities * probabilities.clamp_min(1e-12).log()
     ).sum(dim=-1)
+    context_information = context_prediction_information(logits)
 
     prototypes = model.symbol_prototypes(model.bit_atoms.device).float()
     normalized = F.normalize(prototypes, dim=-1)
@@ -988,6 +1016,7 @@ def representation_diagnostics(
         "root_top1_accuracy": float((top1 == targets).float().mean().item()),
         "mean_predictive_entropy_nats": float(entropy.mean().item()),
         "mean_max_probability": float(probabilities.max(dim=-1).values.mean().item()),
+        "context_prediction_information": context_information,
         "most_common_argmax_bytes": torch.bincount(
             top1, minlength=256
         ).topk(12).indices.tolist(),
@@ -1032,6 +1061,7 @@ def output_geometry_diagnostics(
     targets = windows[:, -1].long()
     probabilities = torch.softmax(logits, dim=-1)
     entropy = -(probabilities * probabilities.clamp_min(1e-12).log()).sum(dim=-1)
+    context_information = context_prediction_information(logits)
     predicted = logits.argmax(dim=-1)
     top_bytes = torch.bincount(predicted, minlength=256).topk(16)
     return {
@@ -1049,6 +1079,7 @@ def output_geometry_diagnostics(
             "top1_accuracy": float((predicted == targets).float().mean().item()),
             "mean_predictive_entropy_nats": float(entropy.mean().item()),
             "mean_max_probability": float(probabilities.max(dim=-1).values.mean().item()),
+            "context_prediction_information": context_information,
             "mean_logit_std": float(logits.std(dim=-1).mean().item()),
             "most_common_argmax_bytes": [
                 {"byte": int(byte), "count": int(count)}
@@ -1692,6 +1723,7 @@ def main() -> None:
         "positioned128_rootfocus64", "bytebias128_rootfocus64",
         "positioned_bytebias128_rootfocus64", "utf8rootfocus64",
         "bytebias_zero128_rootfocus64", "bytebias_prior128_rootfocus64",
+        "positioned_bytebias_prior128_rootfocus64",
     }
     if not variants or any(item not in allowed for item in variants):
         raise ValueError(f"variants must be a non-empty subset of {sorted(allowed)}")
@@ -1716,6 +1748,22 @@ def main() -> None:
     for key, value in initial_state128.items():
         initial_state_bytebias[key] = value.detach().clone()
     initial_state_bytebias["byte_logit_bias"].zero_()
+    initial_positioned_bias_model = HELFractalModel(
+        HELFractalConfig(
+            context_bytes=128,
+            width=128,
+            center_shared_signal=True,
+            positioned_bit_atoms=True,
+            byte_logit_bias=True,
+        )
+    )
+    initial_state_positioned_bytebias = {
+        key: value.detach().clone()
+        for key, value in initial_positioned_bias_model.state_dict().items()
+    }
+    for key, value in initial_state_bytebias.items():
+        initial_state_positioned_bytebias[key] = value.detach().clone()
+    initial_state_positioned_bytebias["bit_position_offsets"].zero_()
     summaries: list[dict[str, Any]] = []
     variant_config: dict[str, dict[str, Any]] = {
         "tf128": {
@@ -1816,6 +1864,15 @@ def main() -> None:
             "teacher_weight": 0.25, "root_focus_weight": 1.0,
             "on_policy_weight": 1.0, "rollin_steps": 64,
             "initial_state": initial_state_bytebias, "seed_offset": 9,
+            "byte_logit_bias_init": "train_unigram_calibrated",
+        },
+        "positioned_bytebias_prior128_rootfocus64": {
+            "context_bytes": 128, "width": 128, "center_shared_signal": True,
+            "positioned_bit_atoms": True,
+            "byte_logit_bias": True,
+            "teacher_weight": 0.25, "root_focus_weight": 1.0,
+            "on_policy_weight": 1.0, "rollin_steps": 64,
+            "initial_state": initial_state_positioned_bytebias, "seed_offset": 9,
             "byte_logit_bias_init": "train_unigram_calibrated",
         },
         "positioned_bytebias128_rootfocus64": {
