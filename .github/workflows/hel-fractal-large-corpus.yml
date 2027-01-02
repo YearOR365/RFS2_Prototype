@@ -90,7 +90,6 @@ jobs:
           python -m compileall -q hel experiments
           python -m pytest -q experiments/tests
       - name: Retrieve previous small-corpus checkpoint for context audit
-        if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[train-large-corpus]') || contains(github.event.head_commit.message, '[diagnose-legacy]')
         uses: actions/download-artifact@v4
         with:
           name: hel-small-corpus-trainability-6047896880afc05e3379f0a1ec005baa41a06c0e1f491f91e457ccaf5d42e1f4
@@ -99,7 +98,6 @@ jobs:
           run-id: 53275310208
           path: experiments/hel_large_corpus_run/legacy
       - name: Diagnose the previous small-corpus checkpoint without training
-        if: contains(github.event.head_commit.message, '[diagnose-legacy]')
         run: |
           CHECKPOINT="$(find experiments/hel_large_corpus_run/legacy -name latest.rfs2 -type f | head -n 1)"
           VALIDATION="$(find experiments/hel_large_corpus_run/legacy -name validation_ru.u8 -type f | head -n 1)"
@@ -113,7 +111,7 @@ jobs:
             --legacy-validation "$VALIDATION" \
             --seed 20270102
       - name: Train, diagnose, and evaluate candidates
-        if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[train-large-corpus]')
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[train-large-corpus]'))
         run: |
           ARGS=()
           LEGACY_CHECKPOINT="$(find experiments/hel_large_corpus_run/legacy -name latest.rfs2 -type f | head -n 1)"
