@@ -36,6 +36,7 @@ jobs:
           python-version: "3.11"
 
       - name: Download and verify immutable source snapshots
+        shell: bash
         env:
           EXPECTED_CANDIDATE_SHA: ${{ github.sha }}
         run: |
@@ -109,6 +110,8 @@ jobs:
       - name: Run isolated codec and storage I/O benchmark (Linux)
         if: runner.os == 'Linux'
         working-directory: candidate
+        env:
+          PYTHONPATH: ${{ github.workspace }}/candidate
         run: python experiments/rfs2_codec_io_benchmark.py --size-mib 8 --output rfs2-codec-io-benchmark.json
 
       - name: Upload codec and I/O benchmark
