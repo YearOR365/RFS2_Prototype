@@ -219,6 +219,18 @@ jobs:
               print(name, "step=", metadata["training_state"]["step"],
                     "parameters=", model.parameter_count())
 
+          smoke_path = root / "resume_smoke" / "checkpoints" / "latest.rfs2"
+          with RFS2Reader(smoke_path) as reader:
+              reader.verify_all()
+          _, smoke_metadata, smoke_runtime = load_fractal_rfs2(smoke_path, device="cpu")
+          smoke_step = int(smoke_metadata["training_state"]["step"])
+          if smoke_step != 6001:
+              raise SystemExit(f"Resume smoke checkpoint is at step {smoke_step}, not 6001")
+          if "state.rng.cpu" not in smoke_runtime:
+              raise SystemExit("Resume smoke checkpoint is missing CPU RNG state")
+          if int(smoke_metadata["training_state"]["training_config"].get("schedule_total_steps", 0)) != 40000:
+              raise SystemExit("Resume smoke checkpoint lost the 40,000-step LR horizon")
+
           report = {
               "format": "HEL-FRACTAL-RSD-STARTER-RELEASE-v1",
               "test_stream_created_or_read": False,
@@ -230,12 +242,13 @@ jobs:
                   "center_shared_signal": True
               },
               "parameter_count": 23425,
-              "resume_smoke_final_step": 6001,
+              "resume_smoke_final_step": smoke_step,
               "checkpoints": {}
           }
           for filename in (
               "checkpoints/best.rfs2",
               "checkpoints/latest.rfs2",
+              "resume_smoke/checkpoints/latest.rfs2",
               "reports/best_validation_diagnostic.json",
               "reports/latest_validation_diagnostic.json",
               "reports/greedy_generation.txt",
