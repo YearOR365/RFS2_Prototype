@@ -35,7 +35,28 @@ python -m experiments.HEL_FRACTAL_02_TPRQ_RFS2 --source "input/model.rfs2" --out
 
 На реальном RSD HEL checkpoint TPRQ in-memory evaluation проверила RMSE budgets 2–30%. 15% — текущая консервативная рабочая точка: parameter payload 47,748 bytes вместо 94,724 F32 parameter bytes (1.984x); на 384 независимых test windows top-1 совпал в 100%, KL около 9.2e-9, relative logit RMSE около 2.97e-5, а greedy и raw-sampled generation совпали с F32 baseline на четырёх prompt.
 
-Эти числа относятся к параметрическому payload in-memory codec, не к размеру готового RFS2 файла. Реальный размер контейнера публикуется отдельно отчётом HEL_FRACTAL_02_TPRQ_RFS2.py; в нём учитывается manifest, tensor index, chunking и DEFLATE.
+### Измерение готового RFS2 архива
+
+На том же checkpoint выполнена реальная конверсия через HEL_FRACTAL_02_TPRQ_RFS2.py, с записью, verify_all(), повторной загрузкой и resume:
+
+| Метрика | F32 исходник | TPRQ RFS2 |
+|---|---:|---:|
+| Полный архив | 120 720 байт | 76 315 байт |
+| Tensor payload параметров | 94 724 байта | 47 524 байта |
+| Exact параметр tensors | 94 724 байта | 29 700 байт |
+| TPRQ U8 payload | — | 17 824 байта |
+
+Полный архив стал меньше в **1.582 раза**; собственно tensor payload параметров — в **1.993 раза**. В данном checkpoint TPRQ выбрал только context_node_residuals; bit_node_residuals оставлены exact, потому что их отдельная квантованная сериализация не была компактнее F32.
+
+Конвертер измерил максимальную относительную L2-ошибку одного параметра 10.78% при лимите 15%. На восьми фиксированных контекстах relative logit RMSE составил 3.55×10⁻⁵, max absolute logit error — 7.23×10⁻⁴, top-1 agreement — 100%. Все exact параметры остались побайтно одинаковыми; RNG state сохранён bit-exact.
+
+<text>Исходный архив SHA-256: </text> 0e115d0dc46ea4a7189dbe38e8e44bf809dceaf254741b21143067d6a80ac607
+
+<text>TPRQ RFS2 SHA-256: </text> 4d96c64ffc2ac8b4b90ca13d87e02912ade88bf6af947f0e4d51d0b1e8bed006
+
+После конвертации выполнены два шага continuation непосредственно из TPRQ RFS2; последующий F32 latest checkpoint также прошёл RFS2Reader.verify_all(). Test split при continuation не читался.
+
+Это уже измерение готового контейнера с manifest, tensor index, chunking и DEFLATE, а не оценка in-memory payload.
 
 TPRQ не улучшает языковую модель: оно сохраняет поведение источника в пределах выбранной ошибки. Если исходная модель коллапсирует в повторяющуюся «а», quantized archive сохранит тот же коллапс. Для генерации качества это не способ лечения.
 
