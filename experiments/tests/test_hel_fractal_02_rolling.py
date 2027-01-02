@@ -120,3 +120,23 @@ def test_custom_rng_streams_roundtrip_through_official_rfs2(tmp_path) -> None:
     assert restored.config == model.config
     assert torch.equal(runtime["state.rng.cpu.window"], expected_window_state)
     assert torch.equal(runtime["state.rng.cpu.rollin"], expected_rollin_state)
+
+
+def test_batch_and_stream_inference_match_for_ragged_context_lengths() -> None:
+    torch.manual_seed(19)
+    model = HELFractalModel(
+        HELFractalConfig(context_bytes=128, width=8, center_shared_signal=True)
+    ).eval()
+    data = torch.randint(0, 256, (128,), dtype=torch.uint8)
+    state = model.new_stream_state()
+    lengths = {1, 2, 3, 5, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 95, 127, 128}
+
+    for length in range(1, 129):
+        state.append(int(data[length - 1]))
+        if length not in lengths:
+            continue
+        batch_logits = model.next_byte_logits(data[:length].unsqueeze(0))
+        stream_logits = model.next_byte_logits_from_state(state)
+        assert torch.allclose(
+            batch_logits, stream_logits, atol=1e-6, rtol=1e-6
+        ), f"batch/stream parity failed at context length {length}"
