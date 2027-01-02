@@ -33,6 +33,7 @@ jobs:
       MKL_NUM_THREADS: "2"
       OPENBLAS_NUM_THREADS: "2"
       PYTHONHASHSEED: "20270102"
+      PYTHONPATH: "."
     steps:
       - name: Download exact repository source snapshot
         env:
@@ -118,6 +119,7 @@ jobs:
 
       - name: Train canonical centered HEL Fractal Text for 6,000 steps
         run: |
+          set -o pipefail
           python experiments/HEL_FRACTAL_01_TRAIN.py \
             --config run/config_cpu.json \
             --data-dir run/dataset \
