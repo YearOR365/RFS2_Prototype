@@ -114,6 +114,12 @@ class FractalGraphFlow:
                         direction,
                         alpha=-learning_rate * self.residual_lr_scale,
                     )
+                elif name == "byte_logit_bias":
+                    direction = gradient + self.residual_l2 * parameter
+                    parameter.add_(
+                        direction,
+                        alpha=-learning_rate * self.residual_lr_scale,
+                    )
                 elif name == "logit_scale":
                     parameter.add_(gradient, alpha=-learning_rate * 0.1)
                     parameter.clamp_(math.log(0.5), math.log(32.0))
