@@ -293,6 +293,7 @@ def _tree_level_details(encoded: Any, source_state: dict[str, torch.Tensor]) -> 
             })
         details[group] = {
             "source_f32_bytes": sum(int(value.nbytes) for value in source_levels),
+            "aggregate_relative_rmse": float(tree.relative_rmse),
             "tprq_payload_bytes": tree.storage_bytes,
             "direct_adaptive_baseline_bytes": tree.direct_storage_bytes,
             "predictive_levels": sum(level.mode == "predictive" for level in tree.levels),
