@@ -844,6 +844,9 @@ def train_variant(
     initial_eval = evaluate_paired(
         model, validation, sample_count=validation_samples, batch_size=batch_size,
         seed=seed + 5000,
+        teacher_weight=teacher_weight,
+        root_focus_weight=root_focus_weight,
+        on_policy_weight=on_policy_weight,
     )
     best_composite = initial_eval["composite"]
     best_teacher = initial_eval["teacher_forcing_ce"]
@@ -934,6 +937,9 @@ def train_variant(
             current = evaluate_paired(
                 model, validation, sample_count=validation_samples, batch_size=batch_size,
                 seed=seed + 5000,
+                teacher_weight=teacher_weight,
+                root_focus_weight=root_focus_weight,
+                on_policy_weight=on_policy_weight,
             )
             validation_history.append({
                 "step": local_step,
@@ -1035,6 +1041,11 @@ def train_variant(
         "parameter_count": best_model.parameter_count(),
         "best_step": best_step,
         "steps_run": steps,
+        "objective_weights": {
+            "teacher_weight": teacher_weight,
+            "root_focus_weight": root_focus_weight,
+            "on_policy_weight": on_policy_weight,
+        },
         "initial_validation": initial_eval,
         "output_diagnostics": output_geometry_diagnostics(
             best_model,
@@ -1045,6 +1056,9 @@ def train_variant(
         "final_validation": evaluate_paired(
             best_model, validation, sample_count=validation_samples,
             batch_size=batch_size, seed=seed + 5000,
+            teacher_weight=teacher_weight,
+            root_focus_weight=root_focus_weight,
+            on_policy_weight=on_policy_weight,
         ),
         "best_checkpoint": {
             "path": str(best_path),
@@ -1287,9 +1301,13 @@ def main() -> None:
 
     test = load_split(data_dir, metadata, "test")
     selected_model, selected_metadata, _ = load_fractal_rfs2(selected_path, device="cpu")
+    selected_weights = selected["objective_weights"]
     test_metrics = evaluate_paired(
         selected_model, test, sample_count=384, batch_size=args.batch_size,
         seed=args.seed + 9000,
+        teacher_weight=selected_weights["teacher_weight"],
+        root_focus_weight=selected_weights["root_focus_weight"],
+        on_policy_weight=selected_weights["on_policy_weight"],
     )
 
     report = {
