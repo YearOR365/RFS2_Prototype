@@ -17,6 +17,7 @@ class HELFractalConfig:
     context_bytes: int = 128
     width: int = 128
     center_shared_signal: bool = False
+    positioned_bit_atoms: bool = False
 
     @property
     def bit_levels(self) -> int:
@@ -37,6 +38,8 @@ class HELFractalConfig:
             raise ValueError("width must be an integer of at least 8; there is no configured upper bound")
         if type(self.center_shared_signal) is not bool:
             raise ValueError("center_shared_signal must be a boolean")
+        if type(self.positioned_bit_atoms) is not bool:
+            raise ValueError("positioned_bit_atoms must be a boolean")
 
 
 class FractalComposer(nn.Module):
@@ -129,6 +132,13 @@ class HELFractalModel(nn.Module):
         self._topology_version = 0
 
         self.bit_atoms = nn.Parameter(torch.randn(2, config.width) * 0.20)
+        self.bit_position_offsets: nn.Parameter | None = None
+        if config.positioned_bit_atoms:
+            # Small learnable offsets distinguish the eight bit positions while
+            # retaining the two shared binary base atoms as the common substrate.
+            self.bit_position_offsets = nn.Parameter(
+                torch.randn(8, 2, config.width) * 0.04
+            )
         self.composer = FractalComposer(
             config.width,
             config.total_levels,
@@ -261,6 +271,12 @@ class HELFractalModel(nn.Module):
         atoms[:, :old_width].copy_(self.bit_atoms.detach())
         atoms[:, old_width:].normal_(mean=0.0, std=0.20)
         self.bit_atoms = nn.Parameter(atoms)
+        if self.bit_position_offsets is not None:
+            old_offsets = self.bit_position_offsets.detach()
+            expanded_offsets = old_offsets.new_zeros((8, 2, new_width))
+            expanded_offsets[:, :, :old_width].copy_(old_offsets)
+            expanded_offsets[:, :, old_width:].normal_(mean=0.0, std=0.04)
+            self.bit_position_offsets = nn.Parameter(expanded_offsets)
 
         base_rule = self.composer.base_rule.detach().new_zeros((4, new_width))
         base_rule[:, :old_width].copy_(self.composer.base_rule.detach())
@@ -339,11 +355,24 @@ class HELFractalModel(nn.Module):
 
         shifts = torch.arange(8, device=values.device, dtype=torch.int64)
         bits = torch.bitwise_and(torch.bitwise_right_shift(values.unsqueeze(-1), shifts), 1)
-        states = torch.where(
-            bits.unsqueeze(-1).bool(),
-            self.bit_atoms[1],
-            self.bit_atoms[0],
-        )
+        if self.bit_position_offsets is None:
+            states = torch.where(
+                bits.unsqueeze(-1).bool(),
+                self.bit_atoms[1],
+                self.bit_atoms[0],
+            )
+        else:
+            positioned_atoms = (
+                self.bit_atoms.unsqueeze(0)
+                + self.bit_position_offsets
+            )
+            zero_atoms = positioned_atoms[:, 0, :]
+            one_atoms = positioned_atoms[:, 1, :]
+            states = torch.where(
+                bits.unsqueeze(-1).bool(),
+                one_atoms,
+                zero_atoms,
+            )
 
         for level in range(self.config.bit_levels):
             # The [node_count, width] residual naturally broadcasts over both
@@ -521,6 +550,15 @@ class HELFractalModel(nn.Module):
                 "semantics": "scale_specific_corrections_to_shared_operator",
             },
         ]
+
+        if self.bit_position_offsets is not None:
+            nodes.append({
+                "id": "symbol.position_offsets",
+                "op": "RESIDUAL",
+                "tensor": "param.bit_position_offsets",
+                "shape": list(self.bit_position_offsets.shape),
+                "semantics": "learnable_bit_position_specific_binary_atom_offsets",
+            })
 
         for level in range(self.config.total_levels):
             transform = {
