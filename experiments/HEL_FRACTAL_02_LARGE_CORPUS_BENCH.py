@@ -134,7 +134,11 @@ def load_positioned_parent_state(
 
     candidate = metadata.get("candidate", {})
     if not isinstance(candidate, dict):
-        candidate = {}
+        raise ValueError("Positioned parent checkpoint has no valid candidate metadata")
+    if candidate.get("variant") != "positioned128_rootfocus64":
+        raise ValueError("Parent checkpoint is not the expected positioned root-focused candidate")
+    with RFS2Reader(checkpoint) as reader:
+        reader.verify_all()
     return state, sha256_file(checkpoint), candidate
 
 
