@@ -838,6 +838,7 @@ def main() -> None:
     parser.add_argument("--variants", type=str, default="tf128,mixed128,tf256")
     parser.add_argument("--legacy-checkpoint", type=Path)
     parser.add_argument("--legacy-validation", type=Path)
+    parser.add_argument("--diagnostic-only", action="store_true")
     parser.add_argument("--download-only", action="store_true")
     args = parser.parse_args()
 
@@ -863,6 +864,21 @@ def main() -> None:
     )
     if args.download_only:
         print(f"Dataset ready at {data_dir}; metadata SHA-256={dataset_sha}")
+        return
+
+    if args.diagnostic_only:
+        if not args.legacy_checkpoint or not args.legacy_validation:
+            raise ValueError(
+                "--diagnostic-only requires --legacy-checkpoint and --legacy-validation"
+            )
+        diagnostics = diagnose_checkpoint(
+            args.legacy_checkpoint,
+            args.legacy_validation,
+            output_dir,
+            seed=args.seed + 3000,
+            byte_budget=96,
+        )
+        print(json.dumps(diagnostics, ensure_ascii=False, indent=2), flush=True)
         return
 
     train = load_split(data_dir, metadata, "train")
