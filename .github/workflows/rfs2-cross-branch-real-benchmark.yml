@@ -63,7 +63,7 @@ jobs:
           fetch_snapshot "d5098f503fa252e882ef86e824117b37fc998f170287accaf194301bca8e8dd8" "main_snapshot" "main"
           fetch_snapshot "1956986deee2aed6010679212d8ffa2757b66293f4706247d70b3ac11ab93f64" "qopt_snapshot" "research/qopt-real-validation-2027-01-01"
           fetch_snapshot "87ac75797386a28ab6798fef2aacca0420e60c95c59040080010b44188f8bfad" "tkr_snapshot" "research/tkr-real-validation-2027-01-02"
-          fetch_snapshot "ed7ba28bf986b4bb062247f4e9213ad711651432ed84f4a8db937d563b8b2401" "candidate_snapshot" "research/rfs2-mainline-storage-optimization-2027-01-02"
+          fetch_snapshot "35a272a3dfa49471b6be33b1099b1ca66149d3e434e08c37e6f3370b9dc204a4" "candidate_snapshot" "research/rfs2-mainline-storage-optimization-2027-01-02"
 
           mkdir -p "$RUNNER_TEMP/tkr-unpacked"
           tar -xzf "$TKR_SNAPSHOT_ROOT/research/tkr-real-validation-sources.tar.gz" \
