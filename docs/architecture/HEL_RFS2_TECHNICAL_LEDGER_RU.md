@@ -8317,3 +8317,81 @@ Candidate generation is less degenerate than baseline under these probes, but st
 **Статус:** strict UTF-8 decoding utility CPU-verified. §53 findings о repetitive generation, semantic quality, root-state geometry и tanh saturation остаются открытыми. Этот inference fix не закрывает acceptance §§36–42 и не меняет решение сохранять baseline как canonical checkpoint.
 
 **Следующий контролируемый шаг:** повторить generation probes на тех же заранее зафиксированных validation prompts для baseline-best, candidate-best и candidate-latest, отдельно strict и raw-byte режимы; сравнить число уникальных UTF-8 code points/bytes, длины повторяющихся серий и долю replacement characters. Это диагностический validation-only эксперимент, а не повод открывать test или менять candidate acceptance policy.
+
+## 55. HEL Fractal Text — воспроизводимый RSD starter, 20k steps и проверка resume на локальной машине
+
+**Дата:** 2027-01-02.  
+**Code snapshot:** `f4cc3daae1e9a7c62e7393e73fed052351c5472224682e47e92222e893cbfe10`.  
+**CPU Actions:** run [53311588186](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53311588186) — completed/success, все 18 steps.  
+**Тип записи:** обученный RFS2 checkpoint канонической HEL Fractal Text 0.3; continuation/resume, read-only validation diagnostics, strict UTF-8 probe и portable starter.  
+**Статус:** готов к дальнейшему обучению; качество свободной генерации остаётся ниже acceptance уровня языковой модели/ассистента.
+
+### 55.1. Архитектурный контракт сохранён
+
+Используется канонический `HELFractalModel` из `hel/fractal_text.py`, без отдельной GRU/Transformer линии:
+- `context_bytes=128`, `width=128`, `center_shared_signal=true`;
+- 23,425 trainable parameters;
+- рекурсивный byte encoder из восьми ordered binary leaves;
+- общий ordered `FractalComposer`, прежние scale residuals и bit/context node-local residuals;
+- multi-scale byte-continuation objective по spans 1,2,4,8,16,32,64,128;
+- `FractalGraphFlow`, FP32; Adam/AdamW, BPE, attention и dense LM head не добавлялись;
+- checkpoint — обычный RFS2 2.0 с model/data provenance, training state и RNG.
+
+### 55.2. Данные и provenance
+
+Источник: `nevmenandr/RSD`, immutable commit `506c235531eaf8dc74303e36bed0f9448a509088`. Фиксированный whole-work RU corpus:
+- train: 8 works, 4,229,996 bytes, SHA-256 `dac110126dcaf56fc820919da1b1a36400f013218f296e1fca7c9d87c3f65db5`;
+- validation: 3 works, 1,063,569 bytes, SHA-256 `0e3fa3436d6e261ae68fb625e57fdc30afa8e3a0128da4fcf35423fc6aab9ff9`;
+- manifest SHA-256 `186de6fb788a1fff8c746b25b43f8d55e3cd7da2f613f996547232cdf52c65da`.
+
+Исторический RSD test, уже использованный в прежних exploratory runs, в starter dataset не включён. На этом этапе нет независимого test результата и не заявляется untouched-test acceptance. Для следующего candidate gate подготовлен отдельный whole-work holdout extension из трёх новых произведений; его lifecycle описывается отдельно после завершения evolution run.
+
+### 55.3. Обучение и learning-rate schedule
+
+- Seed `20270102`, batch=16, base LR=0.02, FractalGraphFlow, FP32.
+- Один и тот же model state обучался до step 6,000, сохранялся в RFS2, затем продолжался из этого RFS2 до **step 20,000**.
+- `schedule_total_steps=40000` зафиксирован в checkpoint config: LR horizon не пересчитывается от локального `--steps` каждого сегмента.
+- `best.rfs2`: step 18,000; SHA-256 `53f0cd203d22562c6cf0ac5aa0a34eb4b3139d38766de792b367895ddbc5b82a`, 112,947 bytes.
+- `latest.rfs2`: step 20,000; SHA-256 `075ab536e1d69e85579010c5345466210a483c3e0d389d805ff8f1f480312b1d`, 113,030 bytes.
+- Отдельный smoke-checkpoint после продолжения с step 6,000 до 6,001 прошёл RFS2 verification; SHA-256 `eaeafc617949c61c51f508ae49daf51f75f6349c2bc613bceb5f04a9f6ec03f7`.
+- После скачивания release package локальный resume из `latest.rfs2` до **step 20,001** успешно завершился на CPU; checkpoint повторно прошёл `RFS2Reader.verify_all()`, сохранил 23,425 parameters, CPU RNG и schedule horizon 40,000.
+
+### 55.4. Fixed-window validation diagnostics
+
+Read-only diagnostic использовал 512 unique validation windows, seed=20270102, batch=8; test stream не был создан и не читался.
+
+| Scale | Latest CE (nats) | Top-1 | Frequency baseline | Unique argmax bytes |
+|---:|---:|---:|---:|---:|
+| 1 | 2.1426 | 36.12% | 30.65% | 15 |
+| 2 | 2.0249 | 39.26% | 30.73% | 9 |
+| 4 | 2.0095 | 36.39% | 30.36% | 9 |
+| 8 | 2.0971 | 37.43% | 30.32% | 7 |
+| 16 | 2.0931 | 38.40% | 30.05% | 6 |
+| 32 | 2.3151 | 31.15% | 28.66% | 5 |
+| 64 | 2.2638 | 32.71% | 30.08% | 4 |
+| 128 | 2.4362 | 32.03% | 29.30% | 4 |
+
+Arithmetic mean of the eight scale losses (macro multi-scale CE; **not** conventional next-byte CE) is **2.17276 nats** for latest and **2.21266** for best. A separate read-only sample of 512 validation windows, seed=20270103, produced latest macro CE **2.16420**; per-scale top-1 remained above the corresponding frequency baseline on all eight spans. These are two sampled validation probes, not an independent test or semantic benchmark.
+
+Root representation for latest: mean pairwise cosine **0.98232**, mean pairwise L2 **1.77108**, mean channel std **0.04233**. This is materially more dispersed than the collapsed checkpoint in §49 (cosine approximately 0.9991), but it is still highly correlated; the report must not call root states fully decorrelated.
+
+### 55.5. Remaining collapse and generation quality
+
+Centering suppresses the depth-accumulated positive preactivation mean: level-9 mean is approximately **0.0233**, compared with approximately 1.275 in the earlier uncentered diagnostic (§49). However level-9 preactivation RMS remains **1.6069**, tanh saturation `abs(output)>=0.95` is **26.60%**, and low-slope fraction is approximately 27%. Thus the positive DC drift is reduced, but amplitude/saturation and root-state correlation remain open.
+
+Strict UTF-8 generation and sampling both produce valid UTF-8 by decoder constraint. Free output is still repetitive and linguistically poor (frequent loops through a few Cyrillic bytes/characters). The model is therefore a **trainable Fractal research starter**, not a fluent language model, assistant, semantic reasoner or accepted canonical replacement.
+
+### 55.6. Release artifacts and continuation
+
+The portable archive `hel_fractal_rsd_starter_20000steps_final.zip` contains:
+- `best.rfs2`, `latest.rfs2`, pinned train/validation byte streams and metadata;
+- HEL model, trainer, generator, diagnostics and RFS2 runtime;
+- candidate-only evolution, dataset builder, Windows launcher, README, reports and SHA256SUMS.
+
+Windows continuation example from the included README/config:
+```powershell
+py -m experiments.HEL_FRACTAL_01_TRAIN --config config.json --data-dir dataset --resume checkpoints/latest.rfs2 --steps 40000 --output-dir continued_run/checkpoints
+```
+The fixed LR horizon is 40,000; the run writes to a new output directory. CUDA/GTX 1650 execution was not available in the build environment and remains a target-machine check.
+
+**Decision:** accept this artifact as the current reproducible HEL Fractal training starter, not as the final language-quality baseline. Keep the existing canonical policy and use the fresh whole-work holdout plus candidate-only `HEL_FRACTAL_01_EVOLVE.py` for the next width/topology experiment. Do not tune against the previously consumed RSD test or change the baseline checkpoint in place.
