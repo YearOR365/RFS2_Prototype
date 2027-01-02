@@ -109,19 +109,27 @@ def main() -> None:
     if train.numel() <= context_bytes + 1 or validation.numel() <= context_bytes + 1:
         raise ValueError("Train or validation stream is shorter than model context")
 
-    if runtime_state.get("state.rng.cpu") is not None:
-        torch.set_rng_state(runtime_state["state.rng.cpu"].cpu())
-    if device.type == "cuda" and runtime_state.get("state.rng.cuda.0") is not None:
-        torch.cuda.set_rng_state(runtime_state["state.rng.cuda.0"].cpu(), device=device)
+    torch.set_num_threads(min(2, torch.get_num_threads()))
     torch.manual_seed(args.seed)
     if device.type == "cuda":
         torch.cuda.manual_seed_all(args.seed)
-    torch.set_num_threads(min(2, torch.get_num_threads()))
 
     flow_config = training_state.get("optimizer_config", FLOW_CONFIG)
     flow = FractalGraphFlow(**flow_config)
-    window_rng = torch.Generator(device="cpu").manual_seed(args.seed + 11)
-    rollin_rng = torch.Generator(device=device).manual_seed(args.seed + 23)
+    window_rng = torch.Generator(device="cpu")
+    saved_window_rng = runtime_state.get("state.rng.cpu.window")
+    if saved_window_rng is not None:
+        window_rng.set_state(saved_window_rng.cpu())
+    else:
+        window_rng.manual_seed(args.seed + 11)
+
+    rollin_rng = torch.Generator(device=device)
+    saved_rollin_key = "state.rng.cuda.rollin" if device.type == "cuda" else "state.rng.cpu.rollin"
+    saved_rollin_rng = runtime_state.get(saved_rollin_key)
+    if saved_rollin_rng is not None:
+        rollin_rng.set_state(saved_rollin_rng.cpu())
+    else:
+        rollin_rng.manual_seed(args.seed + 23)
 
     start_step = int(training_state.get("step", 0))
     bytes_seen = int(training_state.get("bytes_seen", 0))
@@ -178,7 +186,7 @@ def main() -> None:
                 * min(1.0, local_step / args.rollin_warmup_steps)
             ),
         )
-        rollin = int(torch.randint(1, cap + 1, (), generator=rollin_rng).item())
+        rollin = int(torch.randint(1, cap + 1, (), device=device, generator=rollin_rng).item())
         rolled = build_on_policy_context(
             model,
             windows,
@@ -250,6 +258,12 @@ def main() -> None:
                     validation_history=normalize_validation_history(history, languages=("ru",)),
                     runtime_state={
                         "state.rng.cpu": torch.get_rng_state(),
+                        "state.rng.cpu.window": window_rng.get_state(),
+                        **(
+                            {"state.rng.cuda.rollin": rollin_rng.get_state()}
+                            if device.type == "cuda"
+                            else {"state.rng.cpu.rollin": rollin_rng.get_state()}
+                        ),
                         **(
                             {"state.rng.cuda.0": torch.cuda.get_rng_state(device)}
                             if device.type == "cuda" else {}
@@ -288,6 +302,12 @@ def main() -> None:
         validation_history=normalize_validation_history(history, languages=("ru",)),
         runtime_state={
             "state.rng.cpu": torch.get_rng_state(),
+            "state.rng.cpu.window": window_rng.get_state(),
+            **(
+                {"state.rng.cuda.rollin": rollin_rng.get_state()}
+                if device.type == "cuda"
+                else {"state.rng.cpu.rollin": rollin_rng.get_state()}
+            ),
             **(
                 {"state.rng.cuda.0": torch.cuda.get_rng_state(device)}
                 if device.type == "cuda" else {}
