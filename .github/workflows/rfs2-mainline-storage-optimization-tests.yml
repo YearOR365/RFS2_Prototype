@@ -9,6 +9,7 @@ on:
       - "experiments/tests/test_rfs2_parallel.py"
       - "experiments/tests/test_rfs2_hardening.py"
       - "experiments/tests/test_rfs2_compatibility.py"
+      - "experiments/tests/test_rfs2_codec_io.py"
       - ".github/workflows/rfs2-mainline-storage-optimization-tests.yml"
   workflow_dispatch:
 
@@ -21,62 +22,55 @@ concurrency:
 
 jobs:
   storage-regression:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
+      - name: Check out candidate source
+        uses: actions/checkout@v4
+        with:
+          path: candidate
+          fetch-depth: 1
+
+      - name: Check out production main for compatibility tests
+        uses: actions/checkout@v4
+        with:
+          ref: d5098f503fa252e882ef86e824117b37fc998f170287accaf194301bca8e8dd8
+          path: main-snapshot
+          fetch-depth: 1
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Download exact source snapshot
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/source"
-          curl --fail --location --retry 5 --retry-all-errors \
-            "https://codeload.github.com/YearOR365/RFS2_Prototype/tar.gz/$GITHUB_SHA" \
-            --output "$RUNNER_TEMP/source.tar.gz"
-          tar -xzf "$RUNNER_TEMP/source.tar.gz" -C "$RUNNER_TEMP/source"
-          ROOT="$(find "$RUNNER_TEMP/source" -mindepth 1 -maxdepth 1 -type d -print -quit)"
-          test -n "$ROOT"
-          echo "SOURCE_ROOT=$ROOT" >> "$GITHUB_ENV"
-          printf 'Source SHA: %s\n' "$GITHUB_SHA"
-          mkdir -p "$RUNNER_TEMP/main-snapshot"
-          if ! curl --fail --location --silent --show-error \
-            "https://codeload.github.com/YearOR365/RFS2_Prototype/tar.gz/d5098f503fa252e882ef86e824117b37fc998f170287accaf194301bca8e8dd8" \
-            --output "$RUNNER_TEMP/main-snapshot.tar.gz"; then
-            echo "Baseline SHA archive unavailable; falling back to main ref"
-            curl --fail --location --retry 5 --retry-all-errors \
-              "https://codeload.github.com/YearOR365/RFS2_Prototype/tar.gz/refs/heads/main" \
-              --output "$RUNNER_TEMP/main-snapshot.tar.gz"
-          fi
-          tar -xzf "$RUNNER_TEMP/main-snapshot.tar.gz" -C "$RUNNER_TEMP/main-snapshot"
-          MAIN_ROOT="$(find "$RUNNER_TEMP/main-snapshot" -mindepth 1 -maxdepth 1 -type d -print -quit)"
-          test -n "$MAIN_ROOT"
-          echo "MAIN_ROOT=$MAIN_ROOT" >> "$GITHUB_ENV"
-
       - name: Install test dependencies
         run: python -m pip install --upgrade pip pytest
 
       - name: Compile the complete RFS2 package
-        run: python -m compileall -q "$SOURCE_ROOT/rfs2"
+        working-directory: candidate
+        run: python -m compileall -q rfs2
 
-      - name: Run parallel writer/reader regressions
-        working-directory: ${{ runner.temp }}
+      - name: Run codec, I/O, parallel and compatibility regressions
+        working-directory: candidate
+        env:
+          PYTHONPATH: ${{ github.workspace }}/candidate
+          RFS2_MAIN_ROOT: ${{ github.workspace }}/main-snapshot
         run: |
-          set -euo pipefail
-          PYTHONPATH="$SOURCE_ROOT" RFS2_MAIN_ROOT="$MAIN_ROOT" python -m pytest -q \
-            "$SOURCE_ROOT/experiments/tests/test_rfs2_parallel.py" \
-            "$SOURCE_ROOT/experiments/tests/test_rfs2_hardening.py" \
-            "$SOURCE_ROOT/experiments/tests/test_rfs2_compatibility.py"
+          python -m pytest -q `
+            experiments/tests/test_rfs2_parallel.py `
+            experiments/tests/test_rfs2_hardening.py `
+            experiments/tests/test_rfs2_compatibility.py `
+            experiments/tests/test_rfs2_codec_io.py
 
-      - name: Upload test summary
+      - name: Write test summary
         if: always()
+        env:
+          RUN_SHA: ${{ github.sha }}
+          RUN_OS: ${{ matrix.os }}
+          SUMMARY_FILE: ${{ github.step_summary }}
         run: |
-          {
-            echo "## RFS2 mainline storage candidate"
-            echo "- Commit: $GITHUB_SHA"
-            echo "- Full RFS2 package compileall: see preceding step"
-            echo "- Parallel encode/decode, adaptive RAW/DEFLATE, rollback and validation tests: see preceding step"
-          } >> "$GITHUB_STEP_SUMMARY"
+          python -c "from pathlib import Path; import os; Path(os.environ['SUMMARY_FILE']).write_text('## RFS2 storage regression\\n- Commit: ' + os.environ['RUN_SHA'] + '\\n- OS: ' + os.environ['RUN_OS'] + '\\n- Compileall and codec/I/O/parallel/compatibility tests: see job steps.\\n', encoding='utf-8')"
