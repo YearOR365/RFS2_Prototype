@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -88,8 +89,11 @@ def convert_f32_checkpoint_to_tprq(
     }
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = output_path.with_name(output_path.name + ".tprq-tmp")
+    if temporary_path.exists() or temporary_path.is_symlink():
+        raise FileExistsError(f"Refusing to overwrite temporary archive: {temporary_path}")
     with RFS2Writer(
-        output_path,
+        temporary_path,
         model_metadata=output_metadata,
         max_chunk_bytes=1024 * 1024,
         deflate_level=1,
@@ -129,7 +133,7 @@ def convert_f32_checkpoint_to_tprq(
             )
         writer.finalize()
 
-    with RFS2Reader(output_path) as reader:
+    with RFS2Reader(temporary_path) as reader:
         reader.verify_all()
         output_manifest_model = reader.manifest.get("model", {})
         if output_manifest_model.get("parameter_codec", {}).get("format") != (
@@ -138,7 +142,7 @@ def convert_f32_checkpoint_to_tprq(
             raise RuntimeError("Output archive is missing the TPRQ parameter codec descriptor")
 
     restored, restored_metadata, restored_runtime_state = load_fractal_rfs2(
-        output_path, device="cpu"
+        temporary_path, device="cpu"
     )
     if restored.config_dict() != model.config_dict():
         raise RuntimeError("TPRQ round-trip changed the HEL model configuration")
@@ -172,6 +176,14 @@ def convert_f32_checkpoint_to_tprq(
     baseline_rms = float(torch.sqrt(torch.mean(baseline_logits.square())).item())
     max_abs_logit_error = float(logit_difference.abs().max().item())
 
+    runtime_state_preserved = (
+        set(runtime_state) == set(restored_runtime_state)
+        and all(
+            torch.equal(runtime_state[name].cpu(), restored_runtime_state[name].cpu())
+            for name in runtime_state
+        )
+    )
+    os.replace(temporary_path, output_path)
     source_bytes = source_path.stat().st_size
     output_bytes = output_path.stat().st_size
     source_parameter_bytes = sum(
@@ -211,6 +223,7 @@ def convert_f32_checkpoint_to_tprq(
             ),
         },
         "runtime_state_names_preserved": sorted(runtime_state) == sorted(restored_runtime_state),
+        "runtime_state_bit_exact": runtime_state_preserved,
         "rfs2_verify_all": "passed",
         "loader_roundtrip": "passed",
         "legacy_f32_loader_path_unchanged": True,
