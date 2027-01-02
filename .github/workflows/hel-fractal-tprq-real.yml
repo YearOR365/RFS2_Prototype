@@ -8,6 +8,11 @@ on:
       - "rfs2/tprq.py"
       - "experiments/hel_tprq_benchmark.py"
       - "experiments/HEL_FRACTAL_02_TPRQ_REAL_EVAL.py"
+      - "experiments/HEL_FRACTAL_02_TPRQ_RFS2.py"
+      - "rfs2/tprq_archive.py"
+      - "hel/fractal_text.py"
+      - "experiments/HEL_FRACTAL_02_CONTINUE_TRAIN.py"
+      - "experiments/tests/test_hel_tprq_archive.py"
       - ".github/workflows/hel-fractal-tprq-real.yml"
   pull_request:
     paths:
@@ -81,8 +86,8 @@ jobs:
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
       - name: Compile TPRQ and run codec tests
         run: |
-          python -m compileall -q hel rfs2/tprq.py experiments/hel_tprq_benchmark.py experiments/HEL_FRACTAL_02_TPRQ_REAL_EVAL.py
-          python -m pytest -q experiments/tests/test_hel_tprq.py
+          python -m compileall -q hel rfs2/tprq.py rfs2/tprq_archive.py experiments/hel_tprq_benchmark.py experiments/HEL_FRACTAL_02_TPRQ_REAL_EVAL.py experiments/HEL_FRACTAL_02_TPRQ_RFS2.py
+          python -m pytest -q experiments/tests/test_hel_tprq.py experiments/tests/test_hel_tprq_archive.py
       - name: Download pinned real HEL checkpoint artifact
         if: github.event_name == 'push'
         uses: actions/download-artifact@v4
@@ -123,6 +128,33 @@ jobs:
             --prompt-count 4 \
             --generation-bytes 96 \
             --report tprq-full-real-report.json
+          python -m experiments.HEL_FRACTAL_02_TPRQ_RFS2 \
+            --source experiments/tprq_input/selected/model.rfs2 \
+            --output experiments/tprq_input/tprq_output/model_tprq.rfs2 \
+            --max-relative-rmse 0.15 \
+            --report tprq-rfs2-archive-report.json
+          python -m experiments.HEL_FRACTAL_02_CONTINUE_TRAIN \
+            --checkpoint experiments/tprq_input/tprq_output/model_tprq.rfs2 \
+            --data-dir experiments/tprq_input/dataset \
+            --output-dir experiments/tprq_input/tprq_resume_smoke \
+            --steps 2 --batch-size 2 --learning-rate 0.0005 \
+            --teacher-weight 1.0 --root-focus-weight 0.0 --on-policy-weight 0.0 \
+            --max-rollin-steps 2 --rollin-warmup-steps 1 \
+            --eval-interval 1 --validation-samples 8 --seed 20270119 --device cpu
+          python - <<'PY'
+          from pathlib import Path
+          from rfs2.reader import RFS2Reader
+          checkpoints = [
+              Path("experiments/tprq_input/tprq_output/model_tprq.rfs2"),
+              Path("experiments/tprq_input/tprq_resume_smoke/checkpoints/latest.rfs2"),
+          ]
+          for checkpoint in checkpoints:
+              if not checkpoint.is_file():
+                  raise SystemExit(f"Missing expected RFS2 checkpoint: {checkpoint}")
+              with RFS2Reader(checkpoint) as reader:
+                  reader.verify_all()
+          print("TPRQ archive and resumed F32 checkpoint both verify_all(): passed")
+          PY
           for BUDGET in 0.25 0.30; do
             python -m experiments.HEL_FRACTAL_02_TPRQ_REAL_EVAL \
               --checkpoint experiments/tprq_input/selected/model.rfs2 \
@@ -142,6 +174,9 @@ jobs:
           path: |
             tprq-real-checkpoint-smoke-report.json
             tprq-full-real-report.json
+            tprq-rfs2-archive-report.json
+            experiments/tprq_input/tprq_output/model_tprq.rfs2
+            experiments/tprq_input/tprq_resume_smoke/resume_report.json
             tprq-validation-budget-0.25.json
             tprq-validation-budget-0.30.json
           if-no-files-found: warn
