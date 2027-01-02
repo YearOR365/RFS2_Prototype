@@ -14,6 +14,7 @@ on:
       - "hel/**"
       - "rfs2/**"
       - ".github/workflows/hel-fractal-rsd-starter.yml"
+      - "RUN_HEL_FRACTAL_RSD_STARTER_WINDOWS.bat"
   workflow_dispatch:
 
 permissions:
@@ -35,7 +36,7 @@ jobs:
     steps:
       - name: Download exact repository source snapshot
         env:
-          GH_TOKEN: \${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           python - <<'PY'
           import io
@@ -65,7 +66,7 @@ jobs:
               for info in archive.infolist():
                   if info.is_dir():
                       continue
-                  name = info.filename.replace("\\\\", "/")
+                  name = info.filename.replace("\\", "/")
                   parts = pathlib.PurePosixPath(name).parts
                   if len(parts) < 2 or name.startswith("/") or ".." in parts:
                       raise SystemExit("Unsafe path in GitHub source archive.")
@@ -110,7 +111,7 @@ jobs:
           config["training"]["device"] = "cpu"
           config["training"]["output_dir"] = "run/checkpoints"
           Path("run/config_cpu.json").write_text(
-              json.dumps(config, ensure_ascii=False, indent=2) + "\\n",
+              json.dumps(config, ensure_ascii=False, indent=2) + "\n",
               encoding="utf-8",
           )
           PY
@@ -223,15 +224,14 @@ jobs:
                   "bytes": path.stat().st_size,
                   "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
               }
-          report["validation"] = {}
           diagnostic = json.loads(
               (root / "reports/best_validation_diagnostic.json").read_text(
                   encoding="utf-8"
               )
           )
-          report["validation"]["best"] = diagnostic["diagnostics"]
+          report["validation"] = diagnostic["diagnostics"]
           (root / "reports/release_report.json").write_text(
-              json.dumps(report, ensure_ascii=False, indent=2) + "\\n",
+              json.dumps(report, ensure_ascii=False, indent=2) + "\n",
               encoding="utf-8",
           )
           PY
@@ -332,7 +332,7 @@ jobs:
           for path in sorted(item for item in root.rglob("*") if item.is_file()):
               digest = hashlib.sha256(path.read_bytes()).hexdigest()
               rows.append(f"{digest}  {path.relative_to(root).as_posix()}")
-          (root / "SHA256SUMS.txt").write_text("\\n".join(rows) + "\\n", encoding="utf-8")
+          (root / "SHA256SUMS.txt").write_text("\n".join(rows) + "\n", encoding="utf-8")
           PY
           cd release && zip -qr hel_fractal_rsd_starter_6000steps.zip hel_fractal_rsd_starter
 
