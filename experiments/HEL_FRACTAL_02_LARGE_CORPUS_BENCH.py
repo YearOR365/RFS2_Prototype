@@ -1536,8 +1536,7 @@ def main() -> None:
         "tf128", "mixed128", "tf256",
         "rollin64", "rootfocus64", "wide256_rollin64", "uncentered128",
         "positioned128_rootfocus64", "bytebias128_rootfocus64",
-        "positioned_bytebias128_rootfocus64",
-        "positioned_bytebias128_rootfocus64",
+        "positioned_bytebias128_rootfocus64", "utf8rootfocus64",
     }
     if not variants or any(item not in allowed for item in variants):
         raise ValueError(f"variants must be a non-empty subset of {sorted(allowed)}")
@@ -1590,6 +1589,15 @@ def main() -> None:
             "on_policy_weight": 1.0, "rollin_steps": 64,
             "initial_state": initial_state128, "seed_offset": 3,
         },
+        "utf8rootfocus64": {
+            "context_bytes": 128, "width": 128, "center_shared_signal": True,
+            "positioned_bit_atoms": False,
+            "byte_logit_bias": False,
+            "utf8_constrained_rollin": True,
+            "teacher_weight": 0.25, "root_focus_weight": 1.0,
+            "on_policy_weight": 1.0, "rollin_steps": 64,
+            "initial_state": initial_state128, "seed_offset": 3,
+        },
         "wide256_rollin64": {
             "context_bytes": 128, "width": 256, "center_shared_signal": True,
             "positioned_bit_atoms": False,
@@ -1609,6 +1617,7 @@ def main() -> None:
         "positioned128_rootfocus64": {
             "context_bytes": 128, "width": 128, "center_shared_signal": True,
             "positioned_bit_atoms": True,
+            "byte_logit_bias": False,
             "teacher_weight": 0.25, "root_focus_weight": 1.0,
             "on_policy_weight": 1.0, "rollin_steps": 64,
             "initial_state": None, "seed_offset": 6,
@@ -1672,6 +1681,7 @@ def main() -> None:
             center_shared_signal=spec["center_shared_signal"],
             positioned_bit_atoms=spec["positioned_bit_atoms"],
             byte_logit_bias=spec["byte_logit_bias"],
+            utf8_constrained_rollin=spec.get("utf8_constrained_rollin", False),
             steps=args.steps,
             batch_size=args.batch_size,
             learning_rate=args.learning_rate,
