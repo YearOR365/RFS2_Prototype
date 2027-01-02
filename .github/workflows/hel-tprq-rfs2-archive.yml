@@ -9,6 +9,7 @@ on:
       - "rfs2/tprq_archive.py"
       - "experiments/HEL_FRACTAL_02_TPRQ_RFS2.py"
       - "experiments/tests/test_hel_tprq_archive.py"
+      - "docs/research/TPRQ_0_1_RFS2_ARCHIVE_HEL_RU.md"
       - ".github/workflows/hel-tprq-rfs2-archive.yml"
   pull_request:
     paths:
@@ -16,6 +17,7 @@ on:
       - "rfs2/tprq_archive.py"
       - "experiments/HEL_FRACTAL_02_TPRQ_RFS2.py"
       - "experiments/tests/test_hel_tprq_archive.py"
+      - "docs/research/TPRQ_0_1_RFS2_ARCHIVE_HEL_RU.md"
       - ".github/workflows/hel-tprq-rfs2-archive.yml"
 
 permissions:
