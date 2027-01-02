@@ -40,6 +40,7 @@ def test_root_focused_rollin_variant_trains_and_writes_rfs2(tmp_path: Path) -> N
         width=8,
         center_shared_signal=True,
         positioned_bit_atoms=False,
+        byte_logit_bias=False,
         steps=2,
         batch_size=2,
         learning_rate=0.0005,
