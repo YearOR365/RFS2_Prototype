@@ -27,7 +27,7 @@ jobs:
     steps:
       - name: Download main source snapshot through authenticated GitHub API
         env:
-          GH_TOKEN: \${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           python - <<'PY'
           import io
@@ -57,7 +57,7 @@ jobs:
               for info in archive.infolist():
                   if info.is_dir():
                       continue
-                  name = info.filename.replace("\\\\", "/")
+                  name = info.filename.replace("\\", "/")
                   parts = pathlib.PurePosixPath(name).parts
                   if len(parts) < 2 or name.startswith("/") or ".." in parts:
                       raise SystemExit("Unsafe path in GitHub source archive.")
