@@ -9,6 +9,7 @@ on:
       - "rfs2/tprq.py"
       - "rfs2/tprq_archive.py"
       - "experiments/HEL_FRACTAL_02_TPRQ_RFS2.py"
+      - "experiments/HEL_FRACTAL_01_TRAIN.py"
       - "experiments/tests/test_hel_tprq.py"
       - "experiments/tests/test_hel_tprq_archive.py"
       - ".github/workflows/hel-tprq-rfs2.yml"
