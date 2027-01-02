@@ -7,6 +7,7 @@ on:
     paths:
       - "rfs2/**"
       - "experiments/tests/test_rfs2_parallel.py"
+      - "experiments/tests/test_rfs2_hardening.py"
       - ".github/workflows/rfs2-mainline-storage-optimization-tests.yml"
   workflow_dispatch:
 
@@ -52,7 +53,8 @@ jobs:
         run: |
           set -euo pipefail
           PYTHONPATH="$SOURCE_ROOT" python -m pytest -q \
-            "$SOURCE_ROOT/experiments/tests/test_rfs2_parallel.py"
+            "$SOURCE_ROOT/experiments/tests/test_rfs2_parallel.py" \
+            "$SOURCE_ROOT/experiments/tests/test_rfs2_hardening.py"
 
       - name: Upload test summary
         if: always()
