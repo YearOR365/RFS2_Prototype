@@ -8484,3 +8484,15 @@ py -m experiments.HEL_FRACTAL_01_TRAIN --config config_candidate_continue.json -
 ```
 
 **Статус:** это текущий accepted-by-gates HEL Fractal Text research checkpoint для следующего этапа развития. Он технически продолжим и проверен на CPU; качество свободной генерации остаётся ниже уровня языковой модели/ассистента. Не заявлять полную исходную HEL Cognitive Core цель достигнутой.
+
+
+### 56.7. Standalone Windows package и local resume verification
+
+Дополнительно сформирован пользовательский архив HEL_Fractal_RSD_Width160_Step26000_Starter.zip (portable folder содержит 71 file entry). SHA-256 архива: 1d870045f11246140d03395d381c4a81a3df998d122325ad85355702f230382e.
+
+В standalone package добавлены:
+- CONTINUE_HEL_FRACTAL_WIDTH160_WINDOWS.bat — продолжение candidate от global step26,000 до40,000;
+- VERIFY_HEL_FRACTAL_ENV_WINDOWS.bat — проверка PyTorch/CUDA/GPU;
+- reports/local_resume_smoke_26001.json — результат локальной проверки checkpoint.
+
+На локальном CPU (PyTorch 2.10.0+cpu) повторно выполнены RFS2 integrity checks обоих checkpoint и фактический resume candidate до step26,001. После resume: width160, 29,281 parameters, schedule_total_steps=40000, state.rng.cpu, evolution и candidate metadata сохранены. Test bytes отсутствуют; одноразовый claim registry включён. CUDA не тестировалась.
