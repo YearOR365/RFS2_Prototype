@@ -1292,6 +1292,7 @@ def main() -> None:
         "rollin64", "rootfocus64", "wide256_rollin64", "uncentered128",
         "positioned128_rootfocus64", "bytebias128_rootfocus64",
         "positioned_bytebias128_rootfocus64",
+        "positioned_bytebias128_rootfocus64",
     }
     if not variants or any(item not in allowed for item in variants):
         raise ValueError(f"variants must be a non-empty subset of {sorted(allowed)}")
@@ -1384,6 +1385,8 @@ def main() -> None:
             "initial_state": None,
             "initial_checkpoint_sha256": None,
             "initial_checkpoint_candidate": None,
+            "initial_step": 0,
+            "initial_bytes_seen": 0,
             "seed_offset": 8,
         },
     }
@@ -1404,6 +1407,34 @@ def main() -> None:
         combined_spec["initial_state"] = parent_state
         combined_spec["initial_checkpoint_sha256"] = parent_sha256
         combined_spec["initial_checkpoint_candidate"] = parent_candidate
+
+    if "positioned_bytebias128_rootfocus64" in variants:
+        if args.positioned_init_checkpoint is None:
+            raise ValueError(
+                "positioned_bytebias128_rootfocus64 requires --positioned-init-checkpoint"
+            )
+        (
+            parent_state,
+            parent_sha256,
+            parent_candidate,
+            parent_step,
+            parent_bytes_seen,
+        ) = load_positioned_parent_state(
+            args.positioned_init_checkpoint,
+            expected_dataset_sha256=dataset_sha,
+            expected_train_sha256=train_info["sha256"],
+            expected_validation_sha256=validation_info["sha256"],
+            expected_context_bytes=128,
+            expected_width=128,
+        )
+        combined_spec = variant_config["positioned_bytebias128_rootfocus64"]
+        combined_spec.update({
+            "initial_state": parent_state,
+            "initial_checkpoint_sha256": parent_sha256,
+            "initial_checkpoint_candidate": parent_candidate,
+            "initial_step": parent_step,
+            "initial_bytes_seen": parent_bytes_seen,
+        })
 
     for variant in variants:
         spec = variant_config[variant]
@@ -1432,6 +1463,8 @@ def main() -> None:
             initial_state=spec["initial_state"],
             initial_checkpoint_sha256=spec.get("initial_checkpoint_sha256"),
             initial_checkpoint_candidate=spec.get("initial_checkpoint_candidate"),
+            initial_step=spec.get("initial_step", 0),
+            initial_bytes_seen=spec.get("initial_bytes_seen", 0),
             validation_samples=args.validation_samples,
             eval_interval=args.eval_interval,
         )
