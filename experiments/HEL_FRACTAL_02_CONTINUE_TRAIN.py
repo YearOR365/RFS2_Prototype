@@ -66,12 +66,16 @@ def main() -> None:
     if args.data_dir.is_symlink() or not (args.data_dir / "metadata.json").is_file():
         raise FileNotFoundError("Dataset directory must contain metadata.json")
 
+    if args.output_dir.is_symlink():
+        raise ValueError(f"Output directory must not be a symlink: {args.output_dir}")
     output_dir = args.output_dir.resolve()
     if output_dir.exists() and any(output_dir.iterdir()):
         raise FileExistsError(f"Refusing to overwrite non-empty output: {output_dir}")
     output_dir.mkdir(parents=True, exist_ok=True)
 
     metadata_path = args.data_dir / "metadata.json"
+    if metadata_path.is_symlink() or not metadata_path.is_file():
+        raise FileNotFoundError("Dataset metadata must be a regular non-symlink file")
     dataset_sha = sha256_file(metadata_path)
     dataset_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     training_state = {}
