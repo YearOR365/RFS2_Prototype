@@ -823,7 +823,7 @@ def train_variant(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Diagnose and train small HEL Fractal 0.2 candidates on a multi-work public-domain Russian corpus.")
+    parser = argparse.ArgumentParser(description="Diagnose incremental stream parity and train HEL Fractal 0.2 candidates on a multi-work public-domain Russian corpus.")
     parser.add_argument("--output-dir", type=Path, default=Path("experiments/hel_large_corpus_run"))
     parser.add_argument("--data-dir", type=Path)
     parser.add_argument("--steps", type=int, default=4000)
