@@ -43,9 +43,14 @@ jobs:
           echo "SOURCE_ROOT=$ROOT" >> "$GITHUB_ENV"
           printf 'Source SHA: %s\n' "$GITHUB_SHA"
           mkdir -p "$RUNNER_TEMP/main-snapshot"
-          curl --fail --location --retry 5 --retry-all-errors \
+          if ! curl --fail --location --silent --show-error \
             "https://codeload.github.com/YearOR365/RFS2_Prototype/tar.gz/d5098f503fa252e882ef86e824117b37fc998f170287accaf194301bca8e8dd8" \
-            --output "$RUNNER_TEMP/main-snapshot.tar.gz"
+            --output "$RUNNER_TEMP/main-snapshot.tar.gz"; then
+            echo "Baseline SHA archive unavailable; falling back to main ref"
+            curl --fail --location --retry 5 --retry-all-errors \
+              "https://codeload.github.com/YearOR365/RFS2_Prototype/tar.gz/refs/heads/main" \
+              --output "$RUNNER_TEMP/main-snapshot.tar.gz"
+          fi
           tar -xzf "$RUNNER_TEMP/main-snapshot.tar.gz" -C "$RUNNER_TEMP/main-snapshot"
           MAIN_ROOT="$(find "$RUNNER_TEMP/main-snapshot" -mindepth 1 -maxdepth 1 -type d -print -quit)"
           test -n "$MAIN_ROOT"
