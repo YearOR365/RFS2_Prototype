@@ -127,7 +127,7 @@ def main() -> None:
     flow = FractalGraphFlow(**flow_config)
     window_rng = torch.Generator(device="cpu")
     saved_window_rng = runtime_state.get("state.rng.cpu.window")
-    if saved_window_rng is not None:
+    if saved_window_rng is not None and not dataset_changed:
         window_rng.set_state(saved_window_rng.cpu())
     else:
         window_rng.manual_seed(args.seed + 11)
@@ -135,7 +135,7 @@ def main() -> None:
     rollin_rng = torch.Generator(device=device)
     saved_rollin_key = "state.rng.cuda.rollin" if device.type == "cuda" else "state.rng.cpu.rollin"
     saved_rollin_rng = runtime_state.get(saved_rollin_key)
-    if saved_rollin_rng is not None:
+    if saved_rollin_rng is not None and not dataset_changed:
         rollin_rng.set_state(saved_rollin_rng.cpu())
     else:
         rollin_rng.manual_seed(args.seed + 23)
