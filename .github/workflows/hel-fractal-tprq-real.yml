@@ -7,11 +7,13 @@ on:
     paths:
       - "rfs2/tprq.py"
       - "experiments/hel_tprq_benchmark.py"
+      - "experiments/HEL_FRACTAL_02_TPRQ_REAL_EVAL.py"
       - ".github/workflows/hel-fractal-tprq-real.yml"
   pull_request:
     paths:
       - "rfs2/tprq.py"
       - "experiments/hel_tprq_benchmark.py"
+      - "experiments/HEL_FRACTAL_02_TPRQ_REAL_EVAL.py"
       - ".github/workflows/hel-fractal-tprq-real.yml"
   workflow_dispatch:
 
@@ -79,7 +81,7 @@ jobs:
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
       - name: Compile TPRQ and run codec tests
         run: |
-          python -m compileall -q hel rfs2/tprq.py experiments/hel_tprq_benchmark.py
+          python -m compileall -q hel rfs2/tprq.py experiments/hel_tprq_benchmark.py experiments/HEL_FRACTAL_02_TPRQ_REAL_EVAL.py
           python -m pytest -q experiments/tests/test_hel_tprq.py
       - name: Download pinned real HEL checkpoint artifact
         if: github.event_name == 'push'
@@ -111,11 +113,22 @@ jobs:
             --max-relative-rmse 0.02 \
             --prompt "Проверка TPRQ на реальных весах HEL" \
             --new-bytes 96 \
-            --report tprq-real-checkpoint-report.json
+            --report tprq-real-checkpoint-smoke-report.json
+          python -m experiments.HEL_FRACTAL_02_TPRQ_REAL_EVAL \
+            --checkpoint experiments/tprq_input/selected/model.rfs2 \
+            --data-dir experiments/tprq_input/dataset \
+            --max-relative-rmse 0.02 \
+            --batch-size 32 \
+            --sample-count 384 \
+            --prompt-count 4 \
+            --generation-bytes 96 \
+            --report tprq-full-real-report.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: hel-tprq-real-checkpoint-${{ github.sha }}
-          path: tprq-real-checkpoint-report.json
+          path: |
+            tprq-real-checkpoint-smoke-report.json
+            tprq-full-real-report.json
           if-no-files-found: warn
           retention-days: 30
