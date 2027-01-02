@@ -78,6 +78,66 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def load_positioned_parent_state(
+    checkpoint: Path,
+    *,
+    expected_dataset_sha256: str,
+    expected_train_sha256: str,
+    expected_validation_sha256: str,
+    expected_context_bytes: int = 128,
+    expected_width: int = 128,
+) -> tuple[dict[str, torch.Tensor], str, dict[str, Any]]:
+    """Load a verified positioned-bit parent and add a zero-initialized byte prior."""
+    if checkpoint.is_symlink() or not checkpoint.is_file():
+        raise FileNotFoundError(f"Positioned parent checkpoint is missing or unsafe: {checkpoint}")
+
+    parent_model, metadata, _ = load_fractal_rfs2(checkpoint, device="cpu")
+    config = parent_model.config
+    if (
+        config.context_bytes != expected_context_bytes
+        or config.width != expected_width
+        or not config.center_shared_signal
+        or not config.positioned_bit_atoms
+        or config.byte_logit_bias
+    ):
+        raise ValueError(
+            "Parent checkpoint must be HEL Fractal 0.2 with the expected context/width, "
+            "center_shared_signal=true, positioned_bit_atoms=true and byte_logit_bias=false"
+        )
+
+    training_state = metadata.get("training_state", {})
+    if training_state.get("dataset_metadata_sha256") != expected_dataset_sha256:
+        raise ValueError("Positioned parent belongs to a different dataset manifest")
+    parent_hashes = training_state.get("dataset_split_hashes", {}).get("ru", {})
+    if parent_hashes.get("train") != expected_train_sha256:
+        raise ValueError("Positioned parent train split hash differs from the current corpus")
+    if parent_hashes.get("validation") != expected_validation_sha256:
+        raise ValueError("Positioned parent validation split hash differs from the current corpus")
+
+    target_config = HELFractalConfig(
+        context_bytes=config.context_bytes,
+        width=config.width,
+        center_shared_signal=True,
+        positioned_bit_atoms=True,
+        byte_logit_bias=True,
+    )
+    target_model = HELFractalModel(target_config).cpu()
+    state = {
+        name: tensor.detach().cpu().clone()
+        for name, tensor in parent_model.state_dict().items()
+    }
+    state["byte_logit_bias"] = torch.zeros(256, dtype=torch.float32)
+    target_model.load_state_dict(state, strict=True)
+    for name, tensor in target_model.state_dict().items():
+        if not torch.isfinite(tensor).all():
+            raise FloatingPointError(f"Non-finite parent tensor after conversion: {name}")
+
+    candidate = metadata.get("candidate", {})
+    if not isinstance(candidate, dict):
+        candidate = {}
+    return state, sha256_file(checkpoint), candidate
+
+
 def git_blob_sha1(payload: bytes) -> str:
     return hashlib.sha1(f"blob {len(payload)}\0".encode("ascii") + payload).hexdigest()
 
