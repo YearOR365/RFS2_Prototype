@@ -21,21 +21,25 @@ Draft PR: https://github.com/YearOR365/RFS2_Prototype/pull/6
 - `parallel_workers=1` — default Writer и Reader; без явного opt-in сохраняется последовательный режим.
 - `max_pending_chunks=None` — default ограничивает очередь двумя задачами на worker.
 - `max_chunk_bytes=4 MiB` — текущий default; тестировались также 1 MiB.
-- `deflate_level=6` — default; уровни 1/3/6/9 проверяются отдельным real-weight sweep.
+- `deflate_level=6` — default; уровни 1/3/6/9 проверены на реальных весах BERT/GPT-2.
 - `codec="deflate"` остаётся стандартом; `codec="auto"` доступен как opt-in.
 - Формат остаётся v2.0. Никаких TKR1, QOPT v2.1 paged-index или DP/SA preprocessing не переносилось.
 
 ## Регрессия и compatibility
 
-Последний storage CI: Actions run [53261124125](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53261124125) — полный `python -m compileall -q rfs2`, **10 passed in 0.25s**. Включено:
-- byte-identical archive для serial и parallel DEFLATE;
-- точный read/restore, SHA и CRC;
-- RAW/DEFLATE selection;
-- rollback после невалидного tensor stream;
-- global Reader admission при конкурентных tensor reads;
-- duplicate-key/NaN/Infinity rejection;
-- Writer chunk-size cap;
-- двусторонняя совместимость old-main Writer/Reader ↔ candidate Writer/Reader.
+Последняя полная матрица CI: [Actions run 53264941555](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53264941555) — **успешно на Ubuntu Linux и Windows 10**, Python 3.11. На обеих ОС:
+- полный `python -m compileall -q rfs2`;
+- **44 passed** в pytest;
+- тесты RAW/DEFLATE (уровни 0/1/3/6/9), точного encode/decode, ограничений декодера и повреждённых потоков;
+- streamed I/O, dtype alignment, empty/scalar tensors, cross-tensor dedup;
+- rollback после ошибки источника и продолжение записи валидных тензоров;
+- повреждение payload/header/footer и проверка SHA-256/CRC32;
+- параллельное чтение с `os.pread` на Linux и принудительный `seek/read` fallback на Windows;
+- global Reader admission и двусторонняя совместимость old-main Writer/Reader ↔ candidate Writer/Reader.
+
+В том же run выполнен отдельный benchmark codec + archive I/O: **30 режимов на каждой ОС**, все round-trip exact. JSON artifacts:
+- [Linux](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53264941555#artifacts) — [artifact 18452392552](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53264941555).
+- [Windows](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53264941555#artifacts) — [artifact 18451964156](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53264941555).
 
 ## Реальные веса: hardened candidate
 
@@ -91,17 +95,72 @@ Draft PR: https://github.com/YearOR365/RFS2_Prototype/pull/6
 
 Это подтверждает, что TKR1 не нужен для полного dense checkpoint load. Его область возможного применения — частичное чтение регионов матриц, если HEL действительно перейдёт к такому runtime.
 
-## Ограничения методики
+## Раздельная проверка encode/decode и archive I/O
 
-- Перед restore timer выполняется container integrity scan; restore происходит после чтения архива, поэтому это **warm page-cache** measurement, а не cold-disk/first-load benchmark.
-- Два повтора дают первичное сравнение, не полное статистическое исследование.
-- Проверяется storage pipeline (Safetensors → RFS2 → exact tensor restore), а не Torch model loading, training-step throughput или generation latency.
-- Никаких заявлений о фактическом ускорении HEL training/inference до интеграции в HEL loader/trainer и их отдельных end-to-end измерений.
+Benchmark [53264941555](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53264941555) отдельно измеряет чистый кодек и полный файловый путь. Для каждого runner использованы три синтетических блока по 8 MiB: шум (почти несжимаемые байты), повторяющийся шаблон и смешанный блок. На ОС получено по 30 строк результатов: 18 direct codec cases и 12 storage cases. Все восстановленные данные exact.
 
-## DEFLATE level sweep
+### Direct codec: 8 MiB, один проход
 
-Отдельный прогон [53260977995](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53260977995) проверяет уровни 1/3/6/9 на тех же двух реальных весах и при параллельной записи. На момент этой записи он ещё выполняется; default level 6 не меняется до его завершения.
+В таблице показаны DEFLATE level 1 и 6; также реально выполнены RAW и DEFLATE levels 0/1/3/6/9.
+
+| Данные | Level | Stored/raw ratio | Linux encode/decode ms | Windows encode/decode ms |
+|---|---:|---:|---:|---:|
+| Noise | 1 | 1.0003 | 180.9 / 4.6 | 184.9 / 4.8 |
+| Noise | 6 | 1.0003 | 183.5 / 4.0 | 192.8 / 4.9 |
+| Repeated | 1 | 0.0058 | 8.3 / 4.9 | 12.9 / 6.7 |
+| Repeated | 6 | 0.0024 | 35.3 / 6.5 | 27.2 / 7.9 |
+| Mixed | 1 | 0.5031 | 91.5 / 4.2 | 97.0 / 5.9 |
+| Mixed | 6 | 0.5015 | 114.4 / 5.4 | 106.3 / 6.4 |
+
+Наблюдения:
+- Для noise DEFLATE расширяет поток примерно на 0.03%; `codec="auto"` выбирает RAW и не тратит около 180–193 ms на заведомо бесполезное сжатие этого 8 MiB блока.
+- Для очень повторяющихся данных level 6 уменьшает результат примерно с 0.58% до 0.24% от raw, но encode заметно медленнее level 1. На смешанных данных выигрыш размера level 6 к level 1 составляет лишь около 0.32% и не компенсирует универсально дополнительную работу.
+- Это синтетический микробенч с одним проходом, а не прогноз для всех распределений весов. Реальный sweep BERT/GPT-2 ниже даёт более полезную картину для checkpoint workload.
+
+### Полная запись и чтение RFS2, 1 vs 4 workers
+
+Время записи включает chunk preparation, hashing, spool и завершение архива. Sequential read — отдельное последовательное чтение всего файла. Restore — полный `read_tensor()`, с проверкой SHA/CRC чанков; отдельно фиксируется повторный warm restore.
+
+| ОС | Payload / codec | Archive MiB | Write 1 → 4 workers, ms | Sequential read 1 → 4, ms | First restore 1 → 4, ms |
+|---|---|---:|---:|---:|---:|
+| Linux | Noise / auto | 8.002 | 211.4 → 86.8 | 4.4 → 4.3 | 16.2 → 12.1 |
+| Linux | Mixed / auto | 4.012 | 131.0 → 52.2 | 2.6 → 2.6 | 18.8 → 11.5 |
+| Windows | Noise / auto | 8.002 | 261.2 → 127.6 | 3.1 → 3.1 | 15.9 → 10.3 |
+| Windows | Mixed / auto | 4.012 | 159.1 → 89.4 | 1.8 → 1.8 | 19.1 → 11.4 |
+
+Для этих одиночных синтетических проходов four-worker Writer сократил wall time примерно на 44–60% на показанных payloads. Это ориентир для проверки параллельного конвейера, не статистический benchmark: файловая система, scheduler, CPU и виртуализированное хранилище runner дают шум; для целевого сравнения нужны повторения и более крупные файлы.
+
+### Что означает cold-cache здесь
+
+- **Linux:** перед последовательным чтением и отдельно перед первым restore скрипт вызвал `sync` и системный `drop_caches`; команда завершилась успешно. Результаты помечены `kernel_cache_drop_requested`. Это существенно лучше прежнего warm-only замера, но не гарантирует очистку cache нижележащего storage/hypervisor слоя.
+- **Windows:** benchmark прошёл, но cache eviction недоступен в этом harness. `first_restore` и sequential read — обычный Windows file-cache path; отчёт правильно помечает cold cache как `not_verified`. Не называем эти значения cold-disk latency.
+- Оба runner — hosted Azure VMs, а не целевые физические NVMe/SSD HEL. Поэтому абсолютные read speeds нельзя переносить на рабочие машины.
+
+## DEFLATE level sweep на реальных весах
+
+Sweep [53260977995](https://github.com/YearOR365/RFS2_Prototype/actions/runs/53260977995) завершён: 1 MiB chunks, 4 workers, два повтора на каждом уровне. В таблице — медианы.
+
+| Модель | Level | Archive MiB | Write s | Restore s |
+|---|---:|---:|---:|---:|
+| BERT | 1 | 390.40 | 8.845 | 1.387 |
+| BERT | 3 | 390.43 | 9.336 | 1.407 |
+| BERT | 6 | 389.14 | 9.619 | 1.365 |
+| BERT | 9 | 389.14 | 9.850 | 1.391 |
+| GPT-2 | 1 | 442.63 | 9.914 | 1.429 |
+| GPT-2 | 3 | 442.67 | 10.301 | 1.439 |
+| GPT-2 | 6 | 441.43 | 10.360 | 1.432 |
+| GPT-2 | 9 | 441.43 | 10.388 | 1.430 |
+
+Level 9 не уменьшил архив по сравнению с level 6, но запись была такой же или чуть медленнее. Level 1 записывал быстрее примерно на 8.1% для BERT и 4.3% для GPT-2, ценой увеличения архива примерно на 0.32% и 0.27%. Level 3 не оказался лучше компромиссом. Поэтому **default level 6 сохраняем**; level 1 можно отдельно оценивать как профиль с приоритетом скорости записи и небольшим штрафом по размеру.
+
+## Ограничения и следующий уровень проверки
+
+- Исторические real-weight restore figures (BERT/GPT-2 выше) действительно warm page-cache: перед ними делался integrity scan всего архива. Их нельзя цитировать как cold-disk.
+- Новый отдельный microbenchmark подтвердил Linux kernel page-cache drop request и измерил первый restore; Windows cold-cache остаётся не проверен.
+- Synthetic microbench 8 MiB и hosted Azure runners — не замена многократному тесту на целевых NVMe/SSD, особенно при 400–550 MB checkpoint files.
+- Проверяется storage pipeline (Safetensors → RFS2 → exact tensor restore), а не Torch model loading, HEL training-step throughput или generation latency.
+- Никаких заявлений об ускорении HEL training/inference до интеграции в HEL loader/trainer и отдельных end-to-end save/load/resume измерений на целевых Windows/Linux машинах.
 
 ## Рекомендация
 
-Если DEFLATE sweep не покажет убедительного компромисса, переносить в main только эти механизмы в рамках RFS2 2.0. Не менять defaults до профилирования на целевых машинах HEL. Следующим измерением после merge candidate должен стать end-to-end HEL checkpoint save/load/resume на целевой платформе с отдельными cold-cache и warm-cache показателями.
+Переносить в main только проверенные механизмы в рамках RFS2 2.0. Сохранить defaults: 1 worker, DEFLATE level 6, 4 MiB chunks, `codec="deflate"`; оставить parallel workers, 1 MiB chunks и `codec="auto"` opt-in до целевого профилирования. До merge желательно провести многоразовый cold/warm I/O benchmark на реальном Windows NVMe и Linux SSD, затем end-to-end HEL checkpoint save/load/resume.
