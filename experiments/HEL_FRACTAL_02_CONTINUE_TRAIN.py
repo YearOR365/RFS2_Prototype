@@ -41,9 +41,11 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=5000)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--learning-rate", type=float, default=0.001)
-    parser.add_argument("--on-policy-weight", type=float, default=0.15)
-    parser.add_argument("--max-rollin-steps", type=int, default=16)
-    parser.add_argument("--rollin-warmup-steps", type=int, default=1000)
+    parser.add_argument("--teacher-weight", type=float)
+    parser.add_argument("--root-focus-weight", type=float)
+    parser.add_argument("--on-policy-weight", type=float)
+    parser.add_argument("--max-rollin-steps", type=int)
+    parser.add_argument("--rollin-warmup-steps", type=int)
     parser.add_argument("--eval-interval", type=int, default=500)
     parser.add_argument("--validation-samples", type=int, default=512)
     parser.add_argument("--seed", type=int, default=20270103)
@@ -57,10 +59,21 @@ def main() -> None:
 
     if args.steps < 1 or args.batch_size < 1 or args.eval_interval < 1:
         raise ValueError("steps, batch-size and eval-interval must be positive")
-    if args.learning_rate <= 0 or args.on_policy_weight < 0:
-        raise ValueError("Invalid learning rate or on-policy weight")
-    if args.max_rollin_steps < 1 or args.rollin_warmup_steps < 1:
-        raise ValueError("Roll-in steps and warm-up must be positive")
+    if args.learning_rate <= 0:
+        raise ValueError("Learning rate must be positive")
+    for value, name in (
+        (args.teacher_weight, "teacher-weight"),
+        (args.root_focus_weight, "root-focus-weight"),
+        (args.on_policy_weight, "on-policy-weight"),
+    ):
+        if value is not None and (not math.isfinite(value) or value < 0):
+            raise ValueError(f"{name} must be finite and non-negative")
+    for value, name in (
+        (args.max_rollin_steps, "max-rollin-steps"),
+        (args.rollin_warmup_steps, "rollin-warmup-steps"),
+    ):
+        if value is not None and value < 1:
+            raise ValueError(f"{name} must be positive")
     if args.checkpoint.is_symlink() or not args.checkpoint.is_file():
         raise FileNotFoundError(f"Unsafe or missing checkpoint: {args.checkpoint}")
     if args.data_dir.is_symlink() or not (args.data_dir / "metadata.json").is_file():
@@ -95,6 +108,44 @@ def main() -> None:
     candidate_parent = checkpoint_metadata.get("candidate", {})
     if not isinstance(training_state, dict):
         raise ValueError("Checkpoint has no valid training_state metadata")
+    parent_training_config = training_state.get("training_config", {})
+    if not isinstance(parent_training_config, dict):
+        parent_training_config = {}
+
+    teacher_weight = float(
+        args.teacher_weight
+        if args.teacher_weight is not None
+        else parent_training_config.get("teacher_weight", 1.0)
+    )
+    root_focus_weight = float(
+        args.root_focus_weight
+        if args.root_focus_weight is not None
+        else parent_training_config.get("root_focus_weight", 0.0)
+    )
+    on_policy_weight = float(
+        args.on_policy_weight
+        if args.on_policy_weight is not None
+        else parent_training_config.get("on_policy_weight", 0.15)
+    )
+    max_rollin_steps = int(
+        args.max_rollin_steps
+        if args.max_rollin_steps is not None
+        else parent_training_config.get("max_rollin_steps", 16)
+    )
+    rollin_warmup_steps = int(
+        args.rollin_warmup_steps
+        if args.rollin_warmup_steps is not None
+        else parent_training_config.get("rollin_warmup_steps", 1000)
+    )
+    if not all(math.isfinite(value) and value >= 0 for value in (
+        teacher_weight, root_focus_weight, on_policy_weight
+    )):
+        raise ValueError("Checkpoint objective weights must be finite and non-negative")
+    if teacher_weight + root_focus_weight + on_policy_weight <= 0:
+        raise ValueError("At least one training objective weight must be positive")
+    if max_rollin_steps < 1 or rollin_warmup_steps < 1:
+        raise ValueError("Checkpoint roll-in steps and warm-up must be positive")
+
     expected_dataset_sha = training_state.get("dataset_metadata_sha256")
     dataset_changed = expected_dataset_sha != dataset_sha
     if dataset_changed and not args.allow_new_dataset:
@@ -174,10 +225,12 @@ def main() -> None:
         "context_bytes": context_bytes,
         "batch_size": args.batch_size,
         "learning_rate": args.learning_rate,
-        "training_method": "resume_mixed_teacher_forcing_generated_suffix_rollin_v1",
-        "on_policy_weight": args.on_policy_weight,
-        "max_rollin_steps": args.max_rollin_steps,
-        "rollin_warmup_steps": args.rollin_warmup_steps,
+        "training_method": "resume_checkpoint_objective_with_optional_root_and_generated_suffix_rollin_v2",
+        "teacher_weight": teacher_weight,
+        "root_focus_weight": root_focus_weight,
+        "on_policy_weight": on_policy_weight,
+        "max_rollin_steps": max_rollin_steps,
+        "rollin_warmup_steps": rollin_warmup_steps,
         "precision": "FP32",
         "update_rule": "FractalGraphFlow",
         "parent_checkpoint_sha256": sha256_file(args.checkpoint),
@@ -236,28 +289,43 @@ def main() -> None:
         ).to(device=device, non_blocking=True)
         model.zero_grad(set_to_none=True)
         teacher, _ = model.training_loss(windows)
+        root_loss = torch.zeros((), dtype=teacher.dtype, device=device)
+        if root_focus_weight > 0:
+            root_logits = differentiable_next_byte_logits(model, windows[:, :-1])
+            root_loss = F.cross_entropy(root_logits, windows[:, -1].long())
 
-        cap = max(
-            1,
-            math.ceil(
-                args.max_rollin_steps
-                * min(1.0, local_step / args.rollin_warmup_steps)
-            ),
+        on_policy = torch.zeros((), dtype=teacher.dtype, device=device)
+        if on_policy_weight > 0:
+            cap = max(
+                1,
+                math.ceil(
+                    max_rollin_steps
+                    * min(1.0, local_step / rollin_warmup_steps)
+                ),
+            )
+            rollin = int(torch.randint(
+                1, cap + 1, (), device=device, generator=rollin_rng
+            ).item())
+            rolled = build_on_policy_context(
+                model,
+                windows,
+                rollin_steps=rollin,
+                temperature=1.0,
+                top_k=32,
+                generator=rollin_rng,
+            )
+            on_policy = F.cross_entropy(
+                differentiable_next_byte_logits(model, rolled),
+                windows[:, -1].long(),
+            )
+        else:
+            rollin = 0
+
+        objective = (
+            teacher_weight * teacher
+            + root_focus_weight * root_loss
+            + on_policy_weight * on_policy
         )
-        rollin = int(torch.randint(1, cap + 1, (), device=device, generator=rollin_rng).item())
-        rolled = build_on_policy_context(
-            model,
-            windows,
-            rollin_steps=rollin,
-            temperature=1.0,
-            top_k=32,
-            generator=rollin_rng,
-        )
-        on_policy = F.cross_entropy(
-            differentiable_next_byte_logits(model, rolled),
-            windows[:, -1].long(),
-        )
-        objective = teacher + args.on_policy_weight * on_policy
         if not bool(torch.isfinite(objective)):
             raise FloatingPointError(f"Non-finite objective at local step {local_step}")
         objective.backward()
@@ -273,6 +341,7 @@ def main() -> None:
         if local_step == 1 or local_step % 250 == 0:
             print(
                 f"resume step={start_step + local_step} teacher={float(teacher.detach()):.4f} "
+                f"root={float(root_loss.detach()):.4f} "
                 f"on_policy={float(on_policy.detach()):.4f} rollin={rollin} "
                 f"grad={grad_norm:.4f} lr={lr:.6f}",
                 flush=True,
@@ -397,6 +466,15 @@ def main() -> None:
         "device": str(device),
         "context_bytes": context_bytes,
         "parameter_count": model.parameter_count(),
+        "objective_weights": {
+            "teacher_weight": teacher_weight,
+            "root_focus_weight": root_focus_weight,
+            "on_policy_weight": on_policy_weight,
+        },
+        "rollin_config": {
+            "max_rollin_steps": max_rollin_steps,
+            "rollin_warmup_steps": rollin_warmup_steps,
+        },
         "start_step": start_step,
         "final_step": final_step,
         "best_step": best_step,
