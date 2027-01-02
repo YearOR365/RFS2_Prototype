@@ -123,6 +123,18 @@ jobs:
             --prompt-count 4 \
             --generation-bytes 96 \
             --report tprq-full-real-report.json
+          for BUDGET in 0.05 0.10; do
+            python -m experiments.HEL_FRACTAL_02_TPRQ_REAL_EVAL \
+              --checkpoint experiments/tprq_input/selected/model.rfs2 \
+              --data-dir experiments/tprq_input/dataset \
+              --max-relative-rmse "$BUDGET" \
+              --batch-size 32 \
+              --sample-count 384 \
+              --prompt-count 4 \
+              --generation-bytes 96 \
+              --validation-only \
+              --report "tprq-validation-budget-$BUDGET.json"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -130,5 +142,7 @@ jobs:
           path: |
             tprq-real-checkpoint-smoke-report.json
             tprq-full-real-report.json
+            tprq-validation-budget-0.05.json
+            tprq-validation-budget-0.10.json
           if-no-files-found: warn
           retention-days: 30
