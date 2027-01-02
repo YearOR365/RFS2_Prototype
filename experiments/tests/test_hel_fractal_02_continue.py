@@ -209,7 +209,17 @@ def test_continue_can_explicitly_switch_to_new_verified_dataset(tmp_path: Path, 
         step=12,
         best_validation_loss=1.0,
         bytes_seen=4096,
-        config={"model": model.config_dict(), "training": {"seed": 909}},
+        config={
+            "model": model.config_dict(),
+            "training": {
+                "seed": 909,
+                "teacher_weight": 0.25,
+                "root_focus_weight": 0.3,
+                "on_policy_weight": 0.1,
+                "max_rollin_steps": 2,
+                "rollin_warmup_steps": 1,
+            },
+        },
         dataset_metadata_sha256=original_manifest_sha,
         dataset_split_hashes={
             "ru": {
@@ -236,9 +246,6 @@ def test_continue_can_explicitly_switch_to_new_verified_dataset(tmp_path: Path, 
         "--steps", "2",
         "--batch-size", "2",
         "--learning-rate", "0.0005",
-        "--on-policy-weight", "0.1",
-        "--max-rollin-steps", "2",
-        "--rollin-warmup-steps", "1",
         "--eval-interval", "1",
         "--validation-samples", "8",
         "--seed", "910",
@@ -270,6 +277,15 @@ def test_continue_can_explicitly_switch_to_new_verified_dataset(tmp_path: Path, 
     assert report["parent_dataset_metadata_sha256"] == original_manifest_sha
     assert report["dataset_metadata_sha256"] == new_manifest_sha
     assert report["test_split_read"] is False
+    assert report["objective_weights"] == {
+        "teacher_weight": 0.25,
+        "root_focus_weight": 0.3,
+        "on_policy_weight": 0.1,
+    }
+    assert report["rollin_config"] == {
+        "max_rollin_steps": 2,
+        "rollin_warmup_steps": 1,
+    }
 
     best_path = new_output / "checkpoints" / "best.rfs2"
     latest_path = new_output / "checkpoints" / "latest.rfs2"
