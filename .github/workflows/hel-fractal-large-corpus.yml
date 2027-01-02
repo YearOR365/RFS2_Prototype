@@ -1,5 +1,9 @@
 name: HEL Fractal 0.2 Multi-Work Corpus Experiments
 
+concurrency:
+  group: hel-fractal-large-corpus-${{ github.ref }}
+  cancel-in-progress: false
+
 on:
   push:
     branches:
@@ -120,15 +124,15 @@ jobs:
             ARGS+=(--legacy-checkpoint "$LEGACY_CHECKPOINT" --legacy-validation "$LEGACY_VALIDATION")
           fi
           python -m experiments.HEL_FRACTAL_02_LARGE_CORPUS_BENCH \
-            --steps 4000 \
+            --steps 2000 \
             --batch-size 8 \
             --learning-rate 0.004 \
-            --eval-interval 1000 \
+            --eval-interval 500 \
             --validation-samples 384 \
             --max-rollin-steps 64 \
-            --rollin-warmup-steps 2000 \
+            --rollin-warmup-steps 1000 \
             --on-policy-weight 0.20 \
-            --variants rollin64,rootfocus64,wide256_rollin64,uncentered128,positioned128_rootfocus64 \
+            --variants positioned128_rootfocus64 \
             --seed 20270103 \
             "${ARGS[@]}"
       - uses: actions/upload-artifact@v4
