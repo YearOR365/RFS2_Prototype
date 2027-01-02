@@ -168,21 +168,26 @@ def test_continue_can_explicitly_switch_to_new_verified_dataset(tmp_path: Path, 
     original_train = bytes((index * 17 + 3) % 256 for index in range(4096))
     original_val = bytes((index * 29 + 5) % 256 for index in range(1024))
 
-    def write_dataset(root: Path, train_bytes: bytes, val_bytes: bytes) -> str:
+    def write_dataset(
+        root: Path,
+        train_bytes: bytes,
+        val_bytes: bytes,
+        language: str = "ru",
+    ) -> str:
         root.mkdir(parents=True, exist_ok=True)
-        (root / "train_ru.u8").write_bytes(train_bytes)
-        (root / "validation_ru.u8").write_bytes(val_bytes)
+        (root / f"train_{language}.u8").write_bytes(train_bytes)
+        (root / f"validation_{language}.u8").write_bytes(val_bytes)
         manifest = {
             "format": "HEL-FRACTAL-BYTE-DATA-v3",
             "languages": {
-                "ru": {
+                language: {
                     "train": {
-                        "file": "train_ru.u8",
+                        "file": f"train_{language}.u8",
                         "bytes": len(train_bytes),
                         "sha256": _sha(train_bytes),
                     },
                     "validation": {
-                        "file": "validation_ru.u8",
+                        "file": f"validation_{language}.u8",
                         "bytes": len(val_bytes),
                         "sha256": _sha(val_bytes),
                     },
@@ -236,13 +241,16 @@ def test_continue_can_explicitly_switch_to_new_verified_dataset(tmp_path: Path, 
     new_dir = tmp_path / "new-corpus"
     new_train = bytes((index * 31 + 19) % 256 for index in range(4096))
     new_val = bytes((index * 43 + 23) % 256 for index in range(1024))
-    new_manifest_sha = write_dataset(new_dir, new_train, new_val)
+    new_manifest_sha = write_dataset(
+        new_dir, new_train, new_val, language="en"
+    )
     assert new_manifest_sha != original_manifest_sha
 
     common_argv = [
         "HEL_FRACTAL_02_CONTINUE_TRAIN",
         "--checkpoint", str(parent),
         "--data-dir", str(new_dir),
+        "--language", "en",
         "--steps", "2",
         "--batch-size", "2",
         "--learning-rate", "0.0005",
@@ -274,6 +282,7 @@ def test_continue_can_explicitly_switch_to_new_verified_dataset(tmp_path: Path, 
         (new_output / "resume_report.json").read_text(encoding="utf-8")
     )
     assert report["continued_on_new_dataset"] is True
+    assert report["language"] == "en"
     assert report["parent_dataset_metadata_sha256"] == original_manifest_sha
     assert report["dataset_metadata_sha256"] == new_manifest_sha
     assert report["test_split_read"] is False
@@ -295,6 +304,7 @@ def test_continue_can_explicitly_switch_to_new_verified_dataset(tmp_path: Path, 
         restored, metadata, _ = load_fractal_rfs2(checkpoint, device="cpu")
         assert restored.config.context_bytes == 8
         assert metadata["training_state"]["dataset_metadata_sha256"] == new_manifest_sha
+        assert metadata["training_state"]["dataset_split_hashes"]["en"]["train"] == _sha(new_train)
         assert metadata["candidate"]["continued_on_new_dataset"] is True
 
 
