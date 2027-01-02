@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Comparable real-Safetensors round-trip benchmark for RFS2 main/QOPT snapshots.
+"""Comparable real-Safetensors round-trip benchmark for RFS2 main/QOPT/candidate snapshots.
 
 No torch/model execution is required. The benchmark hashes the pinned source file,
 streams tensor bytes into RFS2, then verifies each reconstructed tensor byte-for-byte.
@@ -311,7 +311,7 @@ def main():
                 "all_tensors_exact": all(r["all_tensors_exact"] for r in rows),
             }
     report = {
-        "schema": "RFS2-CROSS-BRANCH-REAL-WEIGHT-AUDIT-1",
+        "schema": "RFS2-CROSS-BRANCH-REAL-WEIGHT-AUDIT-2",
         "utc_timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "environment": {
             "python": platform.python_version(),
