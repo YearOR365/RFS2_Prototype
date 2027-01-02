@@ -222,3 +222,22 @@ def test_positioned_bit_atoms_rfs2_roundtrip(tmp_path) -> None:
         model.bit_position_offsets,
     )
     assert restored.parameter_count() == model.parameter_count()
+
+
+def test_positioned_bit_atom_offsets_receive_finite_gradients() -> None:
+    torch.manual_seed(37)
+    model = HELFractalModel(
+        HELFractalConfig(
+            context_bytes=8,
+            width=8,
+            center_shared_signal=True,
+            positioned_bit_atoms=True,
+        )
+    )
+    windows = torch.randint(0, 256, (4, 9), dtype=torch.uint8)
+    loss, _ = model.training_loss(windows)
+    loss.backward()
+    assert model.bit_position_offsets is not None
+    assert model.bit_position_offsets.grad is not None
+    assert torch.isfinite(model.bit_position_offsets.grad).all()
+    assert model.bit_position_offsets.grad.abs().sum().item() > 0
