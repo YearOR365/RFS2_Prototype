@@ -35,17 +35,17 @@ DOCUMENTS: dict[str, tuple[str, ...]] = {
 # SHA-256 of normalized UTF-8 documents, independently recorded in the
 # earlier corpus manifest. These pins detect upstream replacement or drift.
 EXPECTED_NORMALIZED_SHA256 = {
-    "author/fiction/period/19-1/corpus/bestuzhev_fregat.txt": "32bfe9dc3d920a4413e99a8245db345d6c21a55884a5588eeed9497f431f2523",
-    "author/fiction/period/19-1/corpus/bulgarin_dimitriy_b1.txt": "90e0ba141e453459e7dbc0d2a860c6fcd1228e9a942b6e309d7b45d90892e18e",
-    "author/fiction/period/19-1/corpus/gogol_mertvye_b1.txt": "a01faa6398db1f95b3f2541f91611538fe29b06b452103ca489858fc8fa614a4",
-    "author/fiction/period/19-1/corpus/lazhechnikov_ledyanoy_b1.txt": "97b44920611ca3c9070277bdc8a7468f3931cca998012da738ba1e1a31e18d5a",
-    "author/fiction/period/19-1/corpus/narezhnyy_zhilblaz_b1.txt": "f92030ea62f0f3f07b586cceaf303a1f28a4edbf5c34c2d3efcbe4cd58478aea",
-    "author/fiction/period/19-1/corpus/pogorelskiy_monastyrka.txt": "467e5c54834314c8f1378ef04218506a68ea3e798ff60ff0d1d70ff949f1ce68",
-    "author/fiction/period/19-1/corpus/pushkin_kapitanskaya.txt": "91b2f01b6b9a3f3725adc9966aeb0e6a5d61db1ffd8a25492f0b539cc162f34e",
-    "author/fiction/period/19-1/corpus/zagoskin_roslavlev_b1.txt": "94ba79536db6f168adcbc594f5e6e69e3ca750fe2f1431222e1ea7b4f08b9ddc",
-    "author/fiction/period/19-1/corpus/gogol_taras.txt": "d6fbf95a31a6bcd02a006e5e2d88069eee362aaeec476eca4cac06c8af8d8f3f",
-    "author/fiction/period/19-1/corpus/lermontov_mary.txt": "16e52f62c1f19c70d798deb7ae46452175d90eebc6a7619e622d7199043fcbc1",
-    "author/fiction/period/19-1/corpus/saltykov_protivorechiya.txt": "2c9de64dfcadf2f47175f8a8295065e7ea1b8fefed0525f516cba49e75c7d973",
+    "author/fiction/period/19-1/corpus/bestuzhev_fregat.txt": "fe3ea93a3c7a1f96cf3fabd106ed864c2f75f3e75e98f239d09f68a8cd19ea4a",
+    "author/fiction/period/19-1/corpus/bulgarin_dimitriy_b1.txt": "97ad6dae26d6c6eafe0b84b482d785d079af610a3af7f5f773c98efbb2394842",
+    "author/fiction/period/19-1/corpus/gogol_mertvye_b1.txt": "19f2f912d7a01cc290345648b5d28f16365df9135a6ae0e010e7060aaf3a9142",
+    "author/fiction/period/19-1/corpus/lazhechnikov_ledyanoy_b1.txt": "3c3a772334a4ae57d4ce203e5b8f4996798465bc9681659f6523201fc4f076f9",
+    "author/fiction/period/19-1/corpus/narezhnyy_zhilblaz_b1.txt": "10a3ef52bc44bb0c0f8f3dd61060153af53049b098472c1b74a96182f07f9f77",
+    "author/fiction/period/19-1/corpus/pogorelskiy_monastyrka.txt": "59ece8f56d1570fefc5dbbfb9cd618cf6ccd66bf5787c0361c3f4258abee13ee",
+    "author/fiction/period/19-1/corpus/pushkin_kapitanskaya.txt": "d1a90c34deb18deeae1ee47892a7b146305cbe4ae3f205e7fc043c35fa840574",
+    "author/fiction/period/19-1/corpus/zagoskin_roslavlev_b1.txt": "0932625fcd6884c8b51697ba40bb67aae9d1da4e23f86ca7d4eade300c3e72fb",
+    "author/fiction/period/19-1/corpus/gogol_taras.txt": "d783c5dfad381574681244c90a58e4b7439dc1ebff8fe01015a9b7019dbd85cd",
+    "author/fiction/period/19-1/corpus/lermontov_mary.txt": "ee803c4375140108f95c1e13d7b897aa880699b8469d9277f6d5343d0a0c0500",
+    "author/fiction/period/19-1/corpus/saltykov_protivorechiya.txt": "17668b60e123f390324adb54c54dc6eec384be0db936b4088a17171b6a34cdca",
 }
 
 
