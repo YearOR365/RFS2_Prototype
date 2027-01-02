@@ -140,3 +140,85 @@ def test_batch_and_stream_inference_match_for_ragged_context_lengths() -> None:
         assert torch.allclose(
             batch_logits, stream_logits, atol=1e-6, rtol=1e-6
         ), f"batch/stream parity failed at context length {length}"
+
+
+def test_positioned_bit_atoms_survive_topology_and_width_growth() -> None:
+    torch.manual_seed(29)
+    model = HELFractalModel(
+        HELFractalConfig(
+            context_bytes=8,
+            width=8,
+            center_shared_signal=True,
+            positioned_bit_atoms=True,
+        )
+    )
+    assert model.bit_position_offsets is not None
+    assert model.bit_position_offsets.shape == (8, 2, 8)
+    original_parameters = model.parameter_count()
+
+    # Growing context must preserve the optional representation mode.
+    model.next_byte_logits(
+        torch.randint(0, 256, (1, 9), dtype=torch.uint8)
+    )
+    assert model.config.context_bytes == 16
+    assert model.config.positioned_bit_atoms is True
+
+    # Width growth must resize the positional atom tensor and keep it trainable.
+    model.grow_width(16)
+    assert model.config.width == 16
+    assert model.config.positioned_bit_atoms is True
+    assert model.bit_position_offsets is not None
+    assert model.bit_position_offsets.shape == (8, 2, 16)
+    assert model.parameter_count() > original_parameters
+    logits = model.next_byte_logits(
+        torch.randint(0, 256, (2, 16), dtype=torch.uint8)
+    )
+    assert logits.shape == (2, 256)
+    assert torch.isfinite(logits).all()
+
+
+def test_positioned_bit_atoms_rfs2_roundtrip(tmp_path) -> None:
+    from experiments.HEL_FRACTAL_01_MODEL import load_fractal_rfs2
+    from experiments.HEL_FRACTAL_01_TRAIN import save_checkpoint
+    from rfs2.reader import RFS2Reader
+
+    torch.manual_seed(31)
+    model = HELFractalModel(
+        HELFractalConfig(
+            context_bytes=8,
+            width=8,
+            center_shared_signal=True,
+            positioned_bit_atoms=True,
+        )
+    )
+    path = tmp_path / "positioned-atoms.rfs2"
+    save_checkpoint(
+        path,
+        model,
+        step=3,
+        best_validation_loss=1.0,
+        bytes_seen=64,
+        config={"model": model.config_dict(), "training": {"seed": 31}},
+        dataset_metadata_sha256="manifest-sha",
+        dataset_split_hashes={
+            "ru": {"train": "train-sha", "validation": "validation-sha"}
+        },
+        optimizer_config={
+            "base_rule_lr_scale": 0.5,
+            "residual_lr_scale": 0.5,
+            "residual_l2": 0.0005,
+            "scale_coupling": 0.002,
+            "max_grad_norm": 1.5,
+        },
+        device=torch.device("cpu"),
+    )
+    with RFS2Reader(path) as reader:
+        reader.verify_all()
+    restored, metadata, _ = load_fractal_rfs2(path, device="cpu")
+    assert restored.config.positioned_bit_atoms is True
+    assert restored.bit_position_offsets is not None
+    assert torch.equal(
+        restored.bit_position_offsets,
+        model.bit_position_offsets,
+    )
+    assert restored.parameter_count() == model.parameter_count()
