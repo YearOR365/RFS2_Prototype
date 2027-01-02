@@ -26,7 +26,7 @@ jobs:
     steps:
       - name: Download immutable commit snapshot
         env:
-          GH_TOKEN: \${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           python - <<'PY'
           import io
@@ -83,14 +83,16 @@ jobs:
           python -m compileall -q hel rfs2/tprq.py experiments/hel_tprq_benchmark.py
           python -m pytest -q experiments/tests/test_hel_tprq.py
       - name: Download pinned real HEL checkpoint artifact
+        if: github.event_name == 'push'
         uses: actions/download-artifact@v4
         with:
           name: hel-fractal-large-corpus-1a87ee079cdf1b319fcb5b8447c03fe6871fcdab9282579da5b1015521d73cb8
-          github-token: \${{ github.token }}
+          github-token: ${{ github.token }}
           repository: YearOR365/RFS2_Prototype
           run-id: 53282502455
           path: experiments/tprq_input
       - name: Verify source archive and run real-checkpoint TPRQ smoke test
+        if: github.event_name == 'push'
         run: |
           python - <<'PY'
           from pathlib import Path
@@ -114,7 +116,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: hel-tprq-real-checkpoint-\${{ github.sha }}
+          name: hel-tprq-real-checkpoint-${{ github.sha }}
           path: tprq-real-checkpoint-report.json
           if-no-files-found: warn
           retention-days: 30
