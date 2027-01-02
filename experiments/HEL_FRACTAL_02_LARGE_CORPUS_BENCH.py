@@ -275,6 +275,144 @@ def sample_windows(
     return stream[starts[:, None] + offsets[None, :]]
 
 
+def valid_utf8_window_starts(
+    stream: torch.Tensor,
+    context_bytes: int,
+) -> torch.Tensor:
+    """Return starts whose context begins and next-byte target begins at UTF-8 boundaries."""
+    if stream.dtype != torch.uint8 or stream.ndim != 1:
+        raise ValueError("UTF-8 window source must be a one-dimensional uint8 stream")
+    max_start = stream.numel() - context_bytes - 1
+    if max_start < 0:
+        raise ValueError("Stream is shorter than one context plus target")
+    candidates = torch.arange(max_start + 1, dtype=torch.long, device=stream.device)
+    starts = stream[candidates]
+    targets = stream[candidates + context_bytes]
+    def is_valid_lead(values: torch.Tensor) -> torch.Tensor:
+        return (values < 0x80) | ((values >= 0xC2) & (values <= 0xF4))
+    valid = is_valid_lead(starts) & is_valid_lead(targets)
+    result = candidates[valid]
+    if result.numel() == 0:
+        raise ValueError("No complete UTF-8 boundary-aligned windows were found")
+    return result
+
+
+def sample_utf8_windows(
+    stream: torch.Tensor,
+    batch_size: int,
+    context_bytes: int,
+    generator: torch.Generator,
+    valid_starts: torch.Tensor | None = None,
+) -> torch.Tensor:
+    starts = (
+        valid_utf8_window_starts(stream, context_bytes)
+        if valid_starts is None
+        else valid_starts
+    )
+    if starts.device != stream.device:
+        starts = starts.to(stream.device)
+    choices = torch.randint(
+        0, starts.numel(), (batch_size,), generator=generator, device="cpu"
+    )
+    chosen_starts = starts[choices.to(starts.device)]
+    offsets = torch.arange(context_bytes + 1, device=stream.device)
+    return stream[chosen_starts[:, None] + offsets[None, :]]
+
+
+def fixed_validation_utf8_windows(
+    stream: torch.Tensor,
+    *,
+    context_bytes: int,
+    sample_count: int,
+    seed: int,
+    device: torch.device,
+) -> torch.Tensor:
+    starts = valid_utf8_window_starts(stream, context_bytes).cpu().tolist()
+    count = min(sample_count, len(starts))
+    selected = random.Random(seed).sample(starts, count)
+    start_indices = torch.tensor(selected, dtype=torch.long, device=stream.device)
+    offsets = torch.arange(context_bytes + 1, dtype=torch.long, device=stream.device)
+    return stream[start_indices[:, None] + offsets[None, :]].to(device=device)
+
+
+def build_utf8_on_policy_context(
+    model: HELFractalModel,
+    windows: torch.Tensor,
+    *,
+    rollin_steps: int,
+    temperature: float = 1.0,
+    top_k: int = 32,
+    generator: torch.Generator | None = None,
+) -> torch.Tensor:
+    """Generate a valid UTF-8 suffix and end it at a code-point boundary."""
+    if windows.ndim != 2 or windows.shape[1] < 4:
+        raise ValueError("windows must contain a context and target")
+    context_bytes = windows.shape[1] - 1
+    if rollin_steps < 3 or rollin_steps >= context_bytes:
+        raise ValueError("UTF-8 roll-in steps must be in [3, context_bytes - 1]")
+    if not math.isfinite(temperature) or temperature <= 0:
+        raise ValueError("temperature must be finite and positive")
+    if isinstance(top_k, bool) or not isinstance(top_k, int) or not 0 <= top_k <= 256:
+        raise ValueError("top_k must be an integer in [0, 256]")
+    if windows.device != model.bit_atoms.device:
+        raise ValueError("Windows and model must be on the same device")
+
+    prefix_bytes = context_bytes - rollin_steps
+    context = windows[:, :prefix_bytes].to(dtype=torch.uint8).clone()
+    decoder_states: list[UTF8DecoderState] = []
+    for row in context.detach().cpu().tolist():
+        state = UTF8DecoderState()
+        for value in row:
+            state.consume(int(value))
+        if state.continuation_bytes_remaining > rollin_steps:
+            raise ValueError("UTF-8 prefix needs more continuation bytes than the roll-in budget")
+        decoder_states.append(state)
+
+    if generator is None:
+        generator = torch.Generator(device=model.bit_atoms.device)
+        generator.manual_seed(20270107)
+
+    model_training = model.training
+    model.eval()
+    try:
+        with torch.no_grad():
+            for step in range(rollin_steps):
+                logits_batch = model.next_byte_logits(context).float() / temperature
+                next_values: list[int] = []
+                for index, state in enumerate(decoder_states):
+                    constrained = constrain_next_byte_logits(
+                        logits_batch[index],
+                        state,
+                        remaining_budget=rollin_steps - step,
+                    )
+                    if top_k and top_k < constrained.numel():
+                        top_values = torch.topk(constrained, top_k).values
+                        constrained = constrained.masked_fill(
+                            constrained < top_values[-1], float("-inf")
+                        )
+                    probabilities = torch.softmax(constrained, dim=-1)
+                    if not bool(torch.isfinite(probabilities).all()):
+                        raise FloatingPointError("Non-finite UTF-8 roll-in probabilities")
+                    next_byte = int(torch.multinomial(
+                        probabilities, 1, generator=generator
+                    ).item())
+                    state.consume(next_byte)
+                    next_values.append(next_byte)
+
+                if not all(state.is_complete for state in decoder_states) and step == rollin_steps - 1:
+                    raise RuntimeError("UTF-8 roll-in ended inside a code point")
+                suffix = torch.tensor(
+                    next_values, dtype=torch.uint8, device=context.device
+                ).unsqueeze(1)
+                context = torch.cat((context, suffix), dim=1)
+    finally:
+        model.train(model_training)
+
+    if context.shape[1] != context_bytes:
+        raise RuntimeError("UTF-8 on-policy roll-in produced an incorrect context length")
+    return context
+
+
 def prompt_contexts(stream: torch.Tensor, context_bytes: int, count: int, seed: int) -> list[bytes]:
     data = bytes(stream.tolist())
     # End at a newline so generation begins at a UTF-8 character boundary.
