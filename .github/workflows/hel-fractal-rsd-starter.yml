@@ -10,6 +10,9 @@ on:
       - "experiments/HEL_FRACTAL_01_TRAIN.py"
       - "experiments/HEL_FRACTAL_01_DIAGNOSE.py"
       - "experiments/HEL_FRACTAL_01_GENERATE.py"
+      - "experiments/HEL_FRACTAL_01_BUILD_DATA.py"
+      - "experiments/HEL_FRACTAL_01_CREATE_CANDIDATE.py"
+      - "experiments/HEL_FRACTAL_01_EVOLVE.py"
       - "experiments/tests/**"
       - "hel/**"
       - "rfs2/**"
@@ -313,7 +316,8 @@ jobs:
               py -m pip install -r requirements.txt
 
           В config.json уже стоит device: auto: если установленный PyTorch видит CUDA,
-          trainer выберет её; иначе будет CPU. Проверьте CUDA:
+          trainer выберет её; иначе будет CPU. На этом release-run CUDA не проверялась.
+          Проверьте CUDA:
 
               py -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"
 
@@ -323,6 +327,21 @@ jobs:
 
           Глобальный LR horizon закреплён в config.json на 40000 шагов. Не меняйте horizon
           и dataset provenance при обычном resume. Каждый запуск пишет в отдельный output-dir.
+
+          Для структурной эволюции используйте только новый документно-раздельный корпус.
+          Не используйте приложенный RSD starter dataset для EVOLVE: в нём нет untouched-test.
+          Подготовьте новый raw/ru, raw/en, raw/zh с документами (новый source inventory),
+          затем соберите HEL-FRACTAL-BYTE-DATA-v2:
+
+              py -m experiments.HEL_FRACTAL_01_BUILD_DATA --raw-dir raw --out-dir fresh_dataset --val-fraction 0.1 --test-fraction 0.1 --seed 20270102
+
+          Далее смотрите полные параметры и safety gates:
+
+              py -m experiments.HEL_FRACTAL_01_EVOLVE --help
+
+          CREATE_CANDIDATE/EVOLVE сохраняют baseline неизменным, работают candidate-only
+          и применяют validation gate и однократное использование untouched-test. Не удаляйте
+          claim registry и не используйте один source corpus для повторных поколений.
 
           Генерация:
 
