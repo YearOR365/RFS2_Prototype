@@ -438,7 +438,18 @@ def evaluate_paired(
     batch_size: int,
     seed: int,
     eval_rollin_steps: int = 16,
+    teacher_weight: float = 1.0,
+    root_focus_weight: float = 0.0,
+    on_policy_weight: float = 0.20,
 ) -> dict[str, Any]:
+    if any(
+        not math.isfinite(value) or value < 0
+        for value in (teacher_weight, root_focus_weight, on_policy_weight)
+    ):
+        raise ValueError("Evaluation objective weights must be finite and non-negative")
+    if teacher_weight + root_focus_weight + on_policy_weight <= 0:
+        raise ValueError("At least one evaluation objective weight must be positive")
+
     windows = fixed_validation_windows(
         validation,
         context_bytes=model.config.context_bytes,
@@ -448,7 +459,7 @@ def evaluate_paired(
     )
     was_training = model.training
     model.eval()
-    teacher_sum = on_policy_sum = 0.0
+    teacher_sum = root_sum = on_policy_sum = 0.0
     seen = 0
     scales: dict[str, float] = {}
     rng = torch.Generator(device=model.bit_atoms.device).manual_seed(seed + 31)
@@ -456,6 +467,9 @@ def evaluate_paired(
         for offset in range(0, len(windows), batch_size):
             batch = windows[offset:offset + batch_size]
             teacher, scale_losses = model.training_loss(batch)
+            root_logits = model.next_byte_logits(batch[:, :-1])
+            root_loss = F.cross_entropy(root_logits, batch[:, -1].long())
+
             rollin = min(eval_rollin_steps, model.config.context_bytes - 1)
             context = build_on_policy_context(
                 model, batch, rollin_steps=rollin, temperature=1.0,
@@ -465,6 +479,7 @@ def evaluate_paired(
             on_policy = F.cross_entropy(on_policy_logits, batch[:, -1].long())
             n = len(batch)
             teacher_sum += float(teacher.cpu()) * n
+            root_sum += float(root_loss.cpu()) * n
             on_policy_sum += float(on_policy.cpu()) * n
             seen += n
             for name, value in scale_losses.items():
@@ -473,11 +488,23 @@ def evaluate_paired(
         model.train(was_training)
 
     teacher_mean = teacher_sum / seen
+    root_mean = root_sum / seen
     on_policy_mean = on_policy_sum / seen
+    composite = (
+        teacher_weight * teacher_mean
+        + root_focus_weight * root_mean
+        + on_policy_weight * on_policy_mean
+    )
     return {
         "teacher_forcing_ce": teacher_mean,
+        "root_focus_ce": root_mean,
         "on_policy_ce": on_policy_mean,
-        "composite": teacher_mean + 0.20 * on_policy_mean,
+        "composite": composite,
+        "selection_weights": {
+            "teacher_weight": teacher_weight,
+            "root_focus_weight": root_focus_weight,
+            "on_policy_weight": on_policy_weight,
+        },
         "per_scale_teacher_forcing_ce": {key: value / seen for key, value in scales.items()},
         "windows": seen,
         "seed": seed,
