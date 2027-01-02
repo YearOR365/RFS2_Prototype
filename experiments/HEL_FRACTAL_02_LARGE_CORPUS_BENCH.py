@@ -744,6 +744,7 @@ def train_variant(
     width: int,
     center_shared_signal: bool,
     positioned_bit_atoms: bool,
+    byte_logit_bias: bool,
     steps: int,
     batch_size: int,
     learning_rate: float,
@@ -768,6 +769,7 @@ def train_variant(
         width=width,
         center_shared_signal=center_shared_signal,
         positioned_bit_atoms=positioned_bit_atoms,
+        byte_logit_bias=byte_logit_bias,
     )
     torch.manual_seed(seed)
     model = HELFractalModel(config).cpu()
@@ -799,6 +801,7 @@ def train_variant(
         "width": width,
         "center_shared_signal": center_shared_signal,
         "positioned_bit_atoms": positioned_bit_atoms,
+        "byte_logit_bias": byte_logit_bias,
         "batch_size": batch_size,
         "learning_rate": learning_rate,
         "method": "multi_scale_teacher_forcing_plus_root_and_generated_suffix_losses",
@@ -1123,7 +1126,7 @@ def main() -> None:
     allowed = {
         "tf128", "mixed128", "tf256",
         "rollin64", "rootfocus64", "wide256_rollin64", "uncentered128",
-        "positioned128_rootfocus64",
+        "positioned128_rootfocus64", "bytebias128_rootfocus64",
     }
     if not variants or any(item not in allowed for item in variants):
         raise ValueError(f"variants must be a non-empty subset of {sorted(allowed)}")
@@ -1192,6 +1195,14 @@ def main() -> None:
             "on_policy_weight": 1.0, "rollin_steps": 64,
             "initial_state": None, "seed_offset": 6,
         },
+        "bytebias128_rootfocus64": {
+            "context_bytes": 128, "width": 128, "center_shared_signal": True,
+            "positioned_bit_atoms": False,
+            "byte_logit_bias": True,
+            "teacher_weight": 0.25, "root_focus_weight": 1.0,
+            "on_policy_weight": 1.0, "rollin_steps": 64,
+            "initial_state": None, "seed_offset": 7,
+        },
     }
     for variant in variants:
         spec = variant_config[variant]
@@ -1201,6 +1212,7 @@ def main() -> None:
             width=spec["width"],
             center_shared_signal=spec["center_shared_signal"],
             positioned_bit_atoms=spec["positioned_bit_atoms"],
+            byte_logit_bias=spec["byte_logit_bias"],
             steps=args.steps,
             batch_size=args.batch_size,
             learning_rate=args.learning_rate,
