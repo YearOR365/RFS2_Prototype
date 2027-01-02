@@ -743,6 +743,7 @@ def train_variant(
     context_bytes: int,
     width: int,
     center_shared_signal: bool,
+    positioned_bit_atoms: bool,
     steps: int,
     batch_size: int,
     learning_rate: float,
@@ -766,6 +767,7 @@ def train_variant(
         context_bytes=context_bytes,
         width=width,
         center_shared_signal=center_shared_signal,
+        positioned_bit_atoms=positioned_bit_atoms,
     )
     torch.manual_seed(seed)
     model = HELFractalModel(config).cpu()
@@ -796,6 +798,7 @@ def train_variant(
         "context_bytes": context_bytes,
         "width": width,
         "center_shared_signal": center_shared_signal,
+        "positioned_bit_atoms": positioned_bit_atoms,
         "batch_size": batch_size,
         "learning_rate": learning_rate,
         "method": "multi_scale_teacher_forcing_plus_root_and_generated_suffix_losses",
@@ -1120,6 +1123,7 @@ def main() -> None:
     allowed = {
         "tf128", "mixed128", "tf256",
         "rollin64", "rootfocus64", "wide256_rollin64", "uncentered128",
+        "positioned128_rootfocus64",
     }
     if not variants or any(item not in allowed for item in variants):
         raise ValueError(f"variants must be a non-empty subset of {sorted(allowed)}")
@@ -1133,12 +1137,14 @@ def main() -> None:
     variant_config: dict[str, dict[str, Any]] = {
         "tf128": {
             "context_bytes": 128, "width": 128, "center_shared_signal": True,
+            "positioned_bit_atoms": False,
             "teacher_weight": 1.0, "root_focus_weight": 0.0,
             "on_policy_weight": 0.0, "rollin_steps": 1,
             "initial_state": initial_state128, "seed_offset": 0,
         },
         "mixed128": {
             "context_bytes": 128, "width": 128, "center_shared_signal": True,
+            "positioned_bit_atoms": False,
             "teacher_weight": 1.0, "root_focus_weight": 0.0,
             "on_policy_weight": args.on_policy_weight,
             "rollin_steps": args.max_rollin_steps,
@@ -1146,35 +1152,47 @@ def main() -> None:
         },
         "tf256": {
             "context_bytes": 256, "width": 128, "center_shared_signal": True,
+            "positioned_bit_atoms": False,
             "teacher_weight": 1.0, "root_focus_weight": 0.0,
             "on_policy_weight": 0.0, "rollin_steps": 1,
             "initial_state": None, "seed_offset": 1,
         },
         "rollin64": {
             "context_bytes": 128, "width": 128, "center_shared_signal": True,
+            "positioned_bit_atoms": False,
             "teacher_weight": 1.0, "root_focus_weight": 0.0,
             "on_policy_weight": 1.0, "rollin_steps": 64,
             "initial_state": initial_state128, "seed_offset": 2,
         },
         "rootfocus64": {
             "context_bytes": 128, "width": 128, "center_shared_signal": True,
+            "positioned_bit_atoms": False,
             "teacher_weight": 0.25, "root_focus_weight": 1.0,
             "on_policy_weight": 1.0, "rollin_steps": 64,
             "initial_state": initial_state128, "seed_offset": 3,
         },
         "wide256_rollin64": {
             "context_bytes": 128, "width": 256, "center_shared_signal": True,
+            "positioned_bit_atoms": False,
             "teacher_weight": 1.0, "root_focus_weight": 0.0,
             "on_policy_weight": 1.0, "rollin_steps": 64,
             "initial_state": None, "seed_offset": 4,
         },
         "uncentered128": {
             "context_bytes": 128, "width": 128, "center_shared_signal": False,
+            "positioned_bit_atoms": False,
             "teacher_weight": 1.0, "root_focus_weight": 0.0,
             "on_policy_weight": 0.0, "rollin_steps": 1,
             "initial_state": None, "seed_offset": 5,
         },
     }
+        "positioned128_rootfocus64": {
+            "context_bytes": 128, "width": 128, "center_shared_signal": True,
+            "positioned_bit_atoms": True,
+            "teacher_weight": 0.25, "root_focus_weight": 1.0,
+            "on_policy_weight": 1.0, "rollin_steps": 64,
+            "initial_state": None, "seed_offset": 6,
+        },
     for variant in variants:
         spec = variant_config[variant]
         summary = train_variant(
@@ -1182,6 +1200,7 @@ def main() -> None:
             context_bytes=spec["context_bytes"],
             width=spec["width"],
             center_shared_signal=spec["center_shared_signal"],
+            positioned_bit_atoms=spec["positioned_bit_atoms"],
             steps=args.steps,
             batch_size=args.batch_size,
             learning_rate=args.learning_rate,
