@@ -72,3 +72,51 @@ def test_generator_keeps_configured_context_and_emits_valid_utf8() -> None:
     generated.decode("utf-8", errors="strict")
     assert len(generated) == 8
     assert model.config.context_bytes == 128
+
+
+def test_custom_rng_streams_roundtrip_through_official_rfs2(tmp_path) -> None:
+    from experiments.HEL_FRACTAL_01_MODEL import load_fractal_rfs2
+    from experiments.HEL_FRACTAL_01_TRAIN import save_checkpoint
+    from rfs2.reader import RFS2Reader
+
+    model = HELFractalModel(
+        HELFractalConfig(context_bytes=8, width=8, center_shared_signal=True)
+    )
+    window_rng = torch.Generator(device="cpu").manual_seed(101)
+    rollin_rng = torch.Generator(device="cpu").manual_seed(202)
+    expected_window_state = window_rng.get_state().clone()
+    expected_rollin_state = rollin_rng.get_state().clone()
+    path = tmp_path / "rng-roundtrip.rfs2"
+
+    save_checkpoint(
+        path,
+        model,
+        step=0,
+        best_validation_loss=1.0,
+        bytes_seen=0,
+        config={"model": model.config_dict(), "training": {"seed": 1}},
+        dataset_metadata_sha256="manifest-sha",
+        dataset_split_hashes={
+            "ru": {"train": "train-sha", "validation": "validation-sha"}
+        },
+        optimizer_config={
+            "base_rule_lr_scale": 0.5,
+            "residual_lr_scale": 0.5,
+            "residual_l2": 0.0005,
+            "scale_coupling": 0.002,
+            "max_grad_norm": 1.5,
+        },
+        device=torch.device("cpu"),
+        runtime_state={
+            "state.rng.cpu": torch.get_rng_state(),
+            "state.rng.cpu.window": expected_window_state,
+            "state.rng.cpu.rollin": expected_rollin_state,
+        },
+    )
+
+    with RFS2Reader(path) as reader:
+        reader.verify_all()
+    restored, _, runtime = load_fractal_rfs2(path, device="cpu")
+    assert restored.config == model.config
+    assert torch.equal(runtime["state.rng.cpu.window"], expected_window_state)
+    assert torch.equal(runtime["state.rng.cpu.rollin"], expected_rollin_state)
