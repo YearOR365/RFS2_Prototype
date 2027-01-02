@@ -48,6 +48,11 @@ def main() -> None:
     parser.add_argument("--validation-samples", type=int, default=512)
     parser.add_argument("--seed", type=int, default=20270103)
     parser.add_argument("--device", default="auto")
+    parser.add_argument(
+        "--allow-new-dataset",
+        action="store_true",
+        help="Explicitly allow a different verified dataset manifest; provenance is updated in the new checkpoint.",
+    )
     args = parser.parse_args()
 
     if args.steps < 1 or args.batch_size < 1 or args.eval_interval < 1:
@@ -87,10 +92,12 @@ def main() -> None:
     if not isinstance(training_state, dict):
         raise ValueError("Checkpoint has no valid training_state metadata")
     expected_dataset_sha = training_state.get("dataset_metadata_sha256")
-    if expected_dataset_sha != dataset_sha:
+    dataset_changed = expected_dataset_sha != dataset_sha
+    if dataset_changed and not args.allow_new_dataset:
         raise ValueError(
-            "Dataset manifest SHA-256 differs from the checkpoint provenance. "
-            "Use the exact dataset/ folder supplied with this checkpoint."
+            "Dataset manifest SHA-256 differs from checkpoint provenance. "
+            "Use the original dataset, or pass --allow-new-dataset explicitly "
+            "to continue on a different corpus and record its new provenance."
         )
 
     languages = dataset_metadata.get("languages", {})
@@ -98,7 +105,9 @@ def main() -> None:
     hashes = training_state.get("dataset_split_hashes", {}).get("ru", {})
     for split in ("train", "validation"):
         split_info = ru.get(split)
-        if not isinstance(split_info, dict) or hashes.get(split) != split_info.get("sha256"):
+        if not isinstance(split_info, dict):
+            raise ValueError(f"Dataset is missing ru/{split} metadata")
+        if not dataset_changed and hashes.get(split) != split_info.get("sha256"):
             raise ValueError(f"{split} split hash differs from checkpoint provenance")
 
     train = load_split(args.data_dir, dataset_metadata, "train")
@@ -163,6 +172,8 @@ def main() -> None:
         "precision": "FP32",
         "update_rule": "FractalGraphFlow",
         "parent_checkpoint_sha256": sha256_file(args.checkpoint),
+        "parent_dataset_metadata_sha256": expected_dataset_sha,
+        "continued_on_new_dataset": dataset_changed,
     }
     split_hashes = {
         "ru": {
@@ -239,6 +250,8 @@ def main() -> None:
                 candidate_metadata.update({
                     "kind": "HEL Fractal 0.2 continued multi-work corpus candidate",
                     "continued_from_sha256": training_config["parent_checkpoint_sha256"],
+                    "parent_dataset_metadata_sha256": expected_dataset_sha,
+                    "continued_on_new_dataset": dataset_changed,
                     "best_composite_validation_loss": best_score,
                     "best_composite_step": best_step,
                     "test_split_accessed": False,
@@ -330,6 +343,8 @@ def main() -> None:
         "parent_checkpoint": str(args.checkpoint),
         "parent_checkpoint_sha256": training_config["parent_checkpoint_sha256"],
         "dataset_metadata_sha256": dataset_sha,
+        "parent_dataset_metadata_sha256": expected_dataset_sha,
+        "continued_on_new_dataset": dataset_changed,
         "device": str(device),
         "context_bytes": context_bytes,
         "parameter_count": model.parameter_count(),
