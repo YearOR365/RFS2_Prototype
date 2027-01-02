@@ -417,6 +417,20 @@ def save_checkpoint(
                 dtype="U8",
                 purpose="resume_cuda_random_state",
             )
+        if runtime_state is not None:
+            for runtime_name, runtime_tensor in runtime_state.items():
+                if runtime_name in ("state.rng.cpu", "state.rng.cuda.0"):
+                    continue
+                if not runtime_name.startswith("state.rng.") or runtime_tensor.dtype != torch.uint8:
+                    raise ValueError(f"Invalid extra RNG state tensor: {runtime_name}")
+                add_tensor(
+                    writer,
+                    runtime_name,
+                    runtime_tensor,
+                    dtype="U8",
+                    purpose="resume_random_generator_state",
+                )
+
         writer.finalize()
 
 
