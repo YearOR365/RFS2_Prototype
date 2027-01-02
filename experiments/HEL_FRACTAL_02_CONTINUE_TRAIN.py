@@ -50,6 +50,7 @@ def main() -> None:
     parser.add_argument("--validation-samples", type=int, default=512)
     parser.add_argument("--seed", type=int, default=20270103)
     parser.add_argument("--device", default="auto")
+    parser.add_argument("--language", default="ru")
     parser.add_argument(
         "--allow-new-dataset",
         action="store_true",
@@ -156,17 +157,25 @@ def main() -> None:
         )
 
     languages = dataset_metadata.get("languages", {})
-    ru = languages.get("ru", {})
-    hashes = training_state.get("dataset_split_hashes", {}).get("ru", {})
+    language_splits = languages.get(args.language, {})
+    hashes = training_state.get("dataset_split_hashes", {}).get(args.language, {})
+    if not isinstance(language_splits, dict):
+        raise ValueError(f"Dataset has no language entry: {args.language}")
     for split in ("train", "validation"):
-        split_info = ru.get(split)
+        split_info = language_splits.get(split)
         if not isinstance(split_info, dict):
-            raise ValueError(f"Dataset is missing ru/{split} metadata")
+            raise ValueError(
+                f"Dataset is missing {args.language}/{split} metadata"
+            )
         if not dataset_changed and hashes.get(split) != split_info.get("sha256"):
             raise ValueError(f"{split} split hash differs from checkpoint provenance")
 
-    train = load_split(args.data_dir, dataset_metadata, "train")
-    validation = load_split(args.data_dir, dataset_metadata, "validation")
+    train = load_split(
+        args.data_dir, dataset_metadata, "train", language=args.language
+    )
+    validation = load_split(
+        args.data_dir, dataset_metadata, "validation", language=args.language
+    )
     context_bytes = model.config.context_bytes
     if not model.config.center_shared_signal:
         raise ValueError("This continuation script expects center_shared_signal_v1")
@@ -226,6 +235,7 @@ def main() -> None:
         "seed": args.seed,
         "additional_steps": args.steps,
         "context_bytes": context_bytes,
+        "language": args.language,
         "batch_size": args.batch_size,
         "learning_rate": args.learning_rate,
         "training_method": "resume_checkpoint_objective_with_optional_root_and_generated_suffix_rollin_v2",
@@ -241,9 +251,9 @@ def main() -> None:
         "continued_on_new_dataset": dataset_changed,
     }
     split_hashes = {
-        "ru": {
-            "train": ru["train"]["sha256"],
-            "validation": ru["validation"]["sha256"],
+        args.language: {
+            "train": language_splits["train"]["sha256"],
+            "validation": language_splits["validation"]["sha256"],
         }
     }
     if dataset_changed:
@@ -471,6 +481,7 @@ def main() -> None:
         "continued_on_new_dataset": dataset_changed,
         "device": str(device),
         "context_bytes": context_bytes,
+        "language": args.language,
         "parameter_count": model.parameter_count(),
         "objective_weights": {
             "teacher_weight": teacher_weight,
