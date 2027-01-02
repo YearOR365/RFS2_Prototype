@@ -227,6 +227,7 @@ class HELFractalModel(nn.Module):
             context_bytes=new_capacity,
             width=old_config.width,
             center_shared_signal=old_config.center_shared_signal,
+            positioned_bit_atoms=old_config.positioned_bit_atoms,
         )
         old_levels = self.composer.level_residual
         if new_config.context_levels > old_config.context_levels:
@@ -336,6 +337,7 @@ class HELFractalModel(nn.Module):
             context_bytes=self.config.context_bytes,
             width=new_width,
             center_shared_signal=self.config.center_shared_signal,
+            positioned_bit_atoms=self.config.positioned_bit_atoms,
         )
         self._topology_version += 1
 
