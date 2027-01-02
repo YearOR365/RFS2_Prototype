@@ -109,6 +109,8 @@ my_corpus/
 python -m experiments.HEL_FRACTAL_02_BUILD_USER_DATA --input-dir "my_corpus" --output-dir "my_hel_dataset" --language ru --min-context-bytes 128
 ~~~
 
+Для английских или других UTF-8 текстов используй соответствующий код, например `--language en`; continuation должен получить такой же ключ через `--language en`.
+
 Для модели с context=256 укажи `--min-context-bytes 256`. Test folder необязателен; training script его не читает.
 
 Затем явно разреши смену корпуса:
@@ -123,6 +125,8 @@ python -m experiments.HEL_FRACTAL_02_CONTINUE_TRAIN --checkpoint "experiments\he
 - сохраняет стартовый best checkpoint уже с новым manifest и hashes;
 - пишет происхождение родительского checkpoint и признак смены корпуса в метаданные;
 - проверяет best/latest через RFS2Reader.verify_all() и повторно загружает best.
+
+Continuation по умолчанию наследует из RFS2 metadata исходные `teacher_weight`, `root_focus_weight`, `on_policy_weight`, `max_rollin_steps` и `rollin_warmup_steps`; они отражены в `resume_report.json`. Чтобы сознательно сменить objective, передай `--teacher-weight`, `--root-focus-weight`, `--on-policy-weight`, `--max-rollin-steps` и `--rollin-warmup-steps`.
 
 Новый корпус должен содержать достаточно байтов для context выбранной модели. Для честной оценки оставляй test документы отдельно; test не используется для обучения или выбора best.
 
