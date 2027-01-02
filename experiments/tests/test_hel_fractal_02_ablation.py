@@ -64,6 +64,19 @@ def test_root_focused_rollin_variant_trains_and_writes_rfs2(tmp_path: Path) -> N
     assert result["parameter_count"] > 0
     assert result["model_config"]["context_bytes"] == 8
     assert result["final_validation"]["windows"] == 8
+    assert result["objective_weights"] == {
+        "teacher_weight": 0.25,
+        "root_focus_weight": 1.0,
+        "on_policy_weight": 1.0,
+    }
+    final_metrics = result["final_validation"]
+    expected_composite = (
+        0.25 * final_metrics["teacher_forcing_ce"]
+        + final_metrics["root_focus_ce"]
+        + final_metrics["on_policy_ce"]
+    )
+    assert abs(final_metrics["composite"] - expected_composite) < 1e-6
+    assert final_metrics["selection_weights"] == result["objective_weights"]
     assert result["best_checkpoint"]["rfs2_verify_all"] == "passed"
     assert result["output_diagnostics"]["root_validation_logits"]["cross_entropy"] > 0
     assert result["generation"]
