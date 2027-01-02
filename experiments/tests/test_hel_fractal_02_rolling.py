@@ -267,9 +267,9 @@ def test_byte_logit_bias_is_trainable_and_roundtrips_through_rfs2(tmp_path) -> N
     assert torch.isfinite(model.byte_logit_bias.grad).all()
     assert model.byte_logit_bias.grad.abs().sum().item() > 0
 
-    expected_width_count = model.parameter_count_for_width(16)
     model.next_byte_logits(torch.randint(0, 256, (1, 9), dtype=torch.uint8))
     assert model.config.byte_logit_bias is True
+    expected_width_count = model.parameter_count_for_width(16)
     model.grow_width(16)
     assert model.config.byte_logit_bias is True
     assert model.parameter_count() == expected_width_count
