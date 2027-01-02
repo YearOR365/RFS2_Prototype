@@ -311,7 +311,7 @@ jobs:
                   with zipfile.ZipFile(io.BytesIO(outer_payload)) as outer:
                       names = [
                           name for name in outer.namelist()
-                          if name.endswith("hel_fractal_rsd_evolved_width160_step26000.zip")
+                          if "hel_fractal_rsd_evolved_width160_step" in pathlib.PurePosixPath(name).name and name.endswith(".zip")
                       ]
                       if len(names) != 1:
                           raise SystemExit("Previous evolution artifact ZIP is missing or ambiguous.")
@@ -550,12 +550,12 @@ jobs:
           smoke, smoke_meta, smoke_runtime = load_fractal_rfs2(
               root / "resume_smoke/checkpoints/latest.rfs2", device="cpu"
           )
-          if smoke_meta["training_state"]["step"] != 22001 or smoke.config.width != 160:
+          if smoke_meta["training_state"]["step"] != 26001 or smoke.config.width != 160:
               raise SystemExit("Resume smoke failed.")
           if "evolution" not in smoke_meta or "state.rng.cpu" not in smoke_runtime:
               raise SystemExit("Resume lost evolution metadata or RNG state.")
 
-          evolution = json.loads((root / "evolution_candidate/evolution.json").read_text(encoding="utf-8"))
+          evolution = json.loads((root / "evolution_candidate_long/evolution.json").read_text(encoding="utf-8"))
           summary = {
               "format": "HEL-FRACTAL-RSD-EVOLUTION-STARTER-v1",
               "evolution_accepted": bool(evolution["accepted"]),
@@ -576,7 +576,7 @@ jobs:
               "selected_candidate.rfs2",
               "candidate_validation_diagnostic.json",
               "candidate_generation.txt",
-              "evolution_candidate/evolution.json",
+              "evolution_candidate_long/evolution.json",
               "rebind_report.json",
               "config_candidate_continue.json",
               "evolution_dataset/metadata.json",
