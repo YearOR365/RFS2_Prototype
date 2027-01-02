@@ -366,7 +366,11 @@ def test_joint_fine_tune_preserves_parent_step_and_bytes_seen(tmp_path: Path) ->
 
 
 def test_utf8_constrained_rollin_trains_and_persists_its_objective(tmp_path: Path) -> None:
-    from experiments.HEL_FRACTAL_01_MODEL import load_fractal_rfs2
+    from experiments.HEL_FRACTAL_01_MODEL import (
+        HELFractalConfig,
+        HELFractalModel,
+        load_fractal_rfs2,
+    )
     from rfs2.reader import RFS2Reader
 
     train_text = ("Это обучающий русский текст. Проверяем границы UTF-8.\n" * 160)
