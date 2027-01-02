@@ -422,6 +422,10 @@ jobs:
           cp run/evolution_dataset/metadata.json \
              run/evolution_dataset/train_ru.u8 run/evolution_dataset/val_ru.u8 \
              release/hel_fractal_rsd_evolved/dataset/
+          if [ -d run/evolution_dataset/.hel_fractal_test_claims ]; then
+            cp -a run/evolution_dataset/.hel_fractal_test_claims \
+              release/hel_fractal_rsd_evolved/dataset/
+          fi
           mkdir -p release/hel_fractal_rsd_evolved/reports
           cp run/evolution_candidate/evolution.json \
              run/candidate_validation_diagnostic.json \
@@ -469,11 +473,14 @@ jobs:
 
           ## Data and test hygiene
 
-          dataset/ contains train and validation bytes plus the expanded source manifest.
-          The fresh test bytes are intentionally not included. The one-time test claim, when the
-          validation gate passed, is recorded in reports/evolution.json and in the release report.
-          The source inventory must not be used for another candidate test. Build a genuinely new
-          document-level corpus and a new holdout for future generations; keep claim registries.
+          dataset/ contains train and validation bytes plus the expanded source manifest. The
+          fresh test bytes are intentionally not included. The test stream is read only for
+          integrity checks by the rebind step; no model evaluation is performed during rebind.
+          The one-time test claim is recorded in reports/evolution.json and in the release report.
+          When created, the immutable claim registry is also copied to
+          dataset/.hel_fractal_test_claims and must be preserved with this dataset. Do not copy
+          only train/validation while discarding that registry. The source inventory must not be
+          used for another candidate test; build a genuinely new document-level corpus and holdout.
           README
 
           find release/hel_fractal_rsd_evolved -type d -name __pycache__ -prune -exec rm -rf {} +

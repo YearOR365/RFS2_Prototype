@@ -67,8 +67,10 @@ def rebind_unseen_holdout(
         raise ValueError("Expanded dataset is missing the new unseen-holdout attestation")
     if extension.get("parent_manifest_sha256") != base_manifest_sha:
         raise ValueError("Expanded holdout does not descend from the pinned base dataset")
-    if extension.get("test_accessed_during_build") is not False:
-        raise ValueError("Fresh test was accessed during dataset building")
+    if extension.get("test_model_evaluation_performed_during_build") is not False:
+        raise ValueError("Fresh test was evaluated during dataset building")
+    if extension.get("test_bytes_used_for_training_or_validation") is not False:
+        raise ValueError("Fresh test bytes were used for training or validation")
 
     with RFS2Reader(baseline_checkpoint) as reader:
         reader.verify_all()
@@ -139,7 +141,9 @@ def rebind_unseen_holdout(
         "train_stream_unchanged": True,
         "validation_stream_unchanged": True,
         "test_documents_added_after_parent_training": extension["test_documents"],
-        "test_split_accessed_before_candidate_evolution": False,
+        "test_stream_integrity_checked_before_candidate_evolution": True,
+        "test_model_evaluation_performed_before_candidate_evolution": False,
+        "test_bytes_used_for_training_or_validation": False,
         "model_parameter_digest_before": before_digest,
     })
 
@@ -191,14 +195,17 @@ def rebind_unseen_holdout(
         "model_weights_bit_exact": True,
         "train_validation_streams_unchanged": True,
         "new_test_documents": extension["test_documents"],
-        "test_split_opened": False,
+        "test_stream_integrity_checked": True,
+        "test_stream_read_for_integrity_only": True,
+        "test_model_evaluation_performed": False,
+        "test_bytes_used_for_training_or_validation": False,
         "runtime_state_names_preserved": sorted(runtime_state),
     }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Rebind a checkpoint to a new manifest that adds only previously unseen test documents."
+        description="Rebind a checkpoint to a fresh holdout manifest after integrity-only test hash verification; no test model evaluation is performed."
     )
     parser.add_argument("--baseline-checkpoint", type=Path, required=True)
     parser.add_argument("--base-dataset", type=Path, required=True)

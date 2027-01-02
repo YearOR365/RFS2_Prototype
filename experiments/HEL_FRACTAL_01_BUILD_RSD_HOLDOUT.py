@@ -28,6 +28,16 @@ FRESH_TEST_DOCUMENTS = {
 }
 
 
+# Whole works used by the earlier RSD holdout. Their immutable Git blob IDs
+# are pinned so a future extension cannot silently recycle those documents.
+PREVIOUSLY_CONSUMED_TEST_DOCUMENTS = {
+    "author/fiction/period/18/corpus/radischev_put1.txt":
+        "220fa1d00e15d36bf02406e9ceb6783eb08b0707",
+    "author/fiction/period/18/corpus/krylov_kaib.txt":
+        "8b877f1d9afe62b4cc171346e6b4e8d9a2fc92f8",
+}
+
+
 def sha256_bytes(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
 
@@ -98,6 +108,10 @@ def build_dataset(base_dataset: Path, out_dir: Path) -> dict[str, Any]:
     ru = metadata.get("languages", {}).get("ru")
     if not isinstance(ru, dict) or "test" in ru:
         raise ValueError("Expected the original RU train/validation-only RSD starter")
+    if set(FRESH_TEST_DOCUMENTS) & set(PREVIOUSLY_CONSUMED_TEST_DOCUMENTS):
+        raise ValueError("Fresh test document path overlaps a previously consumed RSD test")
+    if set(FRESH_TEST_DOCUMENTS.values()) & set(PREVIOUSLY_CONSUMED_TEST_DOCUMENTS.values()):
+        raise ValueError("Fresh test Git blob overlaps a previously consumed RSD test")
 
     train_info = ru["train"]
     validation_info = ru["validation"]
@@ -166,12 +180,13 @@ def build_dataset(base_dataset: Path, out_dir: Path) -> dict[str, Any]:
     expanded["source"].update({
         "repository": SOURCE_REPOSITORY,
         "commit": SOURCE_COMMIT,
-        "fresh_test_extension": "three whole works not opened in prior HEL RSD experiments",
+        "fresh_test_extension": "three whole works not used for prior HEL RSD model evaluation",
         "base_manifest_sha256": base_manifest_sha,
         "test_policy": (
             "One-time unseen-work holdout extension. Original train and validation "
-            "streams are byte-identical to the parent starter. Test documents are "
-            "whole works and are not included in the exported starter data package."
+            "streams are byte-identical to the parent starter. Pinned test source bytes "
+            "are read to build test_ru.u8, but no model evaluation is performed and "
+            "test bytes are not used for training or validation."
         ),
     })
     expanded["split_policy"] = (
@@ -187,8 +202,11 @@ def build_dataset(base_dataset: Path, out_dir: Path) -> dict[str, Any]:
         "format": "HEL-FRACTAL-FRESH-UNSEEN-HOLDOUT-v1",
         "test_documents": [row["source"] for row in test_rows],
         "test_source_sha256": [row["source_sha256"] for row in test_rows],
-        "test_accessed_during_build": False,
-        "original_test_documents_reused": False,
+        "test_source_documents_read_for_dataset_creation": True,
+        "test_stream_created": True,
+        "test_model_evaluation_performed_during_build": False,
+        "test_bytes_used_for_training_or_validation": False,
+        "previously_consumed_test_documents_reused": False,
         "parent_manifest_sha256": base_manifest_sha,
     }
     manifest_path = out_dir / "metadata.json"
@@ -206,7 +224,10 @@ def build_dataset(base_dataset: Path, out_dir: Path) -> dict[str, Any]:
         "fresh_test_documents": len(test_rows),
         "test_documents": [row["source"] for row in test_rows],
         "all_splits_document_disjoint": True,
-        "test_accessed_during_build": False,
+        "test_source_documents_read_for_dataset_creation": True,
+        "test_stream_created": True,
+        "test_model_evaluation_performed_during_build": False,
+        "test_bytes_used_for_training_or_validation": False,
     }
 
 
