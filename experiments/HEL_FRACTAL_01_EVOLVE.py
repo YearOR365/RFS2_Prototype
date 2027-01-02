@@ -18,6 +18,7 @@ from experiments.HEL_FRACTAL_01_TRAIN import (
     load_byte_streams,
     normalize_validation_history,
     dataset_languages,
+    capture_runtime_state,
     save_checkpoint,
     sample_windows,
     sha256_file,
@@ -416,6 +417,18 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=1000)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--learning-rate", type=float, default=0.005)
+    parser.add_argument(
+        "--continuation-total-steps",
+        type=int,
+        default=40000,
+        help="Global LR schedule horizon for continuing the resulting checkpoint.",
+    )
+    parser.add_argument(
+        "--continuation-learning-rate",
+        type=float,
+        default=0.00166,
+        help="Base LR for future resume after the short candidate-only run.",
+    )
     parser.add_argument("--eval-batches", type=int, default=8)
     parser.add_argument("--min-validation-improvement", type=float, default=0.002)
     parser.add_argument("--max-language-regression", type=float, default=0.01)
@@ -452,8 +465,13 @@ def main() -> None:
         raise ValueError("--max-language-regression must be between 0 and 0.5")
     if args.steps < 1 or args.batch_size < 1 or args.eval_batches < 1:
         raise ValueError("steps, batch-size and eval-batches must be positive")
-    if args.learning_rate <= 0 or args.max_model_state_mib <= 0:
-        raise ValueError("learning-rate and max-model-state-mib must be positive")
+    if (
+        args.learning_rate <= 0
+        or args.continuation_learning_rate <= 0
+        or args.continuation_total_steps <= 0
+        or args.max_model_state_mib <= 0
+    ):
+        raise ValueError("learning rates, continuation horizon and memory budget must be positive")
 
     requested_device = args.device
     if requested_device == "auto":
@@ -482,6 +500,11 @@ def main() -> None:
         device=device,
     )
     training_state = baseline_metadata.get("training_state", {})
+    baseline_step_for_resume = int(training_state.get("step", 0))
+    if args.continuation_total_steps < baseline_step_for_resume + args.steps:
+        raise ValueError(
+            "--continuation-total-steps must cover the baseline step plus candidate steps"
+        )
     validation_history = normalize_validation_history(
         training_state.get("validation_history", []),
         languages=languages,
@@ -726,8 +749,11 @@ def main() -> None:
         "device": str(device),
         "seed": args.seed,
         "batch_size": args.batch_size,
-        "steps": args.steps,
-        "learning_rate": args.learning_rate,
+        "steps": args.continuation_total_steps,
+        "schedule_total_steps": args.continuation_total_steps,
+        "learning_rate": args.continuation_learning_rate,
+        "candidate_training_steps": args.steps,
+        "candidate_training_learning_rate": args.learning_rate,
         "optimizer": "FractalGraphFlow",
         "candidate_only_updates": True,
     }
@@ -790,6 +816,16 @@ def main() -> None:
         device=device,
         evolution_metadata=evolution_metadata,
         validation_history=candidate_validation_history,
+        candidate_metadata={
+            "kind": "width_growth_candidate",
+            "baseline_checkpoint_sha256": baseline_sha256,
+            "candidate_width": candidate.config.width,
+            "candidate_training_steps": args.steps,
+            "candidate_training_learning_rate": args.learning_rate,
+            "test_split_accessed": bool(test_claim_path),
+            "test_claim": test_claim_path,
+        },
+        runtime_state=capture_runtime_state(runtime_state, device),
     )
 
     final_name = "accepted.rfs2" if accepted else "quarantine.rfs2"

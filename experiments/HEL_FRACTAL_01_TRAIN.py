@@ -579,13 +579,17 @@ def main() -> None:
     languages = dataset_languages(source_metadata)
     if tuple(train_streams) != languages or tuple(val_streams) != languages:
         raise ValueError("Training and validation language streams do not match dataset metadata")
-    split_hashes = {
-        language: {
-            "train": source_metadata["languages"][language]["train"]["sha256"],
-            "validation": source_metadata["languages"][language]["validation"]["sha256"],
+    split_hashes: dict[str, dict[str, str]] = {}
+    for language in languages:
+        language_splits = source_metadata["languages"][language]
+        hashes = {
+            "train": language_splits["train"]["sha256"],
+            "validation": language_splits["validation"]["sha256"],
         }
-        for language in languages
-    }
+        # Record a new test inventory in provenance without opening its bytes.
+        if isinstance(language_splits.get("test"), dict):
+            hashes["test"] = language_splits["test"]["sha256"]
+        split_hashes[language] = hashes
 
     model = HELFractalModel(model_config).to(device)
     start_step = 0
@@ -593,6 +597,7 @@ def main() -> None:
     bytes_seen = 0
     validation_history: list[dict[str, int | float]] = []
     candidate_metadata: dict[str, Any] | None = None
+    evolution_metadata: dict[str, Any] | None = None
     runtime_state: dict[str, torch.Tensor] = {}
 
     if args.resume:
@@ -622,6 +627,16 @@ def main() -> None:
             if not isinstance(saved_candidate_metadata, dict):
                 raise ValueError("Resume checkpoint candidate metadata must be an object")
             candidate_metadata = dict(saved_candidate_metadata)
+        saved_evolution_metadata = checkpoint_metadata.get("evolution")
+        if saved_evolution_metadata is not None:
+            if not isinstance(saved_evolution_metadata, dict):
+                raise ValueError("Resume checkpoint evolution metadata must be an object")
+            evolution_metadata = dict(saved_evolution_metadata)
+        saved_split_hashes = checkpoint_training.get("dataset_split_hashes", {})
+        if saved_split_hashes != split_hashes:
+            raise ValueError(
+                "Resume checkpoint train/validation/test split hashes differ from the dataset manifest"
+            )
         start_step = int(checkpoint_training.get("step", 0))
         best_validation_loss = float(
             checkpoint_training.get("best_validation_loss", float("inf"))
@@ -772,6 +787,7 @@ def main() -> None:
                     device=device,
                     validation_history=validation_history,
                     candidate_metadata=candidate_metadata_for_step(step + 1),
+                    evolution_metadata=evolution_metadata,
                     runtime_state=capture_runtime_state(runtime_state, device),
                 )
                 print("Saved best fractal RFS2 model.", flush=True)
@@ -790,6 +806,7 @@ def main() -> None:
                 device=device,
                 validation_history=validation_history,
                 candidate_metadata=candidate_metadata_for_step(step + 1),
+                evolution_metadata=evolution_metadata,
                 runtime_state=capture_runtime_state(runtime_state, device),
             )
             print("Saved latest fractal RFS2 model.", flush=True)
