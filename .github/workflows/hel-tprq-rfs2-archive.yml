@@ -127,6 +127,79 @@ jobs:
               "loader": "passed",
           })
           PY
+      - name: Resume standard F32 training from the TPRQ archive
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[real-checkpoint]')
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from rfs2.reader import RFS2Reader
+
+          checkpoint = Path("experiments/tprq_real_output/model-tprq.rfs2")
+          with RFS2Reader(checkpoint) as reader:
+              reader.verify_all()
+              metadata = reader.manifest["model"]
+          training_state = metadata["training_state"]
+          start_step = int(training_state["step"])
+          training = training_state["training_config"]
+          config = {
+              "model": metadata["model_config"],
+              "training": {
+                  "device": "cpu",
+                  "seed": int(training.get("seed", 2027)),
+                  "steps": start_step + 2,
+                  "batch_size": 2,
+                  "learning_rate": 0.0005,
+                  "base_rule_lr_scale": 0.5,
+                  "residual_lr_scale": 0.5,
+                  "residual_l2": 0.0005,
+                  "scale_coupling": 0.002,
+                  "max_grad_norm": 1.5,
+                  "eval_interval": 1,
+                  "eval_batches": 1,
+                  "save_interval": 1,
+                  "progress_interval": 1,
+              },
+          }
+          path = Path("experiments/tprq_real_output/resume-config.json")
+          path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+          print({
+              "start_step": start_step,
+              "final_step": start_step + 2,
+              "dataset_metadata_sha256": training_state["dataset_metadata_sha256"],
+              "model_config": metadata["model_config"],
+          })
+          PY
+          python -m experiments.HEL_FRACTAL_01_TRAIN \
+            --config experiments/tprq_real_output/resume-config.json \
+            --data-dir experiments/tprq_real_input/dataset \
+            --steps 1002 \
+            --resume experiments/tprq_real_output/model-tprq.rfs2 \
+            --output-dir experiments/tprq_real_output/resume
+          python - <<'PY'
+          from pathlib import Path
+          from hel.fractal_text import load_fractal_rfs2
+          from rfs2.reader import RFS2Reader
+
+          path = Path("experiments/tprq_real_output/resume/latest.rfs2")
+          if not path.is_file():
+              raise SystemExit(f"Missing resumed F32 checkpoint: {path}")
+          with RFS2Reader(path) as reader:
+              reader.verify_all()
+              metadata = reader.manifest["model"]
+              if metadata.get("parameter_codec") is not None:
+                  raise SystemExit("Standard trainer must expand TPRQ back to F32 tensors")
+          model, _, runtime = load_fractal_rfs2(path, device="cpu")
+          print({
+              "resumed_checkpoint": str(path),
+              "bytes": path.stat().st_size,
+              "parameters": model.parameter_count(),
+              "step": metadata["training_state"]["step"],
+              "runtime_state_names": sorted(runtime),
+              "rfs2_verify_all": "passed",
+              "legacy_f32_loader": "passed",
+          })
+          PY
       - uses: actions/upload-artifact@v4
         if: always() && github.event_name == 'push' && contains(github.event.head_commit.message, '[real-checkpoint]')
         with:
@@ -134,5 +207,7 @@ jobs:
           path: |
             experiments/tprq_real_output/model-tprq.rfs2
             experiments/tprq_real_output/conversion-report.json
+            experiments/tprq_real_output/resume/latest.rfs2
+            experiments/tprq_real_output/resume-config.json
           if-no-files-found: warn
           retention-days: 30
