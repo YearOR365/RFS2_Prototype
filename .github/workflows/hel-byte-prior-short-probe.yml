@@ -1,0 +1,103 @@
+name: HEL Byte Prior Short Probe
+
+concurrency:
+  group: hel-byte-prior-short-${{ github.ref }}
+  cancel-in-progress: false
+
+on:
+  push:
+    branches:
+      - "research/hel-on-policy-rollin-*"
+    paths:
+      - ".github/workflows/hel-byte-prior-short-probe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  short-paired-probe:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+      PYTHONHASHSEED: "20270120"
+    steps:
+      - name: Download immutable commit snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import io
+          import os
+          import pathlib
+          import urllib.request
+          import zipfile
+          url = (
+              "https://api.github.com/repos/YearOR365/RFS2_Prototype/zipball/"
+              + os.environ["GITHUB_SHA"]
+          )
+          request = urllib.request.Request(
+              url,
+              headers={
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "HEL-Byte-Prior-Short-Probe",
+              },
+          )
+          with urllib.request.urlopen(request, timeout=90) as response:
+              payload = response.read()
+          root = pathlib.Path.cwd().resolve()
+          with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+              for info in archive.infolist():
+                  if info.is_dir():
+                      continue
+                  name = info.filename.replace("\\", "/")
+                  parts = pathlib.PurePosixPath(name).parts
+                  if len(parts) < 2 or name.startswith("/") or ".." in parts:
+                      raise SystemExit("Unsafe source archive path")
+                  mode = info.external_attr >> 16
+                  if mode and (mode & 0o170000) == 0o120000:
+                      raise SystemExit("Symlink source archive entry rejected")
+                  target = root.joinpath(*parts[1:]).resolve()
+                  if root not in target.parents:
+                      raise SystemExit("Source archive path escapes workspace")
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_bytes(archive.read(info))
+          print("Immutable source snapshot downloaded and safely extracted.")
+          PY
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install CPU dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy pytest
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Compile and run regression tests
+        run: |
+          python -m compileall -q hel experiments
+          python -m pytest -q experiments/tests
+      - name: Train matched zero-bias and train-prior candidates
+        run: |
+          python -m experiments.HEL_FRACTAL_02_LARGE_CORPUS_BENCH \
+            --steps 250 \
+            --batch-size 8 \
+            --learning-rate 0.004 \
+            --eval-interval 50 \
+            --validation-samples 384 \
+            --max-rollin-steps 64 \
+            --rollin-warmup-steps 250 \
+            --on-policy-weight 1.0 \
+            --variants bytebias_zero128_rootfocus64,bytebias_prior128_rootfocus64 \
+            --seed 20270120 \
+            --output-dir experiments/hel_byte_prior_short_run
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hel-byte-prior-short-${{ github.sha }}
+          path: experiments/hel_byte_prior_short_run
+          if-no-files-found: warn
+          retention-days: 30

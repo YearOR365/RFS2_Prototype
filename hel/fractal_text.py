@@ -10,6 +10,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from rfs2.reader import RFS2Reader
+from rfs2.tprq_archive import deserialize_hel_tprq_payload
 
 
 @dataclass(frozen=True)
@@ -17,6 +18,8 @@ class HELFractalConfig:
     context_bytes: int = 128
     width: int = 128
     center_shared_signal: bool = False
+    positioned_bit_atoms: bool = False
+    byte_logit_bias: bool = False
 
     @property
     def bit_levels(self) -> int:
@@ -37,6 +40,10 @@ class HELFractalConfig:
             raise ValueError("width must be an integer of at least 8; there is no configured upper bound")
         if type(self.center_shared_signal) is not bool:
             raise ValueError("center_shared_signal must be a boolean")
+        if type(self.positioned_bit_atoms) is not bool:
+            raise ValueError("positioned_bit_atoms must be a boolean")
+        if type(self.byte_logit_bias) is not bool:
+            raise ValueError("byte_logit_bias must be a boolean")
 
 
 class FractalComposer(nn.Module):
@@ -129,6 +136,16 @@ class HELFractalModel(nn.Module):
         self._topology_version = 0
 
         self.bit_atoms = nn.Parameter(torch.randn(2, config.width) * 0.20)
+        self.bit_position_offsets: nn.Parameter | None = None
+        if config.positioned_bit_atoms:
+            # Small learnable offsets distinguish the eight bit positions while
+            # retaining the two shared binary base atoms as the common substrate.
+            self.bit_position_offsets = nn.Parameter(
+                torch.randn(8, 2, config.width) * 0.04
+            )
+        self.byte_logit_bias: nn.Parameter | None = None
+        if config.byte_logit_bias:
+            self.byte_logit_bias = nn.Parameter(torch.zeros(256))
         self.composer = FractalComposer(
             config.width,
             config.total_levels,
@@ -183,7 +200,7 @@ class HELFractalModel(nn.Module):
         for name, parameter in self.named_parameters():
             if not parameter.requires_grad:
                 continue
-            if parameter.ndim == 0:
+            if parameter.ndim == 0 or name == "byte_logit_bias":
                 fixed_parameters += parameter.numel()
             elif parameter.shape[-1] == self.config.width:
                 parameters_per_channel += parameter.numel() // self.config.width
@@ -217,6 +234,8 @@ class HELFractalModel(nn.Module):
             context_bytes=new_capacity,
             width=old_config.width,
             center_shared_signal=old_config.center_shared_signal,
+            positioned_bit_atoms=old_config.positioned_bit_atoms,
+            byte_logit_bias=old_config.byte_logit_bias,
         )
         old_levels = self.composer.level_residual
         if new_config.context_levels > old_config.context_levels:
@@ -261,6 +280,12 @@ class HELFractalModel(nn.Module):
         atoms[:, :old_width].copy_(self.bit_atoms.detach())
         atoms[:, old_width:].normal_(mean=0.0, std=0.20)
         self.bit_atoms = nn.Parameter(atoms)
+        if self.bit_position_offsets is not None:
+            old_offsets = self.bit_position_offsets.detach()
+            expanded_offsets = old_offsets.new_zeros((8, 2, new_width))
+            expanded_offsets[:, :, :old_width].copy_(old_offsets)
+            expanded_offsets[:, :, old_width:].normal_(mean=0.0, std=0.04)
+            self.bit_position_offsets = nn.Parameter(expanded_offsets)
 
         base_rule = self.composer.base_rule.detach().new_zeros((4, new_width))
         base_rule[:, :old_width].copy_(self.composer.base_rule.detach())
@@ -320,6 +345,8 @@ class HELFractalModel(nn.Module):
             context_bytes=self.config.context_bytes,
             width=new_width,
             center_shared_signal=self.config.center_shared_signal,
+            positioned_bit_atoms=self.config.positioned_bit_atoms,
+            byte_logit_bias=self.config.byte_logit_bias,
         )
         self._topology_version += 1
 
@@ -339,11 +366,24 @@ class HELFractalModel(nn.Module):
 
         shifts = torch.arange(8, device=values.device, dtype=torch.int64)
         bits = torch.bitwise_and(torch.bitwise_right_shift(values.unsqueeze(-1), shifts), 1)
-        states = torch.where(
-            bits.unsqueeze(-1).bool(),
-            self.bit_atoms[1],
-            self.bit_atoms[0],
-        )
+        if self.bit_position_offsets is None:
+            states = torch.where(
+                bits.unsqueeze(-1).bool(),
+                self.bit_atoms[1],
+                self.bit_atoms[0],
+            )
+        else:
+            positioned_atoms = (
+                self.bit_atoms.unsqueeze(0)
+                + self.bit_position_offsets
+            )
+            zero_atoms = positioned_atoms[:, 0, :]
+            one_atoms = positioned_atoms[:, 1, :]
+            states = torch.where(
+                bits.unsqueeze(-1).bool(),
+                one_atoms,
+                zero_atoms,
+            )
 
         for level in range(self.config.bit_levels):
             # The [node_count, width] residual naturally broadcasts over both
@@ -373,7 +413,10 @@ class HELFractalModel(nn.Module):
         )
         scores = torch.matmul(query, prototypes.transpose(0, 1))
         scale = torch.exp(self.logit_scale.clamp(math.log(0.5), math.log(32.0)))
-        return scores * (scale / math.sqrt(self.config.width))
+        scores = scores * (scale / math.sqrt(self.config.width))
+        if self.byte_logit_bias is not None:
+            scores = scores + self.byte_logit_bias
+        return scores
 
     def training_loss(
         self, windows: torch.Tensor
@@ -521,6 +564,23 @@ class HELFractalModel(nn.Module):
                 "semantics": "scale_specific_corrections_to_shared_operator",
             },
         ]
+
+        if self.bit_position_offsets is not None:
+            nodes.append({
+                "id": "symbol.position_offsets",
+                "op": "RESIDUAL",
+                "tensor": "param.bit_position_offsets",
+                "shape": list(self.bit_position_offsets.shape),
+                "semantics": "learnable_bit_position_specific_binary_atom_offsets",
+            })
+        if self.byte_logit_bias is not None:
+            nodes.append({
+                "id": "symbol.byte_logit_bias",
+                "op": "RESIDUAL",
+                "tensor": "param.byte_logit_bias",
+                "shape": list(self.byte_logit_bias.shape),
+                "semantics": "learned_global_byte_class_logit_prior",
+            })
 
         for level in range(self.config.total_levels):
             transform = {
@@ -723,36 +783,51 @@ class HELFractalStreamState:
         if self.topology_version != self.model._topology_version:
             raise RuntimeError("Stream state is stale after a model width mutation")
 
-        occupied = [index for index, value in enumerate(self.levels) if value is not None]
-        level = min(occupied)
+        # Binary-carry levels are complete chunks ordered from left to right
+        # when traversed from the highest occupied level down. Build the final
+        # balanced tree from the rightmost (smallest) chunk toward the left.
+        # A partial right chunk must first be padded only up to the level of the
+        # next stored left chunk; padding it to the final root before joining
+        # that carry changes the tree topology for ragged context lengths.
+        occupied = [
+            index for index, value in enumerate(self.levels) if value is not None
+        ]
+        if not occupied:
+            raise RuntimeError("Fractal stream carry state is corrupt")
+
+        level = occupied[0]
         node = self.levels[level]
         if node is None:
             raise RuntimeError("Fractal stream carry state is corrupt")
 
-        target_level = (self.length - 1).bit_length()
-        while level < target_level:
-            node_index = (self.length - 1) // (2 ** (level + 1))
-            node = self.model._compose_context_pair(
-                node,
-                torch.zeros_like(node),
-                scale=level,
-                node_index=node_index,
-            )
-            level += 1
-
-            if level < len(self.levels) and self.levels[level] is not None:
+        for left_level in occupied[1:]:
+            while level < left_level:
                 node_index = (self.length - 1) // (2 ** (level + 1))
-                left = self.levels[level]
-                if left is None:
-                    raise RuntimeError("Fractal stream carry state changed unexpectedly")
                 node = self.model._compose_context_pair(
-                    left,
                     node,
+                    torch.zeros_like(node),
                     scale=level,
                     node_index=node_index,
                 )
                 level += 1
 
+            if level != left_level:
+                raise RuntimeError("Fractal stream carry levels are inconsistent")
+            left = self.levels[left_level]
+            if left is None:
+                raise RuntimeError("Stream carry state changed unexpectedly")
+            node_index = (self.length - 1) // (2 ** (level + 1))
+            node = self.model._compose_context_pair(
+                left,
+                node,
+                scale=level,
+                node_index=node_index,
+            )
+            level += 1
+
+        target_level = (self.length - 1).bit_length()
+        if level != target_level:
+            raise RuntimeError("Fractal stream root has an unexpected level")
         return node
 
 
@@ -776,14 +851,105 @@ def load_fractal_rfs2(
         if graph != model.fractal_graph_manifest():
             raise ValueError("Fractal graph manifest does not match the executable model schema")
 
+        model_state = model.state_dict()
+        parameter_codec = metadata.get("parameter_codec")
+        decoded_quantized: dict[str, Any] = {}
+        exact_parameter_names: set[str] | None = None
+
+        if parameter_codec is not None:
+            if not isinstance(parameter_codec, dict):
+                raise ValueError("HEL parameter_codec metadata must be an object")
+            if parameter_codec.get("format") != "TPRQ-0.1-RFS2-BUNDLE":
+                raise ValueError("Unsupported HEL parameter codec")
+            payload_tensor_name = parameter_codec.get("payload_tensor")
+            payload_bytes = parameter_codec.get("payload_bytes")
+            if (
+                not isinstance(payload_tensor_name, str)
+                or not payload_tensor_name
+                or payload_tensor_name.startswith("param.")
+                or isinstance(payload_bytes, bool)
+                or not isinstance(payload_bytes, int)
+                or payload_bytes < 0
+            ):
+                raise ValueError("Invalid HEL TPRQ payload tensor descriptor")
+            payload_descriptor = reader.tensors.get(payload_tensor_name)
+            if (
+                payload_descriptor is None
+                or payload_descriptor.get("dtype") != "U8"
+                or payload_descriptor.get("shape") != [payload_bytes]
+                or payload_descriptor.get("nbytes") != payload_bytes
+            ):
+                raise ValueError("HEL TPRQ payload tensor is missing or malformed")
+            payload = reader.read_tensor(payload_tensor_name)
+
+            quantized_groups = parameter_codec.get("quantized_groups")
+            if not isinstance(quantized_groups, dict) or not quantized_groups:
+                raise ValueError("HEL TPRQ metadata has no quantized parameter groups")
+            expected_tree_shapes: dict[str, tuple[tuple[int, ...], ...]] = {}
+            for group in quantized_groups:
+                if group not in ("context_node_residuals", "bit_node_residuals"):
+                    raise ValueError(f"Unsupported HEL TPRQ parameter group: {group}")
+                indexed: dict[int, tuple[int, ...]] = {}
+                prefix = group + "."
+                for name, tensor in model_state.items():
+                    if name.startswith(prefix):
+                        suffix = name[len(prefix):]
+                        if not suffix.isdigit():
+                            raise ValueError(f"Invalid HEL residual parameter name: {name}")
+                        indexed[int(suffix)] = tuple(tensor.shape)
+                if sorted(indexed) != list(range(len(indexed))) or not indexed:
+                    raise ValueError(f"HEL residual group {group} is missing or non-contiguous")
+                expected_tree_shapes[group] = tuple(
+                    indexed[index] for index in range(len(indexed))
+                )
+
+            decoded_quantized = deserialize_hel_tprq_payload(
+                parameter_codec,
+                payload,
+                expected_tree_shapes=expected_tree_shapes,
+            )
+            exact_names = parameter_codec.get("exact_parameter_names")
+            if (
+                not isinstance(exact_names, list)
+                or any(not isinstance(name, str) or not name for name in exact_names)
+                or len(exact_names) != len(set(exact_names))
+            ):
+                raise ValueError("HEL TPRQ exact_parameter_names must be unique strings")
+            exact_parameter_names = set(exact_names)
+            expected_exact_names = set(model_state) - set(decoded_quantized)
+            if exact_parameter_names != expected_exact_names:
+                raise ValueError("HEL TPRQ exact parameter list differs from the model schema")
+            archived_exact_names = {
+                name[len("param."):]
+                for name in reader.tensors
+                if name.startswith("param.")
+            }
+            if archived_exact_names != exact_parameter_names:
+                raise ValueError("RFS2 exact parameter tensor list differs from TPRQ metadata")
+            if set(decoded_quantized) & exact_parameter_names:
+                raise ValueError("HEL TPRQ exact and quantized parameters overlap")
+
         state: dict[str, torch.Tensor] = {}
-        for parameter_name, current in model.state_dict().items():
+        for parameter_name, current in model_state.items():
+            if parameter_name in decoded_quantized:
+                array = decoded_quantized[parameter_name]
+                if tuple(array.shape) != tuple(current.shape):
+                    raise ValueError(
+                        f"Decoded TPRQ parameter schema mismatch: {parameter_name}"
+                    )
+                state[parameter_name] = torch.from_numpy(array).to(
+                    dtype=current.dtype
+                ).clone()
+                continue
+
             tensor_name = f"param.{parameter_name}"
             descriptor = reader.tensors.get(tensor_name)
             if descriptor is None:
                 raise ValueError(f"Missing fractal parameter tensor: {tensor_name}")
             if descriptor.get("dtype") != "F32" or descriptor.get("shape") != list(current.shape):
                 raise ValueError(f"Fractal parameter schema mismatch: {tensor_name}")
+            if exact_parameter_names is not None and parameter_name not in exact_parameter_names:
+                raise ValueError(f"Unexpected exact parameter tensor: {tensor_name}")
             raw = reader.read_tensor(tensor_name)
             loaded = torch.frombuffer(bytearray(raw), dtype=torch.float32)
             state[parameter_name] = loaded.reshape(current.shape).clone()

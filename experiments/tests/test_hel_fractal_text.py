@@ -654,6 +654,8 @@ def test_tiny_corpus_train_checkpoint_and_resume(tmp_path, monkeypatch) -> None:
         "context_bytes": 8,
         "width": 16,
         "center_shared_signal": False,
+        "positioned_bit_atoms": False,
+        "byte_logit_bias": False,
     }
     assert all(torch.isfinite(parameter).all() for parameter in restored.parameters())
 
