@@ -315,6 +315,8 @@ class TPRQTree:
     original_shapes: tuple[tuple[int, int], ...]
     max_relative_rmse: float
     direct_storage_bytes: int
+    total_squared_error: float
+    total_squared_signal: float
 
     @property
     def storage_bytes(self) -> int:
@@ -323,26 +325,15 @@ class TPRQTree:
 
     @property
     def relative_rmse(self) -> float:
-        reconstructed = self.decode()
-        original_shapes = self.original_shapes
-        # Per-tree error is weighted by element count, not the mean of level scores.
-        total_squared_error = 0.0
-        total_squared_signal = 0.0
-        for index, level in enumerate(self.levels):
-            del level
-            # The source values are deliberately not retained by the encoded object.
-            # The per-level errors are retained in the level descriptors below.
-            pass
-        weighted = [
-            (shape[0] * shape[1], item.relative_rmse)
-            for shape, item in zip(original_shapes[:-1], self.levels)
-        ]
-        root_count = original_shapes[-1][0] * original_shapes[-1][1]
-        weighted.append((root_count, 0.0))
-        denominator = sum(count for count, _ in weighted)
-        if denominator == 0:
-            return 0.0
-        return float(np.sqrt(sum(count * error * error for count, error in weighted) / denominator))
+        """Return the true aggregate relative L2 error across every decoded level."""
+        if self.total_squared_signal <= 0.0:
+            return 0.0 if self.total_squared_error <= 0.0 else float("inf")
+        return float(
+            np.sqrt(
+                max(self.total_squared_error, 0.0)
+                / self.total_squared_signal
+            )
+        )
 
     def decode(self) -> tuple[np.ndarray, ...]:
         """Decode levels in the same low-to-high order used by the encoder."""
@@ -528,12 +519,24 @@ def encode_tree_predictive(
         encoded_levels[level_index] = best
         reconstructed[level_index] = best_decoded
 
+    total_squared_error = 0.0
+    total_squared_signal = 0.0
+    for original, restored in zip(matrices, reconstructed):
+        if restored is None:
+            raise ValueError("TPRQ encoder did not reconstruct every tree level")
+        original64 = original.astype(np.float64)
+        difference = original64 - restored.astype(np.float64)
+        total_squared_error += float(np.sum(difference * difference))
+        total_squared_signal += float(np.sum(original64 * original64))
+
     return TPRQTree(
         levels=tuple(value for value in encoded_levels[:-1] if value is not None),
         root=root,
         original_shapes=tuple(matrix.shape for matrix in matrices),
         max_relative_rmse=max_relative_rmse,
         direct_storage_bytes=direct_storage,
+        total_squared_error=total_squared_error,
+        total_squared_signal=total_squared_signal,
     )
 
 
